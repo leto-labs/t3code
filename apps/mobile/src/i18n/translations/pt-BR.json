@@ -13891,5 +13891,21 @@
   "ee904ce2d9eb12e8": "Não foi possível carregar esta imagem.",
   "3b4425712658dc07": "Permita que o T3 Code adicione fotos nos Ajustes.",
   "9cbfb8fc9be6b579": ["Monitorando os pull requests ", ["references"]],
-  "8aa9ad39cfb09049": "O relay está limitando as atualizações de atividade do agente deste ambiente."
+  "8aa9ad39cfb09049": "O relay está limitando as atualizações de atividade do agente deste ambiente.",
+  "02a98a0210e3a311": "n/a",
+  "6ad976020994d00d": "T3 connections",
+  "62c98e46519ac619": [
+    ["phase"],
+    " · RTT ",
+    ["rtt"],
+    " · ",
+    [
+      "reconnects",
+      "plural",
+      {
+        "one": [["reconnects"], " reconnect"],
+        "other": [["reconnects"], " reconnects"]
+      }
+    ]
+  ]
 }

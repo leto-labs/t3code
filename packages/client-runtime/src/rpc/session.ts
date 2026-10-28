@@ -51,6 +51,10 @@ import type {
   PreparedConnection,
 } from "../connection/model.ts";
 import {
+  connectionDiagnostics,
+  type ConnectionDiagnosticsPath,
+} from "../connection/diagnostics.ts";
+import {
   ConnectionBlockedError,
   ConnectionTransientError as ConnectionTransientErrorClass,
 } from "../connection/model.ts";
@@ -264,6 +268,21 @@ const isSocketErrorReason = Schema.is(Socket.SocketErrorReason);
 const PING_TIMEOUT_DURATION = Duration.fromInputUnsafe(PING_TIMEOUT);
 const PING_TIMEOUT_SECONDS = Duration.toSeconds(PING_TIMEOUT);
 
+function diagnosticsPath(connection: PreparedConnection): ConnectionDiagnosticsPath {
+  if (connection.target._tag === "RelayConnectionTarget") return "relay";
+  if (connection.target._tag === "SshConnectionTarget") return "ssh";
+  if (
+    connection.target._tag === "PrimaryConnectionTarget" &&
+    /(?:^|\.)ts\.net(?::|\/|$)/u.test(connection.target.httpBaseUrl)
+  ) {
+    return "tailscale";
+  }
+  return connection.target._tag === "PrimaryConnectionTarget" ||
+    connection.target._tag === "BearerConnectionTarget"
+    ? "direct"
+    : "unknown";
+}
+
 function mapSessionRpcError(
   error: InitialConfigError | ProbeError | ServerConfigSubscriptionError | ConnectionAttemptError,
   via: "relay" | "direct",
@@ -371,6 +390,8 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     yield* Effect.annotateCurrentSpan({
       "connection.environment.id": connection.environmentId,
     });
+    connectionDiagnostics.setPath(connection.environmentId, diagnosticsPath(connection));
+    connectionDiagnostics.setPhase(connection.environmentId, "connecting");
 
     const connected = yield* Deferred.make<void>();
     const disconnected = yield* Deferred.make<never, ConnectionTransientError>();
@@ -400,10 +421,24 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const byteWindowedRequests = new Set<string>();
     const ackedChunksByRequest = new Map<string, number>();
     const hooks = RpcClient.ConnectionHooks.of({
-      onConnect: Deferred.succeed(connected, undefined).pipe(Effect.asVoid),
+      onConnect: Deferred.succeed(connected, undefined).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => connectionDiagnostics.setPhase(connection.environmentId, "connected")),
+        ),
+        Effect.asVoid,
+      ),
       onDisconnect: Effect.suspend(() => {
         byteWindowedRequests.clear();
         ackedChunksByRequest.clear();
+        connectionDiagnostics.recordSocketError(
+          connection.environmentId,
+          pingTimedOut
+            ? "ping-timeout"
+            : Deferred.isDoneUnsafe(connected)
+              ? "socket-closed"
+              : "socket-open-failed",
+        );
+        connectionDiagnostics.setPhase(connection.environmentId, "disconnected");
         return Deferred.fail(disconnected, socketFailure());
       }).pipe(Effect.asVoid),
     });
@@ -893,11 +928,13 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
           const result = yield* protocolClient[WS_METHODS.serverProbe]({}).pipe(
             Effect.mapError(mapRpcError),
           );
+          const receivedAtMs = yield* Clock.currentTimeMillis;
+          connectionDiagnostics.recordProbe(connection.environmentId, receivedAtMs - requestedAtMs);
           if (result.serverTime !== undefined) {
             recordServerClock(connection.environmentId, {
               serverTimeMs: Date.parse(result.serverTime),
               requestedAtMs,
-              receivedAtMs: yield* Clock.currentTimeMillis,
+              receivedAtMs,
             });
           }
         }),

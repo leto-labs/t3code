@@ -12743,5 +12743,21 @@
   "ee904ce2d9eb12e8": "无法加载此图片。",
   "3b4425712658dc07": "请在“设置”中允许 T3 Code 添加照片。",
   "9cbfb8fc9be6b579": ["正在监视拉取请求 ", ["references"]],
-  "8aa9ad39cfb09049": "中继正在限制来自此环境的智能体活动更新。"
+  "8aa9ad39cfb09049": "中继正在限制来自此环境的智能体活动更新。",
+  "02a98a0210e3a311": "n/a",
+  "6ad976020994d00d": "T3 connections",
+  "62c98e46519ac619": [
+    ["phase"],
+    " · RTT ",
+    ["rtt"],
+    " · ",
+    [
+      "reconnects",
+      "plural",
+      {
+        "one": [["reconnects"], " reconnect"],
+        "other": [["reconnects"], " reconnects"]
+      }
+    ]
+  ]
 }
