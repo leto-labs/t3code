@@ -26,6 +26,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventStore from "./EventStore.ts";
@@ -82,6 +83,7 @@ const layerTest = Layer.mergeAll(
   ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
   ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
   layerProjectionReplayTest,
+  ServerSettings.layerTest(),
 ).pipe(Layer.provide(NodeCrypto.layer));
 
 const layerWatchSource = (
