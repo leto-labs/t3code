@@ -22758,5 +22758,8 @@
   "c7635e4dd561aa19": "Supported models",
   "cb41f4d2a66421ed": "This account is currently disabled. Enable it before using the pool.",
   "dcd097f4eef32612": "Codex Auto accounts",
-  "e4ecd840bae6f429": "This selected account is missing or is no longer a direct Codex subscription. Remove it to repair the pool."
+  "e4ecd840bae6f429": "This selected account is missing or is no longer a direct Codex subscription. Remove it to repair the pool.",
+  "3184012ad84549b2": "Background pull request refresh",
+  "84fc605d2527598f": "PR discovery polling disable lookup performance network",
+  "c6437499a4369737": "Discover and refresh pull requests in the background. Turn off to reduce server and network activity. Manual PR commands remain available."
 }
