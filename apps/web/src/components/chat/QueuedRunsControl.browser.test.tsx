@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
-import { RunId } from "@t3tools/contracts";
+import { MessageId, RunId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
 import { createRef, Profiler, type ComponentProps } from "react";
@@ -198,4 +198,27 @@ it("keeps the send shortcut without sending while editing the first queued messa
     expect(ref.current?.steerNext(false)).toBe(true);
   });
   expect(state.commandCalls).toBe(1);
+});
+
+it("keeps the optimistic queued row while the server message precedes its queue run", async () => {
+  setup();
+  const messageId = MessageId.make("message:queued-race");
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: false,
+    canReorder: false,
+    queuedRuns: [],
+  };
+
+  await using _screen = await renderQueue({
+    optimisticMessages: [
+      {
+        id: messageId,
+        inputIntent: "queued_turn",
+        text: "Keep this queued message visible",
+      },
+    ],
+  });
+
+  await expect.element(page.getByText("Keep this queued message visible")).toBeVisible();
 });
