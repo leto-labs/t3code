@@ -22020,5 +22020,19 @@
   "b04d07a7e53f477b": "音声入力を文字起こしする OpenRouter のモデル。",
   "e7099a2abf7a2773": "tts 音声合成 読み上げ 音声 再生 Grok OpenRouter ElevenLabs",
   "9cbfb8fc9be6b579": ["プルリクエスト ", ["references"], " を監視中"],
-  "8aa9ad39cfb09049": "リレーがこの環境からのエージェントアクティビティの更新を制限しています。"
+  "8aa9ad39cfb09049": "リレーがこの環境からのエージェントアクティビティの更新を制限しています。",
+  "09c2c183fccd4664": ["Remove ", ["name"], " from Codex Auto"],
+  "2bcff2158461ede9": "No accounts selected",
+  "495a7bfb9066bd71": "Auto is unavailable in the composer until you add accounts.",
+  "55086679f2172ec2": ["Include ", ["name"], " in Codex Auto"],
+  "82e3484b9224063c": [
+    "Choose the accounts Auto may use. Selected accounts are hidden from the composer and direct agent access. They can sign in separately but must share the server's ",
+    ["path"],
+    " session home."
+  ],
+  "85fea972a15c1754": "Auto offers only models, reasoning options, and service tiers supported by every selected account. Manage model visibility and favorites in Models below.",
+  "c7635e4dd561aa19": "Supported models",
+  "cb41f4d2a66421ed": "This account is currently disabled. Enable it before using the pool.",
+  "dcd097f4eef32612": "Codex Auto accounts",
+  "e4ecd840bae6f429": "This selected account is missing or is no longer a direct Codex subscription. Remove it to repair the pool."
 }
