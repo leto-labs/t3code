@@ -22037,5 +22037,9 @@
   "e4ecd840bae6f429": "This selected account is missing or is no longer a direct Codex subscription. Remove it to repair the pool.",
   "3184012ad84549b2": "Background pull request refresh",
   "84fc605d2527598f": "PR discovery polling disable lookup performance network",
-  "c6437499a4369737": "Discover and refresh pull requests in the background. Turn off to reduce server and network activity. Manual PR commands remain available."
+  "c6437499a4369737": "Discover and refresh pull requests in the background. Turn off to reduce server and network activity. Manual PR commands remain available.",
+  "7abfd1ab9dd1d856": "The connection dropped while sending. Waiting for the server state before retrying.",
+  "80faa547528f1eb6": "Message delivered",
+  "ee497f3be15a3da1": "Checking message delivery",
+  "ff92756784580642": "The connection dropped after the server accepted it."
 }
