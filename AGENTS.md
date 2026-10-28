@@ -80,7 +80,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 - Before you push, run `vp run check:changed`. **Do not run repo-wide checks** (`vp run -r test`) unless asked—CI owns the full suite.
 - Iterate with `vp test run <files>` (add `-t "<name>"` for large files) and `vp run check <paths>` (format, lint, type errors and the Effect rules in one pass; without paths it checks the whole workspace in about a minute). Plain `vp lint` and `vp check` fail with an unknown `effecttsgo` plugin: only this script loads the Effect build of Oxlint. Run `node -e` snippets from the owning package (`effect` does not resolve from repo root).
 - Proof of a fix is not automatically a permanent test: commit a new test only when it clears the keep bar in [15_testing.md](docs/internals/15_testing.md) (zero new tests is valid, and almost never add a new standalone test file for a single bug fix). Follow [15_testing.md](docs/internals/15_testing.md) for draining async work (no sleeps/polling), web browser tests (`await using screen = await render(...)`), and real-app [Scenarios](docs/internals/15_testing.md#scenarios) (`vp run scenarios:prove`).
-- Give user-visible frontend changes one integrated pass in a real client: `test-t3-app` for web, `test-t3-mobile` for mobile (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Use the free `Replay (dev)` provider unless the change depends on a real provider (then pick its cheapest model, e.g. Haiku or Luna). On mobile, run `vp run mobile:install <ios|android> [device-id]` before Metro rather than rebuilding from scratch.
+- Give user-visible frontend changes one integrated pass in a real client: `test-t3-app` for web, `test-t3-mobile` for mobile (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Use the free `Replay (dev)` provider unless the change depends on a real provider (then pick its cheapest model, e.g. Haiku). On mobile, run `vp run mobile:install <ios|android> [device-id]` before Metro rather than rebuilding from scratch.
 
 ## Evals
 
@@ -111,6 +111,21 @@ Most code changes do not need an internal documentation change. Agents can read 
 
 - Do not commit implementation plans, research notes, or agent scratch files (keep temporary material outside the worktree).
 - Track active maintainer work in its GitHub issue or project item; external proposals belong in Ideas discussions. A merged PR is the implementation record.
+
+## Fork: models, delegation, and overrides
+
+This fork runs agents through pooled provider instances (`codex_auto`, `claude_auto`, `antigravity` — never single account instances, so pools can balance quota). Pick by the job using the approved 5-model matrix only:
+
+- **Human-read `main`/`meta` coordinator threads:** Gemini 4 Neon through `antigravity` (reserve Neon for human-read orchestration rather than hard-code implementation lanes).
+- **Implementation lanes, deep debugging, and independent reviews:** GPT Sol through `codex_auto`, or Claude Opus through `claude_auto` at `medium` or `xhigh` effort (never Opus `high`, and never Haiku or other unapproved models).
+- **Deep, open-ended research and design:** Fable.
+- **Service tier and effort selection:** Do not apply blanket Codex `ultrafast`. Defer `serviceTier` and effort tiers to `t3-fleet plan`, defaulting to `standard` when fleet headroom (`f_inf`) is below `0.75`.
+
+The following fork rules override conflicting upstream guidance in this file:
+
+- **Worktrees:** Use T3-managed worktrees (`workspaceStrategy` / `t3_worktree_handoff` / `isolation: "worktree"`) rather than manual `git worktree add` (except where a fork maintenance skill explicitly manages sibling release worktrees).
+- **Verification & CI:** Local-first validation (`vp run check:changed`, targeted tests, `vp run typecheck`, `openspec validate --specs --strict`, and local release smoke tests) is authoritative; do not defer full verification to GitHub Actions CI, which is backup/artifact storage only.
+- **Model selection for verification:** Never use Haiku (or other unapproved budget models); use the free `Replay (dev)` provider or an approved model from the 5-model matrix above.
 
 ## Where code lives
 
