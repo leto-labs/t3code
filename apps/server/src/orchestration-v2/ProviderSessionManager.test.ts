@@ -13,7 +13,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ProviderSessionId,
+  ProviderSessionId,
   ThreadId,
   ServerSettingsError,
   type ThreadToolOverrides,

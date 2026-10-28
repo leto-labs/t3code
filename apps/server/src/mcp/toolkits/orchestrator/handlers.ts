@@ -13,6 +13,9 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
+import { readAutoPools } from "@t3tools/contracts";
 
 // A linked machine with Thread groups on answers with groups; this machine's setting still decides.
 const groupsHidden = Effect.map(
@@ -27,6 +30,17 @@ const UNMATCHED_WAIT_CODES = {
 } as const;
 
 const handlers = {
+  provider_usage_limits: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const registry = yield* ProviderRegistry.ProviderRegistry;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const pools = yield* settings.getSettings.pipe(
+        Effect.map((current) => readAutoPools(current.providerInstances)),
+        Effect.orElseSucceed(() => []),
+      );
+      return yield* registry.usageReport(input, pools);
+    }),
+  ),
   orchestrator_capabilities: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
