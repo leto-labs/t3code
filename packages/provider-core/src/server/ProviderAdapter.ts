@@ -867,6 +867,39 @@ export interface ProviderAdapterMcpCallToolResult {
   readonly _meta?: unknown;
 }
 
+/** Native thread ids; consumers filter to the thread they started. */
+export type ProviderAdapterRealtimeEvent =
+  | { readonly type: "sdp"; readonly threadId: string; readonly answerSdp: string }
+  | {
+      readonly type: "transcript";
+      readonly threadId: string;
+      readonly role: "user" | "assistant";
+      /** A partial delta, or the whole phrase once done. */
+      readonly text: string;
+      readonly done: boolean;
+    }
+  | { readonly type: "item"; readonly threadId: string; readonly item: unknown }
+  | { readonly type: "error"; readonly threadId: string; readonly message: string }
+  | { readonly type: "closed"; readonly threadId: string; readonly reason?: string };
+
+/** A realtime voice conversation on a native thread; the client owns the media path. */
+export interface ProviderAdapterRealtime {
+  /** Subscribed when this returns, so events after it reach the stream until the scope closes. */
+  readonly subscribe: Effect.Effect<
+    Stream.Stream<ProviderAdapterRealtimeEvent>,
+    never,
+    Scope.Scope
+  >;
+  readonly start: (input: {
+    readonly providerThreadId: string;
+    readonly offerSdp: string;
+    readonly voice: string;
+  }) => Effect.Effect<void, ProviderAdapterError>;
+  readonly stop: (input: {
+    readonly providerThreadId: string;
+  }) => Effect.Effect<void, ProviderAdapterError>;
+}
+
 export interface ProviderAdapterMcpApps {
   readonly listTools: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
@@ -1135,6 +1168,8 @@ export interface ProviderAdapterSessionRuntime {
   readonly mcpApps?: ProviderAdapterMcpApps;
   /** Absent when the agent has no way to sign an MCP server in. */
   readonly mcpSignIn?: ProviderAdapterMcpSignIn;
+  /** Absent when the provider has no live voice. */
+  readonly realtime?: ProviderAdapterRealtime;
   readonly rollbackThread: (
     input: ProviderAdapterRollbackThreadInput,
   ) => Effect.Effect<ProviderAdapterThreadSnapshot, ProviderAdapterError>;

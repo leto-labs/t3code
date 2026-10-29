@@ -355,6 +355,7 @@ import {
 } from "@t3tools/shared/usageLimits";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
+import * as LiveVoiceService from "./voice/LiveVoiceService.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
 
@@ -1399,6 +1400,15 @@ const TERMINAL_WS_RPC_TAGS = [
 ] as const;
 export const TerminalWsRpcGroup = pickServerWsRpcGroup(TERMINAL_WS_RPC_TAGS);
 
+const LIVE_VOICE_WS_RPC_TAGS = [
+  WS_METHODS.liveVoicePrepare,
+  WS_METHODS.liveVoiceConfigure,
+  WS_METHODS.liveVoiceStart,
+  WS_METHODS.liveVoiceStop,
+  WS_METHODS.liveVoiceSubscribe,
+] as const;
+const LiveVoiceWsRpcGroup = pickServerWsRpcGroup(LIVE_VOICE_WS_RPC_TAGS);
+
 const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...SERVER_CONFIG_WS_RPC_TAGS,
   ...SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
@@ -1407,6 +1417,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
   ...TERMINAL_WS_RPC_TAGS,
+  ...LIVE_VOICE_WS_RPC_TAGS,
 ]);
 type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
@@ -1415,7 +1426,8 @@ type ExtractedWsRpcTag =
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
-  | (typeof TERMINAL_WS_RPC_TAGS)[number];
+  | (typeof TERMINAL_WS_RPC_TAGS)[number]
+  | (typeof LIVE_VOICE_WS_RPC_TAGS)[number];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
@@ -3480,6 +3492,19 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
+const layerLiveVoiceWsRpc = LiveVoiceWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const liveVoice = yield* LiveVoiceService.LiveVoiceService;
+    return LiveVoiceWsRpcGroup.of({
+      [WS_METHODS.liveVoicePrepare]: liveVoice.prepare,
+      [WS_METHODS.liveVoiceConfigure]: liveVoice.configure,
+      [WS_METHODS.liveVoiceStart]: liveVoice.start,
+      [WS_METHODS.liveVoiceStop]: liveVoice.stop,
+      [WS_METHODS.liveVoiceSubscribe]: () => liveVoice.subscribe,
+    });
+  }),
+);
+
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -3504,6 +3529,7 @@ const layerWsRpc = (
     }),
     layerVcsStatusAndWorkspaceWsRpc,
     layerTerminalWsRpc,
+    layerLiveVoiceWsRpc,
     Layer.effectContext(
       Effect.gen(function* () {
         const currentSessionId = currentSession.sessionId;

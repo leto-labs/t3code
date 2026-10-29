@@ -488,6 +488,7 @@ it.effect("controls and replies read only their exact durable targets", () =>
       ProviderSessionManager.ProviderSessionManagerV2.of({
         validateModelSelection: () => Effect.void,
         shutdown: Effect.void,
+        keepAlive: () => Effect.void,
         checkCompatible: () => Effect.void,
         open: () => Effect.die("Unexpected open in ProjectionControlReads"),
         get: () => Effect.succeedSome(controlSession),

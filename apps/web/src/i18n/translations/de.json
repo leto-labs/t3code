@@ -13779,7 +13779,17 @@
   "ec4bf0bce12d6b9c": "Wird verknüpft...",
   "3e42814d5a07cf27": "Verknüpfen",
   "2fa87a620c5db1e0": "Pull Request verknüpfen",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " möchte mergen in ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " möchte mergen in ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Maintainer-Zugriff konnte nicht gespeichert werden",
   "0132728080519974": [
     [
@@ -15358,7 +15368,14 @@
   "90084d8fffa782d8": "Von dir verknüpft",
   "d7ed527e069220cf": "Aus diesem Thread erstellt",
   "8f6d43742110dd63": "Vom Agenten verknüpft",
-  "a3d03da7c8b9912e": ["verknüpft", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "verknüpft",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Im Stack gefunden",
   "edd5611a96a67013": "Verworfen",
   "3d6039f3e56f6448": "Warte auf Status des Hosts",
@@ -15387,10 +15404,24 @@
   "5f029a6440de2840": "Verknüpfte Elemente nicht verfügbar",
   "f4c3f09d10b451b3": "Die Umgebung des Threads ist nicht verfügbar.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " verknüpft"], "other": [["count"], " verknüpft"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " verknüpft"],
+        "other": [["count"], " verknüpft"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " offen"], "other": [["count"], " offen"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " offen"],
+        "other": [["count"], " offen"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat",
   "15a560968264b0ed": "Öffnen",
@@ -16090,7 +16121,16 @@
   "e05df18a60c4310e": "Gemeinsame Richtlinie",
   "1a242d5421628927": "Steuert, ob Hintergrundarbeit laufen darf, nachdem ein abonniertes Intervall ausgelöst wurde.",
   "77fdf9a4e5c0285d": "Status der Remote-Branches im Hintergrund aktualisieren.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "Sekunde", "other": "Sekunden" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Sekunde",
+        "other": "Sekunden"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervall für Anbieterzustand",
   "bae66b38e31db722": "Verfügbarkeit, Versionen und Anmeldestatus der Anbieter aktualisieren. Aktualisierungen des Modellkatalogs folgen den Update-Prüfungen der Anbieter.",
   "4105164e21ea3baf": "Energiemonitor des Hosts",
@@ -23799,8 +23839,21 @@
   "a0a40e4f3b7652dd": [["label"], ": Einträge"],
   "6bfbb7478e35f0f6": "Wörterbuch",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" über ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " über ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Die Skill-Anweisungen konnten nicht eingefügt werden. Wähle eine vollständige, lesbare lokale Skill-Datei.",
   "c626556267b04869": "Das Diktat wurde nicht gesendet. Sichere oder entferne die Schlüssel im ursprünglichen Entwurf und sende ihn erneut.",
@@ -23824,11 +23877,21 @@
     " in den Versionskontrolle-Einstellungen."
   ],
   "a21254b9f28477f8": [["label"], " Konto für ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Standard (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Standard (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Standard",
   "9074ac3bf0bf490a": [
     "Diese Anmeldung ist nicht mehr angemeldet, daher verwendet ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " das Standardkonto."
   ],
   "4e1b110c75783939": "Überschreibung entfernen",
@@ -23883,5 +23946,33 @@
   "b2164c2315003569": "Direct",
   "b691c0d3b2c84dbb": "Client connection",
   "c8d81c7c3831a885": ["Socket errors ", ["count"]],
-  "d8ae76dc996f000e": ["Stream failures ", ["count"]]
+  "d8ae76dc996f000e": ["Stream failures ", ["count"]],
+  "ad27b9c97400f130": "The voice call ended while T3 was disconnected.",
+  "4325598e5b30fdb3": "Microphone access was denied. Allow it for this site and try again.",
+  "e6a2290123ca60a0": "No microphone was found.",
+  "f359170ec69951f0": "The microphone is in use by another app.",
+  "89dfcc1e4e6c5dfe": "Live voice could not start.",
+  "5cef9dd2e95ae33c": "Live voice ended",
+  "79983ed18f80a215": "Live voice could not start",
+  "c7fe931258ac0699": "Start call",
+  "38c9bb9944f08a9d": "Ending…",
+  "5769b394d8db356b": "Response waiting",
+  "d00cde8d013e9e62": "On hold (no replay)",
+  "3c36652b7d209b9e": "On hold",
+  "4aa340bdf52619b1": ["Next: ", ["handoff"]],
+  "8ad0cf5c2c5841ed": "Voice call",
+  "da2088a9de7f68ea": "Resume call",
+  "4de6fde235b9f905": "Hold call",
+  "cc542f625db37f50": "End call",
+  "3ef5bf8d4ac23bef": "The Codex voice for calls in this project.",
+  "79a8fbe4d9af246a": "The Codex voice for calls. Projects can override it.",
+  "48000f3b55563a93": "Reset default voice to default",
+  "5f497328d459775f": "live voice call codex realtime speech microphone",
+  "563385d2db18859e": "On call",
+  "0672b1b525823e1a": "Wähle vor dem Anruf ein Projekt aus",
+  "c5649de2011d35d7": "Anrufe benötigen Codex",
+  "35277059abf593f2": "Du kannst in dieser Umgebung keine Anrufe starten",
+  "e8d29b3ab020ab58": "Beende die Aufnahme, bevor du einen Anruf startest",
+  "f24e3de02447c72e": "Wähle zuerst einen verfügbaren Anbieter aus.",
+  "0063bd9c317fd874": "Wähle im Modus „Neuer Worktree“ vor dem Anruf einen Basisbranch aus."
 }
