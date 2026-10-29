@@ -8435,7 +8435,11 @@
           [
             "term",
             "select",
-            { "cr": "solicitação de alteração", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "solicitação de alteração",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8444,7 +8448,11 @@
           [
             "term",
             "select",
-            { "cr": "solicitações de alteração", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "solicitações de alteração",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -13668,7 +13676,17 @@
   "ec4bf0bce12d6b9c": "Vinculando...",
   "3e42814d5a07cf27": "Vincular",
   "2fa87a620c5db1e0": "Vincular pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " quer mesclar em ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " quer mesclar em ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Não foi possível salvar o acesso dos mantenedores",
   "0132728080519974": [
     "Falha ao copiar o link ",
@@ -15327,7 +15345,14 @@
   "90084d8fffa782d8": "Vinculado por você",
   "d7ed527e069220cf": "Criado a partir desta thread",
   "8f6d43742110dd63": "Vinculado pelo agente",
-  "a3d03da7c8b9912e": ["vinculado", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "vinculado",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Encontrado na pilha",
   "edd5611a96a67013": "Dispensado",
   "3d6039f3e56f6448": "Aguardando o estado do host",
@@ -15360,10 +15385,24 @@
   "5f029a6440de2840": "Itens vinculados indisponíveis",
   "f4c3f09d10b451b3": "O ambiente da thread não está disponível.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " vinculado"], "other": [["count"], " vinculados"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " vinculado"],
+        "other": [["count"], " vinculados"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " aberto"], "other": [["count"], " abertos"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aberto"],
+        "other": [["count"], " abertos"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Acompanhando: o agente é ativado quando as verificações terminam, alguém comenta ou o branch entra em conflito",
   "15a560968264b0ed": "Abrir",
@@ -16056,7 +16095,16 @@
   "e05df18a60c4310e": "Política compartilhada",
   "1a242d5421628927": "Controla se o trabalho em segundo plano pode rodar depois que um intervalo inscrito dispara.",
   "77fdf9a4e5c0285d": "Atualiza o status dos branches remotos em segundo plano.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "segundo", "other": "segundos" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "segundo",
+        "other": "segundos"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervalo de saúde dos provedores",
   "bae66b38e31db722": "Atualiza a disponibilidade, as versões e o estado de autenticação dos provedores. As atualizações do catálogo de modelos seguem as verificações de atualização dos provedores.",
   "4105164e21ea3baf": "Monitor de energia do host",
@@ -23737,8 +23785,21 @@
   "a0a40e4f3b7652dd": ["Entradas do ", ["label"]],
   "6bfbb7478e35f0f6": "dicionário",
   "08af79b31299d04c": [
-    { "i": 1, "v": "v" },
-    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "v": "v" }] }
+    {
+      "i": 1,
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " via ",
+        {
+          "i": 3,
+          "v": "v"
+        }
+      ]
+    }
   ],
   "1d39176684bf17b3": "Não foi possível inserir as instruções da habilidade. Escolha um arquivo de habilidade local completo e legível.",
   "c626556267b04869": "O ditado não foi enviado. Proteja ou remova as chaves do rascunho original e envie novamente.",
@@ -23762,11 +23823,21 @@
     " nas configurações de Controle de versão."
   ],
   "a21254b9f28477f8": ["Conta do ", ["label"], " para ", ["repository"]],
-  "ee6b90e6f14ca6b5": ["Padrão (", { "t": "RedactedLogin", "i": 1 }, ")"],
+  "ee6b90e6f14ca6b5": [
+    "Padrão (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
   "affaa9baf4210546": "Padrão",
   "9074ac3bf0bf490a": [
     "Este login não está mais conectado, então ",
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " usa a conta padrão."
   ],
   "4e1b110c75783939": "Remover substituição",
@@ -23821,5 +23892,33 @@
   "b2164c2315003569": "Direct",
   "b691c0d3b2c84dbb": "Client connection",
   "c8d81c7c3831a885": ["Socket errors ", ["count"]],
-  "d8ae76dc996f000e": ["Stream failures ", ["count"]]
+  "d8ae76dc996f000e": ["Stream failures ", ["count"]],
+  "ad27b9c97400f130": "The voice call ended while T3 was disconnected.",
+  "4325598e5b30fdb3": "Microphone access was denied. Allow it for this site and try again.",
+  "e6a2290123ca60a0": "No microphone was found.",
+  "f359170ec69951f0": "The microphone is in use by another app.",
+  "89dfcc1e4e6c5dfe": "Live voice could not start.",
+  "5cef9dd2e95ae33c": "Live voice ended",
+  "79983ed18f80a215": "Live voice could not start",
+  "c7fe931258ac0699": "Start call",
+  "38c9bb9944f08a9d": "Ending…",
+  "5769b394d8db356b": "Response waiting",
+  "d00cde8d013e9e62": "On hold (no replay)",
+  "3c36652b7d209b9e": "On hold",
+  "4aa340bdf52619b1": ["Next: ", ["handoff"]],
+  "8ad0cf5c2c5841ed": "Voice call",
+  "da2088a9de7f68ea": "Resume call",
+  "4de6fde235b9f905": "Hold call",
+  "cc542f625db37f50": "End call",
+  "3ef5bf8d4ac23bef": "The Codex voice for calls in this project.",
+  "79a8fbe4d9af246a": "The Codex voice for calls. Projects can override it.",
+  "48000f3b55563a93": "Reset default voice to default",
+  "5f497328d459775f": "live voice call codex realtime speech microphone",
+  "563385d2db18859e": "On call",
+  "0672b1b525823e1a": "Escolha um projeto antes de iniciar uma chamada",
+  "c5649de2011d35d7": "As chamadas exigem o Codex",
+  "35277059abf593f2": "Você não pode iniciar chamadas neste ambiente",
+  "e8d29b3ab020ab58": "Encerre a gravação antes de iniciar uma chamada",
+  "f24e3de02447c72e": "Escolha primeiro um provedor disponível.",
+  "0063bd9c317fd874": "Selecione uma branch base antes de iniciar uma chamada no modo Nova árvore de trabalho."
 }

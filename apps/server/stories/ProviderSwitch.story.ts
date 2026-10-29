@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderDriverKind, ProviderInstanceId, ScheduledTaskId } from "@t3tools/contracts";
+import {
+  liveVoiceTranscriptIds,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ScheduledTaskId,
+} from "@t3tools/contracts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as Effect from "effect/Effect";
 
@@ -310,6 +315,43 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
       );
     },
   );
+
+  it.effect("carries live voice rows to the next provider after a switch", () => {
+    const thread = Thread.ref("voice-provider-switch");
+    const transcript = liveVoiceTranscriptIds("provider-switch", 1);
+    return story(
+      Story.runningTurn(thread, "gather requirements"),
+      Story.emit(Provider.assistantMessage(thread, "CODEX_REQUIREMENTS")),
+      Story.emit(Provider.turnCompleted(thread)),
+
+      Story.when({
+        _tag: "CommandBuilder",
+        label: "append live voice transcript",
+        threadId: thread,
+        build: (_ctx, threadId) =>
+          Effect.succeed({
+            ...transcript,
+            type: "voice.transcript.append",
+            threadId,
+            role: "user",
+            text: "VOICE_REQUIREMENTS",
+          }),
+      }),
+      Story.when(Thread.switchProvider(thread, claudeModel)),
+      Story.when(Thread.send(thread, "implement requirements")),
+      Story.call(codex.unloadThread, { threadId: thread }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(
+        thread,
+        /CODEX_REQUIREMENTS[\s\S]*VOICE_REQUIREMENTS[\s\S]*implement requirements/,
+        {
+          provider: claude,
+        },
+      ),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.runs(thread, ["completed", "completed"]),
+    );
+  });
 
   it.effect(
     "[#22748] does not corrupt an active run when provider.switch is sent while a turn is running",

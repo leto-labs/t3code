@@ -5,6 +5,7 @@ import {
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
+import { liveVoiceKey } from "@t3tools/client-runtime/live-voice";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   ThreadId,
@@ -29,8 +30,10 @@ import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
+import { liveVoiceCalls } from "~/state/liveVoice";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
+  CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
@@ -378,6 +381,110 @@ it.each(["new", "existing"] as const)(
     launch.release();
   },
 );
+
+it("keeps live calls and composer recordings from starting over each other", async () => {
+  const thread = threadWithHistory("thread-voice-controls", 1);
+  using _environment = installFakeEnvironment([thread], {
+    providers: [
+      {
+        ...CODEX_PROVIDER,
+        models: CODEX_PROVIDER.models.map((model) => ({ ...model, supportsAudioInput: true })),
+      },
+    ],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    voiceShortcutMode: "toggle",
+  });
+  const rawAudioKey = "t3code:voice-raw-audio:v1";
+  const getItem = Storage.prototype.getItem;
+  using _rawAudio = vi.spyOn(localStorage, "getItem").mockImplementation(function (
+    this: Storage,
+    key,
+  ) {
+    return key === rawAudioKey ? "true" : getItem.call(this, key);
+  });
+  const context = new AudioContext();
+  await using _audio = { [Symbol.asyncDispose]: () => context.close() };
+  const stream = context.createMediaStreamDestination().stream;
+  using microphone = vi.spyOn(navigator.mediaDevices, "getUserMedia").mockResolvedValue(stream);
+  using calls = vi.spyOn(liveVoiceCalls, "getSnapshot");
+  const listeners = new Set<() => void>();
+  using _subscribe = vi.spyOn(liveVoiceCalls, "subscribe").mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  });
+  const showCall = (state: "starting" | "active" | null) =>
+    act(() => {
+      calls.mockReturnValue(
+        state === null
+          ? new Map()
+          : new Map([
+              [
+                liveVoiceKey(ENVIRONMENT_ID, thread.id),
+                { state, responseWaiting: false, replayUnavailable: false, reconnecting: false },
+              ],
+            ]),
+      );
+      for (const listener of listeners) listener();
+    });
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  using startCall = vi.spyOn(liveVoiceCalls, "start").mockResolvedValue(undefined);
+  const mic = screen.getByRole("button", { name: "Record audio" });
+  const call = screen.getByRole("button", { name: "Start call" });
+  const editor = screen.getByTestId("composer-editor");
+  await expect.element(mic).toBeEnabled();
+  await expect.element(call).toBeEnabled();
+  await userEvent.click(editor);
+  const pressDictation = () => {
+    const mac = /Mac/i.test(navigator.platform);
+    return editor.element().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "D",
+        code: "KeyD",
+        ctrlKey: !mac,
+        metaKey: mac,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  };
+
+  for (const state of ["starting", "active"] as const) {
+    await showCall(state);
+    await expect.element(screen.getByRole("button", { name: "End call" })).toBeVisible();
+    await expect.element(mic).toBeDisabled();
+    expect(pressDictation()).toBe(true);
+    expect(microphone).not.toHaveBeenCalled();
+  }
+
+  await showCall(null);
+  await expect.element(mic).toBeEnabled();
+  expect(pressDictation()).toBe(false);
+  try {
+    await expect.element(screen.getByRole("button", { name: "Stop voice input" })).toBeVisible();
+    expect(microphone).toHaveBeenCalledOnce();
+    const blockedCall = screen.getByRole("button", {
+      name: "Finish the recording before starting a call",
+    });
+    await expect.element(blockedCall).toBeDisabled();
+    (blockedCall.element() as HTMLButtonElement).click();
+    expect(startCall).not.toHaveBeenCalled();
+  } finally {
+    await userEvent.keyboard("{Escape}");
+  }
+  await expect.element(call).toBeEnabled();
+});
 
 it("a file picked after the phone composer collapses still attaches", async () => {
   const thread = threadWithHistory("thread-40993", 1);

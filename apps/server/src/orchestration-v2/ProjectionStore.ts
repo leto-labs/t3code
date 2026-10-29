@@ -414,7 +414,7 @@ export interface ProjectionInheritedBackgroundTurnItem {
 
 export type ProviderSwitchHistoryItem =
   | OrchestrationV2TurnItem
-  | { readonly id: TurnItemId; readonly skipped: true };
+  | { readonly id: TurnItemId; readonly ordinal: number; readonly skipped: true };
 
 const HANDOFF_HISTORY_ITEM_TYPES = [
   "user_message",
@@ -7767,7 +7767,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         runIds: ReadonlyArray<RunId | null> | undefined,
         options:
           | { readonly mode: "turn-start" | "all" }
-          | { readonly mode: "switch"; readonly skip: (id: TurnItemId) => void },
+          | { readonly mode: "switch"; readonly skip: (id: TurnItemId, ordinal: number) => void },
         visit: (item: OrchestrationV2TurnItem) => void,
       ) {
         const { mode } = options;
@@ -7781,9 +7781,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const keys = yield* sql<{
           readonly rowid: number;
           readonly turn_item_id: string;
+          readonly ordinal: number;
           readonly bytes: number | null;
         }>`
-          SELECT rowid, turn_item_id,
+          SELECT rowid, turn_item_id, ordinal,
             ${mode === "switch" ? sql`CASE WHEN ${eligible} THEN octet_length(payload_json) END` : sql`octet_length(payload_json)`} AS bytes
           FROM orchestration_v2_projection_turn_items
             ${mode === "turn-start" && runIds !== undefined ? sql`INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx` : sql``}
@@ -7817,7 +7818,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           for (; start < end; start++) {
             const key = keys[start]!;
             if (key.bytes === null && mode === "switch")
-              options.skip(TurnItemId.make(key.turn_item_id));
+              options.skip(TurnItemId.make(key.turn_item_id), key.ordinal);
             else visit(yield* decodeTurnItemPayload(payloads.get(key.rowid)!));
           }
         }
@@ -7881,7 +7882,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       yield* visitHistory(
         threadId,
         runIds,
-        { mode: "switch", skip: (id) => items.push({ id, skipped: true }) },
+        { mode: "switch", skip: (id, ordinal) => items.push({ id, ordinal, skipped: true }) },
         (item) => items.push(compactHandoffItem(item)),
       );
       return items;

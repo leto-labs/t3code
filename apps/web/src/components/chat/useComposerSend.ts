@@ -434,6 +434,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
     reportFailure: false,
   });
+  const launchThread = useOrchestrationCommand(threadEnvironment.launch, { reportFailure: false });
   const uploadThreadFeedback = useOrchestrationCommand(threadEnvironment.uploadFeedback, {
     reportFailure: false,
   });
@@ -2122,5 +2123,102 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend };
+
+  /**
+   * A voice call on a draft creates the thread, worktree, and setup exactly as the first
+   * message would, but sends nothing.
+   */
+  const launchDraftForVoice = async (): Promise<void> => {
+    if (!isLocalDraftThread || !activeThread || !activeProject) return;
+    const sendCtx = composerRef.current?.getSendContext();
+    if (!sendCtx?.providerAvailable) throw new Error(m(msg("Choose an available provider first.")));
+    const plainProjectBaseBranch = readWorktreeBaseBranch(activeProject);
+    const { missingWorktreeBaseBranch, baseBranchForWorktree } = planComposerTurn({
+      messageText: "",
+      sendQueuesBehindSetup,
+      isServerThread,
+      activeMessageCount,
+      sendEnvMode,
+      worktreePath: activeThread.worktreePath,
+      activeThreadBranch,
+      isScratchProject: activeProjectIsScratch,
+      projectIsGitRepo: isGitRepo,
+      plainProjectBaseBranch,
+      resumeCompactionTokens: null,
+      keepFullHistory,
+      phase,
+      dispatchMode: "auto",
+      freshContext: false,
+    });
+    if (missingWorktreeBaseBranch) {
+      throw new Error(m(msg("Select a base branch before starting a call in New worktree mode.")));
+    }
+    const threadId = activeThread.id;
+    if (baseBranchForWorktree !== null) {
+      const approval = await ensureWorktreeLayoutApproved({
+        environmentId,
+        projectId: activeProject.id,
+        projectTitle: activeProject.title,
+      });
+      if (approval.status === "cancelled") throw new DOMException("Call cancelled.", "AbortError");
+      if (approval.status === "blocked") throw new Error(approval.message);
+    }
+    const title = m(msg("Voice call"));
+    const group = draftSendGroup(draftThread?.group, environmentId);
+    const modelSelection = createModelSelection(
+      sendCtx.selectedModelSelection.instanceId,
+      sendCtx.selectedModel || activeProjectDefaultModelSelection?.model || DEFAULT_MODEL,
+      sendCtx.selectedModelSelection.options,
+    );
+    markPromotedDraftThreadByRef(scopeThreadRef(environmentId, threadId));
+    const result = await launchThread({
+      environmentId,
+      input: {
+        threadId,
+        title,
+        modelSelection,
+        runtimeMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+        bootstrap: {
+          createThread: {
+            projectId: activeProject.id,
+            title,
+            modelSelection,
+            runtimeMode,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            branch: activeThreadBranch,
+            worktreePath: activeThread.worktreePath,
+            createdAt: activeThread.createdAt,
+            ...(group ? { group } : {}),
+          },
+          ...(baseBranchForWorktree !== null
+            ? {
+                prepareWorktree: {
+                  projectCwd: activeProject.workspaceRoot,
+                  ...(baseBranchForWorktree === undefined
+                    ? plainProjectBaseBranch && { plainProjectBaseBranch }
+                    : { baseBranch: baseBranchForWorktree }),
+                  ...(startFromOrigin ? { startFromOrigin: true } : {}),
+                  ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
+                },
+                runSetupScript: true,
+              }
+            : {}),
+        },
+      },
+    });
+    if (result._tag === "Failure") {
+      const error = squashAtomCommandFailure(result);
+      if (draftId && draftThread) {
+        restoreFailedDraftThread(
+          draftId,
+          draftThread,
+          wasBootstrapThreadDeleted(error) ? newThreadId() : threadId,
+        );
+      }
+      throw error;
+    }
+  };
+
+  return { onSend: onSendWithRouting, captureDetachedSend, launchDraftForVoice };
 }
