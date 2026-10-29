@@ -31,6 +31,7 @@ import {
   resolveSidebarDropVerb,
   groupSidebarThreadsByProject,
   withoutRemovedCheckout,
+  promoteLiveCallThreads,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -832,5 +833,13 @@ describe("resolveScopedNewThreadProjectRef", () => {
         viewed: { environmentId: "env-remote", projectId: "api-remote" },
       }),
     ).toBe(remote);
+  });
+});
+
+describe("promoteLiveCallThreads", () => {
+  it("moves threads with calls to the front of their shelf and keeps the rest in order", () => {
+    const shelf = ["a", "b", "c", "d"];
+    expect(promoteLiveCallThreads(shelf, (thread) => thread === "c")).toEqual(["c", "a", "b", "d"]);
+    expect(promoteLiveCallThreads(shelf, () => false)).toBe(shelf);
   });
 });

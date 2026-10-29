@@ -1,6 +1,7 @@
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
+import type { OrchestrationV2ThreadLaunchInput } from "@t3tools/contracts";
 import {
   type ThreadLinkedPullRequest,
   CommandId,
@@ -176,7 +177,7 @@ export interface SetThreadToolOverridesInput extends ThreadCommandInput {
   readonly toolOverrides: ThreadToolOverrides;
 }
 
-interface StartThreadBootstrap {
+export interface StartThreadBootstrap {
   readonly createThread?: {
     readonly projectId: ProjectId;
     readonly title: string;
@@ -233,6 +234,15 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
    * caller that cannot otherwise learn whether it landed. Stops when the connection stops trying.
    */
   readonly resendUntilAnswered?: boolean;
+}
+
+/** Creates a draft's thread and prepares its workspace without sending a message. */
+export interface LaunchThreadInput extends ThreadCommandInput {
+  readonly bootstrap: StartThreadBootstrap;
+  readonly modelSelection?: ModelSelection;
+  readonly title?: string;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
 }
 
 export interface InterruptThreadTurnInput extends ThreadCommandInput {
@@ -839,6 +849,74 @@ export const setThreadToolOverrides = Effect.fn("EnvironmentCommands.setThreadTo
 // Servers without native resume dispatch command.text verbatim; newer ones clear
 // it when manualContinuationOfRunId is set.
 const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
+/** The workspace strategy and launch request a draft's first send uses. */
+const launchWithBootstrap = Effect.fn("EnvironmentCommands.launchWithBootstrap")(function* (
+  input: Omit<
+    OrchestrationV2ThreadLaunchInput,
+    "threadId" | "projectId" | "title" | "workspaceStrategy" | "modelSelection"
+  > & {
+    readonly threadId: ThreadId;
+    readonly bootstrap: StartThreadBootstrap;
+    readonly modelSelection?: ModelSelection;
+    readonly title?: string;
+  },
+) {
+  const { bootstrap: launch, title, ...request_ } = input;
+  const { createThread: bootstrap, existingThread, prepareWorktree } = launch;
+  const thread =
+    bootstrap ??
+    (existingThread !== undefined && input.modelSelection !== undefined
+      ? { ...existingThread, modelSelection: input.modelSelection }
+      : (yield* getProjection(input.threadId, { fields: [] })).thread);
+  const workspaceStrategy =
+    prepareWorktree !== undefined
+      ? {
+          type: "worktree" as const,
+          baseRef: prepareWorktree.baseBranch,
+          ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
+          ...(prepareWorktree.startFromOrigin === undefined
+            ? {}
+            : { startFromOrigin: prepareWorktree.startFromOrigin }),
+          ...(prepareWorktree.repositories === undefined
+            ? {}
+            : { repositories: prepareWorktree.repositories }),
+        }
+      : bootstrap?.worktreePath
+        ? {
+            type: "existing_worktree" as const,
+            worktreePath: bootstrap.worktreePath,
+            ...(bootstrap.branch === null ? {} : { branch: bootstrap.branch }),
+          }
+        : {
+            type: "root" as const,
+            ...(bootstrap?.branch === null || bootstrap?.branch === undefined
+              ? {}
+              : { branch: bootstrap.branch }),
+          };
+  return yield* request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+    ...request_,
+    ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
+    projectId: thread.projectId,
+    title: title ?? thread.title,
+    modelSelection: input.modelSelection ?? thread.modelSelection,
+    workspaceStrategy,
+  });
+});
+
+export const launchThread = Effect.fn("EnvironmentCommands.launchThread")(function* (
+  input: LaunchThreadInput,
+) {
+  return yield* launchWithBootstrap({
+    commandId: yield* allocateCommandId(input),
+    creationSource: input.creationSource ?? "web",
+    threadId: input.threadId,
+    bootstrap: input.bootstrap,
+    ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+    ...(input.title === undefined ? {} : { title: input.title }),
+    runtimeMode: input.runtimeMode,
+    interactionMode: input.interactionMode,
+  });
+});
 
 export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(function* (
   input: StartThreadTurnInput,
@@ -856,52 +934,19 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   );
   const resend = input.resendAfterSocketLoss ?? true;
   const maxResends = input.resendUntilAnswered ? Infinity : undefined;
-  const bootstrap = input.bootstrap?.createThread;
-  const existingThread = input.bootstrap?.existingThread;
-  const prepareWorktree = input.bootstrap?.prepareWorktree;
-  if (bootstrap !== undefined || prepareWorktree !== undefined) {
-    const thread =
-      bootstrap ??
-      (existingThread !== undefined && input.modelSelection !== undefined
-        ? { ...existingThread, modelSelection: input.modelSelection }
-        : (yield* getProjection(input.threadId, { fields: [] })).thread);
-    const workspaceStrategy =
-      prepareWorktree !== undefined
-        ? {
-            type: "worktree" as const,
-            baseRef: prepareWorktree.baseBranch,
-            ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
-            ...(prepareWorktree.startFromOrigin === undefined
-              ? {}
-              : { startFromOrigin: prepareWorktree.startFromOrigin }),
-            ...(prepareWorktree.repositories === undefined
-              ? {}
-              : { repositories: prepareWorktree.repositories }),
-          }
-        : bootstrap?.worktreePath
-          ? {
-              type: "existing_worktree" as const,
-              worktreePath: bootstrap.worktreePath,
-              ...(bootstrap.branch === null ? {} : { branch: bootstrap.branch }),
-            }
-          : {
-              type: "root" as const,
-              ...(bootstrap?.branch === null || bootstrap?.branch === undefined
-                ? {}
-                : { branch: bootstrap.branch }),
-            };
-    const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+  if (
+    input.bootstrap?.createThread !== undefined ||
+    input.bootstrap?.prepareWorktree !== undefined
+  ) {
+    const launch = launchWithBootstrap({
       commandId,
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
-      ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
-      projectId: thread.projectId,
-      title: input.titleSeed ?? thread.title,
-      generateTitle: input.titleSeed !== undefined,
-      modelSelection: input.modelSelection ?? thread.modelSelection,
+      bootstrap: input.bootstrap,
+      ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+      ...(input.titleSeed === undefined ? {} : { title: input.titleSeed, generateTitle: true }),
       runtimeMode: input.runtimeMode,
       interactionMode: input.interactionMode,
-      workspaceStrategy,
       initialMessage: {
         messageId: input.message.messageId,
         text: input.message.text,

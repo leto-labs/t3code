@@ -355,7 +355,7 @@ export interface ProjectionInheritedBackgroundTurnItem {
 
 export type ProviderSwitchHistoryItem =
   | OrchestrationV2TurnItem
-  | { readonly id: TurnItemId; readonly skipped: true };
+  | { readonly id: TurnItemId; readonly ordinal: number; readonly skipped: true };
 
 const HANDOFF_HISTORY_ITEM_TYPES = [
   "user_message",
@@ -7021,9 +7021,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               runIds === undefined
                 ? yield* sql<{
                     readonly turn_item_id: string;
+                    readonly ordinal: number;
                     readonly payload_json: string | null;
                   }>`
-                    SELECT turn_item_id,
+                    SELECT turn_item_id, ordinal,
                       CASE WHEN type IN ${sql.literal(HANDOFF_HISTORY_ITEM_TYPES_LIST)} THEN payload_json END AS payload_json
                     FROM orchestration_v2_projection_turn_items
                     WHERE thread_id = ${threadId}
@@ -7031,9 +7032,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   `
                 : yield* sql<{
                     readonly turn_item_id: string;
+                    readonly ordinal: number;
                     readonly payload_json: string | null;
                   }>`
-                    SELECT turn_item_id,
+                    SELECT turn_item_id, ordinal,
                       CASE WHEN type IN ${sql.literal(HANDOFF_HISTORY_ITEM_TYPES_LIST)} THEN payload_json END AS payload_json
                     FROM orchestration_v2_projection_turn_items
                     WHERE thread_id = ${threadId}
@@ -7043,7 +7045,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             const items: Array<ProviderSwitchHistoryItem> = [];
             for (const row of rows) {
               if (row.payload_json === null) {
-                items.push({ id: TurnItemId.make(row.turn_item_id), skipped: true });
+                items.push({
+                  id: TurnItemId.make(row.turn_item_id),
+                  ordinal: row.ordinal,
+                  skipped: true,
+                });
               } else {
                 items.push(yield* decodeTurnItemPayload(row.payload_json));
               }

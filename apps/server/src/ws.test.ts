@@ -225,6 +225,7 @@ import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import * as LiveVoiceService from "./voice/LiveVoiceService.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
@@ -1630,6 +1631,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
     supported: true,
   }),
   Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
+  Layer.mock(LiveVoiceService.LiveVoiceService)({}),
   Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({}),
   Layer.mock(NativeChildWorkQuery.NativeChildWorkQuery)({}),
   Layer.mock(CommandOutputHub.CommandOutputHub)({}),

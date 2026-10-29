@@ -221,6 +221,7 @@ function layerSessions(
       validateModelSelection: () => Effect.void,
       shutdown: Effect.void,
       checkCompatible: () => Effect.void,
+      keepAlive: () => Effect.void,
       open: () => Effect.die("unused open"),
       get: (providerSessionId) =>
         Effect.succeed(providerSessionId === liveSessionId ? Option.some(runtime) : Option.none()),

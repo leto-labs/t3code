@@ -12132,7 +12132,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.lengthOf(run1Items, 2);
         assert.equal(run1Items[0]?.id, msgId);
         assert.isFalse("skipped" in run1Items[0]!);
-        assert.deepEqual(run1Items[1], { id: reasoningId, skipped: true });
+        assert.deepEqual(run1Items[1], { id: reasoningId, ordinal: 2, skipped: true });
         assert.deepEqual(yield* store.getProviderSwitchHistory(threadId, []), []);
         // Exceeds SQLite's default 32,766 bound-parameter limit.
         const manyRunIds = [
