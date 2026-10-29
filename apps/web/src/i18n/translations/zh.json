@@ -2519,6 +2519,7 @@
   "65dacd78e64ee408": "此浏览器无法解码该设备的画面（WebCodecs 不可用）。",
   "d3136d981487784d": "你的 DNS 或防火墙可能阻止了 T3 Connect。请尝试其他网络，例如其他 Wi-Fi 或移动数据网络。",
   "6fe2a1d2cdd2b639": "它可能负载过高、处于睡眠状态或已断网。",
+  "ad27b9c97400f130": "The voice call ended while T3 was disconnected.",
   "94bf1f38fc8b649e": [["host"], " 在 60 秒内未确认该消息。"],
   "43f8b64a91308514": "Git URL",
   "6e7f53f8debf9323": "URL",
@@ -8375,6 +8376,11 @@
   "8911e168161fd65e": "桌面 WSL 状态不可用。",
   "540fd44cfe628730": "无法加载 WSL 状态。",
   "857a246a038cdef7": "该项目未出现在桌面应用中。",
+  "4325598e5b30fdb3": "Microphone access was denied. Allow it for this site and try again.",
+  "e6a2290123ca60a0": "No microphone was found.",
+  "f359170ec69951f0": "The microphone is in use by another app.",
+  "89dfcc1e4e6c5dfe": "Live voice could not start.",
+  "5cef9dd2e95ae33c": "Live voice ended",
   "408c27891222a45e": [["organization"], " 已关闭产品使用数据。"],
   "004b2b37fbbf025e": ["由 ", ["organization"], " 管理。"],
   "32fc030f2962f0cf": "连接此服务器以检查版本。",
@@ -9153,6 +9159,19 @@
     " 读取…"
   ],
   "c3e8cd9bf44e2f43": "正在显示之前读取的内容。",
+  "79983ed18f80a215": "Live voice could not start",
+  "c7fe931258ac0699": "Start call",
+  "2972f2817ea47c52": "正在连接…",
+  "38c9bb9944f08a9d": "Ending…",
+  "54749e4dbf685fcb": "正在重新连接…",
+  "5769b394d8db356b": "Response waiting",
+  "d00cde8d013e9e62": "On hold (no replay)",
+  "3c36652b7d209b9e": "On hold",
+  "4aa340bdf52619b1": ["Next: ", ["handoff"]],
+  "8ad0cf5c2c5841ed": "Voice call",
+  "da2088a9de7f68ea": "Resume call",
+  "4de6fde235b9f905": "Hold call",
+  "cc542f625db37f50": "End call",
   "40feda290b02e463": ["语言：", ["language"]],
   "851e344cd1d660bb": "取消自动换行",
   "7680872380257a67": "自动换行",
@@ -10915,7 +10934,6 @@
   "05ef30f104d234b1": "中继离线",
   "d0ffdce542456c62": "正在检查中继状态…",
   "0ed43d49be8a8631": "中继状态不可用",
-  "2972f2817ea47c52": "正在连接…",
   "8ac7383058617d75": "可用",
   "4e2581faaf504db5": "正在检查中继状态",
   "26f1c8878ff5e122": "正在添加…",
@@ -10995,7 +11013,6 @@
   "2851d4a61427a90d": "你的隧道已用完（隧道需要我们付费）。",
   "923433741e1c10a2": "已连接",
   "55deb73d09aefc3a": "等待批准…",
-  "54749e4dbf685fcb": "正在重新连接…",
   "98d972592024c01a": "无法打开链接",
   "66c2203e8ec53f5e": "无法添加后端",
   "54012076139dd46f": "无法添加后端。",
@@ -14787,7 +14804,15 @@
   "e05df18a60c4310e": "共享策略",
   "1a242d5421628927": "控制后台任务达到设定间隔后是否允许运行。",
   "77fdf9a4e5c0285d": "在后台刷新远程分支状态。",
-  "f611fca39aa67e8f": [["count", "plural", { "other": "秒" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": "秒"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "提供方状态检查间隔",
   "bae66b38e31db722": "刷新提供方的可用状态、版本和认证状态。模型目录是否更新取决于“提供方更新检查”设置。",
   "4105164e21ea3baf": "主机电源监测",
@@ -16598,6 +16623,10 @@
   "c190142bc3ddfe92": "备用模型",
   "367731ba52fe87d8": "无",
   "c79388eb51b3174d": "未保存备用模型",
+  "3ef5bf8d4ac23bef": "The Codex voice for calls in this project.",
+  "79a8fbe4d9af246a": "The Codex voice for calls. Projects can override it.",
+  "48000f3b55563a93": "Reset default voice to default",
+  "95392c8b9041ca83": "默认声音",
   "bd96d1be6b0a3e4e": "新会话",
   "557c56510769a334": "此项目新会话的权限。",
   "68ed8b9e3bc92b69": "新会话的默认权限。项目可以覆盖此设置。",
@@ -19725,6 +19754,7 @@
   "467875da50db85b7": "新会话 项目 提供方 推理强度",
   "7faaa0f1c83fec5b": "备用 智能体 提供方 用量用尽 新会话",
   "6d8e3d01a4c7a48f": "新会话 默认 运行时 模式 监督 批准 自动接受编辑 完全访问",
+  "5f497328d459775f": "live voice call codex realtime speech microphone",
   "07b88f0e514ec75b": "配色模式",
   "814fc53dfb629524": "外观 浅色 深色 系统 模式",
   "8892e553d5365d77": "主题",
@@ -20076,6 +20106,7 @@
   ],
   "4eee0e126aaba815": "忽略已唤醒通知",
   "2e39e8c8279662d7": "立即唤醒会话",
+  "563385d2db18859e": "On call",
   "a8f30f631e2b010e": "正在等待与其环境同步",
   "374dac09151d4578": "待同步",
   "aca5896600bf173e": "你当前检出的是另一个分支。",
@@ -21631,7 +21662,6 @@
   "3a00471c7a24c9ca": "默认",
   "191adbb054026bc0": "朗读声音",
   "97f5396b2104de65": "搜索声音",
-  "95392c8b9041ca83": "默认声音",
   "b971c34c2a6001c1": "语速",
   "b406fdff78ca6204": "播放速度。",
   "06159fe223ae0433": "跳过代码块",
@@ -21814,7 +21844,15 @@
   "1d0c0c1419decff5": "置顶",
   "aefb74928bd5de6a": "搞定",
   "4412f47232ce48f8": "移交",
-  "079c938b15263152": [["count", "plural", { "other": [["shown"], "个包含拉取请求的线程"] }]],
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["shown"], "个包含拉取请求的线程"]
+      }
+    ]
+  ],
   "41c31c6ea26aba37": "整理",
   "cdba86ce40c29852": "交接",
   "1957ad8996a70911": [
@@ -21879,5 +21917,10 @@
   "45766dce5ddd3271": "Auto offers only models and options supported by every selected account. Manage model visibility and favorites in Models below.",
   "6f5221c14546c678": "Choose the accounts Auto may use. Selected accounts are hidden from the composer and direct agent access. Each keeps its own Claude home; Auto copies a thread's conversation to the account that runs its next turn.",
   "bfa201fb422e86c2": ["Remove ", ["name"], " from Claude Auto"],
-  "e08e3bad90ac410c": "This selected account is missing or is no longer a direct Claude subscription. Remove it to repair the pool."
+  "e08e3bad90ac410c": "This selected account is missing or is no longer a direct Claude subscription. Remove it to repair the pool.",
+  "0672b1b525823e1a": "发起通话前请选择一个项目",
+  "c5649de2011d35d7": "通话需要 Codex",
+  "35277059abf593f2": "你无法在此环境中发起通话",
+  "f24e3de02447c72e": "请先选择一个可用的提供商。",
+  "0063bd9c317fd874": "在新建工作树模式下，请先选择基准分支，再发起通话。"
 }

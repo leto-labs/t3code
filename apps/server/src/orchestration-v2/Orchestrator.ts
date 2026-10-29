@@ -37,6 +37,7 @@ import {
   type GuestMessageId,
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
+  isLiveVoiceTranscriptItemId,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
@@ -887,6 +888,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "voice.transcript.append":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -10858,20 +10860,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const providerSwitchItems =
       providerSwitchCoveredRuns.length === 0
         ? []
-        : [
-            ...(providerSwitchNeedsFullContext && contextBoundary === 0
-              ? yield* readInheritedItems(projection.thread)
-              : []),
-            ...(latestCompletedRun !== undefined && providerSwitchNeedsFullContext
-              ? legacyImportItems
-              : []),
-            ...(yield* readProviderSwitchItems(
-              command.threadId,
-              providerSwitchCoveredRuns.map((run) => run.id),
-            )),
-          ];
+        : yield* readProviderSwitchItems(
+            command.threadId,
+            providerSwitchCoveredRuns.map((run) => run.id),
+          );
+    const providerSwitchSourceInstanceId =
+      latestHandoffRun?.providerInstanceId ??
+      activeProviderThread?.providerInstanceId ??
+      (projection.runs.length === 0
+        ? (projection.providerSessions.at(-1)?.providerInstanceId ??
+          projection.thread.providerInstanceId)
+        : undefined);
+    const voiceBoundaryRun =
+      !providerSwitchNeedsFullContext && targetLastCompletedRun !== undefined
+        ? targetLastCompletedRun
+        : projection.runs.find((run) => run.ordinal === contextBoundary);
+    // Voice rows are runless, so no covered run carries them to the new provider.
+    const providerSwitchVoiceItems =
+      freshContext ||
+      canResumeAcrossInstances ||
+      (!isProviderSwitch && activeProviderThread !== undefined) ||
+      providerSwitchSourceInstanceId === undefined ||
+      providerSwitchSourceInstanceId === modelSelection.instanceId
+        ? []
+        : (projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
+            ? legacyImportItems
+            : yield* readHandoffItems(command.threadId, [null])
+          ).filter(
+            (item) =>
+              isLiveVoiceTranscriptItemId(item.id) &&
+              (voiceBoundaryRun === undefined ||
+                (item.startedAt !== null &&
+                  DateTime.isGreaterThan(item.startedAt, voiceBoundaryRun.requestedAt))),
+          );
+    const providerSwitchHandoffItems = [
+      ...(providerSwitchCoveredRuns.length > 0 &&
+      providerSwitchNeedsFullContext &&
+      contextBoundary === 0
+        ? yield* readInheritedItems(projection.thread)
+        : []),
+      ...(providerSwitchCoveredRuns.length > 0 &&
+      latestCompletedRun !== undefined &&
+      providerSwitchNeedsFullContext
+        ? legacyImportItems.filter((item) => !isLiveVoiceTranscriptItemId(item.id))
+        : []),
+      ...(providerSwitchVoiceItems.length === 0
+        ? providerSwitchItems
+        : [...providerSwitchItems, ...providerSwitchVoiceItems].toSorted(
+            (left, right) => left.ordinal - right.ordinal,
+          )),
+    ];
     const providerSwitchTransferId =
-      providerSwitchCoveredRuns.length === 0 || latestHandoffRun === undefined
+      (providerSwitchCoveredRuns.length === 0 && providerSwitchVoiceItems.length === 0) ||
+      providerSwitchSourceInstanceId === undefined
         ? null
         : yield* mapDispatchError(command)(
             idAllocator.allocate.contextTransfer({
@@ -10892,7 +10933,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
     const providerSwitchHandoff =
-      providerSwitchTransferId === null || latestHandoffRun === undefined
+      providerSwitchTransferId === null || providerSwitchSourceInstanceId === undefined
         ? null
         : yield* contextHandoffService
             .prepareProviderHandoff({
@@ -10907,16 +10948,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ),
               ),
               toProviderThreadId: ensuredProviderThread.id,
-              fromProviderInstanceId: latestHandoffRun.providerInstanceId,
+              fromProviderInstanceId: providerSwitchSourceInstanceId,
               toProviderInstanceId: modelSelection.instanceId,
+              // A voice-only delta covers no run; the schema needs positive ordinals.
               coveredRunOrdinals: {
-                from: providerSwitchCoveredRuns[0]!.ordinal,
-                to: providerSwitchCoveredRuns.at(-1)!.ordinal,
+                from: providerSwitchCoveredRuns[0]?.ordinal ?? 1,
+                to: providerSwitchCoveredRuns.at(-1)?.ordinal ?? 1,
               },
               strategy: providerSwitchNeedsFullContext
                 ? "full_thread_summary"
                 : "delta_since_target_last_seen",
-              items: providerSwitchItems,
+              items: providerSwitchHandoffItems,
               runs: projection.runs,
               createdAt: now,
             })
@@ -13601,6 +13643,79 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         });
       }
+    },
+  );
+
+  // Runless rows: they belong to the conversation without starting or joining a run.
+  const dispatchVoiceTranscriptAppend = Effect.fn("orchestrationV2.dispatch.voiceTranscriptAppend")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "voice.transcript.append" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const projection = yield* projectionStore
+        .getThreadRecords(command.threadId, [])
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const now = yield* DateTime.now;
+      const user = command.role === "user";
+      const creation = user
+        ? ({ createdBy: "user", creationSource: "web" } as const)
+        : ({ createdBy: "agent", creationSource: "provider" } as const);
+      const base = {
+        id: command.turnItemId,
+        threadId: command.threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: "completed",
+        title: user ? "Voice input" : "Voice response",
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        messageId: command.messageId,
+        text: command.text,
+      } as const;
+      const turnItem: OrchestrationV2TurnItem = user
+        ? { ...base, ...creation, type: "user_message", inputIntent: "turn_start", attachments: [] }
+        : { ...base, type: "assistant_message", streaming: false };
+      const emitEvent = emit(events, command);
+      const providerInstanceId = projection.thread.modelSelection.instanceId;
+      yield* emitEvent({
+        type: "message.updated",
+        threadId: command.threadId,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...creation,
+          id: command.messageId,
+          threadId: command.threadId,
+          runId: null,
+          nodeId: null,
+          role: command.role,
+          text: command.text,
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* emitEvent({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        providerInstanceId,
+        occurredAt: now,
+        payload: turnItem,
+      });
     },
   );
 
@@ -19699,6 +19814,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
+        break;
+      case "voice.transcript.append":
+        yield* dispatchVoiceTranscriptAppend(command, events);
         break;
       default:
         return yield* dispatchUnsupported(command);

@@ -5,6 +5,7 @@ import {
   type ModelSelection,
   type OrchestrationV2Command,
   type OrchestrationV2Notification,
+  type OrchestrationV2InternalCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   type ProjectId,
@@ -31,7 +32,7 @@ export interface CommandContext {
   readonly nextMessageId: (prefix: string) => MessageId;
 }
 
-type Built = Effect.Effect<OrchestrationV2Command, StepFailed>;
+type Built = Effect.Effect<OrchestrationV2Command | OrchestrationV2InternalCommand, StepFailed>;
 
 interface CommandBuilderBase {
   readonly _tag: "CommandBuilder";

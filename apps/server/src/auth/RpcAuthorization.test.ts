@@ -87,6 +87,19 @@ describe("RPC authorization scopes", () => {
   it("still lets readers load settings the way installed Swift clients ask", () => {
     expect(requiredScopeForRpcMethod("server.getSettings")).toBe(AuthOrchestrationReadScope);
   });
+  it("lets read-only clients follow voice calls but not start or end them", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.liveVoiceSubscribe)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    for (const method of [
+      WS_METHODS.liveVoicePrepare,
+      WS_METHODS.liveVoiceConfigure,
+      WS_METHODS.liveVoiceStart,
+      WS_METHODS.liveVoiceStop,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+  });
 });
 
 it("requires operate permission for host retry while preserving read-only listing", () => {
