@@ -117,6 +117,7 @@ function layerExecutorFor(input: {
         validateModelSelection: () => Effect.void,
         shutdown: Effect.void,
         checkCompatible: () => Effect.void,
+        keepAlive: () => Effect.void,
         open: () => Effect.die("unused open"),
         get: () => Effect.succeedNone,
         isLive: () => Effect.succeed(false),

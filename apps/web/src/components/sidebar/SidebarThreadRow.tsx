@@ -52,6 +52,7 @@ import {
   FolderGit2Icon,
   GitBranchIcon,
   MessageCircleQuestionIcon,
+  PhoneIcon,
   PinIcon,
   PinOffIcon,
   ShieldQuestionIcon,
@@ -137,6 +138,7 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
+import { useLiveVoiceCall } from "../../state/liveVoice";
 import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
@@ -829,6 +831,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
   );
+  const liveVoiceCall = useLiveVoiceCall(thread.environmentId, thread.id);
   const { leaseLiveStatus: leased, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(
     props.isActive,
   );
@@ -2081,6 +2084,21 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     "flex items-center self-center justify-self-end tabular-nums text-secondary-label",
                   )}
                 >
+                  {liveVoiceCall === null ? null : (
+                    <span
+                      className={cn(
+                        "mr-1 inline-flex items-center gap-1 font-medium",
+                        liveVoiceCall.state === "held" ? "text-warning-foreground" : "text-success",
+                      )}
+                    >
+                      <PhoneIcon aria-hidden className="size-3.5 shrink-0" />
+                      {liveVoiceCall.state === "held"
+                        ? liveVoiceCall.responseWaiting
+                          ? gt`Response waiting`
+                          : gt`On hold`
+                        : gt`On call`}
+                    </span>
+                  )}
                   {statusInSlot && statusNode !== null ? (
                     statusNode
                   ) : timeInStatusSlot ? (
