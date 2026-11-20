@@ -5736,6 +5736,14 @@ function isClaudeEmptyTaskNotificationSuccess(message: SDKMessage): boolean {
   );
 }
 
+const CLAUDE_USAGE_LIMIT_PAUSE_ITEM = "usage-limit:";
+
+/** The notice for a turn Claude Code holds open until a spent usage window resets. */
+export const isClaudeUsageLimitPause = (event: ProviderAdapter.ProviderAdapterV2Event): boolean =>
+  event.type === "turn_item.updated" &&
+  event.turnItem.type === "system_notice" &&
+  event.turnItem.nativeItemRef?.nativeId?.startsWith(CLAUDE_USAGE_LIMIT_PAUSE_ITEM) === true;
+
 // The CLI throttles unchanged rate_limit_event frames, but repeats this
 // undeclared payload on each blocked assistant response.
 const isClaudeBlockedAssistantRateLimit = Schema.is(
@@ -7054,6 +7062,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const interruptedTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const steeredTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const queryContext = yield* Ref.make<ClaudeLiveQueryContext | null>(null);
+        // The SDK stream can close before the process has flushed its transcript.
+        let lastQueryExit: { nativeThreadId: string; exited: Effect.Effect<void> } | undefined;
         // Wake buffers replay result frames, so ledger growth is measured once on arrival.
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
@@ -12565,7 +12575,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               const limitKey = `${limitType}:${rateLimitInfo.resetsAt ?? "unknown"}`;
               if (!context.announcedUsageLimits.has(limitKey)) {
                 context.announcedUsageLimits.add(limitKey);
-                const nativeItemId = `usage-limit:${context.providerTurnId}:${limitKey}`;
+                const nativeItemId = `${CLAUDE_USAGE_LIMIT_PAUSE_ITEM}${context.providerTurnId}:${limitKey}`;
                 const notice = describeClaudeUsageLimit(
                   rateLimitInfo,
                   DateTime.toEpochMillis(now),
@@ -15559,6 +15569,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             emittedMessageUuids: new Set(),
             transcriptPath: undefined,
           };
+          lastQueryExit =
+            querySession.exited === undefined
+              ? undefined
+              : { nativeThreadId, exited: querySession.exited };
           // One step, so the replaced process cannot exit between the install and the handoff.
           yield* Ref.update(queryContext, (replaced) => {
             if (replaced !== null) {
@@ -17121,6 +17135,36 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return false;
           }),
           hasPendingBackgroundWorkForThread,
+          // The session manager unloads only multi-thread sessions; Auto pools call this before
+          // another account's home resumes the conversation, so it must wait for the CLI to exit.
+          unloadThread: Effect.fn("ClaudeAdapterV2.unloadThread")(function* ({
+            providerThread,
+            awaitClosed,
+          }) {
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            if (nativeThreadId == null) return;
+            yield* closeLiveQueryForNativeThread(nativeThreadId);
+            const exit = lastQueryExit;
+            if (
+              awaitClosed &&
+              exit !== undefined &&
+              resolveAdoptedNativeThreadId(exit.nativeThreadId) ===
+                resolveAdoptedNativeThreadId(nativeThreadId)
+            ) {
+              yield* exit.exited.pipe(
+                Effect.timeout("10 seconds"),
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CLAUDE_PROVIDER,
+                      detail: "Claude did not exit before the account handoff.",
+                      cause,
+                    }),
+                ),
+              );
+              if (lastQueryExit === exit) lastQueryExit = undefined;
+            }
+          }),
           ensureThread: Effect.fn("ClaudeAdapterV2.ensureThread")(
             function* (threadInput: ProviderAdapter.ProviderAdapterV2EnsureThreadInput) {
               const createdAt = yield* DateTime.now;

@@ -33,6 +33,7 @@ export function AutoPoolSection({
   const listedIds = new Set(candidates.map(([id]) => id));
   const missing = members.filter((id) => !listedIds.has(id));
   const config = value !== null && typeof value === "object" ? value : {};
+  const claude = driver === "claudeAgent";
   const update = async (id: string, selected: boolean) => {
     if (savingRef.current) return;
     savingRef.current = true;
@@ -51,8 +52,12 @@ export function AutoPoolSection({
   return (
     <>
       <SettingsRow
-        title={gt`Codex Auto accounts`}
-        description={gt`Choose the accounts Auto may use. Selected accounts are hidden from the composer and direct agent access. They can sign in separately but must share the server's ${{ path: "~/.codex" }} session home.`}
+        title={claude ? gt`Claude Auto accounts` : gt`Codex Auto accounts`}
+        description={
+          claude
+            ? gt`Choose the accounts Auto may use. Selected accounts are hidden from the composer and direct agent access. Each keeps its own Claude home; Auto copies a thread's conversation to the account that runs its next turn.`
+            : gt`Choose the accounts Auto may use. Selected accounts are hidden from the composer and direct agent access. They can sign in separately but must share the server's ${{ path: "~/.codex" }} session home.`
+        }
       />
       {members.length === 0 ? (
         <SettingsRow
@@ -76,7 +81,11 @@ export function AutoPoolSection({
               disabled={saving}
               checked={members.includes(id)}
               onCheckedChange={(checked) => update(id, Boolean(checked))}
-              aria-label={gt`Include ${{ name: instance.displayName || id }} in Codex Auto`}
+              aria-label={
+                claude
+                  ? gt`Include ${{ name: instance.displayName || id }} in Claude Auto`
+                  : gt`Include ${{ name: instance.displayName || id }} in Codex Auto`
+              }
             />
           }
         />
@@ -85,20 +94,32 @@ export function AutoPoolSection({
         <SettingsRow
           key={id}
           title={id}
-          description={gt`This selected account is missing or is no longer a direct Codex subscription. Remove it to repair the pool.`}
+          description={
+            claude
+              ? gt`This selected account is missing or is no longer a direct Claude subscription. Remove it to repair the pool.`
+              : gt`This selected account is missing or is no longer a direct Codex subscription. Remove it to repair the pool.`
+          }
           control={
             <Switch
               disabled={saving}
               checked
               onCheckedChange={() => update(id, false)}
-              aria-label={gt`Remove ${{ name: id }} from Codex Auto`}
+              aria-label={
+                claude
+                  ? gt`Remove ${{ name: id }} from Claude Auto`
+                  : gt`Remove ${{ name: id }} from Codex Auto`
+              }
             />
           }
         />
       ))}
       <SettingsRow
         title={gt`Supported models`}
-        description={gt`Auto offers only models, reasoning options, and service tiers supported by every selected account. Manage model visibility and favorites in Models below.`}
+        description={
+          claude
+            ? gt`Auto offers only models and options supported by every selected account. Manage model visibility and favorites in Models below.`
+            : gt`Auto offers only models, reasoning options, and service tiers supported by every selected account. Manage model visibility and favorites in Models below.`
+        }
       />
     </>
   );

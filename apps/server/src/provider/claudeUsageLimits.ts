@@ -63,6 +63,12 @@ export function windowLimitsModel(
   return model !== null && scopeToken(model).includes(window.id.slice(SCOPED_WINDOW_PREFIX.length));
 }
 
+const SPEND_WINDOW_ID = "monthly_spend";
+
+/** Paid extra usage is reported as a window but is not subscription allowance. */
+export const isClaudeSubscriptionWindow = (window: Pick<ServerProviderUsageWindow, "id">) =>
+  window.id !== SPEND_WINDOW_ID;
+
 function scopedWindow(
   displayName: string,
   usedPercent: number,
@@ -169,10 +175,13 @@ export function claudeRateLimitEventToUpdate(
   names: ClaudeScopedLimitNames,
 ): ProviderUsageLimitsUpdate | undefined {
   const type: string | undefined = info.rateLimitType;
-  if (!type || typeof info.utilization !== "number") {
-    return undefined;
-  }
-  const usedPercent = info.utilization * 100;
+  const usedPercent =
+    info.status === "rejected"
+      ? 100
+      : typeof info.utilization === "number"
+        ? info.utilization * 100
+        : undefined;
+  if (!type || usedPercent === undefined) return undefined;
   const resetsAt = isoFromEpochSeconds(info.resetsAt);
   if (type in WINDOWS) {
     return { windows: [makeWindow(type, usedPercent, resetsAt)] };
@@ -217,7 +226,7 @@ export function claudeUsageResponseToLimits(input: {
   const extra = response.rate_limits.extra_usage;
   if (spendPercent !== undefined) {
     windows.push({
-      id: "monthly_spend",
+      id: SPEND_WINDOW_ID,
       kind: "monthly",
       label: "Monthly spend",
       usedPercent: spendPercent,
