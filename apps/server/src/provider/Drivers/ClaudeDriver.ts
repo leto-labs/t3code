@@ -1,4 +1,9 @@
-import { ClaudeSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
+import {
+  ClaudeSettings,
+  ProviderDriverKind,
+  autoPoolOwnerId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -55,6 +60,7 @@ import {
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
 import { enrichProviderSnapshotWithVersionAdvisory } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
   haveProviderSnapshotSettingsChanged,
@@ -71,6 +77,8 @@ import {
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
+import { claudeAutoContinuationKey, makeClaudeAutoProvider } from "./ClaudeAutoProvider.ts";
+import { reserveAutoPoolMember } from "../autoPoolMember.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
@@ -114,6 +122,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     usageAccess = Effect.succeed(false),
     config,
   }) {
+    if (config.autoPoolMemberIds)
+      return yield* makeClaudeAutoProvider({
+        instanceId,
+        displayName,
+        accentColor,
+        environment,
+        enabled,
+        config,
+      });
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -153,24 +170,36 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.provideService(Path.Path, path),
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
-    const continuationGroupKey = yield* makeClaudeContinuationGroupKey(effectiveConfig, processEnv);
+    const homeContinuationKey = yield* makeClaudeContinuationGroupKey(effectiveConfig, processEnv);
+    // A pooled member's conversations continue through its Auto instance, which copies them
+    // between homes. Membership changes without rebuilding this instance.
+    const poolContinuationKey = (
+      providerInstances: Parameters<typeof autoPoolOwnerId>[0],
+    ): string => {
+      const owner = autoPoolOwnerId(providerInstances, instanceId);
+      return owner === undefined ? homeContinuationKey : claudeAutoContinuationKey(owner);
+    };
+    const settingsChanges = yield* host.settings.subscribe;
+    let continuationGroupKey = yield* host.settings.get.pipe(
+      Effect.map((settings) => poolContinuationKey(settings.providerInstances)),
+      Effect.orElseSucceed(() => homeContinuationKey),
+    );
     const configDir = yield* resolveClaudeHomePath(effectiveConfig, processEnv);
     const accountConfigPath = yield* ClaudeResetCredits.claudeAccountConfigPath(
       effectiveConfig.homePath.trim() || processEnv.CLAUDE_CONFIG_DIR?.trim()
         ? configDir
         : undefined,
     );
-    const stampInstanceIdentity = withInstanceIdentity({
-      instanceId,
-      driverKind: DRIVER_KIND,
-      displayName,
-      accentColor,
-      continuationGroupKey,
-    });
     // The vendor install script puts `claude` where the default binary path finds it.
     const canInstall = ["", "claude"].includes(config.binaryPath.trim());
-    const stampIdentity = (provider: Parameters<typeof stampInstanceIdentity>[0]) => ({
-      ...stampInstanceIdentity(provider),
+    const stampIdentity = (snapshot: ServerProviderDraft) => ({
+      ...withInstanceIdentity({
+        instanceId,
+        driverKind: DRIVER_KIND,
+        displayName,
+        accentColor,
+        continuationGroupKey,
+      })(snapshot),
       setup: { canAuthenticate: true, canInstall },
     });
 
@@ -229,8 +258,24 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       modelRoutes.route,
     );
 
+    // Auto pool routing requires workspaceId to identify member accounts; allow reading it
+    // unless usageAccess is explicitly denied so existing pools survive the v0.1.14 consent gate.
+    const canReadOrganizationId = usageAccess.pipe(
+      Effect.flatMap((allowed) =>
+        allowed
+          ? Effect.succeed(true)
+          : host.settings.get.pipe(
+              Effect.map(
+                (settings) =>
+                  settings.providerInstances[instanceId]?.usageAccess !== "denied" &&
+                  autoPoolOwnerId(settings.providerInstances, instanceId) !== undefined,
+              ),
+              Effect.orElseSucceed(() => false),
+            ),
+      ),
+    );
     // The organization ID comes from Claude's sign-in file, which T3 reads only with usage access.
-    const readOrganizationId = usageAccess.pipe(
+    const readOrganizationId = canReadOrganizationId.pipe(
       Effect.flatMap((allowed) =>
         allowed ? ClaudeResetCredits.readClaudeOrganizationId(accountConfigPath) : Effect.undefined,
       ),
@@ -295,7 +340,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       processEnv,
     );
     // A probe holds the organization ID only if access was allowed, so a changed answer probes again.
-    const resolveCapabilities = usageAccess.pipe(
+    const resolveCapabilities = canReadOrganizationId.pipe(
       Effect.flatMap((allowed) =>
         Cache.get(capabilitiesProbeCache, `${capabilitiesCacheKey}\0${allowed}`),
       ),
@@ -455,7 +500,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
 
     const auth = yield* makeClaudeAuth({
       instanceId,
-      credentialKey: continuationGroupKey,
+      credentialKey: homeContinuationKey,
       binaryPath: effectiveConfig.binaryPath,
       environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
       onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
@@ -463,6 +508,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         Effect.ignore,
       ),
     });
+
+    yield* settingsChanges.pipe(
+      Stream.map((settings) => poolContinuationKey(settings.providerInstances)),
+      Stream.filter((key) => key !== continuationGroupKey),
+      Stream.runForEach((key) =>
+        Effect.sync(() => {
+          continuationGroupKey = key;
+        }).pipe(Effect.andThen(snapshot.refresh)),
+      ),
+      Effect.forkScoped,
+    );
 
     // Same rules as Codex: serialised on the config directory that holds the
     // login, one request id kept until Claude answers (a cooldown or rate
@@ -535,8 +591,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       instanceId,
       driverKind: DRIVER_KIND,
       continuationIdentity: {
-        ...fallbackContinuationIdentity,
-        continuationKey: continuationGroupKey,
+        driverKind: fallbackContinuationIdentity.driverKind,
+        get continuationKey() {
+          return continuationGroupKey;
+        },
       },
       displayName,
       accentColor,
@@ -571,7 +629,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
         ),
-      orchestrationAdapter,
+      orchestrationAdapter: yield* reserveAutoPoolMember(orchestrationAdapter, instanceId),
       textGeneration,
       consumeResetCredit,
       auth,

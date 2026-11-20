@@ -23080,5 +23080,11 @@
   "b2164c2315003569": "Direct",
   "b691c0d3b2c84dbb": "Client connection",
   "c8d81c7c3831a885": ["Socket errors ", ["count"]],
-  "d8ae76dc996f000e": ["Stream failures ", ["count"]]
+  "d8ae76dc996f000e": ["Stream failures ", ["count"]],
+  "2ccddc78db4651b9": ["Include ", ["name"], " in Claude Auto"],
+  "2e807d8e304f1f17": "Claude Auto accounts",
+  "45766dce5ddd3271": "Auto offers only models and options supported by every selected account. Manage model visibility and favorites in Models below.",
+  "6f5221c14546c678": "Choose the accounts Auto may use. Selected accounts are hidden from the composer and direct agent access. Each keeps its own Claude home; Auto copies a thread's conversation to the account that runs its next turn.",
+  "bfa201fb422e86c2": ["Remove ", ["name"], " from Claude Auto"],
+  "e08e3bad90ac410c": "This selected account is missing or is no longer a direct Claude subscription. Remove it to repair the pool."
 }
