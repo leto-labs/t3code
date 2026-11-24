@@ -49,12 +49,16 @@ describe("Regressions: Provider turn startup", () => {
     },
   );
 
-  it.effect.each(["in use", "thread not found", "database is locked"])(
-    "preserves a native Codex conversation when resume fails: %s",
+  it.effect.each(["in use", "thread not found", "database is locked", "pool handoff blocked"])(
+    "preserves a native conversation when resume fails: %s",
     (failure) => {
       const thread = Thread.ref("native-resume-failure");
       const detail =
-        failure === "in use" ? "This conversation is open in another Codex client." : failure;
+        failure === "in use"
+          ? "This conversation is open in another Codex client."
+          : failure === "pool handoff blocked"
+            ? "Resolve pending provider work before switching accounts."
+            : failure;
       const resume = [
         Story.call(Provider.resumeThread, {
           threadId: thread,
@@ -73,6 +77,7 @@ describe("Regressions: Provider turn startup", () => {
                 providerSessionId: ProviderSessionId.make("native-resume-failure"),
                 providerThreadId,
                 cause: detail,
+                ...(failure === "pool handoff blocked" ? { preserveNativeThread: true } : {}),
               }),
         ),
       ];

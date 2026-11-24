@@ -4,8 +4,13 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ProviderGoalStatus,
 } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
+
+import {
+  limitRecoveryDeliveryMode,
+  limitRecoveryIsSnoozed,
+  limitRecoveryTiming,
+} from "./limitRecoveryTiming.ts";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
 
@@ -20,45 +25,52 @@ export function limitRecoveryCommand(
   nowMs: number,
   snooze = false,
   goalStatus?: OrchestrationV2ProviderGoalStatus,
+  pool?: { readonly hasHeadroom: boolean },
 ): OrchestrationV2Command | null {
   if (
     thread.status !== "failed" ||
     thread.lastErrorClass !== "usage_limit" ||
     !thread.latestRunId ||
-    !thread.usageLimitResetAt ||
     thread.archivedAt !== null ||
     thread.settledOverride === "settled" ||
     thread.pendingRuntimeRequest !== null
   )
     return null;
-  const resetMs = Date.parse(thread.usageLimitResetAt);
-  // An already-expired window reported with a fresh failure cannot start a retry loop.
-  if (
-    !Number.isFinite(resetMs) ||
-    resetMs <= DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt)
-  )
-    return null;
+  const timing = limitRecoveryTiming(
+    thread.usageLimitResetAt,
+    thread.autoPool?.failedAt ?? thread.latestRunCompletedAt ?? thread.updatedAt,
+    pool !== undefined,
+  );
+  if (!timing) return null;
+  const mode = limitRecoveryDeliveryMode(
+    timing,
+    nowMs,
+    pool === undefined ? undefined : thread.autoPool?.canRetryEarly !== false,
+  );
+  const hasHeadroom = mode === "headroom" && pool?.hasHeadroom === true;
+  if (mode === "expired" || (!timing.reported && !hasHeadroom)) return null;
+  const { resetMs, resetAt } = timing;
   const identity = `${thread.id}:${thread.latestRunId}:${resetMs}`;
   const recovery = thread.limitRecovery;
-  if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== thread.usageLimitResetAt) {
-    if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
-    if (!autoResume && (!snooze || resetMs <= nowMs)) return null;
+  if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== resetAt) {
+    if (pool === undefined && nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
+    if (!autoResume && (!snooze || resetMs <= nowMs || hasHeadroom)) return null;
     return {
       type: "thread.metadata.update",
       commandId: CommandId.make(`limit-arm:${identity}`),
       threadId: thread.id,
       limitRecovery: {
         runId: thread.latestRunId,
-        resetAt: thread.usageLimitResetAt,
+        resetAt,
         autoResume,
-        snooze: snooze && resetMs > nowMs,
+        snooze: snooze && resetMs > nowMs && !hasHeadroom,
       },
     };
   }
   if (
     !recovery.autoResume ||
-    resetMs > nowMs ||
-    (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
+    (mode !== "reset" && !hasHeadroom) ||
+    limitRecoveryIsSnoozed(thread, nowMs, hasHeadroom)
   )
     return null;
   const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}`;

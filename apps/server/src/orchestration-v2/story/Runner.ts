@@ -428,7 +428,8 @@ const run = Effect.fn("Story.run")(function* (
           .reconcile(step.trigger)
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
         if (step.trigger === "startup") yield* orchestrator.recoverDelegatedTasks;
-        return yield* settle;
+        if (!step.deferEffects) yield* settle;
+        return;
       }
     }
   });
