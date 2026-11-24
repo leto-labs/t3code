@@ -1297,8 +1297,9 @@ const make = Effect.gen(function* () {
         }
       }
       for (const run of laterRuns) {
-        if (run.restartContinuationOfRunId !== undefined) {
-          if (dropped.has(run.restartContinuationOfRunId)) dropped.add(run.id);
+        const continuationOf = run.restartContinuationOfRunId ?? run.safeguardsContinuationOfRunId;
+        if (continuationOf !== undefined) {
+          if (dropped.has(continuationOf)) dropped.add(run.id);
           continue;
         }
         const own = messagesByRun.get(run.id) ?? [];
@@ -1402,7 +1403,8 @@ const make = Effect.gen(function* () {
             stored.event.type !== "run.updated" ||
             stored.event.payload.id === targetRunId ||
             (input.runId === undefined && stored.event.payload.ordinal < selectedRun.ordinal) ||
-            stored.event.payload.restartContinuationOfRunId !== undefined,
+            stored.event.payload.restartContinuationOfRunId !== undefined ||
+            stored.event.payload.safeguardsContinuationOfRunId !== undefined,
         ),
       ),
       initial.pending

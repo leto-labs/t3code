@@ -67,6 +67,7 @@ export type Step =
       readonly expected: boolean;
     }
   | { readonly _tag: "ResumeQueuedRuns" }
+  | { readonly _tag: "RecoverSafeguards"; readonly threadId: ThreadId }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
@@ -126,6 +127,11 @@ export const fail = <Name extends ProviderOpName>(
     | ((call: CallView<Name>) => ProviderAdapter.ProviderAdapterV2Error),
 ): Step =>
   answer(op, "fail", (view) => Exit.fail(typeof error === "function" ? error(view) : error));
+
+export const recoverSafeguards = (threadId: ThreadId): Step => ({
+  _tag: "RecoverSafeguards",
+  threadId,
+});
 
 export const emit = (event: ProviderEventBuilder): Step => ({ _tag: "Emit", event });
 

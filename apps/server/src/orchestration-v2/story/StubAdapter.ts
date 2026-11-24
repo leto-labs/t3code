@@ -31,6 +31,7 @@ export interface StoryProviderConfig {
   };
   readonly scriptOpenSession?: boolean;
   readonly scriptResumeThread?: boolean;
+  readonly uniqueNativeThreadIds?: boolean;
   readonly supportsResumeTurn?: boolean;
   readonly continuationKey?: string;
   readonly planSelectionTransition?: ProviderAdapter.ProviderAdapterV2["Service"]["planSelectionTransition"];
@@ -79,6 +80,7 @@ export const make = (input: {
   const instanceId = ProviderInstanceId.make(input.key);
   const driver = ProviderDriverKind.make(input.config.driver ?? input.key);
   const capabilities = capabilitiesOf(input.config);
+  let nextNativeThreadOrdinal = 0;
   const providerThreadIdOf = (threadId: ThreadId) =>
     ProviderThreadId.make(`provider-thread:${instanceId}:${threadId}`);
 
@@ -179,7 +181,19 @@ export const make = (input: {
           lastError: null,
         },
         events: Stream.fromQueue(events),
-        ensureThread: ({ threadId }) => Effect.succeed(newProviderThread(threadId, now, null)),
+        ensureThread: ({ threadId }) =>
+          Effect.sync(() => {
+            const thread = newProviderThread(threadId, now, null);
+            if (!input.config.uniqueNativeThreadIds || thread.nativeThreadRef === null)
+              return thread;
+            return {
+              ...thread,
+              nativeThreadRef: {
+                ...thread.nativeThreadRef,
+                nativeId: `${thread.nativeThreadRef.nativeId}:${++nextNativeThreadOrdinal}`,
+              },
+            };
+          }),
         resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({ providerThread }) {
           if (input.config.scriptResumeThread) {
             yield* calls.suspend("resumeThread", {
