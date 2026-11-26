@@ -1068,10 +1068,14 @@ function threadPullRequests(
 }
 
 // Awaited background work keeps a thread live after its turn ends, as auto-settle and the sidebar treat it.
-function threadStatus(shell: OrchestrationV2ThreadShell): OrchestratorMcpThreadListItem["status"] {
+function threadStatus(
+  shell: OrchestrationV2ThreadShell,
+  hasBlockingRemoteQuestion = shell.hasBlockingRemoteQuestion === true,
+): OrchestratorMcpThreadListItem["status"] {
   if (shell.activityRunStatus != null) return shell.activityRunStatus;
   if (shell.status === "failed") return shell.status;
-  return backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
+  return hasBlockingRemoteQuestion ||
+    backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
     ? "waiting"
     : shell.status;
 }
@@ -1153,7 +1157,7 @@ function threadDetail(
     link: threadLinkFor(scope, projection.thread.id, projection.thread.title),
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
-    status: remoteQuestions.some((question) => question.blocking) ? "waiting" : threadStatus(shell),
+    status: threadStatus(shell, remoteQuestions.some((question) => question.blocking)),
     latestRunId: shell.latestRunId,
     activeRunId: detailActiveRunId(shell, projection),
     providerInstanceId: projection.thread.modelSelection.instanceId,
@@ -1186,9 +1190,10 @@ function threadDetail(
       : { delegatedFrom: projection.thread.delegatedFrom }),
     runCount,
     itemCount,
-    pendingRequestCount:
-      projection.runtimeRequests.filter((request) => request.status === "pending").length +
-      remoteQuestions.length,
+    pendingRequestCount: projection.runtimeRequests.filter(
+      (request) => request.status === "pending",
+    ).length,
+    pendingRemoteChildQuestionCount: remoteQuestions.length,
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),
     ...threadSnooze(shell, nowMs),
@@ -2412,7 +2417,9 @@ const make = Effect.gen(function* () {
         : null,
       latestTerminalSummary: terminal ? task.result : null,
       latestTerminalResultContextTransferId: null,
-      hasPendingQuestion: !terminal && (task.remoteChild?.pendingQuestions?.length ?? 0) > 0,
+      hasPendingQuestion:
+        !terminal &&
+        (task.remoteChild?.pendingQuestions?.some((question) => question.blocking) ?? false),
       pendingApproval: null,
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
@@ -3817,7 +3824,11 @@ const make = Effect.gen(function* () {
         threads.length === 0
           ? Effect.succeed([])
           : threadManagement
-              .getShellSnapshot({ location: "active", threadIds: threads.map(({ id }) => id) })
+              .getShellSnapshot({
+                location: "active",
+                threadIds: threads.map(({ id }) => id),
+                includeBlockingRemoteQuestions: true,
+              })
               .pipe(
                 Effect.map((snapshot) => {
                   const shellsById = new Map(snapshot.threads.map((shell) => [shell.id, shell]));
