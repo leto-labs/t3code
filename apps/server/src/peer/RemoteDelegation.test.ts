@@ -8,6 +8,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  type OrchestrationV2DelegatedTaskQuestion,
   type OrchestrationV2Run,
   type OrchestratorMcpThreadReadInput,
   ProjectId,
@@ -17,6 +18,7 @@ import {
   type Project,
   type RepositoryIdentity,
   RunId,
+  RuntimeRequestId,
   type ServerProvider,
   ThreadId,
   TurnItemId,
@@ -46,6 +48,7 @@ import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.test
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -54,6 +57,7 @@ import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import claudeQuestionFixture from "../orchestration-v2/testkit/fixtures/claude-ask-user-question.json" with { type: "json" };
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -101,6 +105,10 @@ interface TimelineEntry {
 }
 
 interface BoxThread {
+  readonly questions: SubscriptionRef.SubscriptionRef<
+    ReadonlyArray<OrchestrationV2DelegatedTaskQuestion>
+  >;
+  readonly questionWatch: Deferred.Deferred<ThreadManagement.ThreadManagementWaitInput>;
   readonly timeline: Ref.Ref<ReadonlyArray<TimelineEntry> | null>;
   readonly pageSize: Ref.Ref<number>;
   readonly holdRefill: Ref.Ref<boolean>;
@@ -167,6 +175,8 @@ interface BoxThread {
 
 const makeBoxThread = Effect.gen(function* () {
   return {
+    questions: yield* SubscriptionRef.make<BoxThread["questions"]["value"]>([]),
+    questionWatch: yield* Deferred.make<ThreadManagement.ThreadManagementWaitInput>(),
     timeline: yield* Ref.make<ReadonlyArray<TimelineEntry> | null>(null),
     pageSize: yield* Ref.make(1),
     holdRefill: yield* Ref.make(false),
@@ -339,8 +349,9 @@ const boxToolkitLayer = (thread: BoxThread) => {
     getThreadRecords: (threadId) => projectionOf(threadId),
     getRunCount: (threadId) =>
       projectionOf(threadId).pipe(Effect.map((projection) => projection.runs.length)),
-    waitForThread: (input) =>
-      Effect.gen(function* () {
+    waitForThread: (input) => {
+      const wait = Effect.gen(function* () {
+        yield* Deferred.succeed(thread.questionWatch, input);
         yield* Ref.update(thread.waitedFor, (seen) => [...seen, input.runId]);
         // A thread with no run has nothing to wait for.
         if (yield* Ref.get(thread.runless)) {
@@ -432,7 +443,30 @@ const boxToolkitLayer = (thread: BoxThread) => {
           } as OrchestrationV2Run,
           timedOut: Option.isNone(done),
         };
-      }),
+      });
+      if (input.knownPendingQuestions === undefined) return wait;
+      const known = input.knownPendingQuestions;
+      const questionChange = SubscriptionRef.changes(thread.questions).pipe(
+        Stream.filter(
+          (questions) =>
+            questions.length !== known.length ||
+            questions.some(
+              (question, index) =>
+                question.id !== known[index]?.id || question.blocking !== known[index]?.blocking,
+            ),
+        ),
+        Stream.runHead,
+        Effect.flatMap(Effect.fromOption),
+        Effect.map((pendingQuestions) => ({
+          threadId: input.threadId,
+          run: runOf("waiting"),
+          timedOut: false,
+          pendingQuestions,
+        })),
+        Effect.catch(() => Effect.never),
+      );
+      return Effect.raceFirst(wait, questionChange);
+    },
     getTimelinePage: (threadId, options) =>
       Effect.gen(function* () {
         if (options.afterPosition === 299 && options.itemId === undefined) {
@@ -906,6 +940,7 @@ const makeLaptop = (
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       sink: Context.get(here, EventSink.EventSinkV2),
+      worker: Context.get(here, EffectWorker.OrchestrationEffectWorkerV2),
       call: (name: string, args: Record<string, unknown>, scope = parentScope) =>
         server
           .callTool({ name, arguments: args })
@@ -1250,6 +1285,179 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  { clearedBy: "answer", blocking: false, count: 1 },
+  { clearedBy: "finish", blocking: true, count: 1 },
+  { clearedBy: "cancel", blocking: true, count: 2 },
+] as const)(
+  "remote question updates reach the parent and clear on $clearedBy",
+  ({ clearedBy, blocking, count }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        const task = yield* delegateToBox(a);
+        expect(yield* Deferred.await(thread.questionWatch)).toMatchObject({
+          knownPendingQuestions: [],
+        });
+
+        const questions = Array.from({ length: count }, (_, index) => ({
+          id: RuntimeRequestId.make(
+            clearedBy === "finish"
+              ? claudeQuestionFixture.request.id
+              : `request:box-question:${index}`,
+          ),
+          blocking,
+        }));
+        const afterSequence = yield* a.threads.getThreadEventSequence(parentThreadId);
+        yield* SubscriptionRef.set(thread.questions, questions);
+        yield* a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence,
+            eventType: "message.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "message.updated" &&
+                event.payload.notification?.source.kind === "delegated_task",
+            ),
+            Stream.take(count),
+            Stream.runDrain,
+          );
+        yield* a.worker.drain();
+        const readWakes = a.projections
+          .getThreadRecords(parentThreadId, ["runs", "messages"])
+          .pipe(
+            Effect.map(({ runs, messages }) =>
+              messages.flatMap((message) =>
+                message.notification?.source.kind === "delegated_task" &&
+                message.notification.outcome === "updated"
+                  ? [{ message, run: runs.find((run) => run.userMessageId === message.id) }]
+                  : [],
+              ),
+            ),
+          );
+        for (const { message } of yield* readWakes) {
+          expect(message).toMatchObject({
+            text: expect.stringContaining(`environmentId ${box.environmentId}`),
+            notification: { outcome: "updated", source: { taskIds: [task.taskId] } },
+          });
+        }
+        const assertSummary = (pending: boolean, status = "running") =>
+          Effect.gen(function* () {
+            const summary = yield* a.call("t3_thread_read", { threadId: parentThreadId });
+            expect(summary.structuredContent).toMatchObject({
+              thread: {
+                status,
+                pendingRequestCount: 0,
+                pendingRemoteChildQuestionCount: pending ? count : 0,
+              },
+            });
+            const listed = yield* a.call("t3_thread_list", { statuses: [status] });
+            expect(listed.structuredContent).toMatchObject({
+              threads: [expect.objectContaining({ threadId: parentThreadId, status })],
+            });
+          });
+        const assertQuestion = (pending: boolean) =>
+          Effect.gen(function* () {
+            const taskStatus = yield* a.call("task_status", { taskId: task.taskId });
+            expect(taskStatus.structuredContent).toMatchObject({
+              hasPendingQuestion: pending && blocking,
+            });
+            yield* assertSummary(pending);
+          });
+        yield* assertQuestion(true);
+
+        const reportAgain = (suffix: string) =>
+          a.threads.dispatch({
+            type: "delegated_task.remote.questions",
+            commandId: CommandId.make(`command:remote-question-repeat:${suffix}`),
+            parentThreadId,
+            taskId: task.taskId,
+            pendingQuestions: questions,
+          });
+        if (clearedBy === "cancel") {
+          yield* reportAgain("duplicate");
+          const wakes = yield* readWakes;
+          expect(wakes).toHaveLength(count);
+          for (const { run } of wakes) {
+            expect(run?.status).toBe("queued");
+            yield* a.threads.dispatch({
+              type: "queued-run.cancel",
+              commandId: CommandId.make(`command:clear-queue-to-test-idle:${run!.id}`),
+              threadId: parentThreadId,
+              runId: run!.id,
+            });
+          }
+          const parent = yield* a.projections.getThreadRecords(parentThreadId, ["runs"]);
+          const run = parent.runs.find(({ id }) => id === parentRunId)!;
+          const now = yield* DateTime.now;
+          yield* a.sink.write({
+            events: [
+              {
+                type: "run.updated",
+                id: EventId.make("event:parent-idle-with-remote-questions"),
+                threadId: parentThreadId,
+                runId: parentRunId,
+                occurredAt: now,
+                payload: { ...run, status: "completed", completedAt: now },
+              },
+            ],
+          });
+          yield* assertSummary(true, "waiting");
+          yield* a.sink.write({
+            events: [
+              {
+                type: "run.updated",
+                id: EventId.make("event:parent-runs-again-with-remote-questions"),
+                threadId: parentThreadId,
+                runId: parentRunId,
+                occurredAt: now,
+                payload: run,
+              },
+            ],
+          });
+        }
+        const beforeClear = yield* a.threads.getThreadEventSequence(parentThreadId);
+        if (clearedBy === "answer") {
+          yield* SubscriptionRef.set(thread.questions, []);
+          yield* a.orchestrator
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: beforeClear,
+              eventType: "subagent.updated",
+            })
+            .pipe(Stream.runHead);
+        } else if (clearedBy === "finish") {
+          yield* Ref.set(thread.status, "completed");
+          yield* Deferred.succeed(thread.finished, undefined);
+          yield* taskResult(a, task.taskId);
+        } else {
+          const cancelled = yield* a.call("task_cancel", { taskId: task.taskId });
+          expect(cancelled.structuredContent).toMatchObject({ status: "cancel_requested" });
+          yield* taskResult(a, task.taskId);
+          yield* reportAgain("late");
+        }
+        yield* a.worker.drain();
+        yield* assertQuestion(false);
+        const wakes = yield* readWakes;
+        expect(wakes.map(({ run }) => run?.status)).toEqual(questions.map(() => "cancelled"));
+        expect(
+          questions.every(({ id }) => wakes.some(({ message }) => message.text.includes(id))),
+        ).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect.each(["no active parent run"] as const)(

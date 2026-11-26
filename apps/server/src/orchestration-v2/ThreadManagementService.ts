@@ -15,6 +15,8 @@ import {
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
+  MAX_REMOTE_DELEGATED_TASK_QUESTION_ID_LENGTH,
+  MAX_REMOTE_DELEGATED_TASK_QUESTIONS,
   MessageId,
   OrchestrationV2StopWorkflowError,
   type OrchestrationV2StopWorkflowInput,
@@ -28,6 +30,7 @@ import {
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2CreationSource,
+  type OrchestrationV2DelegatedTaskQuestion,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShellSnapshot,
@@ -47,8 +50,10 @@ import {
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -144,6 +149,7 @@ function existingThreadIdsForCommand(
     case "delegated_task.remote.request":
     case "delegated_task.remote.complete":
     case "delegated_task.remote.start":
+    case "delegated_task.remote.questions":
     case "delegated_task.remote.stop":
       return [command.parentThreadId];
     case "thread.created.record":
@@ -206,12 +212,14 @@ export interface ThreadManagementWaitInput {
    * its agent waits to be woken, and submit it from a later turn.
    */
   readonly untilOutput?: boolean;
+  readonly knownPendingQuestions?: ReadonlyArray<OrchestrationV2DelegatedTaskQuestion>;
 }
 
 export interface ThreadManagementWaitResult {
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run | null;
   readonly timedOut: boolean;
+  readonly pendingQuestions?: ReadonlyArray<OrchestrationV2DelegatedTaskQuestion>;
   /** With `untilDelegatedWorkSettled`, once settled: the run with the thread's final answer. */
   readonly resultRun?: OrchestrationV2Run;
 }
@@ -486,7 +494,12 @@ export interface ThreadManagementServiceShape {
   readonly getShellSnapshot: (
     options?: Pick<
       ShellSnapshotOptions,
-      "location" | "projectId" | "unsettledOnly" | "worktreePath" | "threadIds"
+      | "location"
+      | "projectId"
+      | "unsettledOnly"
+      | "worktreePath"
+      | "threadIds"
+      | "includeBlockingRemoteQuestions"
     >,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, Orchestrator.OrchestratorV2Error>;
   readonly listActiveSubagentThreadIds: Orchestrator.OrchestratorV2["Service"]["listActiveSubagentThreadIds"];
@@ -661,6 +674,20 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
+  const oversizedQuestionWarnings = yield* Cache.make({
+    capacity: 256,
+    lookup: (key: {
+      readonly hash: string;
+      readonly provider: string;
+      readonly threadId: ThreadId;
+      readonly idLength: number;
+    }) =>
+      Effect.logWarning("Oversized delegated task question skipped", {
+        provider: key.provider,
+        threadId: key.threadId,
+        idLength: key.idLength,
+      }),
+  });
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
@@ -1349,28 +1376,120 @@ const make = Effect.gen(function* () {
             )).includes(true);
       return pending ? undefined : resultRun;
     });
+    const knownQuestions = input.knownPendingQuestions;
+    const changedQuestions = Effect.fn("ThreadManagementService.changedQuestions")(function* (
+      currentRun: OrchestrationV2Run,
+      laterRuns: ReadonlyArray<OrchestrationV2Run>,
+    ) {
+      if (knownQuestions === undefined) return undefined;
+      const { runtimeRequests } = yield* getProjectThreadRecords(input, ["runtimeRequests"], {
+        runtimeRequestStatuses: ["pending"],
+      });
+      const requests = runtimeRequests.filter(
+        (request) =>
+          request.kind === "user_input" &&
+          request.status === "pending" &&
+          request.responseCapability.type !== "not_resumable",
+      );
+      if (requests.length === 0) return knownQuestions.length === 0 ? undefined : [];
+      const candidates = laterRuns
+        .filter((run) => run.ordinal >= selectedRun.ordinal && run.id !== currentRun.id)
+        .toSorted((left, right) => left.ordinal - right.ordinal);
+      const { nodes, messages } = yield* getProjectThreadRecords(input, ["nodes", "messages"], {
+        nodeIds: requests.map((request) => request.nodeId),
+        messageRoles: ["user"],
+        messageIds: candidates.map((run) => run.userMessageId),
+      });
+      const inputMessages = new Map(messages.map((message) => [message.id, message]));
+      const taskRuns = new Map([[currentRun.id, currentRun]]);
+      for (const run of candidates) {
+        if (run.id !== selectedRun.id) {
+          const message = inputMessages.get(run.userMessageId);
+          const source =
+            run.restartContinuationOfRunId ??
+            run.manualContinuationOfRunId ??
+            run.usageLimitContinuationOfRunId ??
+            run.safeguardsContinuationOfRunId ??
+            message?.delegatedCompletion?.parentRunId;
+          // A linked send can start a separately tracked follow-up without a local task id.
+          const owned =
+            run.delegatedTaskId !== undefined
+              ? run.delegatedTaskId === selectedRun.delegatedTaskId
+              : source !== undefined
+                ? taskRuns.has(source)
+                : message?.linkedSender === undefined &&
+                  (message?.senderThreadId === undefined ||
+                    message.senderThreadId === input.threadId);
+          if (!owned) continue;
+        }
+        taskRuns.set(run.id, run);
+      }
+      const requestNodes = new Map(nodes.map((node) => [node.id, node]));
+      const pendingQuestions: OrchestrationV2DelegatedTaskQuestion[] = [];
+      for (const request of requests) {
+        const node = requestNodes.get(request.nodeId);
+        if (node === undefined || node.runId === null) continue;
+        const run = taskRuns.get(node.runId);
+        if (run === undefined) continue;
+        const blocking = request.responseCapability.type === "live";
+        if (!isActiveRun(run) && (blocking || run.status !== "completed")) continue;
+        if (request.id.length > MAX_REMOTE_DELEGATED_TASK_QUESTION_ID_LENGTH) {
+          yield* Cache.get(oversizedQuestionWarnings, {
+            hash: hashTelemetryId(request.id),
+            provider:
+              request.nativeRequestRef?.driver ??
+              node.nativeItemRef?.driver ??
+              run.providerInstanceId,
+            threadId: input.threadId,
+            idLength: request.id.length,
+          });
+          continue;
+        }
+        pendingQuestions.push({ id: request.id, blocking });
+      }
+      const questions = pendingQuestions
+        .sort((left, right) => Number(right.blocking) - Number(left.blocking))
+        .slice(0, MAX_REMOTE_DELEGATED_TASK_QUESTIONS);
+      return questions.length === knownQuestions.length &&
+        questions.every(
+          (question, index) =>
+            question.id === knownQuestions[index]?.id &&
+            question.blocking === knownQuestions[index]?.blocking,
+        )
+        ? undefined
+        : questions;
+    });
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
       const current = yield* outcome(runs);
-      if (!current.settled || !untilDelegatedWorkSettled) {
-        return { ...current, resultRun: undefined };
+      let resultRun: OrchestrationV2Run | undefined;
+      if (current.settled && untilDelegatedWorkSettled) {
+        // A named run removed before it started has no work; another run's reply is not its answer.
+        resultRun =
+          input.runId !== undefined && neverStarted(current.run)
+            ? current.run
+            : yield* delegatedWorkResult;
       }
-      // A named run removed before it started has no work; another run's reply is not its answer.
-      if (input.runId !== undefined && neverStarted(current.run)) {
-        return { ...current, resultRun: current.run };
-      }
-      const resultRun = yield* delegatedWorkResult;
-      return { ...current, settled: resultRun !== undefined, resultRun };
+      const settled = current.settled && (!untilDelegatedWorkSettled || resultRun !== undefined);
+      const pendingQuestions = settled
+        ? undefined
+        : yield* changedQuestions(current.run, current.settled ? runs : []);
+      return { ...current, settled, resultRun, pendingQuestions };
     });
-    const settledResult = (current: Effect.Success<ReturnType<typeof evaluate>>) => ({
+    const ready = (current: Effect.Success<ReturnType<typeof evaluate>>) =>
+      current.settled || current.pendingQuestions !== undefined;
+    const waitResult = (current: Effect.Success<ReturnType<typeof evaluate>>) => ({
       threadId: input.threadId,
       run: current.run,
-      timedOut: !current.settled,
+      timedOut: !ready(current),
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
+      ...(current.pendingQuestions === undefined
+        ? {}
+        : { pendingQuestions: current.pendingQuestions }),
     });
     const initial = yield* evaluate(runs);
-    if (initial.settled) return settledResult(initial);
+    if (ready(initial)) return waitResult(initial);
 
     // A declined continuation records no event, so its effect settling wakes
     // the wait too.
@@ -1381,6 +1500,7 @@ const make = Effect.gen(function* () {
             "run.updated",
             "thread.deleted",
             ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
+            ...(knownQuestions === undefined ? [] : (["runtime-request.updated"] as const)),
             // What delegated work reads besides runs: tasks and their
             // deliveries, and a provider thread's background tasks.
             ...(untilDelegatedWorkSettled
@@ -1397,31 +1517,33 @@ const make = Effect.gen(function* () {
         { concurrency: "unbounded" },
       ).pipe(
         Stream.mapError(loadError),
-        Stream.filter(
-          (stored) =>
+        Stream.filter(({ event }) => {
+          if (event.type === "runtime-request.updated") return event.payload.kind === "user_input";
+          return (
             untilDelegatedWorkSettled ||
-            stored.event.type !== "run.updated" ||
-            stored.event.payload.id === targetRunId ||
-            (input.runId === undefined && stored.event.payload.ordinal < selectedRun.ordinal) ||
-            stored.event.payload.restartContinuationOfRunId !== undefined ||
-            stored.event.payload.safeguardsContinuationOfRunId !== undefined,
-        ),
+            event.type !== "run.updated" ||
+            event.payload.id === targetRunId ||
+            (input.runId === undefined && event.payload.ordinal < selectedRun.ordinal) ||
+            event.payload.restartContinuationOfRunId !== undefined ||
+            event.payload.safeguardsContinuationOfRunId !== undefined
+          );
+        }),
       ),
       initial.pending
         ? Stream.fromEffect(orchestrator.awaitRestartContinuation(initial.run))
         : Stream.empty,
     ).pipe(
       Stream.mapEffect(() => readRuns.pipe(Effect.flatMap(evaluate))),
-      Stream.filter((current) => current.settled),
+      Stream.filter(ready),
       Stream.runHead,
       Effect.timeoutOption(Duration.millis(Math.max(1, input.timeoutMs))),
     );
     const waited = Option.flatten(yield* wait);
-    if (Option.isSome(waited)) return settledResult(waited.value);
+    if (Option.isSome(waited)) return waitResult(waited.value);
     // The run may have reached a terminal status while the timeout was
     // winning the race; the final projection read decides what actually
     // happened, so only a still-active run counts as timed out.
-    return settledResult(yield* readRuns.pipe(Effect.flatMap(evaluate)));
+    return waitResult(yield* readRuns.pipe(Effect.flatMap(evaluate)));
   });
 
   const settleAfterRun: ThreadManagementServiceShape["settleAfterRun"] = Effect.fn(
