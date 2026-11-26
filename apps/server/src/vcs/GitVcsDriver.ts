@@ -3027,3 +3027,17 @@ export const make = Effect.gen(function* () {
 
 export const layerVcs = Layer.effect(VcsDriver.VcsDriver, makeVcsDriver);
 export const layer = Layer.effect(GitVcsDriver, make).pipe(Layer.provide(CheckoutCloner.layer));
+
+export const findRegisteredWorktreePath = Effect.fn("GitVcsDriver.findRegisteredWorktreePath")(
+  function* (workspaceRoot: string, requestedPath: string) {
+    const git = yield* GitVcsDriver;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const real = (path: string) => fileSystem.realPath(path).pipe(Effect.orElseSucceed(() => null));
+    const registered = yield* git.listWorktreePaths(workspaceRoot);
+    const requested = yield* real(requestedPath);
+    for (const candidate of registered) {
+      if (requested !== null && (yield* real(candidate)) === requested) return candidate;
+    }
+    return null;
+  },
+);
