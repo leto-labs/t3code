@@ -1,5 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 
+import { CheckpointId, EventId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+
 import { Provider, Story, Thread } from "../Story.ts";
 
 /**
@@ -15,6 +18,109 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     name: "delegated-restart-regressions-off",
     continueThreadsAfterServerUpdate: false,
   });
+
+  it.effect.each(["child follow-up", "steering restart"] as const)(
+    "preserves a concurrent parent run write during a %s",
+    (scenario) => {
+      const parent = Thread.ref("cohort-write-parent");
+      const child = Thread.ref("cohort-write-child");
+      const checkpointId = CheckpointId.make("checkpoint:cohort-write");
+      const followup = scenario === "child follow-up";
+      let recorded = false;
+      const story = Story.make({
+        name: `cohort-write-${scenario}`,
+        providers: {
+          codex: {
+            driver: "codex",
+            capabilities: {
+              turns: {
+                supportsActiveSteering: false,
+                supportsSteeringByInterruptRestart: true,
+              },
+            },
+          },
+        },
+        beforeCommit: Effect.fn("Story.concurrentParentRunWrite")(function* (events, sink) {
+          const message = followup ? "Review the follow-up" : "Check the logs too";
+          if (
+            recorded ||
+            !events.some(
+              (event) => event.type === "message.updated" && event.payload.text === message,
+            )
+          )
+            return;
+          const change = events.find(
+            (event) =>
+              event.type === "run.updated" &&
+              event.threadId === parent &&
+              event.payload.ordinal === 1 &&
+              event.payload.delegatedCompletion?.disposition === "open" &&
+              (followup
+                ? event.payload.delegatedCompletion.reopenedAfterStop === true
+                : event.payload.delegatedCompletion.delivery === null),
+          );
+          if (change?.type !== "run.updated") return;
+          recorded = true;
+          const { delegatedCompletion: _cohort, ...run } = change.payload;
+          yield* sink
+            .write({
+              events: [
+                {
+                  ...change,
+                  id: EventId.make("event:cohort-write-checkpoint"),
+                  payload: {
+                    ...run,
+                    status: "completed",
+                    completedAt: change.occurredAt,
+                    checkpointId,
+                  },
+                },
+              ],
+            })
+            .pipe(Effect.orDie);
+        }),
+      });
+      return story(
+        Story.runningTurn(parent, "Coordinate work"),
+        Story.when(
+          Thread.delegate(parent, "Review the changes", {
+            as: child,
+            completionWake: "settled_only",
+          }),
+        ),
+        Story.turnStarts(child, /Review the changes/),
+        ...(followup ? [] : [Story.emit(Provider.turnCompleted(parent))]),
+        Story.emit(Provider.assistantMessage(child, "REVIEW_RESULT")),
+        Story.emit(Provider.turnCompleted(child)),
+        ...(followup
+          ? [
+              Story.when(Thread.stop(parent)),
+              Story.call(Provider.interruptTurn, { threadId: parent }),
+              Story.when(Thread.send(child, "Review the follow-up")),
+              Story.turnStarts(child, "Review the follow-up"),
+              Story.succeed(Provider.interruptTurn),
+              Story.emit(Provider.turnInterrupted(parent)),
+            ]
+          : [
+              Story.turnStarts(parent, /REVIEW_RESULT/),
+              Story.when(Thread.steer(parent, "Check the logs too")),
+              Story.turnInterrupts(parent),
+              Story.turnStarts(parent, "Check the logs too"),
+            ]),
+        Story.projection(parent, ({ runs, subagents }) => {
+          assert.isTrue(recorded);
+          assert.equal(runs[0]?.status, "completed");
+          assert.equal(runs[0]?.checkpointId, checkpointId);
+          assert.equal(runs[0]?.delegatedCompletion?.disposition, "open");
+          assert.isNull(runs[0]?.delegatedCompletion?.delivery);
+          if (followup) {
+            assert.isTrue(runs[0]?.delegatedCompletion?.reopenedAfterStop);
+            assert.equal(subagents[1]?.runId, runs[0]?.id);
+          }
+        }),
+      );
+    },
+  );
 
   it.effect(
     "[PR #15323] holds a restart-cancelled child for its continuation's result before waking the parent",
