@@ -17,7 +17,9 @@ import {
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
@@ -551,7 +553,7 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("an older peer can still settle a wait that asked for question updates", () =>
+it.effect("falls back on an older peer and probes its wait options again after expiry", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const {
@@ -602,10 +604,15 @@ it.effect("an older peer can still settle a wait that asked for question updates
         })
         .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
       expect((yield* wait).structuredContent).toEqual(settled);
+      yield* TestClock.adjust(Duration.minutes(4));
+      expect((yield* wait).structuredContent).toEqual(settled);
+      yield* TestClock.adjust(Duration.minutes(1));
       expect((yield* wait).structuredContent).toEqual(settled);
       expect(requests.map((body) => body.includes('"knownPendingQuestions"'))).toEqual([
         true,
         false,
+        false,
+        true,
         false,
       ]);
     }),
