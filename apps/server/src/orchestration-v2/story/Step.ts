@@ -74,6 +74,7 @@ export type Step =
       readonly trigger: "startup" | "shutdown";
       readonly abortInFlightCalls: boolean;
       readonly deferEffects: boolean;
+      readonly failShutdownPrepare: boolean;
     };
 
 /** Story steps may be grouped; the runner flattens groups so reports point at the inner step. */
@@ -175,12 +176,17 @@ export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 /** `abortInFlightCalls` models a process death: in-flight provider calls never return. */
 export const reconcile = (
   trigger: "startup" | "shutdown" = "startup",
-  options: { readonly abortInFlightCalls?: boolean; readonly deferEffects?: boolean } = {},
+  options: {
+    readonly abortInFlightCalls?: boolean;
+    readonly deferEffects?: boolean;
+    readonly failShutdownPrepare?: boolean;
+  } = {},
 ): Step => ({
   _tag: "Reconcile",
   trigger,
   abortInFlightCalls: options.abortInFlightCalls === true,
   deferEffects: options.deferEffects === true,
+  failShutdownPrepare: options.failShutdownPrepare === true,
 });
 
 /** The provider receives a turn on `threadId`, accepts it, and reports it running. */
