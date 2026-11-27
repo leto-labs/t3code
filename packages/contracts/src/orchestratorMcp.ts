@@ -559,6 +559,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   /** Live questions the active turn waits on; answer them with `t3_pending_request`. Absent when none. */
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   pendingRemoteChildQuestionCount: Schema.optional(NonNegativeInt),
+  pendingRemoteChildApprovalCount: Schema.optional(NonNegativeInt),
   archived: Schema.Boolean,
   settled: Schema.Boolean,
   settledAt: Schema.NullOr(IsoDateTime),
