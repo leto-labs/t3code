@@ -3,6 +3,7 @@ import { RuntimeRequestId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import { Provider, Story, Thread } from "../Story.ts";
+import { type CommandBuilder, projectionOf } from "../ThreadCommands.ts";
 
 describe("Spec: Steering & Completion Races", () => {
   const story = Story.make({ name: "steering-completion" });
@@ -28,6 +29,64 @@ describe("Spec: Steering & Completion Races", () => {
       );
     },
   );
+
+  it.effect("recovers an unread steer once when the provider declines after run end", () => {
+    const t1 = Thread.ref("steer-declined-after-recovery");
+    const staleFallback: CommandBuilder = {
+      _tag: "CommandBuilder",
+      threadId: t1,
+      label: "retry delivery of the recovered steer",
+      build: Effect.fn("Story.retryRecoveredSteer")(function* (ctx, threadId) {
+        const { messages } = yield* projectionOf(ctx.orchestrator, threadId);
+        const message = messages.find((candidate) => candidate.text === "follow-up");
+        assert.isDefined(message);
+        assert.isNotNull(message.runId);
+        return {
+          type: "message.dispatch",
+          commandId: ctx.nextCommandId("stale-steer"),
+          threadId,
+          messageId: message.id,
+          steerFollowUpOfRunId: message.runId,
+          text: message.text,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        };
+      }),
+    };
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.steer(t1, "follow-up")),
+      Story.call(Provider.steerTurn, { threadId: t1, text: "follow-up" }),
+      Story.emit(Provider.steerUpdated(t1, { status: "pending" })),
+      Story.emit(Provider.turnFailed(t1, { message: "provider failed" })),
+      Story.projection(t1, (p) => {
+        const message = p.messages.find((m) => m.text === "follow-up");
+        assert.isDefined(message);
+        assert.equal(p.runs.find((r) => r.userMessageId === message.id)?.id, message.runId);
+        assert.notEqual(message.runId, p.runs[0]?.id);
+      }),
+      Story.fail(Provider.steerTurn, (call) => {
+        assert.isUndefined(call.raw.isDelegatedCompletion);
+        return Provider.steerDeclined()(call);
+      }),
+      Story.when(staleFallback),
+      Story.projection(t1, (p) => {
+        const message = p.messages.find((m) => m.text === "follow-up");
+        assert.isDefined(message);
+        assert.lengthOf(
+          p.runs.filter((run) => run.userMessageId === message.id),
+          1,
+        );
+        const items = p.turnItems.filter(
+          (item) => item.type === "user_message" && item.messageId === message.id,
+        );
+        assert.lengthOf(items, 1);
+        assert.equal(items[0]?.runId, p.runs[1]?.id);
+      }),
+    );
+  });
 
   it.effect(
     "queues a steering message until turn completion when the provider declines steering",
