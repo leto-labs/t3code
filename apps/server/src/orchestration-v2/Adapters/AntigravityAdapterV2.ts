@@ -234,6 +234,9 @@ export function makeAntigravityAcpAdapterFlavor(
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),
     // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.
     mcpOverHttp: true,
+    // antigravity-acp drops the largest tools past its ~30 KB eager cap and applies list_changed
+    // only on the next prompt, so send a curated first-turn tool set plus tool_search.
+    mcpToolExposure: "curated",
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>

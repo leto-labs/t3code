@@ -17,6 +17,7 @@ import { GitManager } from "../git/GitManager.ts";
 import { GitWorkflowService } from "../git/GitWorkflowService.ts";
 import { TaskFolders } from "../workspace/TaskFolders.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
 import {
   CLAUDE_PROVIDER,
@@ -172,4 +173,37 @@ it.effect("agent context matches the committed budget", () =>
       "Set agentContextBudget.json to the measured values. Before you cut text to fit, run the evals that cover it (evals/README.md).",
     ).toEqual(budget);
   }).pipe(Effect.provide(layerAdvertisedTools)),
+);
+
+const layerAdvertisedToolsWithSearch = Layer.mergeAll(
+  McpHttpServer.layerTools,
+  McpHttpServer.layerToolSearch,
+).pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(toolHandlerServices),
+);
+
+// Antigravity's ACP harness enforces a ~30 KB eager-tool cap and drops the largest tools first.
+it.effect("curated MCP tool set resolves every tool and fits under Antigravity's eager cap", () =>
+  Effect.gen(function* () {
+    const mcp = yield* McpServer.McpServer;
+    const byName = new Map(mcp.tools.map(({ tool }) => [tool.name, tool]));
+    const missing = [...McpToolExposure.CURATED_DIRECT_TOOLS].filter((name) => !byName.has(name));
+    expect(missing).toEqual([]);
+    const curatedSchemasBytes = [...McpToolExposure.CURATED_DIRECT_TOOLS].reduce((sum, name) => {
+      const tool = byName.get(name)!;
+      return (
+        sum +
+        utf8Bytes(
+          JSON.stringify({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          }),
+        )
+      );
+    }, 0);
+    // Keep headroom below Antigravity's ~30 KB cap so html_render and other flagship tools never drop.
+    expect(curatedSchemasBytes).toBeLessThan(27_000);
+  }).pipe(Effect.provide(layerAdvertisedToolsWithSearch)),
 );

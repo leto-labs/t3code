@@ -209,6 +209,11 @@ describe("AntigravityAdapterV2 flavor", () => {
       assert.notStrictEqual(question.header, question.question);
     }
   });
+
+  it("uses curated MCP tool exposure over HTTP so Antigravity does not drop flagship tools", () => {
+    assert.strictEqual(flavor.mcpOverHttp, true);
+    assert.strictEqual(flavor.mcpToolExposure, "curated");
+  });
 });
 
 const layerSession = Layer.mergeAll(

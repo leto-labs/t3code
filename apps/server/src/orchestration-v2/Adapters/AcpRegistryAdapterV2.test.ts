@@ -1633,6 +1633,22 @@ describe("AcpRegistryAdapterV2", () => {
         new: stdio("Bearer opened-token"),
         load: stdio("Bearer rotated-token"),
       });
+      const agy = { source: "local", commandPath: "/usr/local/bin/agy", commandArgs: ["acp"] };
+      const curatedHttp = (authorization: string) => [
+        {
+          type: "http",
+          name: "t3-code",
+          url: endpoint,
+          headers: [
+            { name: "Authorization", value: authorization },
+            { name: "t3-tool-exposure", value: "curated" },
+          ],
+        },
+      ];
+      assert.deepEqual(yield* sessionMcpServers(agy, { T3_ACP_MCP_HTTP: "1" }), {
+        new: curatedHttp("Bearer opened-token"),
+        load: curatedHttp("Bearer rotated-token"),
+      });
       // Any other local agent keeps the stdio bridge.
       assert.deepEqual(
         yield* sessionMcpServers(

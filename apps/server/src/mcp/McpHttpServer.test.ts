@@ -2270,6 +2270,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       });
       const scopes = new Map([
         ["deferringToken", scopeFor("deferringToken")],
+        ["curatedToken", scopeFor("curatedToken")],
         ["otherToken", scopeFor("otherToken")],
       ]);
       const tool = (name: string, description: string) =>
@@ -2281,8 +2282,9 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         });
       const OptionalToolkit = Toolkit.make(
         tool("delegate_task", "Delegates a task."),
+        tool("html_render", "Renders an HTML page inline."),
         tool("preview_open", "Opens a browser preview."),
-        tool("schedule_task", "Schedules a task."),
+        tool("t3_theme_set", "Updates the T3 Code theme."),
       );
       const reads = McpToolAccess.reads(() => Effect.succeed({}));
       const serverLayer = McpHttpServer.layerMcpTransport(
@@ -2291,8 +2293,9 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
             OptionalToolkit,
             McpToolAccess.toLayer(OptionalToolkit, {
               delegate_task: reads,
+              html_render: reads,
               preview_open: reads,
-              schedule_task: reads,
+              t3_theme_set: reads,
             }),
           ),
           McpHttpServer.layerToolSearch,
@@ -2310,12 +2313,12 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         Layer.build,
       );
       const httpClient = yield* HttpClient.HttpClient;
-      const session = (token: string, deferred: boolean) =>
+      const session = (token: string, exposure?: "deferred" | "curated") =>
         Effect.gen(function* () {
           const headers = {
             accept: "application/json, text/event-stream",
             authorization: `Bearer ${token}`,
-            ...(deferred ? { "t3-tool-exposure": "deferred" } : {}),
+            ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
           };
           const initialize = yield* httpClient.post("/mcp", {
             headers,
@@ -2363,18 +2366,47 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           };
         });
 
-      const deferring = yield* session("deferringToken", true);
-      const other = yield* session("otherToken", false);
+      const deferring = yield* session("deferringToken", "deferred");
+      const curated = yield* session("curatedToken", "curated");
+      const other = yield* session("otherToken");
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
-      expect(yield* other.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
+      expect(yield* curated.listed).toEqual([
+        "delegate_task",
+        "html_render",
+        "preview_open",
+        "tool_search",
+      ]);
+      expect(yield* other.listed).toEqual([
+        "delegate_task",
+        "html_render",
+        "preview_open",
+        "t3_theme_set",
+      ]);
       // Unlisted tools stay callable.
-      expect((yield* deferring.call("schedule_task", {})).structuredContent).toEqual({});
+      expect((yield* deferring.call("t3_theme_set", {})).structuredContent).toEqual({});
+      expect((yield* curated.call("t3_theme_set", {})).structuredContent).toEqual({});
 
       expect(
         (yield* deferring.call("tool_search", { query: "browser" })).structuredContent,
       ).toEqual({ tools: [{ name: "preview_open", description: "Opens a browser preview." }] });
       expect(yield* deferring.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
-      expect(yield* other.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
+
+      expect((yield* curated.call("tool_search", { query: "theme" })).structuredContent).toEqual({
+        tools: [{ name: "t3_theme_set", description: "Updates the T3 Code theme." }],
+      });
+      expect(yield* curated.listed).toEqual([
+        "delegate_task",
+        "html_render",
+        "preview_open",
+        "t3_theme_set",
+        "tool_search",
+      ]);
+      expect(yield* other.listed).toEqual([
+        "delegate_task",
+        "html_render",
+        "preview_open",
+        "t3_theme_set",
+      ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

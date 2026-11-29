@@ -2,10 +2,14 @@ import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contr
 import type * as Effect from "effect/Effect";
 
 /**
- * Sent by MCP clients that cannot defer tools themselves. The T3 MCP server then
- * lists only a core set plus `tool_search`, which lists the rest on demand.
+ * Sent by MCP clients that cannot defer tools themselves or enforce an eager schema budget.
+ * `"deferred"` lists a minimal core plus `tool_search`; `"curated"` lists a budget-fitted
+ * first-turn tool set plus `tool_search` for clients that only apply `list_changed` on the
+ * next turn (e.g. Antigravity's ~30 KB eager cap).
  */
 export const MCP_TOOL_EXPOSURE_HEADER = "t3-tool-exposure";
+
+export type McpToolExposureMode = "deferred" | "curated";
 
 export interface McpProviderSessionConfig {
   readonly environmentId: EnvironmentId;

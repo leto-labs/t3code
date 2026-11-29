@@ -1584,9 +1584,9 @@ const layerToolExposure = Layer.effect(
 );
 
 /**
- * A provider session that sends `MCP_TOOL_EXPOSURE_HEADER: deferred` lists only
- * the direct tools and what its `tool_search` calls loaded. Calls are never
- * gated, and every other client lists everything but `tool_search`.
+ * A provider session that sends `MCP_TOOL_EXPOSURE_HEADER: deferred | curated` lists only
+ * its direct tools and what its `tool_search` calls loaded. Calls are never gated, and every
+ * other client lists everything but `tool_search`.
  */
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
@@ -1596,10 +1596,13 @@ const layerDeferredListing = McpServer.visibility(
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
-      if (headers[MCP_TOOL_EXPOSURE_HEADER] !== "deferred" || providerSessionId === undefined) {
+      const exposureHeader = headers[MCP_TOOL_EXPOSURE_HEADER];
+      const exposureMode =
+        exposureHeader === "deferred" || exposureHeader === "curated" ? exposureHeader : undefined;
+      if (exposureMode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH;
       }
-      return exposure.isListed(providerSessionId, target);
+      return exposure.isListed(providerSessionId, target, exposureMode);
     });
   }),
   { global: true },
