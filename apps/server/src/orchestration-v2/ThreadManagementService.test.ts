@@ -830,6 +830,160 @@ it.effect("waitForThread can wait past an ended run for the thread's delegated w
 );
 
 it.effect(
+  "waitForThread with untilDelegatedWorkSettled scopes settlement to the waited run's own chain",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:thread-management:wait-scoped");
+      const threadId = ThreadId.make("thread:thread-management:wait-scoped");
+      const unrelatedRunId = RunId.make("run:thread-management:wait-scoped:unrelated");
+      const followUpRunId = RunId.make("run:thread-management:wait-scoped:followup");
+      const followUpWakeRunId = RunId.make("run:thread-management:wait-scoped:followup-wake");
+      const laterFollowUpRunId = RunId.make("run:thread-management:wait-scoped:later-followup");
+      const unrelatedMsgId = MessageId.make("message:wait-scoped:unrelated");
+      const followUpMsgId = MessageId.make("message:wait-scoped:followup");
+      const followUpWakeMsgId = MessageId.make("message:wait-scoped:followup-wake");
+      const laterFollowUpMsgId = MessageId.make("message:wait-scoped:later-followup");
+      const subscribed = yield* Deferred.make<void>();
+      const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+      const at = (seconds: number) => DateTime.makeUnsafe(seconds * 1_000);
+      const run = (
+        id: RunId,
+        ordinal: number,
+        status: OrchestrationV2Run["status"],
+        userMessageId: MessageId,
+        end: number,
+      ) =>
+        ({
+          id,
+          ordinal,
+          status,
+          userMessageId,
+          startedAt: at(end - 1),
+          completedAt: status === "running" ? null : at(end),
+        }) as unknown as OrchestrationV2Run;
+      let runs = [
+        run(unrelatedRunId, 1, "completed", unrelatedMsgId, 1),
+        run(followUpRunId, 2, "completed", followUpMsgId, 2),
+        run(laterFollowUpRunId, 3, "completed", laterFollowUpMsgId, 3),
+      ];
+      let messages: Array<{
+        readonly id: MessageId;
+        readonly role: "user";
+        readonly senderThreadId?: ThreadId;
+        readonly linkedSender?: { readonly environmentId: string; readonly threadId: string };
+        readonly delegatedCompletion?: { readonly parentRunId: RunId };
+      }> = [
+        {
+          id: unrelatedMsgId,
+          role: "user",
+          senderThreadId: ThreadId.make("thread:other-worker"),
+        },
+        {
+          id: followUpMsgId,
+          role: "user",
+          linkedSender: { environmentId: "env-parent", threadId: "thread:parent" },
+        },
+        {
+          id: laterFollowUpMsgId,
+          role: "user",
+          linkedSender: { environmentId: "env-parent", threadId: "thread:parent" },
+        },
+      ];
+      // Unrelated run 1 has an active child; follow-up run 2 has its own active child;
+      // later follow-up run 3 completed with no children of its own.
+      let subagents = [
+        { id: NodeId.make("sub:unrelated"), runId: unrelatedRunId, status: "running" },
+        { id: NodeId.make("sub:followup"), runId: followUpRunId, status: "running" },
+      ];
+      const stored = (sequence: number, event: object) =>
+        ({ sequence, event: { threadId, ...event } }) as unknown as OrchestrationV2StoredEvent;
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: () => Effect.succeed(false),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            streamStoredEventsFrom: (input) =>
+              input?.eventType === "subagent.updated"
+                ? Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
+                    Stream.drain,
+                    Stream.concat(Stream.fromQueue(events)),
+                  )
+                : Stream.never,
+            getThreadRecords: (_threadId, _fields, filter) =>
+              Effect.sync(
+                () =>
+                  ({
+                    thread: { id: threadId, projectId, deletedAt: null },
+                    runs,
+                    messages: filter?.messageIds
+                      ? messages.filter((message) => filter.messageIds?.includes(message.id))
+                      : [],
+                    subagents,
+                    providerThreads: [],
+                  }) as unknown as OrchestrationV2ThreadProjection,
+              ),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+        Effect.provide(layerTest),
+      );
+
+      // Run 3 finished with no children of its own: it settles immediately despite runs 1 and 2 waiting.
+      expect(
+        yield* service.waitForThread({
+          projectId,
+          threadId,
+          runId: laterFollowUpRunId,
+          timeoutMs: 60_000,
+          untilDelegatedWorkSettled: true,
+        }),
+      ).toMatchObject({
+        timedOut: false,
+        run: { id: laterFollowUpRunId, status: "completed" },
+        resultRun: { id: laterFollowUpRunId, status: "completed" },
+      });
+
+      // Run 2 still awaits its own subagent, then settles with its delegatedCompletion wake
+      // even though unrelated run 1's subagent is still running.
+      const fiber = yield* service
+        .waitForThread({
+          projectId,
+          threadId,
+          runId: followUpRunId,
+          timeoutMs: 60_000,
+          untilDelegatedWorkSettled: true,
+        })
+        .pipe(Effect.forkChild);
+      yield* Effect.raceFirst(Deferred.await(subscribed), Fiber.await(fiber));
+      subagents = [
+        { id: NodeId.make("sub:unrelated"), runId: unrelatedRunId, status: "running" },
+        { id: NodeId.make("sub:followup"), runId: followUpRunId, status: "completed" },
+      ];
+      messages = [
+        ...messages,
+        {
+          id: followUpWakeMsgId,
+          role: "user",
+          delegatedCompletion: { parentRunId: followUpRunId },
+        },
+      ];
+      runs = [...runs, run(followUpWakeRunId, 4, "completed", followUpWakeMsgId, 4)];
+      yield* Queue.offer(events, stored(1, { type: "subagent.updated", payload: {} }));
+
+      expect(yield* Fiber.join(fiber)).toMatchObject({
+        timedOut: false,
+        run: { id: followUpRunId, status: "completed" },
+        resultRun: { id: followUpWakeRunId, status: "completed" },
+      });
+    }),
+);
+
+it.effect(
   "a turn that ended without its result is waited past, and a later turn answers for it",
   () =>
     Effect.gen(function* () {

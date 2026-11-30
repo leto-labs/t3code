@@ -7,6 +7,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -236,4 +237,65 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
     expect(screen.router?.state.location.pathname).toBe("/local/omitted-child"),
   );
   expect(panel().surfaces).toHaveLength(1);
+});
+it("collapses duplicate remote follow-up tasks for the same linked thread into one lineage row", async () => {
+  setup();
+  const remoteTitle = "Remote worker thread";
+  const remoteEnvId = EnvironmentId.make("remote-host");
+  const remoteThreadId = ThreadId.make("remote-worker-thread");
+  const t1 = DateTime.makeUnsafe("2026-11-30T10:00:00.000Z");
+  const t2 = DateTime.makeUnsafe("2026-11-30T11:00:00.000Z");
+  const t3 = DateTime.makeUnsafe("2026-11-30T12:00:00.000Z");
+  const makeRemoteTask = (
+    id: string,
+    status: "completed" | "running",
+    updatedAt: DateTime.Utc,
+  ) => ({
+    id: NodeId.make(id),
+    threadId,
+    runId: null,
+    parentNodeId: NodeId.make("parent"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: "remote",
+    providerInstanceId: "provider",
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: "Follow up on remote epic",
+    title: remoteTitle,
+    model: null,
+    status,
+    result: status === "completed" ? "Done" : null,
+    startedAt: updatedAt,
+    completedAt: status === "completed" ? updatedAt : null,
+    updatedAt,
+    remoteChild: {
+      environmentId: remoteEnvId,
+      threadId: remoteThreadId,
+      label: "remote-host",
+    },
+  });
+  state.projection = {
+    ...(state.projection as Record<string, unknown>),
+    subagents: [
+      makeRemoteTask("remote-original", "completed", t1),
+      makeRemoteTask("remote-followup-1", "running", t2),
+      makeRemoteTask("remote-followup-2", "running", t3),
+    ],
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats={false}
+    />,
+    { router: "/environment/fork" },
+  );
+
+  // Only one active row and one running count for the shared remote thread, and no Previous agents duplicate.
+  expect(screen.getByRole("button", { name: new RegExp(remoteTitle) }).elements()).toHaveLength(1);
+  expect(screen.container.textContent).toContain("1 running");
+  expect(screen.container.textContent).not.toContain("Previous agents");
 });
