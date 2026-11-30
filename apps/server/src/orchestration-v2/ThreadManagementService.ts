@@ -1252,7 +1252,11 @@ const make = Effect.gen(function* () {
               messageRunIds: laterRuns.map((run) => run.id),
             })).messages;
       const messagesByRun = Map.groupBy(laterMessages, (message) => message.runId);
-      const dropped = new Set<RunId>();
+      const dropped = new Set<RunId>(
+        input.runId === undefined
+          ? []
+          : all.runs.filter((run) => run.ordinal < selectedRun.ordinal).map((run) => run.id),
+      );
       for (const run of laterRuns) {
         if (run.restartContinuationOfRunId !== undefined) {
           if (dropped.has(run.restartContinuationOfRunId)) dropped.add(run.id);

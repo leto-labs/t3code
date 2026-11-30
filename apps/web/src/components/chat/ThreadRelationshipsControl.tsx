@@ -171,6 +171,45 @@ const lineageRowStatus = (row: LineageRow) =>
 const isFinishedAgentStatus = (status: string | null | undefined) =>
   ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(status ?? "");
 
+const remoteSubagentRank = (agent: RemoteSubagent) =>
+  (isFinishedAgentStatus(agent.status) ? 0 : 4) +
+  ((agent.remoteChild.pendingQuestions?.length ?? 0) > 0 ? 2 : 0) +
+  (agent.status === "running" ? 1 : 0);
+
+const remoteSubagentTimestamp = (agent: RemoteSubagent) =>
+  agent.updatedAt !== null
+    ? DateTime.toEpochMillis(agent.updatedAt)
+    : agent.startedAt !== null
+      ? DateTime.toEpochMillis(agent.startedAt)
+      : 0;
+
+/** Collapse repeated follow-up tasks targeting the same remote child thread into one lineage row. */
+function dedupeRemoteSubagents(
+  subagents: ReadonlyArray<OrchestrationV2Subagent>,
+): ReadonlyArray<RemoteSubagent> {
+  const byRemoteThread = new Map<string, RemoteSubagent>();
+  for (const agent of subagents) {
+    if (agent.remoteChild === undefined) continue;
+    const remoteAgent = agent as RemoteSubagent;
+    const key = `${remoteAgent.remoteChild.environmentId}\0${remoteAgent.remoteChild.threadId}`;
+    const existing = byRemoteThread.get(key);
+    if (existing === undefined) {
+      byRemoteThread.set(key, remoteAgent);
+      continue;
+    }
+    const nextRank = remoteSubagentRank(remoteAgent);
+    const existingRank = remoteSubagentRank(existing);
+    if (
+      nextRank > existingRank ||
+      (nextRank === existingRank &&
+        remoteSubagentTimestamp(remoteAgent) >= remoteSubagentTimestamp(existing))
+    ) {
+      byRemoteThread.set(key, remoteAgent);
+    }
+  }
+  return [...byRemoteThread.values()];
+}
+
 function ThreadLineageGroup<Row extends LineageRow>(props: {
   readonly label: string | null;
   readonly rows: ReadonlyArray<Row>;
@@ -726,15 +765,16 @@ export function ThreadRelationshipsPanel(props: {
     (family.data?.threads ?? []).map((thread) => [thread.id, thread]),
   );
   const reopened = useReopenedRemoteTasks(ref);
+  // A reopened task runs again; its recorded times belong to the earlier run.
+  const remoteSubagents = dedupeRemoteSubagents(
+    (projection?.subagents ?? []).map((agent) =>
+      agent.remoteChild !== undefined && reopened.has(agent.id)
+        ? { ...agent, status: "running" as const, startedAt: null }
+        : agent,
+    ),
+  );
   const { remoteActive = [], remotePrevious = [] } = groupBy(
-    (projection?.subagents ?? [])
-      .filter((agent): agent is RemoteSubagent => agent.remoteChild !== undefined)
-      // A reopened task runs again; its recorded times belong to the earlier run.
-      .map((remote) => ({
-        remote: reopened.has(remote.id)
-          ? { ...remote, status: "running" as const, startedAt: null }
-          : remote,
-      })),
+    remoteSubagents.map((remote) => ({ remote })),
     ({ remote }) => (isFinishedAgentStatus(remote.status) ? "remotePrevious" : "remoteActive"),
   );
   const groups: ReadonlyArray<{
@@ -754,10 +794,13 @@ export function ThreadRelationshipsPanel(props: {
   ];
   const runningCount =
     (projection?.subagents.filter(
-      (agent) => agent.childThreadId === null && agent.status === "running",
+      (agent) =>
+        agent.childThreadId === null &&
+        agent.remoteChild === undefined &&
+        agent.status === "running",
     ).length ?? 0) +
-    active.filter(({ edge }) => edge.status === "running").length +
-    reopened.size;
+    remoteSubagents.filter((agent) => agent.status === "running").length +
+    active.filter(({ edge }) => edge.status === "running").length;
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;
