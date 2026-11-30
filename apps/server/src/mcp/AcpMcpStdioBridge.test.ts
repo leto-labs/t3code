@@ -517,4 +517,70 @@ describe("AcpMcpStdioBridge", () => {
       expect(signal?.aborted).toBe(true);
     }),
   );
+
+  it("forwards T3_ACP_MCP_TOOL_EXPOSURE as the t3-tool-exposure header in acp-mcp-bridge", async () => {
+    const originalEnvironment = process.env;
+    using _environment = {
+      [Symbol.dispose]: () => {
+        process.env = originalEnvironment;
+      },
+    };
+    process.env = {
+      ...originalEnvironment,
+      T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:1/mcp",
+      T3_ACP_MCP_AUTHORIZATION: "Bearer bridge-test",
+      T3_ACP_MCP_TOOL_EXPOSURE: "curated",
+    };
+    const seenHeaders: Array<string | null> = [];
+    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      seenHeaders.push(new Headers(init?.headers).get("t3-tool-exposure"));
+      const message = JSON.parse(String(init?.body)) as { id?: unknown };
+      return Response.json({ jsonrpc: "2.0", id: message.id, result: { tools: [] } });
+    });
+    using _output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    using _stdin = vi
+      .spyOn(process, "stdin", "get")
+      .mockReturnValue(
+        NodeStream.Readable.from([
+          `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`,
+        ]) as never,
+      );
+
+    await runAcpMcpCliFastPath("acp-mcp-bridge", []);
+
+    expect(seenHeaders).toEqual(["curated"]);
+  });
+
+  it("omits the t3-tool-exposure header when T3_ACP_MCP_TOOL_EXPOSURE is unset", async () => {
+    const originalEnvironment = process.env;
+    using _environment = {
+      [Symbol.dispose]: () => {
+        process.env = originalEnvironment;
+      },
+    };
+    const { T3_ACP_MCP_TOOL_EXPOSURE: _removed, ...restEnv } = originalEnvironment;
+    process.env = {
+      ...restEnv,
+      T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:1/mcp",
+      T3_ACP_MCP_AUTHORIZATION: "Bearer bridge-test",
+    };
+    const seenHeaders: Array<string | null> = [];
+    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      seenHeaders.push(new Headers(init?.headers).get("t3-tool-exposure"));
+      const message = JSON.parse(String(init?.body)) as { id?: unknown };
+      return Response.json({ jsonrpc: "2.0", id: message.id, result: { tools: [] } });
+    });
+    using _output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    using _stdin = vi
+      .spyOn(process, "stdin", "get")
+      .mockReturnValue(
+        NodeStream.Readable.from([
+          `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`,
+        ]) as never,
+      );
+
+    await runAcpMcpCliFastPath("acp-mcp-bridge", []);
+
+    expect(seenHeaders).toEqual([null]);
+  });
 });
