@@ -47,8 +47,15 @@ import {
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
-import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  delegatedTaskProgress,
+  subagentHoldsCompletion,
+} from "@t3tools/provider-core/server/subagentProjection";
+import {
+  backgroundWorkHoldsCompletion,
+  derivePendingBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -1221,7 +1228,106 @@ const make = Effect.gen(function* () {
       return { run, pending, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
-    const delegatedWorkResult = Effect.gen(function* () {
+    const scopedDelegatedWorkResult = Effect.fn(
+      "ThreadManagementService.scopedDelegatedWorkResult",
+    )(function* (
+      currentRun: OrchestrationV2Run,
+      records: Pick<OrchestrationV2ThreadProjection, "runs" | "subagents" | "providerThreads">,
+    ) {
+      const laterRuns = records.runs
+        .filter((run) => run.ordinal >= selectedRun.ordinal && run.id !== currentRun.id)
+        .toSorted((left, right) => left.ordinal - right.ordinal);
+      const laterMessageIds = laterRuns.flatMap((run) =>
+        run.userMessageId !== undefined && run.userMessageId !== null ? [run.userMessageId] : [],
+      );
+      const inputMessages =
+        laterMessageIds.length === 0
+          ? new Map<MessageId, OrchestrationV2ConversationMessage>()
+          : new Map(
+              (yield* getProjectThreadRecords(input, ["messages"], {
+                messageRoles: ["user"],
+                messageIds: laterMessageIds,
+              })).messages.map((message) => [message.id, message]),
+            );
+      const subagentRunById = new Map(records.subagents.map((task) => [task.id, task.runId]));
+      const owned = new Map<RunId, OrchestrationV2Run>([
+        [selectedRun.id, selectedRun],
+        [currentRun.id, currentRun],
+      ]);
+      for (const run of laterRuns) {
+        if (owned.has(run.id)) continue;
+        const message =
+          run.userMessageId === undefined || run.userMessageId === null
+            ? undefined
+            : inputMessages.get(run.userMessageId);
+        if (message?.notification?.source.kind === "monitor") continue;
+        const source =
+          run.restartContinuationOfRunId ??
+          run.manualContinuationOfRunId ??
+          run.usageLimitContinuationOfRunId ??
+          message?.delegatedCompletion?.parentRunId;
+        const isOwned =
+          run.delegatedTaskId !== undefined
+            ? selectedRun.delegatedTaskId !== undefined &&
+              run.delegatedTaskId === selectedRun.delegatedTaskId
+            : source !== undefined
+              ? owned.has(source)
+              : message?.notification?.source.kind === "delegated_task"
+                ? (message.notification.source.taskIds ?? []).some((taskId) => {
+                    const ownerRunId = subagentRunById.get(taskId);
+                    return (
+                      ownerRunId !== undefined && (ownerRunId === null || owned.has(ownerRunId))
+                    );
+                  })
+                : message?.linkedSender === undefined &&
+                  (message?.senderThreadId === undefined ||
+                    message.senderThreadId === input.threadId) &&
+                  message?.notification === undefined;
+        if (isOwned) owned.set(run.id, run);
+      }
+      const ownedRuns = [...owned.values()].filter((run) => run.status !== "rolled_back");
+      const held = (run: OrchestrationV2Run) => run.status === "queued" && run.queueHeld === true;
+      if (ownedRuns.some((run) => !isTerminalRunStatus(run.status) && !held(run))) return undefined;
+      const awaitsUserRun = ownedRuns.some((run) => {
+        if (!held(run) || run.userMessageId === undefined || run.userMessageId === null)
+          return false;
+        const message = inputMessages.get(run.userMessageId);
+        return message?.createdBy === "user" && message.notification === undefined;
+      });
+      if (awaitsUserRun) return undefined;
+      const awaitsSubagent = records.subagents.some(
+        (task) => (task.runId == null || owned.has(task.runId)) && subagentHoldsCompletion(task),
+      );
+      if (awaitsSubagent) return undefined;
+      const awaitsBackground = records.providerThreads.some((thread) =>
+        backgroundWorkHoldsCompletion(
+          (thread.pendingBackgroundTasks ?? []).filter(
+            (task) => task.runId === undefined || owned.has(task.runId),
+          ),
+        ),
+      );
+      if (awaitsBackground) return undefined;
+      const resultRun =
+        ownedRuns
+          .filter(
+            (run) =>
+              isTerminalRunStatus(run.status) &&
+              (run.startedAt !== null ||
+                run.ordinal === 1 ||
+                run.id === selectedRun.id ||
+                run.id === currentRun.id),
+          )
+          .toSorted((a, b) => (runRanAfter(a, b) ? -1 : runRanAfter(b, a) ? 1 : 0))[0] ??
+        currentRun;
+      const pendingRestart = yield* Effect.forEach(
+        ownedRuns.filter((run) => run.id === resultRun.id || runRanAfter(run, resultRun)),
+        (run) => orchestrator.restartContinuationPending(run),
+      ).pipe(Effect.map((pending) => pending.includes(true)));
+      return pendingRestart ? undefined : resultRun;
+    });
+    const delegatedWorkResult = Effect.fn("ThreadManagementService.delegatedWorkResult")(function* (
+      currentRun: OrchestrationV2Run,
+    ) {
       const records = yield* getProjectThreadRecords(
         input,
         ["runs", "messages", "subagents", "providerThreads"],
@@ -1235,11 +1341,16 @@ const make = Effect.gen(function* () {
       ) {
         return latestRun(records);
       }
-      if (progress.state !== "result_available") return undefined;
-      const pending = yield* orchestrator
-        .delegatedTaskResultPending(input.threadId)
-        .pipe(Effect.mapError(loadError));
-      return pending ? undefined : progress.resultRun;
+      if (progress.state === "result_available") {
+        const pending = yield* orchestrator
+          .delegatedTaskResultPending(input.threadId)
+          .pipe(Effect.mapError(loadError));
+        return pending ? undefined : progress.resultRun;
+      }
+      // When a specific run is waited on, unrelated subagents or later linked sends on
+      // the same thread must not hold this run's follow-up open once its own chain settles.
+      if (input.runId === undefined) return undefined;
+      return yield* scopedDelegatedWorkResult(currentRun, records);
     });
     const knownQuestions = input.knownPendingQuestions;
     const changedQuestions = Effect.fn("ThreadManagementService.changedQuestions")(function* (
@@ -1328,7 +1439,9 @@ const make = Effect.gen(function* () {
     ) {
       const current = yield* outcome(runs);
       const resultRun =
-        current.settled && untilDelegatedWorkSettled ? yield* delegatedWorkResult : undefined;
+        current.settled && untilDelegatedWorkSettled
+          ? yield* delegatedWorkResult(current.run)
+          : undefined;
       const settled = current.settled && (!untilDelegatedWorkSettled || resultRun !== undefined);
       const pendingQuestions = settled
         ? undefined

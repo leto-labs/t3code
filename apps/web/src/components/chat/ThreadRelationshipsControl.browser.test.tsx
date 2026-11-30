@@ -457,6 +457,68 @@ it("shows how long a running remote subagent has been running, as a local one do
   expect(row.element().textContent).toContain("12m");
 });
 
+it("collapses duplicate remote follow-up tasks for the same linked thread into one lineage row", async () => {
+  setup();
+  const remoteTitle = "Epic Lead: unified-backtest-engine";
+  const remoteEnvId = EnvironmentId.make("worker-01");
+  const remoteThreadId = ThreadId.make("remote-epic-lead");
+  const t1 = DateTime.makeUnsafe("2026-11-30T10:00:00.000Z");
+  const t2 = DateTime.makeUnsafe("2026-11-30T11:00:00.000Z");
+  const t3 = DateTime.makeUnsafe("2026-11-30T12:00:00.000Z");
+  const makeRemoteTask = (
+    id: string,
+    status: "completed" | "running",
+    updatedAt: DateTime.Utc,
+  ) => ({
+    id: NodeId.make(id),
+    threadId,
+    runId: null,
+    parentNodeId: NodeId.make("parent"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: "remote",
+    providerInstanceId: "provider",
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: "Follow up on remote epic",
+    title: remoteTitle,
+    model: null,
+    status,
+    result: status === "completed" ? "Done" : null,
+    startedAt: updatedAt,
+    completedAt: status === "completed" ? updatedAt : null,
+    updatedAt,
+    remoteChild: {
+      environmentId: remoteEnvId,
+      threadId: remoteThreadId,
+      label: "worker-01",
+    },
+  });
+  state.projection = {
+    ...(state.projection as Record<string, unknown>),
+    subagents: [
+      makeRemoteTask("remote-original", "completed", t1),
+      makeRemoteTask("remote-followup-1", "running", t2),
+      makeRemoteTask("remote-followup-2", "running", t3),
+    ],
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats={false}
+    />,
+    { router: "/environment/fork" },
+  );
+
+  // Only one active row and one running count for the shared remote thread, and no Previous agents duplicate.
+  expect(screen.getByRole("button", { name: new RegExp(remoteTitle) }).elements()).toHaveLength(1);
+  expect(screen.container.textContent).toContain("1 running");
+  expect(screen.container.textContent).not.toContain("Previous agents");
+});
+
 it("explains why Merge back is unavailable before the fork completes a run", async () => {
   setup();
   state.projection = { ...(state.projection as Record<string, unknown>), runs: [] };
