@@ -203,7 +203,11 @@ it.effect("curated MCP tool set resolves every tool and fits under Antigravity's
         )
       );
     }, 0);
-    // Keep headroom below Antigravity's ~30 KB cap so html_render and other flagship tools never drop.
-    expect(curatedSchemasBytes).toBeLessThan(27_000);
+    expect(McpToolExposure.CURATED_DIRECT_TOOLS.has("schedule_task")).toBe(true);
+    expect(McpToolExposure.CURATED_DIRECT_TOOLS.has("preview_open")).toBe(true);
+    expect(McpToolExposure.CURATED_DIRECT_TOOLS.has("t3_preview_close")).toBe(true);
+    // Keep raw schemas well below Antigravity's ~30 KB eager cap (prefix + wrapper overhead adds ~6-7 KB)
+    // so the largest curated tool (`schedule_task`), shared browser tools, and flagship tools never drop.
+    expect(curatedSchemasBytes).toBeLessThan(20_500);
   }).pipe(Effect.provide(layerAdvertisedToolsWithSearch)),
 );

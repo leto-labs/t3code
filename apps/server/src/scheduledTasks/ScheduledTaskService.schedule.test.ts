@@ -244,8 +244,11 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
               { runs: [...current.runs, run], messages: [...current.messages, message] },
             ];
           }),
-        getThreadRecords: (_id, fields) =>
+        getThreadRecords: (_id, fields, filter) =>
           Effect.gen(function* () {
+            if (fields.some((field) => field === "runs")) {
+              expect(filter?.runStatuses).toEqual(["queued"]);
+            }
             if (
               fields.some((field) => field === "messages") &&
               (yield* Ref.get(outcomeDuringLookup))

@@ -13,8 +13,8 @@ const DIRECT_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Curated first-turn tool set for clients with an eager schema budget (~30 KB in Antigravity)
- * that only expose newly loaded `list_changed` tools on the next turn.
+ * Curated turn-1 tool set sized comfortably under Antigravity's ~30 KB eager cap (including
+ * declaration overhead) so `schedule_task`, shared browser controls, and flagship tools never drop.
  */
 export const CURATED_DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "html_preview",
@@ -29,20 +29,12 @@ export const CURATED_DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "t3_thread_send",
   "t3_thread_wait",
   "t3_thread_list",
-  "t3_thread_organize",
+  "t3_environment_links",
   "preview_status",
   "preview_open",
   "preview_snapshot",
   "preview_act",
-  "preview_navigate",
   "t3_preview_close",
-  "t3_worktree_status",
-  "t3_environment_links",
-  "t3_submit_output",
-  "pull_request_read",
-  "pull_request_create",
-  "link_pull_request",
-  "watch_pull_request",
   "schedule_task",
   TOOL_SEARCH,
 ]);
