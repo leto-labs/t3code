@@ -302,6 +302,10 @@ export function makeAntigravityAcpAdapterFlavor(
     replyEndsWithUsageUpdate: true,
     toolOutlivesPrompt: antigravityToolOutlivesPrompt,
     toolContinuesDetached: antigravityDetachedScheduleTool,
+    // agy ACP holds `session/prompt` open for non-daemon native `schedule` calls, blocking queued turns.
+    cancelDetachedScheduleHold: {
+      grace: "30 seconds",
+    },
     // agy sometimes loses the terminal update or wake for a background command or short schedule,
     // which would hold the turn in Working forever. 30 minutes still leaves long commands room.
     postSettleCommandHold: {

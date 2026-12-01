@@ -1684,6 +1684,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
       readonly release: Deferred.Deferred<void>;
       readonly reconcileChecked: Deferred.Deferred<void>;
     };
+    readonly holdPromptUntilCancelled?: boolean;
+    readonly omitInitialUsage?: boolean;
+    readonly secondPromptFailsOnCancel?: EffectAcpSchema.SessionUpdate;
   },
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1706,6 +1709,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     rawInput: { CommandLine: "node fetch_throughput.mjs", ...commandInput },
   } as const;
   let cancels = 0;
+  const cancelled = yield* Deferred.make<void>();
   const prompts: Array<{
     readonly prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>;
     readonly released: Deferred.Deferred<void> | undefined;
@@ -1745,7 +1749,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           ...runtime,
           cancel: Effect.sync(() => {
             cancels += 1;
-          }),
+          }).pipe(Effect.andThen(Deferred.succeed(cancelled, undefined).pipe(Effect.asVoid))),
           handleSessionUpdate: (handler) =>
             Effect.sync(() => {
               sessionUpdate = handler;
@@ -1765,6 +1769,19 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                 yield* Deferred.succeed(promptOptions.dispatched, undefined);
               }
               if (prompts.length > 1) {
+                if (options?.secondPromptFailsOnCancel !== undefined) {
+                  yield* send(options.secondPromptFailsOnCancel);
+                  yield* send({
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Waiting on a second schedule." },
+                  });
+                  yield* send(usage);
+                  yield* Deferred.await(cancelled);
+                  return yield* new EffectAcpErrors.AcpTransportError({
+                    detail: "cancel timed out and killed process",
+                    cause: "cancel-timeout",
+                  });
+                }
                 yield* Deferred.succeed(steered, undefined);
                 if (options?.onSteerPrompt !== undefined) {
                   const handled = yield* options.onSteerPrompt({
@@ -1801,7 +1818,13 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                   content: { type: "text", text: "I'll render once the fetch finishes." },
                 });
               }
-              if (options?.skipInitialUsage !== true) yield* send(usage);
+              if (options?.skipInitialUsage !== true && options?.omitInitialUsage !== true) {
+                yield* send(usage);
+              }
+              if (options?.holdPromptUntilCancelled === true) {
+                yield* Deferred.await(cancelled);
+                return { stopReason: "cancelled" as const };
+              }
               if (steering?.holdsFirstPrompt === true) yield* Deferred.await(steered);
               return { stopReason: "end_turn" as const };
             }),
@@ -2659,6 +2682,319 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         scheduleItem?.type === "turn_item.updated" && scheduleItem.turnItem.status === "completed",
       );
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "cancels an unsettled prompt held only by a long native Run schedule after the grace window, declines late steers cleanly, and consumes late schedule updates",
+    () =>
+      Effect.gen(function* () {
+        const {
+          session,
+          events,
+          offers,
+          providerThread,
+          send,
+          startTurn,
+          until,
+          cancels,
+          releaseSteer,
+        } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: false },
+          {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_23h",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 83340, Prompt: "Next morning check" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_23h",
+        );
+        yield* TestClock.adjust("20 seconds");
+        const beforeGrace = yield* Queue.clear(events);
+        assert.isFalse(
+          beforeGrace.some((event) => event.type === "turn.terminal"),
+          "grace window should not cancel before 30 seconds",
+        );
+        assert.equal(cancels(), 0);
+
+        yield* TestClock.adjust("15 seconds");
+        const finished = yield* until((event) => event.type === "turn.terminal");
+        const terminal = finished.at(-1);
+        assert.isTrue(terminal?.type === "turn.terminal");
+        if (terminal?.type !== "turn.terminal") return;
+        assert.equal(
+          terminal.status,
+          "completed",
+          "turn must finalize completed so queued turns drain without holding the queue",
+        );
+        assert.equal(cancels(), 1);
+        const scheduleItem = finished.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_23h",
+        );
+        assert.isTrue(
+          scheduleItem?.type === "turn_item.updated" && scheduleItem.turnItem.status === "failed",
+        );
+        assert.include(JSON.stringify(scheduleItem), "schedule_task");
+
+        // A steer racing auto-cancellation must receive ProviderAdapterSteerDeclinedError so
+        // EffectWorker re-queues it as a follow-up instead of dropping it.
+        const steerExit = yield* session
+          .steerTurn({
+            threadId: ThreadId.make("thread-antigravity-wake"),
+            runId: RunId.make("run-antigravity-wake-1"),
+            providerThread,
+            providerTurnId: terminal.providerTurnId,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make("message-steer-after-cancel"),
+              text: "follow up while cancelling",
+              attachments: [],
+            },
+          })
+          .pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(steerExit));
+        if (Exit.isFailure(steerExit)) {
+          const error = Cause.squash(steerExit.cause);
+          assert.equal(
+            (error as { readonly _tag?: string })._tag,
+            "ProviderAdapterSteerDeclinedError",
+          );
+        }
+
+        // A late update for the cancelled schedule while idle must not offer a wake or emit an item.
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_23h",
+          status: "completed",
+        });
+        assert.lengthOf(offers, 0);
+        const idleEvents = yield* Queue.clear(events);
+        assert.isFalse(
+          idleEvents.some(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === "call_schedule_23h",
+          ),
+        );
+
+        // A late update during the next turn must also be consumed rather than rewriting run 2.
+        yield* startTurn(2, false);
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_23h",
+          status: "failed",
+        });
+        yield* releaseSteer;
+        const secondTurn = yield* until((event) => event.type === "turn.terminal");
+        const secondTerminal = secondTurn.at(-1);
+        assert.equal(
+          secondTerminal?.type === "turn.terminal" && secondTerminal.status,
+          "completed",
+        );
+        assert.isFalse(
+          secondTurn.some(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === "call_schedule_23h",
+          ),
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "cleans up earlier detached schedules when a detached-schedule cancel fails the prompt with a transport error",
+    () =>
+      Effect.gen(function* () {
+        const { session, startTurn, until } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_earlier_3h",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 10800, Prompt: "Earlier 3h timer" },
+              },
+            ],
+            secondPromptFailsOnCancel: {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_schedule_second_23h",
+              kind: "other",
+              title: "Run schedule",
+              status: "in_progress",
+              rawInput: { DurationSeconds: 83340, Prompt: "Second 23h timer" },
+            },
+          },
+        );
+
+        // Turn 1 settles naturally, detaching call_schedule_earlier_3h on the live transport.
+        yield* startTurn(1, false);
+        yield* until((event) => event.type === "turn.terminal");
+        assert.isTrue(yield* session.hasPendingBackgroundWork!);
+
+        // Turn 2 triggers detached-schedule auto-cancel and fails the prompt with a transport error.
+        yield* startTurn(2, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_second_23h",
+        );
+        yield* TestClock.adjust("35 seconds");
+        const secondTurn = yield* until((event) => event.type === "turn.terminal");
+        const secondTerminal = secondTurn.at(-1);
+        assert.equal(
+          secondTerminal?.type === "turn.terminal" && secondTerminal.status,
+          "completed",
+        );
+        const earlierItem = secondTurn.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_earlier_3h",
+        );
+        assert.isTrue(
+          earlierItem?.type === "turn_item.updated" && earlierItem.turnItem.status === "failed",
+          "earlier detached schedule from the dying process must be failed",
+        );
+        assert.isFalse(
+          yield* session.hasPendingBackgroundWork!,
+          "dead transport detached schedules must not pin the session as busy",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "does not cancel an unsettled prompt held by a short native Run schedule after 30 seconds",
+    () =>
+      Effect.gen(function* () {
+        const { events, startTurn, until, cancels } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_short_held",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 60, Prompt: "Short wait" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_short_held",
+        );
+        yield* TestClock.adjust("1 minute");
+        const drained = yield* Queue.clear(events);
+        assert.isFalse(drained.some((event) => event.type === "turn.terminal"));
+        assert.equal(cancels(), 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "cancels the detached-schedule grace timer when new reply output arrives during the grace window",
+    () =>
+      Effect.gen(function* () {
+        const { events, send, startTurn, until, cancels } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_23h_active",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 83340, Prompt: "Next morning check" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_23h_active",
+        );
+        yield* TestClock.adjust("20 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Still working on another step." },
+        });
+        yield* TestClock.adjust("20 seconds");
+        const drained = yield* Queue.clear(events);
+        assert.isFalse(drained.some((event) => event.type === "turn.terminal"));
+        assert.equal(cancels(), 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "does not let a detached native Run schedule pause promptInactivityTimeout when usage_update never arrives",
+    () =>
+      Effect.gen(function* () {
+        const { startTurn, until } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            omitInitialUsage: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_silent_23h",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 83340, Prompt: "Silent wait" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_silent_23h",
+        );
+        yield* TestClock.adjust("16 minutes");
+        const finished = yield* until((event) => event.type === "turn.terminal");
+        const terminal = finished.at(-1);
+        assert.equal(
+          terminal?.type === "turn.terminal" && terminal.status,
+          "failed",
+          "promptInactivityTimeout must still retire a silent prompt held only by a detached schedule",
+        );
+      }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect(

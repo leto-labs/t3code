@@ -894,13 +894,15 @@ export const layer = Layer.effect(
         ),
     );
 
-    // Reads every run row but only the queued runs' messages, so the cost per
-    // due interval tracks the thread's run count, not its transcript.
+    // Reads only queued run rows and their messages, so the cost per due
+    // interval stays O(queued) even on threads with tens of thousands of runs.
     const queuedOccurrence = Effect.fn("ScheduledTaskService.queuedOccurrence")(function* (
       taskId: ScheduledTaskId,
       threadId: ThreadId,
     ) {
-      const { runs } = yield* threadManagement.getThreadRecords(threadId, ["runs"]);
+      const { runs } = yield* threadManagement.getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["queued"],
+      });
       const queued = runs.filter((run) => run.status === "queued");
       if (queued.length === 0) return null;
       const queuedMessageIds = new Set(queued.map((run) => run.userMessageId));
