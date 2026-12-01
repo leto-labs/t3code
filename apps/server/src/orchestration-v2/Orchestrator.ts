@@ -237,7 +237,11 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
-import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import {
+  planInteractiveQueueInsertion,
+  isAutomaticCompletionRun,
+  queuedRunsInDeliveryOrder,
+} from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
@@ -9312,7 +9316,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.createdBy === "agent" &&
         command.creationSource === "provider" &&
         !(yield* stopReachedRun(command, command.threadId, activeRun.id));
-      let steerFollowUpQueuePosition: number | undefined;
+      let insertedQueuePosition: number | undefined;
+      let interactiveInsertion: ReturnType<typeof planInteractiveQueueInsertion>;
       if (command.steerFollowUpAfterRunOrdinal !== undefined) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
         const steerOrdinal =
@@ -9325,7 +9330,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             item.type === "user_message" && item.ordinal < steerOrdinal ? [item.messageId] : [],
           ),
         );
-        steerFollowUpQueuePosition =
+        insertedQueuePosition =
           Math.max(
             0,
             ...projection.runs
@@ -9337,6 +9342,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               )
               .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
           ) + 1;
+      } else if (
+        queuedRunStop === undefined &&
+        command.scheduledTaskId === undefined &&
+        command.delegatedCompletion === undefined &&
+        command.notification === undefined &&
+        command.restartContinuationOfRunId === undefined &&
+        command.usageLimitContinuationOfRunId === undefined &&
+        command.safeguardsContinuationOfRunId === undefined &&
+        command.idleCompaction === undefined &&
+        command.creationSource !== "provider"
+      ) {
+        const queuedRuns = projection.runs.filter((candidate) => candidate.status === "queued");
+        if (queuedRuns.length > 0) {
+          const loadedMessageIds = new Set(projection.messages.map((message) => message.id));
+          const missingQueuedMessageIds = queuedRuns
+            .map((candidate) => candidate.userMessageId)
+            .filter((messageId) => !loadedMessageIds.has(messageId));
+          const extraQueuedMessages =
+            missingQueuedMessageIds.length === 0
+              ? []
+              : (yield* projectionStore
+                  .getThreadRecords(command.threadId, ["messages"], {
+                    messageIds: missingQueuedMessageIds,
+                  })
+                  .pipe(mapDispatchError(command))).messages;
+          interactiveInsertion = planInteractiveQueueInsertion(
+            {
+              runs: queuedRuns,
+              messages:
+                extraQueuedMessages.length === 0
+                  ? projection.messages
+                  : [...projection.messages, ...extraQueuedMessages],
+            },
+            now,
+          );
+          insertedQueuePosition = interactiveInsertion?.queuePosition;
+        }
       }
       const run: OrchestrationV2Run = {
         id: runId,
@@ -9363,7 +9405,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuePosition:
           queuedRunStop !== undefined
             ? 1
-            : (steerFollowUpQueuePosition ??
+            : (insertedQueuePosition ??
               Math.max(
                 0,
                 ...projection.runs
@@ -9465,13 +9507,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: run,
       });
-      if (steerFollowUpQueuePosition !== undefined) {
+      if (insertedQueuePosition !== undefined) {
         for (const queued of projection.runs) {
-          if (
-            queued.status !== "queued" ||
-            (queued.queuePosition ?? queued.ordinal) < steerFollowUpQueuePosition
-          )
-            continue;
+          if (queued.status !== "queued") continue;
+          const previousPosition = queued.queuePosition ?? queued.ordinal;
+          const queuePosition =
+            interactiveInsertion !== undefined
+              ? interactiveInsertion.positionUpdates.get(queued.id)
+              : previousPosition >= insertedQueuePosition
+                ? previousPosition + 1
+                : undefined;
+          if (queuePosition === undefined) continue;
           yield* emitEvent({
             type: "run.updated",
             threadId: command.threadId,
@@ -9481,7 +9527,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: {
               ...queued,
               ...(heldRunsToRelease.includes(queued) ? { queueHeld: false } : {}),
-              queuePosition: (queued.queuePosition ?? queued.ordinal) + 1,
+              queuePosition,
             },
           });
         }
