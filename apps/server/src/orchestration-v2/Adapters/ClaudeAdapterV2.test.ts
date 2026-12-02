@@ -9190,13 +9190,33 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.deepEqual(
           completed?.providerTurn.turnTokenUsage?.otherUsage,
           {
-            reopened: { inputTokens: 90_000, outputTokens: 3000 },
-            "new runtime": { inputTokens: 90_000, outputTokens: 3000 },
+            reopened: {
+              inputTokens: 90_000,
+              outputTokens: 3000,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+            },
+            "new runtime": {
+              inputTokens: 90_000,
+              outputTokens: 3000,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+            },
             // Without a saved anchor the totals may hold earlier turns, so only the result counts.
             "no anchor": undefined,
-            fresh: { inputTokens: 90_000, outputTokens: 3000 },
+            fresh: {
+              inputTokens: 90_000,
+              outputTokens: 3000,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+            },
             // Older Claude Code restarts a resumed process's ledger, so it counts from zero.
-            "per-process": { inputTokens: 90_000, outputTokens: 3000 },
+            "per-process": {
+              inputTokens: 90_000,
+              outputTokens: 3000,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+            },
           }[scenario],
         );
       }).pipe(
@@ -10006,7 +10026,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             outputTokens: 1,
             cachedInputTokens: 0,
             cacheCreationTokens: 0,
-            otherUsage: { inputTokens: 0, outputTokens: 0 },
+            otherUsage: {
+              inputTokens: 0,
+              outputTokens: 0,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+            },
           });
         }
       }).pipe(
@@ -10021,6 +10046,1426 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       ),
   );
+
+  describe("ClaudeAdapterV2 resumed modelUsage ledger", () => {
+    const testLayer = Layer.mergeAll(
+      NodeServices.layer,
+      NodeCrypto.layer,
+      IdAllocator.layer,
+      McpProviderSessions.layer,
+    );
+
+    const lastProviderTurnUsage = (
+      events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
+    ) => {
+      const updated = events.findLast((event) => event.type === "provider_turn.updated");
+      assert.equal(updated?.type, "provider_turn.updated");
+      return updated?.type === "provider_turn.updated"
+        ? updated.providerTurn.turnTokenUsage
+        : undefined;
+    };
+
+    const lastProviderThread = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) => {
+      const updated = events.findLast((event) => event.type === "provider_thread.updated");
+      assert.equal(updated?.type, "provider_thread.updated");
+      if (updated?.type !== "provider_thread.updated") {
+        throw new Error("Expected provider_thread.updated event");
+      }
+      return updated.providerThread;
+    };
+
+    const makeTranscriptStore = Effect.fnUntraced(function* (prefix: string) {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix });
+      const projectDir = path.join(configDir, "projects", "-workspace");
+      yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+      const linesBySession = new Map<string, Array<string>>();
+      const appendLines = (
+        sessionId: string,
+        lines: ReadonlyArray<string>,
+        trailingNewline = true,
+      ) =>
+        Effect.gen(function* () {
+          const existing = linesBySession.get(sessionId) ?? [];
+          existing.push(...lines);
+          linesBySession.set(sessionId, existing);
+          yield* fileSystem.writeFileString(
+            path.join(projectDir, `${sessionId}.jsonl`),
+            `${existing.join("\n")}${trailingNewline ? "\n" : ""}`,
+          );
+        });
+      const recordTurn = (input: {
+        readonly sessionId?: string;
+        readonly promptUuid: string;
+        readonly replyUuid: string;
+        readonly modelUsage?: SDKResultMessage["modelUsage"];
+        readonly costStateSessionId?: string;
+        readonly partialCostState?: boolean;
+        readonly trailingNewline?: boolean;
+      }) => {
+        const sessionId = input.sessionId ?? WAKE_NATIVE_SESSION;
+        return appendLines(
+          sessionId,
+          [
+            JSON.stringify({
+              isSidechain: false,
+              type: "user",
+              uuid: input.promptUuid,
+              parentUuid: null,
+              sessionId,
+              message: { role: "user", content: "Turn prompt" },
+            }),
+            JSON.stringify({
+              isSidechain: false,
+              type: "assistant",
+              uuid: input.replyUuid,
+              parentUuid: input.promptUuid,
+              sessionId,
+              message: { role: "assistant", content: [{ type: "text", text: "Turn reply" }] },
+            }),
+            ...(input.modelUsage === undefined
+              ? []
+              : [
+                  JSON.stringify(
+                    input.partialCostState === true
+                      ? {
+                          type: "cost-state",
+                          sessionId: input.costStateSessionId ?? sessionId,
+                          modelUsage: input.modelUsage,
+                        }
+                      : {
+                          type: "cost-state",
+                          sessionId: input.costStateSessionId ?? sessionId,
+                          totalCostUSD: 0.1,
+                          totalAPIDuration: 1000,
+                          totalAPIDurationWithoutRetries: 1000,
+                          totalToolDuration: 0,
+                          totalLinesAdded: 0,
+                          totalLinesRemoved: 0,
+                          totalDuration: 1200,
+                          startTime: 1796204089079,
+                          hasUnknownModelCost: false,
+                          modelUsage: input.modelUsage,
+                        },
+                  ),
+                ]),
+          ],
+          input.trailingNewline,
+        );
+      };
+      return {
+        environment: { CLAUDE_CONFIG_DIR: configDir },
+        recordTurn,
+      };
+    });
+
+    it.effect(
+      "persists claudeModelLedger across --resume restarts so cumulative modelUsage never double-counts prior turns and preserves subagent cache splits",
+      () =>
+        Effect.gen(function* () {
+          const transcript = yield* makeTranscriptStore("t3-claude-resume-ledger-");
+          const turn1ModelUsage = {
+            "claude-opus-4-6": {
+              inputTokens: 146,
+              outputTokens: 46_951,
+              cacheReadInputTokens: 13_800_660,
+              cacheCreationInputTokens: 283_703,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+          };
+          // Turn 1: fresh subprocess establishes the baseline ledger.
+          const harness1 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness1.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness1.threadId,
+              providerThread: harness1.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("resume-ledger-attempt-1"),
+              providerTurnOrdinal: 1,
+              text: "Turn 1",
+              attachments: [],
+            }),
+          );
+          yield* harness1.offerAndWait(
+            makeAssistantTextFrame({
+              uuid: "00000000-0000-4000-8000-000000001001",
+              text: "Turn 1 done.",
+            }),
+          );
+          yield* harness1.offerAndWait(
+            makeResultFrame({
+              uuid: "resume-ledger-result-1",
+              result: "Turn 1 done.",
+              usage: {
+                input_tokens: 146,
+                cache_read_input_tokens: 13_800_660,
+                cache_creation_input_tokens: 283_703,
+                output_tokens: 46_951,
+              },
+              modelUsage: turn1ModelUsage,
+            }),
+          );
+          yield* Queue.take(harness1.terminalReceipts);
+          yield* transcript.recordTurn({
+            promptUuid: harness1.promptUuid(0),
+            replyUuid: "00000000-0000-4000-8000-000000001001",
+            modelUsage: turn1ModelUsage,
+          });
+          assert.deepEqual(lastProviderTurnUsage(harness1.events)?.otherUsage, {
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+          });
+          const persistedAfterTurn1 = lastProviderThread(harness1.events);
+          assert.equal(persistedAfterTurn1.nativeMetadata?.claudeModelLedger?.turnOrdinal, 1);
+
+          // Turn 2: fresh adapter session (simulating idle release / server restart) resumes with
+          // cumulative modelUsage = Turn 1 + Turn 2 verified by transcript cost-state.
+          const turn2ModelUsage = {
+            "claude-opus-4-6": {
+              inputTokens: 174,
+              outputTokens: 65_968,
+              cacheReadInputTokens: 17_962_538,
+              cacheCreationInputTokens: 608_451,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+          };
+          const harness2 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness2.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness2.threadId,
+              providerThread: persistedAfterTurn1,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("resume-ledger-attempt-2"),
+              providerTurnOrdinal: 2,
+              nativeThreadHasTurns: true,
+              text: "Turn 2",
+              attachments: [],
+            }),
+          );
+          yield* harness2.offerAndWait(
+            makeAssistantTextFrame({
+              uuid: "00000000-0000-4000-8000-000000001002",
+              text: "Turn 2 done.",
+            }),
+          );
+          yield* harness2.offerAndWait(
+            makeResultFrame({
+              uuid: "resume-ledger-result-2",
+              result: "Turn 2 done.",
+              usage: {
+                input_tokens: 28,
+                cache_read_input_tokens: 4_161_878,
+                cache_creation_input_tokens: 324_748,
+                output_tokens: 19_017,
+              },
+              modelUsage: turn2ModelUsage,
+            }),
+          );
+          yield* Queue.take(harness2.terminalReceipts);
+          yield* transcript.recordTurn({
+            promptUuid: harness2.promptUuid(0),
+            replyUuid: "00000000-0000-4000-8000-000000001002",
+            modelUsage: turn2ModelUsage,
+          });
+          assert.deepEqual(lastProviderTurnUsage(harness2.events)?.otherUsage, {
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+          });
+          const persistedAfterTurn2 = lastProviderThread(harness2.events);
+          assert.equal(persistedAfterTurn2.nativeMetadata?.claudeModelLedger?.turnOrdinal, 2);
+          assert.equal(persistedAfterTurn2.nativeMetadata?.claudeModelLedger?.scope, "cumulative");
+
+          // Turn 3: another --resume restart, this time with a Haiku native subagent.
+          const harness3 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness3.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness3.threadId,
+              providerThread: persistedAfterTurn2,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("resume-ledger-attempt-3"),
+              providerTurnOrdinal: 3,
+              nativeThreadHasTurns: true,
+              text: "Turn 3",
+              attachments: [],
+            }),
+          );
+          yield* harness3.offerAndWait(
+            makeAssistantTextFrame({
+              uuid: "00000000-0000-4000-8000-000000001003",
+              text: "Turn 3 done.",
+            }),
+          );
+          yield* harness3.offerAndWait(
+            makeResultFrame({
+              uuid: "resume-ledger-result-3",
+              result: "Turn 3 done.",
+              usage: {
+                input_tokens: 10,
+                cache_read_input_tokens: 1_870_952,
+                cache_creation_input_tokens: 21_563,
+                output_tokens: 7_834,
+              },
+              modelUsage: {
+                "claude-opus-4-6": {
+                  inputTokens: 184,
+                  outputTokens: 73_802,
+                  cacheReadInputTokens: 19_833_490,
+                  cacheCreationInputTokens: 630_014,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+                "claude-haiku-4-5-20251001": {
+                  inputTokens: 28,
+                  outputTokens: 321,
+                  cacheReadInputTokens: 51_077,
+                  cacheCreationInputTokens: 35_175,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+              },
+            }),
+          );
+          yield* Queue.take(harness3.terminalReceipts);
+          assert.deepEqual(lastProviderTurnUsage(harness3.events)?.otherUsage, {
+            inputTokens: 86_280,
+            outputTokens: 321,
+            cachedInputTokens: 51_077,
+            cacheCreationTokens: 35_175,
+          });
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect(
+      "omits otherUsage on a resumed turn without a contiguous persisted ledger and re-anchors for the next turn",
+      () =>
+        Effect.gen(function* () {
+          const transcript = yield* makeTranscriptStore("t3-claude-reanchor-ledger-");
+          const turn5ModelUsage = {
+            "claude-opus-4-6": {
+              inputTokens: 500,
+              outputTokens: 85_000,
+              cacheReadInputTokens: 25_000_000,
+              cacheCreationInputTokens: 1_500_000,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+          };
+          // Pre-upgrade thread: turn 5 resumes with no persisted claudeModelLedger.
+          const harness1 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness1.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness1.threadId,
+              providerThread: harness1.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("unknown-baseline-attempt-5"),
+              providerTurnOrdinal: 5,
+              nativeThreadHasTurns: true,
+              text: "Turn 5 after upgrade",
+              attachments: [],
+            }),
+          );
+          yield* harness1.offerAndWait(
+            makeAssistantTextFrame({
+              uuid: "00000000-0000-4000-8000-000000001005",
+              text: "Turn 5 done.",
+            }),
+          );
+          yield* harness1.offerAndWait(
+            makeResultFrame({
+              uuid: "unknown-baseline-result-5",
+              result: "Turn 5 done.",
+              usage: {
+                input_tokens: 20,
+                cache_read_input_tokens: 2_000_000,
+                cache_creation_input_tokens: 100_000,
+                output_tokens: 5_000,
+              },
+              modelUsage: turn5ModelUsage,
+            }),
+          );
+          yield* Queue.take(harness1.terminalReceipts);
+          yield* transcript.recordTurn({
+            promptUuid: harness1.promptUuid(0),
+            replyUuid: "00000000-0000-4000-8000-000000001005",
+            modelUsage: turn5ModelUsage,
+          });
+          assert.isUndefined(lastProviderTurnUsage(harness1.events)?.otherUsage);
+          const persistedAfterTurn5 = lastProviderThread(harness1.events);
+          assert.equal(persistedAfterTurn5.nativeMetadata?.claudeModelLedger?.turnOrdinal, 5);
+
+          // Turn 6 is contiguous (5 -> 6) and verified by transcript cost-state, so resumed otherUsage is exact.
+          const turn6ModelUsage = {
+            "claude-opus-4-6": {
+              inputTokens: 515,
+              outputTokens: 89_000,
+              cacheReadInputTokens: 26_000_000,
+              cacheCreationInputTokens: 1_550_000,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+          };
+          const harness2 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness2.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness2.threadId,
+              providerThread: persistedAfterTurn5,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("unknown-baseline-attempt-6"),
+              providerTurnOrdinal: 6,
+              nativeThreadHasTurns: true,
+              text: "Turn 6",
+              attachments: [],
+            }),
+          );
+          yield* harness2.offerAndWait(
+            makeAssistantTextFrame({
+              uuid: "00000000-0000-4000-8000-000000001006",
+              text: "Turn 6 done.",
+            }),
+          );
+          yield* harness2.offerAndWait(
+            makeResultFrame({
+              uuid: "unknown-baseline-result-6",
+              result: "Turn 6 done.",
+              usage: {
+                input_tokens: 15,
+                cache_read_input_tokens: 1_000_000,
+                cache_creation_input_tokens: 50_000,
+                output_tokens: 4_000,
+              },
+              modelUsage: turn6ModelUsage,
+            }),
+          );
+          yield* Queue.take(harness2.terminalReceipts);
+          yield* transcript.recordTurn({
+            promptUuid: harness2.promptUuid(0),
+            replyUuid: "00000000-0000-4000-8000-000000001006",
+            modelUsage: turn6ModelUsage,
+          });
+          assert.deepEqual(lastProviderTurnUsage(harness2.events)?.otherUsage, {
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+          });
+
+          // Turn 8 skips crashed Turn 7 (recorded turnOrdinal 6 !== 8 - 1), so otherUsage is omitted.
+          const persistedAfterTurn6 = lastProviderThread(harness2.events);
+          const harness3 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness3.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness3.threadId,
+              providerThread: persistedAfterTurn6,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("unknown-baseline-attempt-8"),
+              providerTurnOrdinal: 8,
+              nativeThreadHasTurns: true,
+              text: "Turn 8 after crashed Turn 7",
+              attachments: [],
+            }),
+          );
+          yield* harness3.offerAndWait(
+            makeResultFrame({
+              uuid: "unknown-baseline-result-8",
+              result: "Turn 8 done.",
+              usage: {
+                input_tokens: 10,
+                cache_read_input_tokens: 500_000,
+                cache_creation_input_tokens: 10_000,
+                output_tokens: 2_000,
+              },
+              modelUsage: {
+                "claude-opus-4-6": {
+                  inputTokens: 600,
+                  outputTokens: 99_000,
+                  cacheReadInputTokens: 29_000_000,
+                  cacheCreationInputTokens: 1_700_000,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+              },
+            }),
+          );
+          yield* Queue.take(harness3.terminalReceipts);
+          assert.isUndefined(lastProviderTurnUsage(harness3.events)?.otherUsage);
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect(
+      "re-anchors an ambiguous fresh-to-compact resume, then reports exact compaction tokens once cumulative scope is established",
+      () =>
+        Effect.gen(function* () {
+          const transcript = yield* makeTranscriptStore("t3-claude-compact-ledger-");
+          const init = (uuid: string) =>
+            claudeSdkFrame({
+              type: "system",
+              subtype: "init",
+              claude_code_version: "2.1.285",
+              uuid,
+              session_id: WAKE_NATIVE_SESSION,
+            });
+          const harness1 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness1.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness1.threadId,
+              providerThread: harness1.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("resume-compact-attempt-1"),
+              providerTurnOrdinal: 1,
+              text: "Turn 1",
+              attachments: [],
+            }),
+          );
+          yield* harness1.offerAndWait(init("resume-compact-init-1"));
+          yield* harness1.offerAndWait(
+            makeAssistantTextFrame({
+              uuid: "00000000-0000-4000-8000-000000002001",
+              text: "Turn 1 done.",
+            }),
+          );
+          yield* harness1.offerAndWait(
+            makeResultFrame({
+              uuid: "resume-compact-result-1",
+              result: "Turn 1 done.",
+              usage: {
+                input_tokens: 10,
+                cache_read_input_tokens: 100_000,
+                cache_creation_input_tokens: 20_000,
+                output_tokens: 1_000,
+              },
+              modelUsage: {
+                "claude-opus-4-6": {
+                  inputTokens: 10,
+                  outputTokens: 1_000,
+                  cacheReadInputTokens: 100_000,
+                  cacheCreationInputTokens: 20_000,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+              },
+            }),
+          );
+          yield* Queue.take(harness1.terminalReceipts);
+          const persistedAfterTurn1 = lastProviderThread(harness1.events);
+          assert.equal(persistedAfterTurn1.nativeMetadata?.claudeModelLedger?.scope, "fresh");
+
+          // Turn 2: without transcript cost-state evidence, resuming straight into /compact is ambiguous.
+          const turn2ModelUsage = {
+            "claude-opus-4-6": {
+              inputTokens: 25,
+              outputTokens: 1_850,
+              cacheReadInputTokens: 155_000,
+              cacheCreationInputTokens: 21_500,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+          };
+          const harness2 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness2.runtime.compactThread!(
+            makeClaudeTestTurnInput({
+              threadId: harness2.threadId,
+              providerThread: persistedAfterTurn1,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("resume-compact-attempt-2"),
+              providerTurnOrdinal: 2,
+              nativeThreadHasTurns: true,
+              text: "/compact",
+              attachments: [],
+            }),
+          );
+          yield* harness2.offerAndWait(init("resume-compact-init-2"));
+          yield* harness2.offerAndWait({
+            ...makeResultFrame({
+              uuid: "resume-compact-result-2",
+              result: "",
+              usage: {
+                input_tokens: 0,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                output_tokens: 0,
+              },
+              modelUsage: turn2ModelUsage,
+            }),
+            local_command: "compact",
+          } as SDKMessage);
+          yield* Queue.take(harness2.terminalReceipts);
+          yield* transcript.recordTurn({
+            promptUuid: harness1.promptUuid(0),
+            replyUuid: "00000000-0000-4000-8000-000000002001",
+            modelUsage: turn2ModelUsage,
+          });
+          assert.isUndefined(lastProviderTurnUsage(harness2.events)?.otherUsage);
+          const persistedAfterTurn2 = lastProviderThread(harness2.events);
+          assert.equal(persistedAfterTurn2.nativeMetadata?.claudeModelLedger?.scope, "unknown");
+
+          // Turn 3: verified transcript cost-state establishes cumulative mode.
+          const turn3ModelUsage = {
+            "claude-opus-4-6": {
+              inputTokens: 40,
+              outputTokens: 2_250,
+              cacheReadInputTokens: 205_000,
+              cacheCreationInputTokens: 26_500,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+          };
+          const harness3 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness3.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness3.threadId,
+              providerThread: persistedAfterTurn2,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("resume-compact-attempt-3"),
+              providerTurnOrdinal: 3,
+              nativeThreadHasTurns: true,
+              text: "Turn 3",
+              attachments: [],
+            }),
+          );
+          yield* harness3.offerAndWait(init("resume-compact-init-3"));
+          yield* harness3.offerAndWait(
+            makeAssistantTextFrame({
+              uuid: "00000000-0000-4000-8000-000000002003",
+              text: "Turn 3 done.",
+            }),
+          );
+          yield* harness3.offerAndWait(
+            makeResultFrame({
+              uuid: "resume-compact-result-3",
+              result: "Turn 3 done.",
+              usage: {
+                input_tokens: 15,
+                cache_read_input_tokens: 50_000,
+                cache_creation_input_tokens: 5_000,
+                output_tokens: 400,
+              },
+              modelUsage: turn3ModelUsage,
+            }),
+          );
+          yield* Queue.take(harness3.terminalReceipts);
+          yield* transcript.recordTurn({
+            promptUuid: harness3.promptUuid(0),
+            replyUuid: "00000000-0000-4000-8000-000000002003",
+            modelUsage: turn3ModelUsage,
+          });
+          const persistedAfterTurn3 = lastProviderThread(harness3.events);
+          assert.equal(persistedAfterTurn3.nativeMetadata?.claudeModelLedger?.scope, "cumulative");
+
+          // Turn 4: resumed /compact with established cumulative scope reports exact compaction cost.
+          const harness4 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness4.runtime.compactThread!(
+            makeClaudeTestTurnInput({
+              threadId: harness4.threadId,
+              providerThread: persistedAfterTurn3,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("resume-compact-attempt-4"),
+              providerTurnOrdinal: 4,
+              nativeThreadHasTurns: true,
+              text: "/compact",
+              attachments: [],
+            }),
+          );
+          yield* harness4.offerAndWait(init("resume-compact-init-4"));
+          yield* harness4.offerAndWait({
+            ...makeResultFrame({
+              uuid: "resume-compact-result-4",
+              result: "",
+              usage: {
+                input_tokens: 0,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                output_tokens: 0,
+              },
+              modelUsage: {
+                "claude-opus-4-6": {
+                  inputTokens: 55,
+                  outputTokens: 3_100,
+                  cacheReadInputTokens: 260_000,
+                  cacheCreationInputTokens: 28_000,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+              },
+            }),
+            local_command: "compact",
+          } as SDKMessage);
+          yield* Queue.take(harness4.terminalReceipts);
+          assert.deepEqual(lastProviderTurnUsage(harness4.events)?.otherUsage, {
+            inputTokens: 56_515,
+            outputTokens: 850,
+            cachedInputTokens: 55_000,
+            cacheCreationTokens: 1_500,
+          });
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect(
+      "preserves the valid ledger when a startup retry adopts a new native session id",
+      () =>
+        Effect.gen(function* () {
+          const transcript = yield* makeTranscriptStore("t3-claude-adopted-ledger-");
+          const adoptedSessionId = "adopted-ledger-native-session";
+          const turn1ModelUsage = {
+            "claude-opus-4-6": {
+              inputTokens: 10,
+              outputTokens: 500,
+              cacheReadInputTokens: 50_000,
+              cacheCreationInputTokens: 10_000,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+          };
+          const harness1 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness1.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness1.threadId,
+              providerThread: harness1.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("adopted-ledger-attempt-1"),
+              providerTurnOrdinal: 1,
+              text: "Turn 1",
+              attachments: [],
+            }),
+          );
+          yield* harness1.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "init",
+              claude_code_version: "2.1.285",
+              uuid: "adopted-ledger-init-1",
+              session_id: adoptedSessionId,
+            }),
+          );
+          yield* harness1.offerAndWait(
+            makeAssistantTextFrame({
+              uuid: "00000000-0000-4000-8000-000000003001",
+              text: "Turn 1 done.",
+            }),
+          );
+          yield* harness1.offerAndWait(
+            makeResultFrame({
+              uuid: "adopted-ledger-result-1",
+              result: "Turn 1 done.",
+              usage: {
+                input_tokens: 10,
+                cache_read_input_tokens: 50_000,
+                cache_creation_input_tokens: 10_000,
+                output_tokens: 500,
+              },
+              modelUsage: turn1ModelUsage,
+            }),
+          );
+          yield* Queue.take(harness1.terminalReceipts);
+          yield* transcript.recordTurn({
+            sessionId: adoptedSessionId,
+            promptUuid: harness1.promptUuid(0),
+            replyUuid: "00000000-0000-4000-8000-000000003001",
+            modelUsage: turn1ModelUsage,
+          });
+          const adoptedThread = lastProviderThread(harness1.events);
+          assert.equal(adoptedThread.nativeThreadRef?.nativeId, adoptedSessionId);
+          assert.equal(adoptedThread.nativeMetadata?.claudeModelLedger?.turnOrdinal, 1);
+          assert.equal(adoptedThread.nativeMetadata?.claudeModelLedger?.scope, "fresh");
+
+          // Turn 2 resumes the adopted session id with a Haiku subagent; verified cost-state yields exact otherUsage.
+          const harness2 = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          yield* harness2.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness2.threadId,
+              providerThread: adoptedThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("adopted-ledger-attempt-2"),
+              providerTurnOrdinal: 2,
+              nativeThreadHasTurns: true,
+              text: "Turn 2",
+              attachments: [],
+            }),
+          );
+          assert.equal(harness2.getOpenedOptions()?.resume, adoptedSessionId);
+          yield* harness2.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "init",
+              claude_code_version: "2.1.285",
+              uuid: "adopted-ledger-init-2",
+              session_id: adoptedSessionId,
+            }),
+          );
+          yield* harness2.offerAndWait(
+            makeResultFrame({
+              uuid: "adopted-ledger-result-2",
+              result: "Turn 2 done.",
+              usage: {
+                input_tokens: 20,
+                cache_read_input_tokens: 30_000,
+                cache_creation_input_tokens: 2_000,
+                output_tokens: 300,
+              },
+              modelUsage: {
+                "claude-opus-4-6": {
+                  inputTokens: 30,
+                  outputTokens: 800,
+                  cacheReadInputTokens: 80_000,
+                  cacheCreationInputTokens: 12_000,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+                "claude-haiku-4-5-20251001": {
+                  inputTokens: 15,
+                  outputTokens: 90,
+                  cacheReadInputTokens: 4_000,
+                  cacheCreationInputTokens: 1_000,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+              },
+            }),
+          );
+          yield* Queue.take(harness2.terminalReceipts);
+          assert.deepEqual(lastProviderTurnUsage(harness2.events)?.otherUsage, {
+            inputTokens: 5_015,
+            outputTokens: 90,
+            cachedInputTokens: 4_000,
+            cacheCreationTokens: 1_000,
+          });
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect(
+      "invalidates an established cumulative ledger after an external terminal turn on both stale live process replacement and idle reopen",
+      () =>
+        Effect.gen(function* () {
+          const runExternalTurnCase = Effect.fnUntraced(function* (mode: "live" | "idle") {
+            const transcript = yield* makeTranscriptStore(`t3-claude-external-${mode}-`);
+            const now = yield* DateTime.now;
+            const replyUuid = "00000000-0000-4000-8000-000000000e01";
+            const persistedCumulativeThread: OrchestrationV2ProviderThread = {
+              ...(yield* makeWakeHarnessWithOptions({ environment: transcript.environment }))
+                .providerThread,
+              nativeMetadata: {
+                claudeModelLedger: {
+                  turnOrdinal: 1,
+                  scope: "cumulative",
+                  claudeCodeVersion: "2.1.285",
+                  lastMessageUuid: replyUuid,
+                  models: {
+                    "claude-opus-4-6": {
+                      inputTokens: 10_100,
+                      outputTokens: 200,
+                      cachedInputTokens: 10_000,
+                      cacheCreationTokens: 0,
+                    },
+                  },
+                },
+              },
+            };
+            const turn1ModelUsage = {
+              "claude-opus-4-6": {
+                inputTokens: 100,
+                outputTokens: 200,
+                cacheReadInputTokens: 10_000,
+                cacheCreationInputTokens: 0,
+                webSearchRequests: 0,
+                costUSD: 0,
+                contextWindow: 200_000,
+                maxOutputTokens: 32_000,
+              },
+            };
+
+            let targetHarness: Effect.Success<ReturnType<typeof makeWakeHarnessWithOptions>>;
+            let nextProviderThread: OrchestrationV2ProviderThread;
+            let nextOrdinal: number;
+
+            if (mode === "live") {
+              const harness = yield* makeWakeHarnessWithOptions({
+                environment: transcript.environment,
+                freshQueueOnReopen: true,
+              });
+              // Turn 2 runs on the live process from an established cumulative baseline, leaving
+              // a live process with cumulative scope at ordinal 2.
+              yield* transcript.recordTurn({
+                promptUuid: "00000000-0000-4000-8000-000000000e00",
+                replyUuid,
+                modelUsage: turn1ModelUsage,
+              });
+              yield* harness.runtime.startTurn(
+                makeClaudeTestTurnInput({
+                  threadId: harness.threadId,
+                  providerThread: persistedCumulativeThread,
+                  now,
+                  attemptId: RunAttemptId.make("external-live-turn-2"),
+                  providerTurnOrdinal: 2,
+                  nativeThreadHasTurns: true,
+                  text: "Turn 2",
+                  attachments: [],
+                }),
+              );
+              yield* harness.offerAndWait(
+                claudeSdkFrame({
+                  type: "system",
+                  subtype: "init",
+                  claude_code_version: "2.1.285",
+                  uuid: "external-live-init-2",
+                  session_id: WAKE_NATIVE_SESSION,
+                }),
+              );
+              const reply2Uuid = "00000000-0000-4000-8000-000000000e02";
+              yield* harness.offerAndWait(
+                makeAssistantTextFrame({ uuid: reply2Uuid, text: "Turn 2." }),
+              );
+              const turn2ModelUsage = {
+                "claude-opus-4-6": {
+                  inputTokens: 150,
+                  outputTokens: 300,
+                  cacheReadInputTokens: 20_000,
+                  cacheCreationInputTokens: 0,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+              };
+              yield* harness.offerAndWait(
+                makeResultFrame({
+                  uuid: "external-live-result-2",
+                  result: "Turn 2.",
+                  usage: {
+                    input_tokens: 50,
+                    cache_read_input_tokens: 10_000,
+                    cache_creation_input_tokens: 0,
+                    output_tokens: 100,
+                  },
+                  modelUsage: turn2ModelUsage,
+                }),
+              );
+              yield* Queue.take(harness.terminalReceipts);
+              const afterTurn2 = lastProviderThread(harness.events);
+              assert.equal(afterTurn2.nativeMetadata?.claudeModelLedger?.scope, "cumulative");
+              yield* transcript.recordTurn({
+                promptUuid: harness.promptUuid(0),
+                replyUuid: reply2Uuid,
+                modelUsage: turn2ModelUsage,
+              });
+              // External terminal `claude --resume` turn appended while live process sits idle.
+              yield* transcript.recordTurn({
+                promptUuid: "00000000-0000-4000-8000-000000000e10",
+                replyUuid: "00000000-0000-4000-8000-000000000e11",
+              });
+              targetHarness = harness;
+              nextProviderThread = afterTurn2;
+              nextOrdinal = 3;
+            } else {
+              // Idle release / server restart: no live process; transcript gained an external turn
+              // after turn 1's recorded lastMessageUuid.
+              yield* transcript.recordTurn({
+                promptUuid: "00000000-0000-4000-8000-000000000e00",
+                replyUuid,
+                modelUsage: turn1ModelUsage,
+              });
+              yield* transcript.recordTurn({
+                promptUuid: "00000000-0000-4000-8000-000000000e10",
+                replyUuid: "00000000-0000-4000-8000-000000000e11",
+              });
+              targetHarness = yield* makeWakeHarnessWithOptions({
+                environment: transcript.environment,
+              });
+              nextProviderThread = persistedCumulativeThread;
+              nextOrdinal = 2;
+            }
+
+            yield* targetHarness.runtime.startTurn(
+              makeClaudeTestTurnInput({
+                threadId: targetHarness.threadId,
+                providerThread: nextProviderThread,
+                now,
+                attemptId: RunAttemptId.make(`external-${mode}-next`),
+                providerTurnOrdinal: nextOrdinal,
+                nativeThreadHasTurns: true,
+                text: "Next T3 turn",
+                attachments: [],
+              }),
+            );
+            assert.equal(targetHarness.getOpenedOptions()?.resume, WAKE_NATIVE_SESSION);
+            yield* targetHarness.offerAndWait(
+              claudeSdkFrame({
+                type: "system",
+                subtype: "init",
+                claude_code_version: "2.1.285",
+                uuid: `external-${mode}-init-next`,
+                session_id: WAKE_NATIVE_SESSION,
+              }),
+            );
+            yield* targetHarness.offerAndWait(
+              makeResultFrame({
+                uuid: `external-${mode}-result-next`,
+                result: "Next T3 turn.",
+                usage: {
+                  input_tokens: 50,
+                  cache_read_input_tokens: 15_000,
+                  cache_creation_input_tokens: 0,
+                  output_tokens: 100,
+                },
+                modelUsage: {
+                  "claude-opus-4-6": {
+                    inputTokens: 300,
+                    outputTokens: 5_400,
+                    cacheReadInputTokens: 535_000,
+                    cacheCreationInputTokens: 0,
+                    webSearchRequests: 0,
+                    costUSD: 0,
+                    contextWindow: 200_000,
+                    maxOutputTokens: 32_000,
+                  },
+                },
+              }),
+            );
+            yield* Queue.take(targetHarness.terminalReceipts);
+            // Must omit otherUsage instead of charging the external terminal turn's ~500k tokens to T3.
+            assert.isUndefined(lastProviderTurnUsage(targetHarness.events)?.otherUsage);
+          });
+
+          yield* runExternalTurnCase("live");
+          yield* runExternalTurnCase("idle");
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect(
+      "refuses cumulative subtraction when cost-state is incomplete, mismatched by sessionId, or transcript is missing",
+      () =>
+        Effect.gen(function* () {
+          const runRejectedCase = Effect.fnUntraced(function* (
+            kind: "missing_transcript" | "partial_cost_state" | "wrong_session_id",
+          ) {
+            const transcript = yield* makeTranscriptStore(`t3-claude-invalid-cs-${kind}-`);
+            const now = yield* DateTime.now;
+            const replyUuid = "00000000-0000-4000-8000-000000000f01";
+            const turn1ModelUsage = {
+              "claude-sonnet-4-6": {
+                inputTokens: 100,
+                outputTokens: 10,
+                cacheReadInputTokens: 0,
+                cacheCreationInputTokens: 0,
+                webSearchRequests: 0,
+                costUSD: 0,
+                contextWindow: 200_000,
+                maxOutputTokens: 32_000,
+              },
+            };
+            if (kind !== "missing_transcript") {
+              yield* transcript.recordTurn({
+                promptUuid: "00000000-0000-4000-8000-000000000f00",
+                replyUuid,
+                modelUsage: turn1ModelUsage,
+                ...(kind === "partial_cost_state" ? { partialCostState: true } : {}),
+                ...(kind === "wrong_session_id"
+                  ? { costStateSessionId: "00000000-0000-4000-8000-999999999999" }
+                  : {}),
+              });
+            }
+            const harness = yield* makeWakeHarnessWithOptions({
+              environment: transcript.environment,
+            });
+            const persistedThread: OrchestrationV2ProviderThread = {
+              ...harness.providerThread,
+              nativeMetadata: {
+                claudeModelLedger: {
+                  turnOrdinal: 1,
+                  scope: kind === "missing_transcript" ? "cumulative" : "fresh",
+                  claudeCodeVersion: "2.1.285",
+                  lastMessageUuid: replyUuid,
+                  models: {
+                    "claude-sonnet-4-6": {
+                      inputTokens: 100,
+                      outputTokens: 10,
+                      cachedInputTokens: 0,
+                      cacheCreationTokens: 0,
+                    },
+                  },
+                },
+              },
+            };
+            yield* harness.runtime.startTurn(
+              makeClaudeTestTurnInput({
+                threadId: harness.threadId,
+                providerThread: persistedThread,
+                now,
+                attemptId: RunAttemptId.make(`invalid-cs-${kind}`),
+                providerTurnOrdinal: 2,
+                nativeThreadHasTurns: true,
+                text: "Turn 2",
+                attachments: [],
+              }),
+            );
+            yield* harness.offerAndWait(
+              claudeSdkFrame({
+                type: "system",
+                subtype: "init",
+                claude_code_version: "2.1.285",
+                uuid: `invalid-cs-init-${kind}`,
+                session_id: WAKE_NATIVE_SESSION,
+              }),
+            );
+            // Exact totals match (100/10 + 150/15 = 250/25) must still stay unknown when cost-state
+            // is incomplete, belongs to another session, or transcript cannot be read.
+            yield* harness.offerAndWait(
+              makeResultFrame({
+                uuid: `invalid-cs-result-${kind}`,
+                result: "Turn 2.",
+                usage: {
+                  input_tokens: 150,
+                  cache_read_input_tokens: 0,
+                  cache_creation_input_tokens: 0,
+                  output_tokens: 15,
+                },
+                modelUsage: {
+                  "claude-sonnet-4-6": {
+                    inputTokens: 250,
+                    outputTokens: 25,
+                    cacheReadInputTokens: 0,
+                    cacheCreationInputTokens: 0,
+                    webSearchRequests: 0,
+                    costUSD: 0,
+                    contextWindow: 200_000,
+                    maxOutputTokens: 32_000,
+                  },
+                },
+              }),
+            );
+            yield* Queue.take(harness.terminalReceipts);
+            assert.isUndefined(lastProviderTurnUsage(harness.events)?.otherUsage);
+            assert.equal(
+              lastProviderThread(harness.events).nativeMetadata?.claudeModelLedger?.scope,
+              "unknown",
+            );
+          });
+
+          yield* runRejectedCase("missing_transcript");
+          yield* runRejectedCase("partial_cost_state");
+          yield* runRejectedCase("wrong_session_id");
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect(
+      "verifies a final cost-state row without a trailing newline instead of treating the transcript as reset-mode",
+      () =>
+        Effect.gen(function* () {
+          const transcript = yield* makeTranscriptStore("t3-claude-no-eof-nl-");
+          const now = yield* DateTime.now;
+          const replyUuid = "00000000-0000-4000-8000-000000000f11";
+          yield* transcript.recordTurn({
+            promptUuid: "00000000-0000-4000-8000-000000000f10",
+            replyUuid,
+            trailingNewline: false,
+            modelUsage: {
+              "claude-sonnet-4-6": {
+                inputTokens: 100,
+                outputTokens: 10,
+                cacheReadInputTokens: 0,
+                cacheCreationInputTokens: 0,
+                webSearchRequests: 0,
+                costUSD: 0,
+                contextWindow: 200_000,
+                maxOutputTokens: 32_000,
+              },
+            },
+          });
+          const harness = yield* makeWakeHarnessWithOptions({
+            environment: transcript.environment,
+          });
+          const persistedThread: OrchestrationV2ProviderThread = {
+            ...harness.providerThread,
+            nativeMetadata: {
+              claudeModelLedger: {
+                turnOrdinal: 1,
+                scope: "fresh",
+                claudeCodeVersion: "2.1.285",
+                lastMessageUuid: replyUuid,
+                models: {
+                  "claude-sonnet-4-6": {
+                    inputTokens: 100,
+                    outputTokens: 10,
+                    cachedInputTokens: 0,
+                    cacheCreationTokens: 0,
+                  },
+                },
+              },
+            },
+          };
+          yield* harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: persistedThread,
+              now,
+              attemptId: RunAttemptId.make("no-eof-nl-turn-2"),
+              providerTurnOrdinal: 2,
+              nativeThreadHasTurns: true,
+              text: "Turn 2",
+              attachments: [],
+            }),
+          );
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "init",
+              claude_code_version: "2.1.285",
+              uuid: "no-eof-nl-init-2",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* harness.offerAndWait(
+            makeResultFrame({
+              uuid: "no-eof-nl-result-2",
+              result: "Turn 2.",
+              usage: {
+                input_tokens: 150,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                output_tokens: 15,
+              },
+              modelUsage: {
+                "claude-sonnet-4-6": {
+                  inputTokens: 250,
+                  outputTokens: 25,
+                  cacheReadInputTokens: 0,
+                  cacheCreationInputTokens: 0,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+              },
+            }),
+          );
+          yield* Queue.take(harness.terminalReceipts);
+          assert.deepEqual(lastProviderTurnUsage(harness.events)?.otherUsage, {
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+          });
+          assert.equal(
+            lastProviderThread(harness.events).nativeMetadata?.claudeModelLedger?.scope,
+            "cumulative",
+          );
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    it.effect(
+      "re-anchors when resuming across a reset-mode CLI to cumulative CLI upgrade instead of leaking historical tokens",
+      () =>
+        Effect.gen(function* () {
+          // Turn 1: fresh CLI v1 reports 100 output tokens.
+          const harness1 = yield* makeWakeHarnessWithOptions();
+          yield* harness1.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness1.threadId,
+              providerThread: harness1.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("scope-upgrade-attempt-1"),
+              providerTurnOrdinal: 1,
+              text: "Turn 1",
+              attachments: [],
+            }),
+          );
+          yield* harness1.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "init",
+              claude_code_version: "2.1.111",
+              uuid: "scope-upgrade-init-1",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* harness1.offerAndWait(
+            makeResultFrame({
+              uuid: "scope-upgrade-result-1",
+              result: "Turn 1 done.",
+              usage: {
+                input_tokens: 1_000,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                output_tokens: 100,
+              },
+              modelUsage: {
+                "claude-sonnet-4-6": {
+                  inputTokens: 1_000,
+                  outputTokens: 100,
+                  cacheReadInputTokens: 0,
+                  cacheCreationInputTokens: 0,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+              },
+            }),
+          );
+          yield* Queue.take(harness1.terminalReceipts);
+          const afterTurn1 = lastProviderThread(harness1.events);
+
+          // Turn 2: reset-mode CLI v1 resets modelUsage to 20 output tokens -> persists scope "process".
+          const harness2 = yield* makeWakeHarnessWithOptions();
+          yield* harness2.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness2.threadId,
+              providerThread: afterTurn1,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("scope-upgrade-attempt-2"),
+              providerTurnOrdinal: 2,
+              nativeThreadHasTurns: true,
+              text: "Turn 2",
+              attachments: [],
+            }),
+          );
+          yield* harness2.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "init",
+              claude_code_version: "2.1.111",
+              uuid: "scope-upgrade-init-2",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* harness2.offerAndWait(
+            makeResultFrame({
+              uuid: "scope-upgrade-result-2",
+              result: "Turn 2 done.",
+              usage: {
+                input_tokens: 200,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                output_tokens: 20,
+              },
+              modelUsage: {
+                "claude-sonnet-4-6": {
+                  inputTokens: 200,
+                  outputTokens: 20,
+                  cacheReadInputTokens: 0,
+                  cacheCreationInputTokens: 0,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+              },
+            }),
+          );
+          yield* Queue.take(harness2.terminalReceipts);
+          const afterTurn2 = lastProviderThread(harness2.events);
+          assert.equal(afterTurn2.nativeMetadata?.claudeModelLedger?.scope, "process");
+
+          // Turn 3: cumulative CLI v2 restores turns 1 + 2 + 3 = 125 output tokens (main = 5).
+          // Must re-anchor (omit otherUsage) instead of subtracting 20 and emitting 100 historical tokens.
+          const harness3 = yield* makeWakeHarnessWithOptions();
+          yield* harness3.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness3.threadId,
+              providerThread: afterTurn2,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("scope-upgrade-attempt-3"),
+              providerTurnOrdinal: 3,
+              nativeThreadHasTurns: true,
+              text: "Turn 3",
+              attachments: [],
+            }),
+          );
+          yield* harness3.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "init",
+              claude_code_version: "2.1.285",
+              uuid: "scope-upgrade-init-3",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* harness3.offerAndWait(
+            makeResultFrame({
+              uuid: "scope-upgrade-result-3",
+              result: "Turn 3 done.",
+              usage: {
+                input_tokens: 50,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                output_tokens: 5,
+              },
+              modelUsage: {
+                "claude-sonnet-4-6": {
+                  inputTokens: 1_250,
+                  outputTokens: 125,
+                  cacheReadInputTokens: 0,
+                  cacheCreationInputTokens: 0,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 200_000,
+                  maxOutputTokens: 32_000,
+                },
+              },
+            }),
+          );
+          yield* Queue.take(harness3.terminalReceipts);
+          assert.isUndefined(lastProviderTurnUsage(harness3.events)?.otherUsage);
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+  });
 
   it.effect("shows automatic compaction before its boundary and completes the same item", () =>
     Effect.gen(function* () {
@@ -14759,7 +16204,61 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
   it.effect("ignores a zero-turn task-notification origin result during a normal user turn", () =>
     Effect.gen(function* () {
-      const harness = yield* makeWakeHarness;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const configDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-claude-stale-notif-ledger-",
+      });
+      const projectDir = path.join(configDir, "projects", "-workspace");
+      yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+      const prevReplyUuid = "00000000-0000-4000-8000-000000000101";
+      yield* fileSystem.writeFileString(
+        path.join(projectDir, `${WAKE_NATIVE_SESSION}.jsonl`),
+        [
+          JSON.stringify({
+            isSidechain: false,
+            type: "user",
+            uuid: "00000000-0000-4000-8000-000000000100",
+            parentUuid: null,
+            sessionId: WAKE_NATIVE_SESSION,
+            message: { role: "user", content: "Turn 1" },
+          }),
+          JSON.stringify({
+            isSidechain: false,
+            type: "assistant",
+            uuid: prevReplyUuid,
+            parentUuid: "00000000-0000-4000-8000-000000000100",
+            sessionId: WAKE_NATIVE_SESSION,
+            message: { role: "assistant", content: [{ type: "text", text: "Turn 1 done." }] },
+          }),
+          JSON.stringify({
+            type: "cost-state",
+            sessionId: WAKE_NATIVE_SESSION,
+            totalCostUSD: 0.1,
+            totalAPIDuration: 1000,
+            totalAPIDurationWithoutRetries: 1000,
+            totalToolDuration: 0,
+            totalLinesAdded: 0,
+            totalLinesRemoved: 0,
+            totalDuration: 1200,
+            startTime: 1796204089079,
+            hasUnknownModelCost: false,
+            modelUsage: {
+              "claude-opus-4-6": {
+                inputTokens: 1_000,
+                outputTokens: 1_000,
+                cacheReadInputTokens: 80_000,
+                cacheCreationInputTokens: 19_000,
+                webSearchRequests: 0,
+                costUSD: 0.1,
+              },
+            },
+          }),
+        ].join("\n") + "\n",
+      );
+      const harness = yield* makeWakeHarnessWithOptions({
+        environment: { CLAUDE_CONFIG_DIR: configDir },
+      });
       const now = yield* DateTime.now;
       const probeAssistantText = "Probe after stale task-notification result.";
       const recoveryAssistantText = "Recovered after the interrupt; continuing.";
@@ -14772,9 +16271,29 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* harness.runtime.startTurn(
         makeClaudeTestTurnInput({
           threadId: harness.threadId,
-          providerThread: harness.providerThread,
+          providerThread: {
+            ...harness.providerThread,
+            nativeMetadata: {
+              ...harness.providerThread.nativeMetadata,
+              claudeModelLedger: {
+                turnOrdinal: 1,
+                scope: "cumulative",
+                lastMessageUuid: prevReplyUuid,
+                models: {
+                  "claude-opus-4-6": {
+                    inputTokens: 100_000,
+                    outputTokens: 1_000,
+                    cachedInputTokens: 80_000,
+                    cacheCreationTokens: 19_000,
+                  },
+                },
+              },
+            },
+          },
           now,
           attemptId: RunAttemptId.make("attempt-claude-stale-notif-1"),
+          providerTurnOrdinal: 2,
+          nativeThreadHasTurns: true,
           text: "Continue after interrupt.",
           attachments: [],
         }),
@@ -14821,6 +16340,34 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         makeResultFrame({
           uuid: "00000000-0000-4000-8000-000000000109",
           result: recoveryAssistantText,
+          usage: {
+            input_tokens: 10,
+            cache_read_input_tokens: 20_000,
+            cache_creation_input_tokens: 1_000,
+            output_tokens: 250,
+          },
+          modelUsage: {
+            "claude-opus-4-6": {
+              inputTokens: 1_010,
+              outputTokens: 1_250,
+              cacheReadInputTokens: 100_000,
+              cacheCreationInputTokens: 20_000,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+            "claude-haiku-4-5-20251001": {
+              inputTokens: 12,
+              outputTokens: 75,
+              cacheReadInputTokens: 3_000,
+              cacheCreationInputTokens: 500,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+          },
         }),
       );
 
@@ -14828,7 +16375,22 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.equal(harness.terminalEvents()[0]?.status, "completed");
       assert.isTrue(hasMessageText(recoveryAssistantText));
       assert.isFalse(hasMessageText(staleResultText));
+      const completedTurn = harness.events.findLast(
+        (event) => event.type === "provider_turn.updated",
+      );
+      assert.deepEqual(
+        completedTurn?.type === "provider_turn.updated"
+          ? completedTurn.providerTurn.turnTokenUsage?.otherUsage
+          : undefined,
+        {
+          inputTokens: 3_512,
+          outputTokens: 75,
+          cachedInputTokens: 3_000,
+          cacheCreationTokens: 500,
+        },
+      );
     }).pipe(
+      Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,
