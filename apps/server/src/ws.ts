@@ -1,6 +1,7 @@
 import {
   AgentToolsListError,
   GitCommandError,
+  isDelegatedAppThread,
   OrchestrationDispatchCommandError,
 } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
@@ -1758,6 +1759,10 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
               batchedShells === null
                 ? yield* threadManagement.getThreadShell(threadId)
                 : (batchedShells.get(threadId) ?? null);
+            // Register older-settled or unarchived delegated threads once they emit a lifecycle event.
+            if (shell !== null && shell.lineage !== undefined && isDelegatedAppThread(shell)) {
+              subagentThreadIds.add(shell.id);
+            }
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
         { concurrency: 8 },

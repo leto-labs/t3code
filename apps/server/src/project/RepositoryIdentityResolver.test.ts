@@ -258,6 +258,32 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
+  it.effect("keeps origin identity grouping when HEAD tracks a non-origin sync remote", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-sync-remote-test-",
+      });
+      yield* git(cwd, ["init", "-b", "sync-main"]);
+      yield* git(cwd, ["remote", "add", "origin", "git@github.com:example-org/sample-repo.git"]);
+      yield* git(cwd, [
+        "remote",
+        "add",
+        "sync-peer",
+        "ssh://sync-peer.example/srv/sample-repo.git",
+      ]);
+      yield* git(cwd, ["config", "branch.sync-main.remote", "sync-peer"]);
+      yield* git(cwd, ["config", "branch.sync-main.merge", "refs/heads/sync-main"]);
+
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      const identity = yield* resolver.resolve(cwd);
+
+      expect(identity?.locator.remoteName).toBe("origin");
+      expect(identity?.canonicalKey).toBe("github.com/example-org/sample-repo");
+      expect(identity?.displayName).toBe("example-org/sample-repo");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
   it.effect("uses the fork as the identity when gh repo set-default points at it", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

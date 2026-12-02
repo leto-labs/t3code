@@ -6139,6 +6139,61 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       },
     );
 
+    it.effect(
+      "prefers the checked-out branch's tracked remote over origin for primary remote, worktree base, and fallback default branch",
+      () =>
+        Effect.gen(function* () {
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const cwd = yield* makeTmpDir();
+          const origin = yield* makeTmpDir("git-vcs-driver-origin-");
+          const syncRemote = yield* makeTmpDir("git-vcs-driver-sync-peer-");
+          yield* initRepoWithCommit(cwd);
+          yield* git(origin, ["init", "--bare"]);
+          yield* git(syncRemote, ["init", "--bare"]);
+          yield* git(cwd, ["branch", "-M", "sync-main"]);
+          yield* git(cwd, ["remote", "add", "origin", origin]);
+          yield* git(cwd, ["remote", "add", "sync-peer", syncRemote]);
+          yield* git(cwd, ["push", "-u", "sync-peer", "sync-main"]);
+          yield* git(cwd, [
+            "symbolic-ref",
+            "refs/remotes/sync-peer/HEAD",
+            "refs/remotes/sync-peer/sync-main",
+          ]);
+
+          assert.equal(yield* driver.resolvePrimaryRemoteName(cwd), "sync-peer");
+          assert.deepEqual(
+            yield* driver.resolveWorktreeBaseRemote({ cwd, refName: "release/next" }),
+            { remoteName: "sync-peer", branchName: "release/next" },
+          );
+          const refs = yield* driver.listRefs({ cwd, limit: 20 });
+          assert.equal(refs.refs.find((ref) => ref.name === "sync-main")?.isDefault, true);
+          assert.equal(
+            refs.refs.find((ref) => ref.name === "sync-peer/sync-main")?.isDefault,
+            true,
+          );
+
+          // A tag sharing the branch name must not break full-ref tracked-remote detection.
+          yield* git(cwd, ["tag", "sync-main"]);
+          assert.equal(yield* driver.resolvePrimaryRemoteName(cwd), "sync-peer");
+          assert.equal((yield* driver.statusDetailsRemote(cwd)).defaultBranch, "sync-main");
+          assert.isTrue((yield* driver.statusDetailsLocal(cwd)).isDefaultBranch);
+
+          // PR ref fetches still target origin rather than a non-origin tracked remote.
+          const originCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+          yield* git(cwd, ["push", "origin", "HEAD:refs/pull/42/head"]);
+          yield* writeTextFile(cwd, "sync-peer-only.txt", "sync remote\n");
+          yield* git(cwd, ["add", "sync-peer-only.txt"]);
+          yield* git(cwd, ["commit", "-m", "sync-peer PR collision"]);
+          yield* git(cwd, ["push", "sync-peer", "HEAD:refs/pull/42/head"]);
+          const fetchedPr = yield* driver.fetchRefCommit({ cwd, ref: "refs/pull/42/head" });
+          assert.equal(fetchedPr.commitSha, originCommit);
+
+          // Local branch tracking (".") or unset upstream falls back to origin.
+          yield* git(cwd, ["branch", "--unset-upstream", "sync-main"]);
+          assert.equal(yield* driver.resolvePrimaryRemoteName(cwd), "origin");
+        }),
+    );
+
     it.effect("makes background upstream status fetches non-interactive", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

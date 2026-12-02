@@ -1,3 +1,4 @@
+import { isDelegatedAppThread } from "@t3tools/contracts";
 import type { ApplicationStoredEvent, ThreadId } from "@t3tools/contracts";
 
 import {
@@ -60,7 +61,7 @@ export function makeShellChangeLog(maxChanges = MAX_CHANGED_AGGREGATES) {
           ? sequence
           : (previous?.acknowledgedSequence ?? 0),
       subagentCreatedSequence:
-        event.type === "thread.created" && event.payload.lineage.relationshipToParent === "subagent"
+        event.type === "thread.created" && isDelegatedAppThread(event.payload)
           ? sequence
           : (previous?.subagentCreatedSequence ?? 0),
     };

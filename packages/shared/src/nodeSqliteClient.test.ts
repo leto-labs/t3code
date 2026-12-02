@@ -730,3 +730,29 @@ it.effect("keeps writes moving while an outside reader pins the WAL, then trims 
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect("configures tuned cache_size and in-memory temp_store on writer and reader workers", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "node-sqlite-pragmas-" });
+    const filename = `${dir}/state.sqlite`;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      const writerCache = yield* sql<{ readonly cache_size: number }>`PRAGMA cache_size`;
+      const writerTemp = yield* sql<{ readonly temp_store: number }>`PRAGMA temp_store`;
+      const readerCache = yield* sql<{ readonly cache_size: number }>`PRAGMA cache_size`.pipe(
+        SqliteClient.readOnly,
+      );
+      const readerTemp = yield* sql<{ readonly temp_store: number }>`PRAGMA temp_store`.pipe(
+        SqliteClient.readOnly,
+      );
+      assert.equal(writerCache[0]?.cache_size, -32768);
+      assert.equal(writerTemp[0]?.temp_store, 2);
+      assert.equal(readerCache[0]?.cache_size, -16384);
+      assert.equal(readerTemp[0]?.temp_store, 2);
+    }).pipe(
+      Effect.provide(SqliteClient.layer({ filename, readerWorker: true, writerWorker: true })),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
