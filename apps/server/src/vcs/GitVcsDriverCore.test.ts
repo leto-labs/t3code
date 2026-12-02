@@ -6890,8 +6890,57 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.equal(remoteStatus.defaultBranch, "trunk");
           assert.isTrue(remoteStatus.isDefaultBranch);
 
+          // Adding an origin remote without origin/HEAD keeps falling back to the tracked remote's HEAD.
           yield* git(cwd, ["remote", "add", "origin", remote]);
-          assert.isNull((yield* driver.statusDetailsRemote(cwd)).defaultBranch);
+          assert.equal((yield* driver.statusDetailsRemote(cwd)).defaultBranch, "trunk");
+        }),
+    );
+
+    it.effect(
+      "prefers the checked-out branch's tracked remote over origin for primary remote, worktree base, and fallback default branch",
+      () =>
+        Effect.gen(function* () {
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const cwd = yield* makeTmpDir();
+          const origin = yield* makeTmpDir("git-vcs-driver-origin-");
+          const syncRemote = yield* makeTmpDir("git-vcs-driver-w02-");
+          yield* initRepoWithCommit(cwd);
+          yield* git(origin, ["init", "--bare"]);
+          yield* git(syncRemote, ["init", "--bare"]);
+          yield* git(cwd, ["branch", "-M", "w02-main"]);
+          yield* git(cwd, ["remote", "add", "origin", origin]);
+          yield* git(cwd, ["remote", "add", "w02", syncRemote]);
+          yield* git(cwd, ["push", "-u", "w02", "w02-main"]);
+          yield* git(cwd, ["symbolic-ref", "refs/remotes/w02/HEAD", "refs/remotes/w02/w02-main"]);
+
+          assert.equal(yield* driver.resolvePrimaryRemoteName(cwd), "w02");
+          assert.deepEqual(
+            yield* driver.resolveWorktreeBaseRemote({ cwd, refName: "release/next" }),
+            { remoteName: "w02", branchName: "release/next" },
+          );
+          const refs = yield* driver.listRefs({ cwd, limit: 20 });
+          assert.equal(refs.refs.find((ref) => ref.name === "w02-main")?.isDefault, true);
+          assert.equal(refs.refs.find((ref) => ref.name === "w02/w02-main")?.isDefault, true);
+
+          // A tag sharing the branch name must not break full-ref tracked-remote detection.
+          yield* git(cwd, ["tag", "w02-main"]);
+          assert.equal(yield* driver.resolvePrimaryRemoteName(cwd), "w02");
+          assert.equal((yield* driver.statusDetailsRemote(cwd)).defaultBranch, "w02-main");
+          assert.isTrue((yield* driver.statusDetailsLocal(cwd)).isDefaultBranch);
+
+          // PR ref fetches still target origin rather than a non-origin tracked remote.
+          const originCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+          yield* git(cwd, ["push", "origin", "HEAD:refs/pull/42/head"]);
+          yield* writeTextFile(cwd, "w02-only.txt", "sync remote\n");
+          yield* git(cwd, ["add", "w02-only.txt"]);
+          yield* git(cwd, ["commit", "-m", "w02 PR collision"]);
+          yield* git(cwd, ["push", "w02", "HEAD:refs/pull/42/head"]);
+          const fetchedPr = yield* driver.fetchRefCommit({ cwd, ref: "refs/pull/42/head" });
+          assert.equal(fetchedPr.commitSha, originCommit);
+
+          // Local branch tracking (".") or unset upstream falls back to origin.
+          yield* git(cwd, ["branch", "--unset-upstream", "w02-main"]);
+          assert.equal(yield* driver.resolvePrimaryRemoteName(cwd), "origin");
         }),
     );
 

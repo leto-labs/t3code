@@ -5,7 +5,7 @@ import type {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
-import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -214,6 +214,93 @@ describe("omitIdleSubagentShells", () => {
         omitted.subagentThreadIds,
       ),
     ).toBe(false);
+  });
+
+  it("filters cross-host delegatedFrom transcript churn without omitting them from top-level rows", () => {
+    const delegated = row("remote-child", null, {
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("env-worker-02"),
+        threadId: ThreadId.make("remote-parent"),
+        title: "Remote parent",
+      },
+    });
+    const result = activeShellRowsForSubscriber([row("root", null), delegated], true);
+    expect(result.threads.map((thread) => thread.id)).toEqual(["root", "remote-child"]);
+    expect(result.subagentThreadIds.has("remote-child")).toBe(true);
+    expect(
+      shouldPublishShellApplicationEvent(
+        {
+          event: {
+            threadId: "remote-child",
+            type: "node.updated",
+            payload: {},
+          },
+        } as ApplicationStoredEvent,
+        result.subagentThreadIds,
+      ),
+    ).toBe(false);
+    expect(
+      shouldPublishShellApplicationEvent(
+        {
+          event: {
+            threadId: "remote-child",
+            type: "turn-item.updated",
+            payload: { type: "command_execution", status: "running" },
+          },
+        } as ApplicationStoredEvent,
+        result.subagentThreadIds,
+      ),
+    ).toBe(false);
+    expect(
+      shouldPublishShellApplicationEvent(
+        {
+          event: {
+            threadId: "remote-child",
+            type: "turn-item.updated",
+            payload: { type: "command_execution", status: "completed" },
+          },
+        } as ApplicationStoredEvent,
+        result.subagentThreadIds,
+      ),
+    ).toBe(true);
+    expect(
+      shouldPublishShellApplicationEvent(
+        {
+          event: {
+            threadId: "remote-child",
+            type: "turn-item.updated",
+            payload: { type: "secret_request", status: "waiting" },
+          },
+        } as ApplicationStoredEvent,
+        result.subagentThreadIds,
+      ),
+    ).toBe(true);
+
+    const dynamicIds = new Set<string>();
+    expect(
+      shouldPublishShellApplicationEvent(
+        {
+          event: {
+            threadId: "remote-child-2",
+            type: "thread.created",
+            payload: {
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: "remote-child-2",
+              },
+              delegatedFrom: {
+                environmentId: EnvironmentId.make("env-worker-02"),
+                threadId: ThreadId.make("remote-parent"),
+                title: "Remote parent",
+              },
+            },
+          },
+        } as unknown as ApplicationStoredEvent,
+        dynamicIds,
+      ),
+    ).toBe(true);
+    expect(dynamicIds.has("remote-child-2")).toBe(true);
   });
 });
 

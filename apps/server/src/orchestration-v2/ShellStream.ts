@@ -12,6 +12,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  isDelegatedAppThread,
   isListedThreadLineage,
   isLiveSubagentShell,
   isOlderSettledThreadShell,
@@ -19,6 +20,7 @@ import {
   OrchestrationV2ThreadShell as ThreadShellSchema,
 } from "@t3tools/contracts";
 import { turnItemCanChangeUserWait } from "@t3tools/shared/agentAwareness";
+import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - a synchronous digest of a few project rows.
 import * as NodeCrypto from "node:crypto";
@@ -180,7 +182,10 @@ function buildActiveShellSnapshot(input: {
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
   "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
-> & { readonly hasRemoteTasks?: boolean };
+> & {
+  readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
+  readonly hasRemoteTasks?: boolean;
+};
 
 /**
  * What a subscriber's trims read across every active row. Computed from full shells or from the
@@ -208,12 +213,17 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
     if (row.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(row.id);
       if (row.lineage.parentThreadId) subagentParentIds.add(row.lineage.parentThreadId);
-    } else if (
-      isListedThreadLineage(row.lineage) &&
-      row.settledOverride === "settled" &&
-      row.settledAt !== null
-    ) {
-      settledTimes.push(DateTime.toEpochMillis(row.settledAt));
+    } else {
+      if (row.delegatedFrom != null) {
+        subagentThreadIds.add(row.id);
+      }
+      if (
+        isListedThreadLineage(row.lineage) &&
+        row.settledOverride === "settled" &&
+        row.settledAt !== null
+      ) {
+        settledTimes.push(DateTime.toEpochMillis(row.settledAt));
+      }
     }
   }
   settledTimes.sort((left, right) => right - left);
@@ -443,6 +453,13 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
       snapshotSequence: read.snapshotSequence,
     });
     const facts = shellTrimFacts(read.index ?? base.threads);
+    if (read.index !== null) {
+      for (const thread of base.threads) {
+        if (thread.delegatedFrom != null) {
+          facts.subagentThreadIds.add(thread.id);
+        }
+      }
+    }
     return {
       snapshot: trimShellSnapshot(base, facts, { ...input.options, now: yield* DateTime.now }),
       subagentThreadIds: facts.subagentThreadIds,
@@ -539,7 +556,7 @@ export function shouldPublishShellApplicationEvent(
   if ("aggregateKind" in stored) return true;
   const { event } = stored;
   if (event.type === "thread.created") {
-    if (event.payload.lineage.relationshipToParent === "subagent") {
+    if (isDelegatedAppThread(event.payload)) {
       subagentThreadIds.add(event.threadId);
     }
     return true;
@@ -548,7 +565,12 @@ export function shouldPublishShellApplicationEvent(
     // Replay and the live tail overlap; keep known IDs so late events stay filtered.
     return true;
   }
-  if (event.type === "turn-item.updated" && turnItemCanChangeUserWait(event.payload)) {
+  if (
+    event.type === "turn-item.updated" &&
+    (turnItemCanChangeUserWait(event.payload) ||
+      (typeof event.payload.status === "string" &&
+        turnItemUpdateCanEndBackgroundWork(event.payload)))
+  ) {
     return true;
   }
   return !(

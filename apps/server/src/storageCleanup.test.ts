@@ -21,6 +21,7 @@ import * as Sqlite from "./persistence/Sqlite.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type WorktreeKeepWhen,
   type StorageCleanupSettings,
   type TerminalMetadataStreamEvent,
@@ -1524,6 +1525,180 @@ describe("subagent worktree ownership", () => {
           outcome: "removed",
         });
         expect(yield* fs.exists(worktree)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect(
+    "removes a settled cross-host delegatedFrom worktree integrated into the tracked remote even with background PR refresh disabled",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeOnMerge: true,
+          worktreeOnDelete: false,
+          worktreeAfterDays: null,
+        });
+        fixture.setSettings({ backgroundPullRequestRefreshEnabled: false });
+        const { repo, worktree, command, fs } = fixture;
+        const originRemote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-origin-" });
+        const syncRemote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-w02-" });
+        yield* command(originRemote, ["init", "--bare", "-b", "main"]);
+        yield* command(syncRemote, ["init", "--bare", "-b", "w02-main"]);
+        yield* command(repo, ["remote", "add", "origin", originRemote]);
+        yield* command(repo, ["remote", "add", "w02", syncRemote]);
+        // Origin lags behind while the project checkout tracks the Tailscale sync remote.
+        yield* command(repo, ["push", "origin", "main"]);
+        yield* command(repo, ["checkout", "-b", "w02-main"]);
+        yield* command(repo, ["push", "-u", "w02", "w02-main"]);
+        yield* command(repo, [
+          "symbolic-ref",
+          "refs/remotes/w02/HEAD",
+          "refs/remotes/w02/w02-main",
+        ]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "cross-host delegated work\n");
+        yield* command(worktree, ["commit", "-am", "cross-host delegated work"]);
+        yield* command(repo, ["merge", "--no-ff", "-m", "merge delegated task", "feature"]);
+        yield* command(repo, ["push", "w02", "w02-main"]);
+
+        const delegated = shell({
+          id: ThreadId.make("cross-host-delegated"),
+          branch: "feature",
+          worktreePath: worktree,
+          status: "completed",
+          settledAt: at(-DAY_MS),
+          settledOverride: "settled",
+          createdAt: at(-3 * DAY_MS),
+          latestRunCompletedAt: at(-2 * DAY_MS),
+          updatedAt: at(-DAY_MS),
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env-worker-02"),
+            threadId: ThreadId.make("remote-parent"),
+            title: "Remote parent",
+          },
+        });
+        fixture.setThreads([delegated]);
+
+        const report = yield* fixture.service.runNow;
+        expect(report.entries.find((entry) => entry.threadId === delegated.id)).toMatchObject({
+          outcome: "removed",
+          reason: "Work is on the default branch",
+        });
+        expect(yield* fs.exists(worktree)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect(
+    "keeps an unsettled or unmerged cross-host delegatedFrom worktree under worktreeOnMerge",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeOnMerge: true,
+          worktreeOnDelete: false,
+          worktreeAfterDays: null,
+        });
+        fixture.setSettings({ backgroundPullRequestRefreshEnabled: false });
+        const { repo, worktree, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "-u", "origin", "main"]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "unmerged delegated work\n");
+        yield* command(worktree, ["commit", "-am", "unmerged delegated work"]);
+
+        const unmergedSettled = shell({
+          id: ThreadId.make("cross-host-unmerged"),
+          branch: "feature",
+          worktreePath: worktree,
+          status: "completed",
+          settledAt: at(-DAY_MS),
+          settledOverride: "settled",
+          createdAt: at(-3 * DAY_MS),
+          latestRunCompletedAt: at(-2 * DAY_MS),
+          updatedAt: at(-DAY_MS),
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env-worker-02"),
+            threadId: ThreadId.make("remote-parent"),
+            title: "Remote parent",
+          },
+        });
+        fixture.setThreads([unmergedSettled]);
+
+        const unmergedReport = yield* fixture.service.runNow;
+        expect(
+          unmergedReport.entries.find((entry) => entry.threadId === unmergedSettled.id),
+        ).toMatchObject({
+          outcome: "kept",
+          reason: "Not merged",
+        });
+        expect(yield* fs.exists(worktree)).toBe(true);
+
+        // Even once integrated on the remote default branch, an unsettled thread stays kept.
+        yield* command(repo, ["merge", "--no-ff", "-m", "merge delegated task", "feature"]);
+        yield* command(repo, ["push", "origin", "main"]);
+        fixture.setThreads([{ ...unmergedSettled, settledAt: null, settledOverride: null }]);
+
+        const unsettledReport = yield* fixture.service.runNow;
+        expect(
+          unsettledReport.entries.find((entry) => entry.threadId === unmergedSettled.id),
+        ).toMatchObject({
+          outcome: "kept",
+        });
+        expect(yield* fs.exists(worktree)).toBe(true);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect(
+    "does not fall back to another remote when the tracked remote fails default-branch lookup",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeOnMerge: true,
+          worktreeOnDelete: false,
+          worktreeAfterDays: null,
+        });
+        fixture.setSettings({ backgroundPullRequestRefreshEnabled: false });
+        const { repo, worktree, command, fs } = fixture;
+        const forkRemote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-fork-" });
+        yield* command(forkRemote, ["init", "--bare", "-b", "main"]);
+        // Tracked remote points to a missing path so ls-remote fails like a network outage.
+        yield* command(repo, ["remote", "add", "w02", `${forkRemote}-missing`]);
+        yield* command(repo, ["config", "branch.main.remote", "w02"]);
+        yield* command(repo, ["config", "branch.main.merge", "refs/heads/main"]);
+        yield* command(repo, ["remote", "add", "fork", forkRemote]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "merged only to fork\n");
+        yield* command(worktree, ["commit", "-am", "merged only to fork"]);
+        yield* command(repo, ["push", "fork", "feature:refs/heads/main"]);
+        yield* command(repo, ["symbolic-ref", "refs/remotes/fork/HEAD", "refs/remotes/fork/main"]);
+
+        const delegated = shell({
+          id: ThreadId.make("cross-host-outage"),
+          branch: "feature",
+          worktreePath: worktree,
+          status: "completed",
+          settledAt: at(-DAY_MS),
+          settledOverride: "settled",
+          createdAt: at(-3 * DAY_MS),
+          latestRunCompletedAt: at(-2 * DAY_MS),
+          updatedAt: at(-DAY_MS),
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env-worker-02"),
+            threadId: ThreadId.make("remote-parent"),
+            title: "Remote parent",
+          },
+        });
+        fixture.setThreads([delegated]);
+
+        const report = yield* fixture.service.runNow;
+        expect(report.entries.find((entry) => entry.threadId === delegated.id)).toMatchObject({
+          outcome: "kept",
+          reason: "Default branch is unavailable",
+        });
+        expect(yield* fs.exists(worktree)).toBe(true);
       }).pipe(Effect.provide(cleanupTestLayer)),
   );
 

@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import {
   CheckpointScopeId,
   GitCommandError,
+  isDelegatedAppThread,
   OrchestrationV2AppThreadJson,
   OrchestrationV2ProviderSessionJson,
   StorageCleanupReportEntry,
@@ -457,19 +458,20 @@ const make = Effect.gen(function* () {
       let bytes = 0;
       while (pending.length > 0) {
         const inspected = yield* Effect.forEach(
-          pending.splice(-8),
+          pending.splice(-64),
           // Untraced: this runs once per entry, and a worktree can hold millions.
           Effect.fnUntraced(function* (target) {
-            const empty = { target, bytes: 0, names: [], children: [] };
+            const verifyParent = target === root ? null : path.dirname(target);
+            const empty = { target, bytes: 0, names: [], children: [], verifyParent };
             const inStore = skipped !== null && (target === skipped || inside(skipped, target));
             if (inStore && !inspectRepositories) return empty;
             const stat = yield* fs.lstat(target);
             if (stat.type === "SymbolicLink") return empty;
-            if ((yield* fs.realPath(target)) !== target) return null;
             if (stat.type === "Directory") {
+              if ((yield* fs.realPath(target)) !== target) return null;
               if (!inStore) {
                 const names = yield* fs.readDirectory(target);
-                return { target, bytes: 0, names, children: names };
+                return { target, bytes: 0, names, children: names, verifyParent: null };
               }
               // The store is excluded from reclaimed bytes; only walk its directories.
               const dirents = yield* Effect.tryPromise({
@@ -481,6 +483,7 @@ const make = Effect.gen(function* () {
                 bytes: 0,
                 names: dirents.map((entry) => entry.name),
                 children: dirents.filter((entry) => entry.isDirectory()).map((entry) => entry.name),
+                verifyParent: null,
               };
             }
             // Removing a shared hardlink leaves its blocks allocated.
@@ -493,8 +496,10 @@ const make = Effect.gen(function* () {
           }),
           { concurrency: "unbounded" },
         );
+        const parentsToVerify = new Set<string>();
         for (const result of inspected) {
           if (result === null) return incomplete;
+          if (result.verifyParent !== null) parentsToVerify.add(result.verifyParent);
           if (inspectRepositories && isNestedRepository(result.target, result.names)) {
             const names = yield* Effect.filter(result.names, (name) =>
               name.toLowerCase() === ".git"
@@ -512,6 +517,10 @@ const make = Effect.gen(function* () {
             if (!inside(root, child)) return incomplete;
             pending.push(child);
           }
+        }
+        // Re-verify each file batch's parent directory so concurrent symlink replacement cannot slip past lstat.
+        for (const parent of parentsToVerify) {
+          if ((yield* fs.realPath(parent)) !== parent) return incomplete;
         }
       }
       return { bytes, reason: null };
@@ -1331,7 +1340,14 @@ const make = Effect.gen(function* () {
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
     // Failures are cached too, so one broken repository costs one fetch per sweep.
     const refreshedDefaultRefs = new Map<string, Map<string, Exit.Exit<void, GitCommandError>>>();
-    const defaultBranches = new Map<string, string | null>();
+    const repositoryRemotes = new Map<
+      string,
+      { readonly remoteNames: ReadonlyArray<string>; readonly primaryRemote: string | null }
+    >();
+    const defaultTargets = new Map<
+      string,
+      { readonly remote: string; readonly branch: string } | null
+    >();
     // Threads may store one checkout through different symlinked spellings; compare real paths.
     // Keys are only compared, never opened, so they take pathKey's Windows case folding.
     const canonicalPaths = new Map<string, string>();
@@ -1496,6 +1512,11 @@ const make = Effect.gen(function* () {
             : `settled for ${settledDays} days`;
         const onMerge =
           settings.worktreeOnMerge && serverSettings.backgroundPullRequestRefreshEnabled;
+        const delegatedFinished =
+          settings.worktreeOnMerge &&
+          !deleted &&
+          isDelegatedAppThread(thread) &&
+          settledThread !== undefined;
         const notDueReason =
           !deleted && settings.worktreeAfterDays !== null
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} of ${settings.worktreeAfterDays} days`
@@ -1503,7 +1524,7 @@ const make = Effect.gen(function* () {
               ? settledFor === null
                 ? "not settled"
                 : `settled for ${settledDays} of ${settings.worktreeSettledAfterDays} days`
-              : onMerge
+              : onMerge || delegatedFinished
                 ? "not merged"
                 : unchangedApplies
                   ? "has commits beyond the default branch"
@@ -1518,7 +1539,8 @@ const make = Effect.gen(function* () {
               : "no rules apply",
           );
         // Only Git-based rules can make a not-yet-due worktree eligible, so skip Git otherwise.
-        if (!eligible && !unchangedApplies && !onMerge) return keep(notDueReason);
+        if (!eligible && !unchangedApplies && !onMerge && !delegatedFinished)
+          return keep(notDueReason);
         // Re-read this path's threads and sessions so new activity cancels removal; full per-worktree snapshots take seconds.
         const blockedSinceCheck = Effect.fnUntraced(function* () {
           const latestProjects = yield* projectStore.listShells();
@@ -1737,15 +1759,23 @@ const make = Effect.gen(function* () {
         const head = yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" });
         if (!eligible) {
           const repositoryCwd = path.resolve(project.workspaceRoot);
-          const remotes = yield* git.execute({
-            operation: "StorageCleanup.listRemotes",
-            cwd: repositoryCwd,
-            args: ["remote"],
-          });
-          const remote =
-            remotes.stdout.trim() === ""
-              ? null
-              : yield* git.resolvePrimaryRemoteName(repositoryCwd);
+          let repoRemotes = repositoryRemotes.get(repositoryCwd);
+          if (repoRemotes === undefined) {
+            const remotes = yield* git.execute({
+              operation: "StorageCleanup.listRemotes",
+              cwd: repositoryCwd,
+              args: ["remote"],
+            });
+            const remoteNames = remotes.stdout
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean);
+            const primaryRemote =
+              remoteNames.length === 0 ? null : yield* git.resolvePrimaryRemoteName(repositoryCwd);
+            repoRemotes = { remoteNames, primaryRemote };
+            repositoryRemotes.set(repositoryCwd, repoRemotes);
+          }
+          let remote = repoRemotes.primaryRemote;
           let branch: string | null | undefined;
           let defaultRef: string;
           if (remote === null) {
@@ -1765,31 +1795,52 @@ const make = Effect.gen(function* () {
             defaultRef = projectHead.stdout.trim();
             branch = defaultRef.slice("refs/heads/".length);
           } else {
-            const defaultBranchKey = `${repositoryCwd}\0${remote}`;
-            branch = defaultBranches.get(defaultBranchKey);
-            if (branch === undefined) {
-              branch = yield* git.resolveDefaultBranchName(repositoryCwd, remote);
+            const defaultTargetKey = `${repositoryCwd}\0${remote}`;
+            let target = defaultTargets.get(defaultTargetKey);
+            if (target === undefined) {
+              let resolvedBranch = yield* git.resolveDefaultBranchName(repositoryCwd, remote);
+              let originHeadEmpty = false;
               // Without a local HEAD ref, only the remote can identify its default;
               // a conventional name may be a feature branch.
-              if (branch === null) {
-                branch = yield* git
-                  .execute({
+              if (resolvedBranch === null) {
+                const lsRemote = yield* Effect.exit(
+                  git.execute({
                     operation: "StorageCleanup.resolveDefaultBranch",
                     cwd: repositoryCwd,
                     args: ["ls-remote", "--symref", "--", remote, "HEAD"],
                     timeoutMs: 20_000,
-                  })
-                  .pipe(
-                    Effect.map(
-                      (result) =>
-                        /^ref: refs\/heads\/(.+)\tHEAD\r?$/m.exec(result.stdout)?.[1] ?? null,
-                    ),
-                    Effect.orElseSucceed(() => null),
-                  );
+                  }),
+                );
+                if (Exit.isSuccess(lsRemote)) {
+                  resolvedBranch =
+                    /^ref: refs\/heads\/(.+)\tHEAD\r?$/m.exec(lsRemote.value.stdout)?.[1] ?? null;
+                  originHeadEmpty = lsRemote.value.stdout.trim() === "";
+                }
               }
-              defaultBranches.set(defaultBranchKey, branch);
+              if (resolvedBranch !== null) {
+                target = { remote, branch: resolvedBranch };
+              } else {
+                target = null;
+                // Only fall back when origin itself returned empty HEAD output; never on outage or detached HEAD.
+                if (originHeadEmpty && remote === "origin") {
+                  for (const otherRemote of repoRemotes.remoteNames) {
+                    if (otherRemote === remote) continue;
+                    const fallbackBranch = yield* git.resolveDefaultBranchName(
+                      repositoryCwd,
+                      otherRemote,
+                    );
+                    if (fallbackBranch !== null) {
+                      target = { remote: otherRemote, branch: fallbackBranch };
+                      break;
+                    }
+                  }
+                }
+              }
+              defaultTargets.set(defaultTargetKey, target);
             }
-            if (branch === null) return keep("default branch is unavailable");
+            if (target === null) return keep("default branch is unavailable");
+            remote = target.remote;
+            branch = target.branch;
             defaultRef = `refs/remotes/${remote}/${branch}`;
             const refreshed =
               refreshedDefaultRefs.get(repositoryCwd) ??
@@ -1809,7 +1860,7 @@ const make = Effect.gen(function* () {
             yield* refresh;
           }
           const base = yield* git.resolveCommit({
-            cwd: worktreePath,
+            cwd: repositoryCwd,
             revision: defaultRef,
           });
           const ancestor = yield* git.execute({
@@ -1825,13 +1876,9 @@ const make = Effect.gen(function* () {
               remote === null
                 ? "no commits beyond the project branch"
                 : "no commits beyond the default branch";
-          // A subagent's isolated branch ships through its parent's pull request or a direct
-          // merge, never a pull request of its own, so a finished one counts once on the default.
-          const subagentFinished =
-            settings.worktreeOnMerge &&
-            thread.lineage.relationshipToParent === "subagent" &&
-            settledThread !== undefined;
-          if (!eligible && integrated && remote !== null && subagentFinished) {
+          // A subagent or cross-host delegated task's isolated branch ships through its parent's
+          // pull request or a direct merge, never a PR of its own, so a finished one counts once on default.
+          if (!eligible && integrated && remote !== null && delegatedFinished) {
             eligible = true;
             removalReason = "work is on the default branch";
           }
@@ -1850,7 +1897,13 @@ const make = Effect.gen(function* () {
           }
           // Squash and rebase merges leave a subagent's commits off the default branch, so
           // its work counts as shipped when a parent's merged pull request head contains it.
-          if (!eligible && subagentFinished && remote !== null) {
+          if (
+            !eligible &&
+            delegatedFinished &&
+            onMerge &&
+            thread.lineage.relationshipToParent === "subagent" &&
+            remote !== null
+          ) {
             const seen = new Set<string>([thread.id]);
             let child: Pick<OrchestrationV2ThreadShell, "lineage"> = thread;
             while (!eligible && child.lineage.relationshipToParent === "subagent") {

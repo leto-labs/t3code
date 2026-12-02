@@ -3787,11 +3787,25 @@ it.effect("lists only active subagent IDs without loading shell data", () =>
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const sql = yield* SqlClient.SqlClient;
     const createdAt = "2026-01-05T00:00:00.000Z";
-    for (const [id, relationship, archivedAt, deletedAt] of [
-      ["parent", null, null, null],
-      ["active-subagent", "subagent", null, null],
-      ["archived-subagent", "subagent", createdAt, null],
-      ["deleted-subagent", "subagent", null, createdAt],
+    for (const [id, relationship, delegatedFrom, archivedAt, deletedAt] of [
+      ["parent", null, null, null, null],
+      ["active-subagent", "subagent", null, null, null],
+      [
+        "active-delegated",
+        null,
+        { environmentId: "env-remote", threadId: "remote-parent", title: "Parent" },
+        null,
+        null,
+      ],
+      [
+        "archived-delegated",
+        null,
+        { environmentId: "env-remote", threadId: "remote-parent", title: "Parent" },
+        createdAt,
+        null,
+      ],
+      ["archived-subagent", "subagent", null, createdAt, null],
+      ["deleted-subagent", "subagent", null, null, createdAt],
     ] as const) {
       yield* sql`
         INSERT INTO orchestration_v2_projection_threads (
@@ -3800,14 +3814,18 @@ it.effect("lists only active subagent IDs without loading shell data", () =>
         ) VALUES (
           ${id}, 'project:test', ${id}, 'codex', 'full-access', 'default',
           ${createdAt}, ${createdAt}, ${archivedAt}, ${deletedAt},
-          ${JSON.stringify({ lineage: { relationshipToParent: relationship }, archivedAt })}
+          ${JSON.stringify({
+            lineage: { relationshipToParent: relationship },
+            ...(delegatedFrom === null ? {} : { delegatedFrom }),
+            archivedAt,
+          })}
         )
       `;
     }
 
     assert.sameMembers(
       [...(yield* store.listActiveSubagentThreadIds())],
-      [ThreadId.make("active-subagent")],
+      [ThreadId.make("active-subagent"), ThreadId.make("active-delegated")],
     );
   }).pipe(Effect.provide(layerTest)),
 );

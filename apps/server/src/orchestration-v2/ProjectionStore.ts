@@ -9755,7 +9755,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL
           AND archived_at IS NULL
-          AND json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+          AND json_valid(payload_json)
+          AND (
+            json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+            OR json_type(payload_json, '$.delegatedFrom') = 'object'
+          )
       `;
         return rows.map((row) => ThreadId.make(row.thread_id));
       },

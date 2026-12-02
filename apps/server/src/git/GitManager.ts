@@ -1184,6 +1184,24 @@ export const make = Effect.gen(function* () {
     return host ? { host } : {};
   };
 
+  // Matches GitVcsDriverCore's checkout-independent PR ref fetch selector (`origin`, else first remote).
+  const resolvePullRequestRemoteName = Effect.fn("GitManager.resolvePullRequestRemoteName")(
+    function* (cwd: string) {
+      const remotes = yield* gitCore.execute({
+        operation: "GitManager.resolvePullRequestRemoteName",
+        cwd,
+        args: ["remote"],
+      });
+      const remoteNames = remotes.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (remoteNames.includes("origin")) return "origin";
+      if (remoteNames[0] !== undefined) return remoteNames[0];
+      return yield* gitCore.resolvePrimaryRemoteName(cwd);
+    },
+  );
+
   const configurePullRequestHeadUpstreamBase = Effect.fn("configurePullRequestHeadUpstream")(
     function* (
       cwd: string,
@@ -1192,7 +1210,7 @@ export const make = Effect.gen(function* () {
     ) {
       const repositoryNameWithOwner = resolveHeadRepositoryNameWithOwner(pullRequest) ?? "";
       if (repositoryNameWithOwner.length === 0 && pullRequest.isCrossRepository !== true) {
-        const remoteName = yield* gitCore.resolvePrimaryRemoteName(cwd);
+        const remoteName = yield* resolvePullRequestRemoteName(cwd);
         yield* gitCore.fetchRemoteTrackingBranch({
           cwd,
           remoteName,
@@ -1300,7 +1318,7 @@ export const make = Effect.gen(function* () {
             pullRequest.isCrossRepository === true || pullRequest.state !== "open"
               ? Effect.fail(cause)
               : Effect.gen(function* () {
-                  const remoteName = yield* gitCore.resolvePrimaryRemoteName(cwd);
+                  const remoteName = yield* resolvePullRequestRemoteName(cwd);
                   const remoteUrl = yield* readRemoteUrl(cwd, remoteName);
                   const pullRequestKey = pullRequestRepositoryKey(pullRequest.url);
                   if (
