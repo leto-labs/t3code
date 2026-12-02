@@ -85,6 +85,8 @@ jobs:
           fi
 
       - name: Check changes since the upstream base
+        env:
+          CHECK_CHANGED_TIMEOUT: "1800"
         run: vp run check:changed "refs/tags/${{ steps.base.outputs.tag }}"
 
   release:
