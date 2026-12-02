@@ -30,11 +30,19 @@ import { pastedUrl } from "@t3tools/shared/oauthCallback";
 import {
   addClaudeLedgerUsage,
   claudeLedgerDelta,
+  claudeLedgersEqual,
   claudeModelLedger,
   claudeReportedContextWindows,
+  decodeClaudeModelLedger,
+  encodeClaudeModelLedger,
   normalizeClaudeTurnTokenUsage,
+  resolveResumedClaudeLedger,
+  sanitizeClaudeLedgerDeltaForResult,
   type ClaudeLedgerUsage,
   type ClaudeModelLedger,
+  type ClaudeModelLedgerScope,
+  type ClaudeResumeTranscriptEvidence,
+  type RecordedClaudeModelLedger,
 } from "../../provider/ClaudeTurnTokenUsage.ts";
 import { toMcpElicitationResponse } from "../../provider/CodexMcpElicitation.ts";
 import {
@@ -1561,6 +1569,100 @@ function claudeTranscriptHasUnseenMessages(
     unseen.push({ type: entry.type, uuid, message: { content: entry.message.content } });
   }
   return anchored ? claudeMessagesBeforeTrailingAborts(unseen) > 0 : undefined;
+}
+
+const CLAUDE_COST_STATE_NUMERIC_FIELDS = [
+  "totalCostUSD",
+  "totalAPIDuration",
+  "totalAPIDurationWithoutRetries",
+  "totalToolDuration",
+  "totalLinesAdded",
+  "totalLinesRemoved",
+  "totalDuration",
+  "startTime",
+] as const;
+
+const CLAUDE_COST_STATE_MODEL_NUMERIC_FIELDS = [
+  "inputTokens",
+  "outputTokens",
+  "cacheReadInputTokens",
+  "cacheCreationInputTokens",
+  "webSearchRequests",
+  "costUSD",
+] as const;
+
+function isFiniteNonNegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function inspectClaudeTranscriptCostState(
+  lines: ReadonlyArray<string>,
+  expectedSessionId: string,
+): {
+  readonly foundAnyCostState: boolean;
+  readonly latestValidLedger: ClaudeModelLedger | undefined;
+} {
+  let foundAnyCostState = false;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    let entry: unknown;
+    try {
+      entry = JSON.parse(lines[index]!);
+    } catch {
+      continue;
+    }
+    if (field(entry, "type") !== "cost-state") continue;
+    foundAnyCostState = true;
+    if (field(entry, "sessionId") !== expectedSessionId) continue;
+    if (
+      !CLAUDE_COST_STATE_NUMERIC_FIELDS.every((key) => isFiniteNonNegativeNumber(field(entry, key)))
+    ) {
+      continue;
+    }
+    const hasUnknownModelCost = field(entry, "hasUnknownModelCost");
+    if (hasUnknownModelCost !== undefined && typeof hasUnknownModelCost !== "boolean") continue;
+    const modelUsage = field(entry, "modelUsage");
+    if (typeof modelUsage !== "object" || modelUsage === null) continue;
+    const entries = Object.values(modelUsage as Record<string, unknown>);
+    if (
+      entries.length === 0 ||
+      !entries.every(
+        (modelEntry) =>
+          typeof modelEntry === "object" &&
+          modelEntry !== null &&
+          CLAUDE_COST_STATE_MODEL_NUMERIC_FIELDS.every((key) =>
+            isFiniteNonNegativeNumber((modelEntry as Record<string, unknown>)[key]),
+          ),
+      )
+    ) {
+      continue;
+    }
+    const ledger = claudeModelLedger(modelUsage);
+    if (ledger !== undefined) {
+      return { foundAnyCostState: true, latestValidLedger: ledger };
+    }
+  }
+  return { foundAnyCostState, latestValidLedger: undefined };
+}
+
+function claudeTranscriptHasConversationMessages(lines: ReadonlyArray<string>): boolean {
+  for (const line of lines) {
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      typeof field(entry, "uuid") === "string" &&
+      isClaudeTranscriptConversationLine(entry) &&
+      field(entry, "isSidechain") !== true &&
+      field(entry, "isMeta") !== true &&
+      field(entry, "isCompactSummary") !== true
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const claudeConfigDirOf = (
@@ -5842,11 +5944,21 @@ interface ClaudeLiveQueryContext {
   handedOffSubagents: ReadonlySet<ActiveClaudeSubagent>;
   // The SDK's per-process model ledger at the last result; a new process starts at zero.
   modelLedger: ClaudeModelLedger | undefined;
+  ledgerScope: ClaudeModelLedgerScope;
+  /** Baseline awaiting the first result of a resumed CLI process; `"unknown"` omits `otherUsage` once. */
+  resumedLedgerBaseline:
+    | {
+        readonly recorded: RecordedClaudeModelLedger;
+        readonly transcriptEvidence: ClaudeResumeTranscriptEvidence;
+      }
+    | "unknown"
+    | undefined;
   // Per process, not per session: a relative temp dir follows the cwd this CLI
   // was launched in, and a later turn's cwd can differ.
   readonly taskOutputRoot: string | undefined;
   // Root messages this process streamed; what it holds beyond the history it resumed.
   readonly emittedMessageUuids: Set<string>;
+  lastEmittedMessageUuid: string | undefined;
   transcriptPath: string | undefined;
 }
 
@@ -6569,6 +6681,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const queryContext = yield* Ref.make<ClaudeLiveQueryContext | null>(null);
         // Wake buffers replay result frames, so ledger growth is measured once on arrival.
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
+        const resultEndLedger = new WeakMap<
+          SDKMessage,
+          {
+            readonly effectiveSessionId: string;
+            readonly ledger: ClaudeModelLedger;
+            readonly scope: ClaudeModelLedgerScope;
+            readonly claudeCodeVersion?: string;
+            readonly lastMessageUuid?: string;
+          }
+        >();
+        const lastModelLedgerByNativeThread = new Map<string, RecordedClaudeModelLedger | null>();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
         // A worktree handoff changes the project settings even within one session.
         let bypassCache: { cwd: string | null; availability: ClaudeBypassAvailability } | null =
@@ -7019,23 +7142,46 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const hasAppliedTitle = appliedSessionTitles.has(nativeThreadId);
           const recordedTitle = providerThread.nativeMetadata?.title;
           const delivered = deliveredAppContext.get(nativeThreadId);
+          const effectiveSessionId = clearedNativeSessions.get(nativeThreadId) ?? nativeThreadId;
+          const sessionAliased = effectiveSessionId !== nativeThreadId;
+          const hasModelLedger = lastModelLedgerByNativeThread.has(effectiveSessionId);
+          const recordedModelLedger = lastModelLedgerByNativeThread.get(effectiveSessionId);
           if (
             budget === undefined &&
             !hasAppliedTitle &&
             recordedTitle === undefined &&
-            delivered === undefined
+            delivered === undefined &&
+            !hasModelLedger &&
+            !sessionAliased
           ) {
             return providerThread;
           }
-          const { claudeDeliveredAppContext: _recorded, ...nativeMetadata } =
-            providerThread.nativeMetadata ?? {};
+          const {
+            claudeDeliveredAppContext: _recorded,
+            claudeModelLedger: _recordedLedger,
+            ...strippedMetadata
+          } = providerThread.nativeMetadata ?? {};
           return {
             ...providerThread,
             nativeMetadata: {
-              ...(delivered === undefined ? providerThread.nativeMetadata : nativeMetadata),
-              ...(delivered === undefined || delivered.size === 0
-                ? {}
-                : { claudeDeliveredAppContext: Object.fromEntries(delivered) }),
+              ...strippedMetadata,
+              ...(delivered === undefined
+                ? providerThread.nativeMetadata?.claudeDeliveredAppContext === undefined
+                  ? {}
+                  : {
+                      claudeDeliveredAppContext:
+                        providerThread.nativeMetadata.claudeDeliveredAppContext,
+                    }
+                : delivered.size === 0
+                  ? {}
+                  : { claudeDeliveredAppContext: Object.fromEntries(delivered) }),
+              ...(hasModelLedger
+                ? recordedModelLedger == null
+                  ? {}
+                  : { claudeModelLedger: encodeClaudeModelLedger(recordedModelLedger) }
+                : sessionAliased || providerThread.nativeMetadata?.claudeModelLedger === undefined
+                  ? {}
+                  : { claudeModelLedger: providerThread.nativeMetadata.claudeModelLedger }),
               ...(budget === undefined
                 ? {}
                 : {
@@ -10632,6 +10778,36 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     ...(goal.checks === undefined ? {} : { checks: goal.checks }),
                   });
                 }
+                if (nativeThreadId !== null) {
+                  const effectiveSessionId =
+                    clearedNativeSessions.get(nativeThreadId) ?? nativeThreadId;
+                  const previousRecorded = lastModelLedgerByNativeThread.get(effectiveSessionId);
+                  const endLedger =
+                    input.result === undefined ? undefined : resultEndLedger.get(input.result);
+                  if (
+                    endLedger !== undefined &&
+                    endLedger.effectiveSessionId === effectiveSessionId
+                  ) {
+                    const lastMessageUuid =
+                      endLedger.lastMessageUuid ??
+                      input.context.nativeMessageCursor ??
+                      previousRecorded?.lastMessageUuid;
+                    lastModelLedgerByNativeThread.set(effectiveSessionId, {
+                      turnOrdinal: input.context.input.providerTurnOrdinal,
+                      scope: endLedger.scope,
+                      ...(endLedger.claudeCodeVersion === undefined
+                        ? {}
+                        : { claudeCodeVersion: endLedger.claudeCodeVersion }),
+                      ...(lastMessageUuid === undefined ? {} : { lastMessageUuid }),
+                      ledger: endLedger.ledger,
+                    });
+                  } else {
+                    lastModelLedgerByNativeThread.set(effectiveSessionId, null);
+                  }
+                  if (effectiveSessionId !== nativeThreadId) {
+                    lastModelLedgerByNativeThread.set(nativeThreadId, null);
+                  }
+                }
                 const providerThread: OrchestrationV2ProviderThread = {
                   ...input.context.input.providerThread,
                   providerSessionId: session.id,
@@ -14016,6 +14192,102 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           Effect.orElseSucceed(() => false),
         );
 
+        const inspectClaudeTranscriptForResume = Effect.fn(
+          "ClaudeAdapterV2.inspectClaudeTranscriptForResume",
+        )(
+          function* (input: {
+            readonly nativeThreadId: string;
+            readonly knownMessageUuids: ReadonlySet<string>;
+            readonly expectedLedger: ClaudeModelLedger;
+            readonly existingTranscriptPath?: string | undefined;
+          }) {
+            const transcriptPath =
+              input.existingTranscriptPath ?? (yield* locateClaudeTranscript(input.nativeThreadId));
+            if (transcriptPath === undefined) {
+              return { status: "unverified" } as const;
+            }
+            const readTail = (maxBytes: number) =>
+              Effect.scoped(
+                Effect.gen(function* () {
+                  const handle = yield* fileSystem.open(transcriptPath, { flag: "r" });
+                  const size = Number((yield* handle.stat).size);
+                  const start = Math.max(0, size - maxBytes);
+                  yield* handle.seek(BigInt(start), "start");
+                  const bytes = yield* handle.readAlloc(size - start);
+                  const lines = (
+                    Option.isSome(bytes) ? new TextDecoder().decode(bytes.value) : ""
+                  ).split("\n");
+                  if (lines.at(-1) === "") lines.pop();
+                  if (start > 0) lines.shift();
+                  return { lines, wholeFile: start === 0 };
+                }),
+              );
+            let boundaryClean = false;
+            let foundAnyCostState = false;
+            let latestCostState: ClaudeModelLedger | undefined;
+            let wholeFileRead = false;
+            for (const maxBytes of [
+              CLAUDE_TRANSCRIPT_TAIL_BYTES,
+              CLAUDE_TRANSCRIPT_WIDE_TAIL_BYTES,
+            ]) {
+              const tail = yield* readTail(maxBytes);
+              wholeFileRead = tail.wholeFile;
+              if (latestCostState === undefined) {
+                const costState = inspectClaudeTranscriptCostState(
+                  tail.lines,
+                  input.nativeThreadId,
+                );
+                foundAnyCostState ||= costState.foundAnyCostState;
+                latestCostState = costState.latestValidLedger;
+              }
+              if (!boundaryClean) {
+                if (input.knownMessageUuids.size === 0) {
+                  if (claudeTranscriptHasConversationMessages(tail.lines)) {
+                    return { status: "external_work" } as const;
+                  }
+                } else {
+                  const missed = claudeTranscriptHasUnseenMessages(
+                    tail.lines,
+                    input.knownMessageUuids,
+                  );
+                  if (missed === true) {
+                    return { status: "external_work" } as const;
+                  }
+                  if (missed === false) {
+                    boundaryClean = true;
+                  } else if (
+                    tail.wholeFile &&
+                    claudeTranscriptHasConversationMessages(tail.lines)
+                  ) {
+                    return { status: "external_work" } as const;
+                  }
+                }
+              }
+              if (boundaryClean && latestCostState !== undefined) {
+                break;
+              }
+              if (tail.wholeFile) {
+                break;
+              }
+            }
+            if (!boundaryClean) {
+              return input.knownMessageUuids.size > 0 && !wholeFileRead
+                ? ({ status: "external_work" } as const)
+                : ({ status: "unverified" } as const);
+            }
+            if (latestCostState !== undefined) {
+              return claudeLedgersEqual(latestCostState, input.expectedLedger)
+                ? ({ status: "saved_ledger_verified" } as const)
+                : ({ status: "saved_ledger_mismatch" } as const);
+            }
+            if (wholeFileRead && !foundAnyCostState) {
+              return { status: "no_saved_ledger" } as const;
+            }
+            return { status: "unverified" } as const;
+          },
+          Effect.orElseSucceed(() => ({ status: "unverified" }) as const),
+        );
+
         const routedCatalogFor = (live: ClaudeLiveQueryContext) =>
           routeModelCatalog(modelCatalog, live.settingsCwd, live.launchArgSettings);
 
@@ -14345,6 +14617,41 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             status: "active",
           });
           const closed = yield* Deferred.make<void, never>();
+          const recordedLedger = lastModelLedgerByNativeThread.get(nativeThreadId);
+          let resumedLedgerBaseline: ClaudeLiveQueryContext["resumedLedgerBaseline"] = undefined;
+          if (shouldResume) {
+            if (
+              !replaceStaleProcess &&
+              resumeSessionAt === undefined &&
+              recordedLedger != null &&
+              recordedLedger.turnOrdinal === turnInput.providerTurnOrdinal - 1
+            ) {
+              const knownMessageUuids = new Set<string>(
+                existing?.nativeThreadId === nativeThreadId ? existing.emittedMessageUuids : [],
+              );
+              if (recordedLedger.lastMessageUuid !== undefined) {
+                knownMessageUuids.add(recordedLedger.lastMessageUuid);
+              }
+              const transcriptEvidence = yield* inspectClaudeTranscriptForResume({
+                nativeThreadId,
+                knownMessageUuids,
+                expectedLedger: recordedLedger.ledger,
+                ...(existing?.nativeThreadId === nativeThreadId
+                  ? { existingTranscriptPath: existing.transcriptPath }
+                  : {}),
+              });
+              resumedLedgerBaseline =
+                transcriptEvidence.status === "external_work" ||
+                transcriptEvidence.status === "saved_ledger_mismatch"
+                  ? "unknown"
+                  : {
+                      recorded: recordedLedger,
+                      transcriptEvidence: transcriptEvidence.status,
+                    };
+            } else {
+              resumedLedgerBaseline = "unknown";
+            }
+          }
           const context: ClaudeLiveQueryContext = {
             queryPolicy,
             nativeThreadId,
@@ -14373,7 +14680,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 (subagent) => subagent.task.status === "running",
               ),
             ),
-            modelLedger: new Map(),
+            modelLedger: shouldResume ? undefined : new Map(),
+            ledgerScope: shouldResume ? "unknown" : "fresh",
+            resumedLedgerBaseline,
             taskOutputRoot: claudeTaskOutputRoot(
               adapterOptions.environment,
               path,
@@ -14381,6 +14690,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               hostPlatform,
             ),
             emittedMessageUuids: new Set(),
+            lastEmittedMessageUuid: undefined,
             transcriptPath: undefined,
           };
           // One step, so the replaced process cannot exit between the install and the handoff.
@@ -14405,6 +14715,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     message.uuid !== undefined
                   ) {
                     context.emittedMessageUuids.add(message.uuid);
+                    context.lastEmittedMessageUuid = message.uuid;
                   }
                   if (
                     message.type === "system" &&
@@ -14434,13 +14745,25 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         !server.name.startsWith("claude.ai "),
                     );
                   }
+                  const currentEffectiveSessionId =
+                    clearedNativeSessions.get(context.nativeThreadId) ?? context.nativeThreadId;
                   if (
                     message.type === "system" &&
                     message.subtype === "init" &&
                     message.session_id.length > 0 &&
-                    message.session_id !== context.nativeThreadId
+                    message.session_id !== currentEffectiveSessionId
                   ) {
-                    clearedNativeSessions.set(context.nativeThreadId, message.session_id);
+                    if (message.session_id === context.nativeThreadId) {
+                      clearedNativeSessions.delete(context.nativeThreadId);
+                    } else {
+                      clearedNativeSessions.set(context.nativeThreadId, message.session_id);
+                    }
+                    context.modelLedger = new Map();
+                    context.ledgerScope = "fresh";
+                    context.resumedLedgerBaseline = undefined;
+                    context.lastEmittedMessageUuid = undefined;
+                    lastModelLedgerByNativeThread.set(currentEffectiveSessionId, null);
+                    lastModelLedgerByNativeThread.set(message.session_id, null);
                   }
                   if (
                     message.type === "system" &&
@@ -14451,13 +14774,60 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   }
                   if (message.type === "result") {
                     const ledger = claudeModelLedger(message.modelUsage);
-                    const growth = claudeLedgerDelta(context.modelLedger, ledger);
-                    if (growth !== undefined) resultLedgerUsage.set(message, growth);
-                    // A ledger that went backwards cannot anchor the next turn's growth.
-                    context.modelLedger =
-                      growth === undefined && context.modelLedger !== undefined
-                        ? undefined
-                        : ledger;
+                    const isEmptyTaskNotificationLifecycleResult =
+                      isClaudeTaskNotificationOriginResult(message) &&
+                      message.num_turns === 0 &&
+                      ledger === undefined;
+                    if (!isEmptyTaskNotificationLifecycleResult) {
+                      let growth: ClaudeLedgerUsage | undefined;
+                      if (context.resumedLedgerBaseline !== undefined) {
+                        const baseline = context.resumedLedgerBaseline;
+                        context.resumedLedgerBaseline = undefined;
+                        if (baseline === "unknown") {
+                          growth = undefined;
+                          context.ledgerScope = "unknown";
+                        } else {
+                          const resolved = resolveResumedClaudeLedger(
+                            baseline.recorded,
+                            ledger,
+                            message.usage,
+                            context.claudeCodeVersion,
+                            baseline.transcriptEvidence,
+                          );
+                          growth = resolved.delta;
+                          context.ledgerScope = resolved.scope;
+                        }
+                        context.modelLedger = ledger;
+                      } else {
+                        const rawGrowth = claudeLedgerDelta(context.modelLedger, ledger);
+                        // A ledger that went backwards cannot anchor the next turn's growth.
+                        context.modelLedger =
+                          rawGrowth === undefined && context.modelLedger !== undefined
+                            ? undefined
+                            : ledger;
+                        growth =
+                          rawGrowth === undefined
+                            ? undefined
+                            : sanitizeClaudeLedgerDeltaForResult(rawGrowth, message.usage);
+                      }
+                      if (growth !== undefined) resultLedgerUsage.set(message, growth);
+                      if (context.modelLedger !== undefined) {
+                        const effectiveSessionId =
+                          clearedNativeSessions.get(context.nativeThreadId) ??
+                          context.nativeThreadId;
+                        resultEndLedger.set(message, {
+                          effectiveSessionId,
+                          ledger: context.modelLedger,
+                          scope: context.ledgerScope,
+                          ...(context.claudeCodeVersion === undefined
+                            ? {}
+                            : { claudeCodeVersion: context.claudeCodeVersion }),
+                          ...(context.lastEmittedMessageUuid === undefined
+                            ? {}
+                            : { lastMessageUuid: context.lastEmittedMessageUuid }),
+                        });
+                      }
+                    }
                     for (const [model, window] of claudeReportedContextWindows(
                       message.modelUsage,
                     )) {
@@ -14600,6 +14970,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 deliveredAppContext.set(nativeThreadId, new Map(Object.entries(recorded)));
               }
             }
+            if (!lastModelLedgerByNativeThread.has(nativeThreadId)) {
+              const recordedLedger = decodeClaudeModelLedger(
+                turnInput.providerThread.nativeMetadata?.claudeModelLedger,
+              );
+              if (recordedLedger !== undefined) {
+                lastModelLedgerByNativeThread.set(nativeThreadId, recordedLedger);
+              }
+            }
             if (!appliedSessionTitles.has(nativeThreadId)) {
               const recordedTitle = turnInput.providerThread.nativeMetadata?.title;
               if (recordedTitle !== undefined && recordedTitle !== null) {
@@ -14721,7 +15099,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               nativeSessionTitle: null,
               steeredSegmentUsage: [],
               steersClosed: false,
-              steeredLedgerUsage: { inputTokens: 0, outputTokens: 0 },
+              steeredLedgerUsage: {
+                inputTokens: 0,
+                outputTokens: 0,
+                cachedInputTokens: 0,
+                cacheCreationTokens: 0,
+              },
               rootModels: new Set(),
               subagentsByTaskId: new Map(),
               subagentsByToolUseId: new Map(),
@@ -15965,6 +16348,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               yield* closeLiveQueryForNativeThread(nativeThreadId);
               // The rewound history may no longer hold the turns that carried app notes.
               deliveredAppContext.set(nativeThreadId, new Map());
+              const aliasedSessionId = clearedNativeSessions.get(nativeThreadId);
+              lastModelLedgerByNativeThread.set(nativeThreadId, null);
+              if (aliasedSessionId !== undefined) {
+                lastModelLedgerByNativeThread.set(aliasedSessionId, null);
+              }
               const now = yield* DateTime.now;
               const resumeSessionAt = yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
 
@@ -15993,8 +16381,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 };
               }
 
-              const { claudeDeliveredAppContext: _delivered, ...nativeMetadata } =
-                rollbackInput.providerThread.nativeMetadata ?? {};
+              const {
+                claudeDeliveredAppContext: _delivered,
+                claudeModelLedger: _ledger,
+                ...nativeMetadata
+              } = rollbackInput.providerThread.nativeMetadata ?? {};
               return {
                 providerThread: {
                   ...rollbackInput.providerThread,

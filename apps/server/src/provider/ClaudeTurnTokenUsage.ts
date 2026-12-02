@@ -1,5 +1,9 @@
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { RuntimeTurnState, TurnTokenUsage } from "@t3tools/contracts";
+import type {
+  OrchestrationV2ProviderThreadNativeMetadata,
+  RuntimeTurnState,
+  TurnTokenUsage,
+} from "@t3tools/contracts";
 
 function finiteNonNegativeInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -49,30 +53,147 @@ function withEarlierSegmentUsage(
   return total;
 }
 
-/** Per-model totals from the SDK's `modelUsage`, which grows for the life of one CLI process. */
-export type ClaudeModelLedger = ReadonlyMap<
-  string,
-  { readonly input: number; readonly output: number }
->;
+export interface ClaudeModelLedgerEntry {
+  readonly input: number;
+  readonly output: number;
+  readonly cachedInput: number | undefined;
+  readonly cacheCreation: number | undefined;
+}
+
+/** Per-model totals from the SDK's `modelUsage`, which grows across turns in a Claude session. */
+export type ClaudeModelLedger = ReadonlyMap<string, ClaudeModelLedgerEntry>;
 
 export interface ClaudeLedgerUsage {
   readonly inputTokens: number;
   readonly outputTokens: number;
+  readonly cachedInputTokens?: number;
+  readonly cacheCreationTokens?: number;
+}
+
+export type PersistedClaudeModelLedger = NonNullable<
+  OrchestrationV2ProviderThreadNativeMetadata["claudeModelLedger"]
+>;
+
+export type ClaudeModelLedgerScope = PersistedClaudeModelLedger["scope"];
+
+export interface RecordedClaudeModelLedger {
+  readonly turnOrdinal: number;
+  readonly scope: ClaudeModelLedgerScope;
+  readonly claudeCodeVersion?: string;
+  readonly lastMessageUuid?: string;
+  readonly ledger: ClaudeModelLedger;
+}
+
+function normalizeNonEmptyString(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function claudeLedgersEqual(left: ClaudeModelLedger, right: ClaudeModelLedger): boolean {
+  if (left.size !== right.size) return false;
+  for (const [model, leftEntry] of left) {
+    const rightEntry = right.get(model);
+    if (
+      rightEntry === undefined ||
+      leftEntry.input !== rightEntry.input ||
+      leftEntry.output !== rightEntry.output ||
+      leftEntry.cachedInput !== rightEntry.cachedInput ||
+      leftEntry.cacheCreation !== rightEntry.cacheCreation
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function encodeClaudeModelLedger(
+  recorded: RecordedClaudeModelLedger,
+): PersistedClaudeModelLedger {
+  const models: Record<
+    string,
+    {
+      readonly inputTokens: number;
+      readonly outputTokens: number;
+      readonly cachedInputTokens?: number;
+      readonly cacheCreationTokens?: number;
+    }
+  > = {};
+  for (const [model, entry] of recorded.ledger) {
+    models[model] = {
+      inputTokens: entry.input,
+      outputTokens: entry.output,
+      ...(entry.cachedInput === undefined ? {} : { cachedInputTokens: entry.cachedInput }),
+      ...(entry.cacheCreation === undefined ? {} : { cacheCreationTokens: entry.cacheCreation }),
+    };
+  }
+  const claudeCodeVersion = normalizeNonEmptyString(recorded.claudeCodeVersion);
+  const lastMessageUuid = normalizeNonEmptyString(recorded.lastMessageUuid);
+  return {
+    turnOrdinal: recorded.turnOrdinal,
+    scope: recorded.scope,
+    ...(claudeCodeVersion === undefined ? {} : { claudeCodeVersion }),
+    ...(lastMessageUuid === undefined ? {} : { lastMessageUuid }),
+    models,
+  };
+}
+
+export function decodeClaudeModelLedger(
+  persisted: PersistedClaudeModelLedger | undefined,
+): RecordedClaudeModelLedger | undefined {
+  if (persisted === undefined) return undefined;
+  const entries = Object.entries(persisted.models);
+  if (entries.length === 0) return undefined;
+  const ledger = new Map<string, ClaudeModelLedgerEntry>();
+  for (const [model, entry] of entries) {
+    ledger.set(model, {
+      input: entry.inputTokens,
+      output: entry.outputTokens,
+      cachedInput: entry.cachedInputTokens,
+      cacheCreation: entry.cacheCreationTokens,
+    });
+  }
+  const claudeCodeVersion = normalizeNonEmptyString(persisted.claudeCodeVersion);
+  const lastMessageUuid = normalizeNonEmptyString(persisted.lastMessageUuid);
+  return {
+    turnOrdinal: persisted.turnOrdinal,
+    scope: persisted.scope,
+    ...(claudeCodeVersion === undefined ? {} : { claudeCodeVersion }),
+    ...(lastMessageUuid === undefined ? {} : { lastMessageUuid }),
+    ledger,
+  };
 }
 
 /** Unknown when absent or empty: a process that did model work never reports an empty ledger. */
 export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | undefined {
   if (typeof modelUsage !== "object" || modelUsage === null) return undefined;
   if (Object.keys(modelUsage).length === 0) return undefined;
-  const ledger = new Map<string, { readonly input: number; readonly output: number }>();
+  const ledger = new Map<string, ClaudeModelLedgerEntry>();
   for (const [model, entry] of Object.entries(modelUsage as Record<string, unknown>)) {
     const fields = (entry ?? {}) as Record<string, unknown>;
     const input = finiteNonNegativeInteger(fields.inputTokens);
     const output = finiteNonNegativeInteger(fields.outputTokens);
     if (input === undefined || output === undefined) return undefined;
-    const cacheRead = finiteNonNegativeInteger(fields.cacheReadInputTokens) ?? 0;
-    const cacheWrite = finiteNonNegativeInteger(fields.cacheCreationInputTokens) ?? 0;
-    ledger.set(model, { input: input + cacheRead + cacheWrite, output });
+    const cachedInput =
+      fields.cacheReadInputTokens == null
+        ? undefined
+        : finiteNonNegativeInteger(fields.cacheReadInputTokens);
+    const cacheCreation =
+      fields.cacheCreationInputTokens == null
+        ? undefined
+        : finiteNonNegativeInteger(fields.cacheCreationInputTokens);
+    if (
+      (fields.cacheReadInputTokens != null && cachedInput === undefined) ||
+      (fields.cacheCreationInputTokens != null && cacheCreation === undefined)
+    ) {
+      return undefined;
+    }
+    ledger.set(model, {
+      input: input + (cachedInput ?? 0) + (cacheCreation ?? 0),
+      output,
+      cachedInput,
+      cacheCreation,
+    });
   }
   return ledger;
 }
@@ -98,30 +219,273 @@ export function claudeLedgerDelta(
   if (previous === undefined || current === undefined) return undefined;
   let inputTokens = 0;
   let outputTokens = 0;
+  let cachedInputTokens = 0;
+  let cacheCreationTokens = 0;
+  let cachedInputKnown = true;
+  let cacheCreationKnown = true;
   for (const [model, before] of previous) {
     const after = current.get(model);
     if (after === undefined || after.input < before.input || after.output < before.output) {
       return undefined;
+    }
+    if (
+      before.cachedInput === undefined ||
+      after.cachedInput === undefined ||
+      after.cachedInput < before.cachedInput
+    ) {
+      cachedInputKnown = false;
+    }
+    if (
+      before.cacheCreation === undefined ||
+      after.cacheCreation === undefined ||
+      after.cacheCreation < before.cacheCreation
+    ) {
+      cacheCreationKnown = false;
     }
   }
   for (const [model, after] of current) {
     const before = previous.get(model);
     inputTokens += after.input - (before?.input ?? 0);
     outputTokens += after.output - (before?.output ?? 0);
+    if (after.cachedInput === undefined) {
+      cachedInputKnown = false;
+    } else if (cachedInputKnown) {
+      cachedInputTokens += after.cachedInput - (before?.cachedInput ?? 0);
+    }
+    if (after.cacheCreation === undefined) {
+      cacheCreationKnown = false;
+    } else if (cacheCreationKnown) {
+      cacheCreationTokens += after.cacheCreation - (before?.cacheCreation ?? 0);
+    }
   }
-  return { inputTokens, outputTokens };
+  return {
+    inputTokens,
+    outputTokens,
+    ...(cachedInputKnown ? { cachedInputTokens } : {}),
+    ...(cacheCreationKnown ? { cacheCreationTokens } : {}),
+  };
+}
+
+function claudeResultMainUsageTotals(usage: unknown): ClaudeLedgerUsage | undefined {
+  if (typeof usage !== "object" || usage === null) return undefined;
+  const fields = usage as Record<string, unknown>;
+  const uncachedInput = finiteNonNegativeInteger(fields.input_tokens);
+  const outputTokens = finiteNonNegativeInteger(fields.output_tokens);
+  if (uncachedInput === undefined || outputTokens === undefined) return undefined;
+  const cachedInput =
+    fields.cache_read_input_tokens == null
+      ? undefined
+      : finiteNonNegativeInteger(fields.cache_read_input_tokens);
+  const cacheCreation =
+    fields.cache_creation_input_tokens == null
+      ? undefined
+      : finiteNonNegativeInteger(fields.cache_creation_input_tokens);
+  if (
+    (fields.cache_read_input_tokens != null && cachedInput === undefined) ||
+    (fields.cache_creation_input_tokens != null && cacheCreation === undefined)
+  ) {
+    return undefined;
+  }
+  return {
+    inputTokens: uncachedInput + (cachedInput ?? 0) + (cacheCreation ?? 0),
+    outputTokens,
+    ...(cachedInput === undefined ? {} : { cachedInputTokens: cachedInput }),
+    ...(cacheCreation === undefined ? {} : { cacheCreationTokens: cacheCreation }),
+  };
+}
+
+function ledgerCoversMainTotals(delta: ClaudeLedgerUsage, mainUsage: ClaudeLedgerUsage): boolean {
+  return delta.inputTokens >= mainUsage.inputTokens && delta.outputTokens >= mainUsage.outputTokens;
+}
+
+export function sanitizeClaudeLedgerDeltaForResult(
+  delta: ClaudeLedgerUsage,
+  resultUsage: unknown,
+): ClaudeLedgerUsage | undefined {
+  const mainUsage = claudeResultMainUsageTotals(resultUsage);
+  if (mainUsage === undefined) return delta;
+  if (!ledgerCoversMainTotals(delta, mainUsage)) return undefined;
+  const otherInputTokens = delta.inputTokens - mainUsage.inputTokens;
+  const mainCached = mainUsage.cachedInputTokens ?? 0;
+  const mainCacheCreation = mainUsage.cacheCreationTokens ?? 0;
+  let cachedInputTokens =
+    delta.cachedInputTokens !== undefined && delta.cachedInputTokens >= mainCached
+      ? delta.cachedInputTokens
+      : undefined;
+  let cacheCreationTokens =
+    delta.cacheCreationTokens !== undefined && delta.cacheCreationTokens >= mainCacheCreation
+      ? delta.cacheCreationTokens
+      : undefined;
+  const otherCached = cachedInputTokens === undefined ? 0 : cachedInputTokens - mainCached;
+  const otherCacheCreation =
+    cacheCreationTokens === undefined ? 0 : cacheCreationTokens - mainCacheCreation;
+  if (otherCached + otherCacheCreation > otherInputTokens) {
+    if (otherCached > otherInputTokens) cachedInputTokens = undefined;
+    if (otherCacheCreation > otherInputTokens) cacheCreationTokens = undefined;
+    const remainingCached = cachedInputTokens === undefined ? 0 : cachedInputTokens - mainCached;
+    const remainingCreation =
+      cacheCreationTokens === undefined ? 0 : cacheCreationTokens - mainCacheCreation;
+    if (remainingCached + remainingCreation > otherInputTokens) {
+      cachedInputTokens = undefined;
+      cacheCreationTokens = undefined;
+    }
+  }
+  return {
+    inputTokens: delta.inputTokens,
+    outputTokens: delta.outputTokens,
+    ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+    ...(cacheCreationTokens === undefined ? {} : { cacheCreationTokens }),
+  };
+}
+
+export type ClaudeResumeTranscriptEvidence =
+  | "saved_ledger_verified"
+  | "no_saved_ledger"
+  | "unverified";
+
+export interface ResumedClaudeLedgerResolution {
+  readonly delta: ClaudeLedgerUsage | undefined;
+  readonly scope: ClaudeModelLedgerScope;
+}
+
+/**
+ * Resolves the first result's ledger growth and accounting scope after `--resume`.
+ * Modern Claude CLIs continue from the `cost-state` ledger saved in the session transcript;
+ * older CLIs reset `modelUsage` to zero per process.
+ */
+export function resolveResumedClaudeLedger(
+  baseline: Pick<RecordedClaudeModelLedger, "ledger" | "scope" | "claudeCodeVersion">,
+  currentLedger: ClaudeModelLedger | undefined,
+  resultUsage: unknown,
+  currentClaudeCodeVersion?: string,
+  transcriptEvidence: ClaudeResumeTranscriptEvidence = "unverified",
+): ResumedClaudeLedgerResolution {
+  if (currentLedger === undefined) {
+    return { delta: undefined, scope: "unknown" };
+  }
+  const previousVersion = normalizeNonEmptyString(baseline.claudeCodeVersion);
+  const currentVersion = normalizeNonEmptyString(currentClaudeCodeVersion);
+  if (previousVersion !== currentVersion) {
+    return { delta: undefined, scope: "unknown" };
+  }
+
+  const mainUsage = claudeResultMainUsageTotals(resultUsage);
+  const freshDelta = claudeLedgerDelta(new Map(), currentLedger);
+
+  if (baseline.scope === "process") {
+    const sameKnownVersion = previousVersion !== undefined && previousVersion === currentVersion;
+    if (
+      sameKnownVersion &&
+      transcriptEvidence !== "saved_ledger_verified" &&
+      freshDelta !== undefined &&
+      (mainUsage === undefined || ledgerCoversMainTotals(freshDelta, mainUsage))
+    ) {
+      return {
+        delta: sanitizeClaudeLedgerDeltaForResult(freshDelta, resultUsage),
+        scope: "process",
+      };
+    }
+    return { delta: undefined, scope: "unknown" };
+  }
+
+  const cumulativeDelta = claudeLedgerDelta(baseline.ledger, currentLedger);
+
+  if (baseline.scope === "cumulative") {
+    if (
+      transcriptEvidence === "saved_ledger_verified" &&
+      cumulativeDelta !== undefined &&
+      (mainUsage === undefined || ledgerCoversMainTotals(cumulativeDelta, mainUsage))
+    ) {
+      return {
+        delta: sanitizeClaudeLedgerDeltaForResult(cumulativeDelta, resultUsage),
+        scope: "cumulative",
+      };
+    }
+    return { delta: undefined, scope: "unknown" };
+  }
+
+  // `fresh` or `unknown`: establishing `cumulative` requires independent transcript `cost-state`
+  // evidence so a reset-mode CLI's totals are never misclassified as cumulative.
+  if (transcriptEvidence === "saved_ledger_verified") {
+    if (
+      cumulativeDelta !== undefined &&
+      (mainUsage === undefined || ledgerCoversMainTotals(cumulativeDelta, mainUsage))
+    ) {
+      return {
+        delta: sanitizeClaudeLedgerDeltaForResult(cumulativeDelta, resultUsage),
+        scope: "cumulative",
+      };
+    }
+    if (
+      freshDelta !== undefined &&
+      mainUsage !== undefined &&
+      ledgerCoversMainTotals(freshDelta, mainUsage)
+    ) {
+      return {
+        delta: sanitizeClaudeLedgerDeltaForResult(freshDelta, resultUsage),
+        scope: "process",
+      };
+    }
+    return { delta: undefined, scope: "unknown" };
+  }
+
+  if (transcriptEvidence === "no_saved_ledger") {
+    if (
+      freshDelta !== undefined &&
+      (mainUsage === undefined || ledgerCoversMainTotals(freshDelta, mainUsage))
+    ) {
+      return {
+        delta: sanitizeClaudeLedgerDeltaForResult(freshDelta, resultUsage),
+        scope: "process",
+      };
+    }
+    return { delta: undefined, scope: "unknown" };
+  }
+
+  // Unverified transcript: only establish `process` when cumulative growth is mathematically ruled out.
+  const hasPositiveMainUsage =
+    mainUsage !== undefined && (mainUsage.inputTokens > 0 || mainUsage.outputTokens > 0);
+  if (!hasPositiveMainUsage) {
+    if (cumulativeDelta === undefined && freshDelta !== undefined) {
+      return {
+        delta: sanitizeClaudeLedgerDeltaForResult(freshDelta, resultUsage),
+        scope: "process",
+      };
+    }
+    return { delta: undefined, scope: "unknown" };
+  }
+
+  if (cumulativeDelta !== undefined && ledgerCoversMainTotals(cumulativeDelta, mainUsage)) {
+    return { delta: undefined, scope: "unknown" };
+  }
+  if (freshDelta !== undefined && ledgerCoversMainTotals(freshDelta, mainUsage)) {
+    return {
+      delta: sanitizeClaudeLedgerDeltaForResult(freshDelta, resultUsage),
+      scope: "process",
+    };
+  }
+  return { delta: undefined, scope: "unknown" };
 }
 
 export function addClaudeLedgerUsage(
   left: ClaudeLedgerUsage | undefined,
   right: ClaudeLedgerUsage | undefined,
 ): ClaudeLedgerUsage | undefined {
-  return left === undefined || right === undefined
-    ? undefined
-    : {
-        inputTokens: left.inputTokens + right.inputTokens,
-        outputTokens: left.outputTokens + right.outputTokens,
-      };
+  if (left === undefined || right === undefined) return undefined;
+  const cachedInputTokens =
+    left.cachedInputTokens !== undefined && right.cachedInputTokens !== undefined
+      ? left.cachedInputTokens + right.cachedInputTokens
+      : undefined;
+  const cacheCreationTokens =
+    left.cacheCreationTokens !== undefined && right.cacheCreationTokens !== undefined
+      ? left.cacheCreationTokens + right.cacheCreationTokens
+      : undefined;
+  return {
+    inputTokens: left.inputTokens + right.inputTokens,
+    outputTokens: left.outputTokens + right.outputTokens,
+    ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+    ...(cacheCreationTokens === undefined ? {} : { cacheCreationTokens }),
+  };
 }
 
 export interface ClaudeTurnObservations {
@@ -191,17 +555,41 @@ export function normalizeClaudeTurnTokenUsage(
   }
 
   // The result omits subagent and compaction work that the process-wide ledger records.
-  const otherUsage =
+  let otherUsage: TurnTokenUsage["otherUsage"];
+  if (
     observed.ledger !== undefined &&
     inputTokens !== undefined &&
     rawOutputTokens !== undefined &&
     observed.ledger.inputTokens >= inputTokens &&
     observed.ledger.outputTokens >= rawOutputTokens
-      ? {
-          inputTokens: observed.ledger.inputTokens - inputTokens,
-          outputTokens: observed.ledger.outputTokens - rawOutputTokens,
-        }
-      : undefined;
+  ) {
+    const otherInputTokens = observed.ledger.inputTokens - inputTokens;
+    const otherOutputTokens = observed.ledger.outputTokens - rawOutputTokens;
+    const rawOtherCached =
+      observed.ledger.cachedInputTokens !== undefined &&
+      cachedInputContribution !== undefined &&
+      observed.ledger.cachedInputTokens >= cachedInputContribution
+        ? observed.ledger.cachedInputTokens - cachedInputContribution
+        : undefined;
+    const rawOtherCacheCreation =
+      observed.ledger.cacheCreationTokens !== undefined &&
+      cacheCreationContribution !== undefined &&
+      observed.ledger.cacheCreationTokens >= cacheCreationContribution
+        ? observed.ledger.cacheCreationTokens - cacheCreationContribution
+        : undefined;
+    const cacheSplitValid =
+      (rawOtherCached ?? 0) + (rawOtherCacheCreation ?? 0) <= otherInputTokens;
+    otherUsage = {
+      inputTokens: otherInputTokens,
+      outputTokens: otherOutputTokens,
+      ...(cacheSplitValid && rawOtherCached !== undefined
+        ? { cachedInputTokens: rawOtherCached }
+        : {}),
+      ...(cacheSplitValid && rawOtherCacheCreation !== undefined
+        ? { cacheCreationTokens: rawOtherCacheCreation }
+        : {}),
+    };
+  }
   const commonUsage = {
     ...observedFields,
     ...(otherUsage === undefined ? {} : { otherUsage }),

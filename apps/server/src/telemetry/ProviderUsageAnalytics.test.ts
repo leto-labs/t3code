@@ -296,9 +296,23 @@ describe("provider usage reporting", () => {
     expect(absent).not.toHaveProperty("outputTokens");
     expect(
       properties(
-        complete(0, 0, { localCommand: true, otherUsage: { inputTokens: 900, outputTokens: 80 } }),
+        complete(0, 0, {
+          localCommand: true,
+          otherUsage: {
+            inputTokens: 900,
+            outputTokens: 80,
+            cachedInputTokens: 700,
+            cacheCreationTokens: 150,
+          },
+        }),
       ),
-    ).toMatchObject({ localCommand: true, otherInputTokens: 900, otherOutputTokens: 80 });
+    ).toMatchObject({
+      localCommand: true,
+      otherInputTokens: 900,
+      otherOutputTokens: 80,
+      otherCachedInputTokens: 700,
+      otherCacheCreationTokens: 150,
+    });
     expect(properties(complete(74_167, 236, { reasoningTokens: 30 }))).toMatchObject({
       outputTokens: 236,
       reasoningTokens: 30,
