@@ -743,23 +743,60 @@ const make = Effect.gen(function* () {
     startFromOrigin: boolean,
     baseBranch?: string,
   ) {
-    // Clients send `HEAD` when no base was chosen; as a name it would match `origin/HEAD`.
-    const wanted = baseBranch?.replace(/^refs\/heads\//, "").replace(/^origin\//, "");
+    const primaryRemote =
+      (yield* gitDriver.resolvePrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null))) ??
+      "origin";
+    // Preserve an explicit remote-tracking ref (e.g. `refs/remotes/origin/release`) instead of swapping remotes or stripping its qualifier.
+    const explicitRemoteCandidate =
+      baseBranch !== undefined &&
+      baseBranch !== "" &&
+      baseBranch !== "HEAD" &&
+      !baseBranch.startsWith("refs/heads/")
+        ? baseBranch.startsWith("refs/remotes/")
+          ? baseBranch
+          : `refs/remotes/${baseBranch}`
+        : null;
+    const explicitRemoteRef =
+      explicitRemoteCandidate !== null &&
+      !(yield* git.hasCommit({ cwd, refName: `refs/heads/${baseBranch}` })) &&
+      (yield* git.hasCommit({ cwd, refName: explicitRemoteCandidate }))
+        ? explicitRemoteCandidate
+        : null;
+    // Clients send `HEAD` when no base was chosen; as a name it would match `<remote>/HEAD`.
+    const withoutHeadPrefix = baseBranch?.replace(/^refs\/heads\//, "");
+    const wanted =
+      withoutHeadPrefix !== undefined && withoutHeadPrefix.startsWith(`${primaryRemote}/`)
+        ? withoutHeadPrefix.slice(primaryRemote.length + 1)
+        : withoutHeadPrefix?.replace(/^origin\//, "");
     const defaultBranch =
-      wanted !== undefined &&
-      wanted !== "" &&
-      wanted !== "HEAD" &&
-      ((yield* git.hasCommit({ cwd, refName: `refs/heads/${wanted}` })) ||
-        (yield* git.hasCommit({ cwd, refName: `refs/remotes/origin/${wanted}` })))
-        ? wanted
-        : ((yield* gitDriver.resolveDefaultBranchName(cwd, "origin")) ??
-          (yield* git.currentBranch(cwd)));
-    let baseRef = "HEAD";
-    if (defaultBranch !== null) {
+      explicitRemoteRef !== null
+        ? null
+        : wanted !== undefined &&
+            wanted !== "" &&
+            wanted !== "HEAD" &&
+            ((yield* git.hasCommit({ cwd, refName: `refs/heads/${wanted}` })) ||
+              (yield* git.hasCommit({ cwd, refName: `refs/remotes/${primaryRemote}/${wanted}` })) ||
+              (primaryRemote !== "origin" &&
+                (yield* git.hasCommit({ cwd, refName: `refs/remotes/origin/${wanted}` }))))
+          ? wanted
+          : ((yield* gitDriver.resolveDefaultBranchName(cwd, primaryRemote)) ??
+            (primaryRemote !== "origin"
+              ? yield* gitDriver.resolveDefaultBranchName(cwd, "origin")
+              : null) ??
+            (yield* git.currentBranch(cwd)));
+    let baseRef = explicitRemoteRef ?? "HEAD";
+    if (explicitRemoteRef === null && defaultBranch !== null) {
       if (yield* git.hasCommit({ cwd, refName: `refs/heads/${defaultBranch}` }))
         baseRef = defaultBranch;
-      else if (yield* git.hasCommit({ cwd, refName: `refs/remotes/origin/${defaultBranch}` }))
-        baseRef = `origin/${defaultBranch}`;
+      else if (
+        yield* git.hasCommit({ cwd, refName: `refs/remotes/${primaryRemote}/${defaultBranch}` })
+      )
+        baseRef = `refs/remotes/${primaryRemote}/${defaultBranch}`;
+      else if (
+        primaryRemote !== "origin" &&
+        (yield* git.hasCommit({ cwd, refName: `refs/remotes/origin/${defaultBranch}` }))
+      )
+        baseRef = `refs/remotes/origin/${defaultBranch}`;
     }
     const remoteBase =
       startFromOrigin && baseRef !== "HEAD"

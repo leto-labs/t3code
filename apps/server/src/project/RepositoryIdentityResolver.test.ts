@@ -258,6 +258,27 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
+  it.effect("keeps origin identity grouping when HEAD tracks a non-origin sync remote", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-sync-remote-test-",
+      });
+      yield* git(cwd, ["init", "-b", "w02-main"]);
+      yield* git(cwd, ["remote", "add", "origin", "git@github.com:leto-labs/markets-rs.git"]);
+      yield* git(cwd, ["remote", "add", "w02", "ssh://worker-02/home/user/markets-rs.git"]);
+      yield* git(cwd, ["config", "branch.w02-main.remote", "w02"]);
+      yield* git(cwd, ["config", "branch.w02-main.merge", "refs/heads/w02-main"]);
+
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      const identity = yield* resolver.resolve(cwd);
+
+      expect(identity?.locator.remoteName).toBe("origin");
+      expect(identity?.canonicalKey).toBe("github.com/leto-labs/markets-rs");
+      expect(identity?.displayName).toBe("leto-labs/markets-rs");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
   it.effect("uses the fork as the identity when gh repo set-default points at it", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

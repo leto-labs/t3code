@@ -5,7 +5,7 @@ import type {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
-import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -14,12 +14,15 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   bufferShellLiveStream,
   coalesceShellApplicationEvents,
   composeShellStreamWithEnrichment,
   dedupeShellEnrichment,
+  loadSubscriberShellSnapshot,
   omitIdleSubagentShells,
   omitOlderSettledShells,
   shellStreamItemFromEnrichmentRefresh,
@@ -198,6 +201,133 @@ describe("omitIdleSubagentShells", () => {
       "middle",
     ]);
   });
+
+  it.effect(
+    "filters cross-host delegatedFrom transcript churn without omitting them from top-level rows",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const root = row("root", null);
+        const delegated = row("remote-child", null, {
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env-remote-peer"),
+            threadId: ThreadId.make("remote-parent"),
+            title: "Remote parent",
+          },
+        });
+        const threads = [root, delegated];
+        const result = yield* loadSubscriberShellSnapshot({
+          sql,
+          listShellIndex: Effect.succeed(
+            threads.map((thread) => ({
+              id: thread.id,
+              projectId: thread.projectId,
+              lineage: thread.lineage,
+              pinnedAt: thread.pinnedAt ?? null,
+              snoozedUntil: thread.snoozedUntil ?? null,
+              settledOverride: thread.settledOverride ?? null,
+              settledAt: thread.settledAt ?? null,
+              mayBeLive: false,
+              hasRemoteTasks: false,
+            })),
+          ),
+          readThreads: (threadIds) =>
+            Effect.succeed(
+              Effect.succeed({
+                schemaVersion: 1,
+                snapshotSequence: 1,
+                threads:
+                  threadIds === undefined
+                    ? threads
+                    : threads.filter((thread) => threadIds.includes(thread.id)),
+                archivedThreads: [],
+              }),
+            ),
+          listProjects: Effect.succeed([]),
+          latestSequence: Effect.succeed(1),
+          options: { omitIdleSubagents: true, omitOlderSettled: false },
+        });
+        expect(result.snapshot.threads.map((thread) => thread.id)).toEqual([
+          "root",
+          "remote-child",
+        ]);
+        expect(result.subagentThreadIds.has("remote-child")).toBe(true);
+        expect(
+          shouldPublishShellApplicationEvent(
+            {
+              event: {
+                threadId: "remote-child",
+                type: "node.updated",
+                payload: {},
+              },
+            } as ApplicationStoredEvent,
+            result.subagentThreadIds,
+          ),
+        ).toBe(false);
+        expect(
+          shouldPublishShellApplicationEvent(
+            {
+              event: {
+                threadId: "remote-child",
+                type: "turn-item.updated",
+                payload: { type: "command_execution", status: "running" },
+              },
+            } as ApplicationStoredEvent,
+            result.subagentThreadIds,
+          ),
+        ).toBe(false);
+        expect(
+          shouldPublishShellApplicationEvent(
+            {
+              event: {
+                threadId: "remote-child",
+                type: "turn-item.updated",
+                payload: { type: "command_execution", status: "completed" },
+              },
+            } as ApplicationStoredEvent,
+            result.subagentThreadIds,
+          ),
+        ).toBe(true);
+        expect(
+          shouldPublishShellApplicationEvent(
+            {
+              event: {
+                threadId: "remote-child",
+                type: "turn-item.updated",
+                payload: { type: "secret_request", status: "waiting" },
+              },
+            } as ApplicationStoredEvent,
+            result.subagentThreadIds,
+          ),
+        ).toBe(true);
+
+        const dynamicIds = new Set<string>();
+        expect(
+          shouldPublishShellApplicationEvent(
+            {
+              event: {
+                threadId: "remote-child-2",
+                type: "thread.created",
+                payload: {
+                  lineage: {
+                    parentThreadId: null,
+                    relationshipToParent: null,
+                    rootThreadId: "remote-child-2",
+                  },
+                  delegatedFrom: {
+                    environmentId: EnvironmentId.make("env-remote-peer"),
+                    threadId: ThreadId.make("remote-parent"),
+                    title: "Remote parent",
+                  },
+                },
+              },
+            } as unknown as ApplicationStoredEvent,
+            dynamicIds,
+          ),
+        ).toBe(true);
+        expect(dynamicIds.has("remote-child-2")).toBe(true);
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
 });
 
 describe("omitOlderSettledShells", () => {
