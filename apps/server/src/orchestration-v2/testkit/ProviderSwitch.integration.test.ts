@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { vi } from "vite-plus/test";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -41,6 +42,7 @@ import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ServerConfig from "../../config.ts";
 import {
   makeCodexAutoAdapter,
@@ -62,6 +64,8 @@ import * as EventSink from "../EventSink.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import { projectThreadProjectionForWire } from "../WireProjection.ts";
 import { userFacingDispatchErrorMessage } from "../UserFacingErrors.ts";
+import * as SafeguardsRecoveryWorker from "../SafeguardsRecoveryWorker.ts";
+import * as ThreadManagement from "../ThreadManagementService.ts";
 import * as EffectWorker from "../EffectWorker.ts";
 import * as EffectOutbox from "../EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
@@ -2490,6 +2494,172 @@ describe("orchestration v2 provider switching", () => {
           );
         }),
       ),
+  );
+
+  it.live("seamlessly rotates a safeguards-refused run once via SafeguardsRecoveryWorker", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("claude-auto-safeguards-rotate");
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const generation = yield* Ref.make(0);
+        const rejectedNativeThreads = yield* Ref.make<ReadonlySet<string>>(new Set());
+        const registry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            capturedTurns,
+            injectedHistory,
+            nativeThreadGeneration: generation,
+            rejectedNativeThreads,
+            failedRunOrdinals: new Set([2]),
+            failure: makeProviderFailure({
+              code: "model_refusal",
+              message: "API Error: Output blocked by content filtering policy. FLAGGED_REPLY",
+              class: "provider_error",
+              retryable: false,
+            }),
+            responseByRunOrdinal: { 1: "BASELINE_OK", 3: "ROTATED_OK" },
+          }),
+        ]);
+        const layerDatabase = SqlitePersistence.layerMemory;
+        const harnessLayer = ProviderReplayHarness.layerWithRegistry(
+          {
+            name: "claude-auto-safeguards-rotate",
+            runtimePolicyOverride: {
+              cwd,
+              approvalPolicy: "never",
+              sandboxPolicy: { type: "readOnly" },
+            },
+          },
+          registry,
+          { databaseLayer: layerDatabase },
+        ).pipe(Layer.provide(Layer.succeed(Orchestrator.SafeguardsRecoveryActive, true)));
+        const testLayer = Layer.merge(
+          ProjectionStore.layer.pipe(Layer.provide(Layer.merge(layerDatabase, NodeCrypto.layer))),
+          Layer.effect(
+            ThreadManagement.ThreadManagementService,
+            Effect.gen(function* () {
+              const orchestrator = yield* Orchestrator.OrchestratorV2;
+              return {
+                dispatch: (
+                  command: Parameters<Orchestrator.OrchestratorV2["Service"]["dispatch"]>[0],
+                ) => orchestrator.dispatch(command),
+                recoverDelegatedTask: orchestrator.recoverDelegatedTask,
+              } as never;
+            }),
+          ),
+        ).pipe(Layer.provideMerge(harnessLayer));
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const recoveryWorker = yield* SafeguardsRecoveryWorker.make;
+          const waitForRun = (ordinal: number) =>
+            orchestrator.streamStoredEvents.pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "run.updated" &&
+                  event.payload.ordinal === ordinal &&
+                  (event.payload.status === "completed" || event.payload.status === "failed"),
+              ),
+              Stream.runHead,
+            );
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("auto-rotate:create"),
+            threadId,
+            projectId,
+            createdBy: "user",
+            creationSource: "web",
+            title: "Auto safeguards rotate",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("auto-rotate:1"),
+            threadId,
+            messageId: MessageId.make("auto-rotate:1"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "Reply BASELINE_OK; remember clean state",
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* waitForRun(1);
+          yield* worker.drain();
+
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("auto-rotate:2"),
+            threadId,
+            messageId: MessageId.make("auto-rotate:2"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "Apply the parser patch",
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          const failedEventOption = yield* waitForRun(2);
+          yield* worker.drain();
+
+          const afterRefusal = yield* orchestrator.getThreadProjection(threadId);
+          const failedRun = afterRefusal.runs.at(-1)!;
+          assert.equal(failedRun.status, "failed");
+
+          // Waiters hold back while SafeguardsRecoveryActive is enabled and recovery has not committed.
+          assert.isTrue(yield* orchestrator.restartContinuationPending(failedRun));
+
+          // Client callers cannot forge a safeguards continuation.
+          const forged = yield* Effect.result(
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("forged-safeguards-rotate"),
+              threadId,
+              messageId: MessageId.make("forged-safeguards-rotate"),
+              safeguardsContinuationOfRunId: failedRun.id,
+              createdBy: "user",
+              creationSource: "web",
+              text: "spoofed",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+            }),
+          );
+          assert.equal(forged._tag, "Failure");
+
+          // Worker reacts to the failure event and rotates once seamlessly on the same thread.
+          assert.equal(failedEventOption._tag, "Some");
+          if (failedEventOption._tag === "Some") {
+            assert.isTrue(yield* recoveryWorker.handleEvent(failedEventOption.value.event));
+          }
+          yield* waitForRun(3);
+          yield* worker.drain();
+
+          const rotated = yield* orchestrator.getThreadProjection(threadId);
+          const turns = yield* Ref.get(capturedTurns);
+          assert.equal(rotated.runs.at(-1)?.status, "completed");
+          assert.equal(rotated.runs.at(-1)?.safeguardsContinuationOfRunId, failedRun.id);
+          assert.equal(yield* Ref.get(generation), 2);
+          assert.notEqual(turns[2]!.nativeThreadId, turns[1]!.nativeThreadId);
+          assert.equal(turns[2]!.providerThreadId, turns[1]!.providerThreadId);
+          // Original prompt is preserved while the flagged refusal reply is excluded from summary.
+          assert.include(turns[2]!.text, "Apply the parser patch");
+          const summary = yield* encodeJson(yield* Ref.get(injectedHistory));
+          assert.include(summary, "remember clean state");
+          assert.include(summary, "BASELINE_OK");
+          assert.notInclude(summary, "FLAGGED_REPLY");
+          // Once recovery has committed its receipt, waiters no longer treat the failed run as pending.
+          assert.isFalse(yield* orchestrator.restartContinuationPending(failedRun));
+        }).pipe(Effect.provide(testLayer));
+      }),
+    ),
   );
 
   it.live.each(["native", "legacy"] as const)(
