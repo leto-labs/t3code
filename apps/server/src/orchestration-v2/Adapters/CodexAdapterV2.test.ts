@@ -10679,6 +10679,325 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect(
+    "marks yieldedAt on async PTY commands and records serviceTier and turnTiming on Codex turns",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-yield-timing-thread";
+        const nativeTurnId = "codex-yield-timing-turn";
+        const prompt = "Start background command";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-yield-timing",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            {
+              type: "emit_inbound",
+              label: "thread/settings/updated",
+              frame: {
+                method: "thread/settings/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  threadSettings: {
+                    model: "gpt-5.4",
+                    effort: "medium",
+                    serviceTier: "ultrafast",
+                    modelProvider: "openai",
+                    cwd: "/workspace",
+                    approvalPolicy: "on-request",
+                    approvalsReviewer: "user",
+                    collaborationMode: { mode: "default", settings: { model: "gpt-5.4" } },
+                    sandboxPolicy: {
+                      type: "workspaceWrite",
+                      writableRoots: [],
+                      networkAccess: false,
+                    },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "item/started/cmd",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "commandExecution",
+                    id: "cmd-pty-yield",
+                    command: "sleep 60",
+                    cwd: "/workspace",
+                    processId: "99",
+                    source: "unifiedExecStartup",
+                    status: "inProgress",
+                    commandActions: [{ type: "unknown", command: "sleep 60" }],
+                    aggregatedOutput: null,
+                    exitCode: null,
+                    durationMs: null,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "terminal-interaction",
+              frame: {
+                method: "item/commandExecution/terminalInteraction",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  itemId: "cmd-pty-yield",
+                  processId: "99",
+                  stdin: "",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "item/agentMessage/delta",
+              frame: {
+                method: "item/agentMessage/delta",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  itemId: "msg-after-yield",
+                  delta: "Command is running in the background.",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "token-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 500,
+                      inputTokens: 400,
+                      cachedInputTokens: 100,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 20,
+                    },
+                    last: {
+                      totalTokens: 500,
+                      inputTokens: 400,
+                      cachedInputTokens: 100,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 20,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "item/completed/cmd-pty-yield",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "commandExecution",
+                    id: "cmd-pty-yield",
+                    command: "sleep 60",
+                    cwd: "/workspace",
+                    processId: "99",
+                    source: "unifiedExecStartup",
+                    status: "completed",
+                    commandActions: [{ type: "unknown", command: "sleep 60" }],
+                    aggregatedOutput: "done\n",
+                    exitCode: 0,
+                    durationMs: 60_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        const requestedAt = yield* DateTime.now;
+        yield* TestClock.adjust("300 millis");
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-yield-timing"),
+            text: prompt,
+          }),
+          runRequestedAt: requestedAt,
+        });
+        yield* TestClock.adjust("500 millis");
+        yield* Deferred.await(completedSignal);
+        const yieldedCmd = harness.events.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.yieldedAt !== undefined,
+        );
+        assert.isDefined(yieldedCmd);
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.serviceTier, "ultrafast");
+          assert.isDefined(completedTurn.providerTurn.turnTiming);
+          assert.equal(completedTurn.providerTurn.turnTiming?.queueMs, 300);
+          assert.isAtLeast(completedTurn.providerTurn.turnTiming?.apiCallCount ?? 0, 1);
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect("does not mark yieldedAt on a parallel foreground command batch", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "codex-parallel-fg-thread";
+      const nativeTurnId = "codex-parallel-fg-turn";
+      const prompt = "Run two parallel commands";
+      const completedSignal = yield* Deferred.make<void>();
+      const makeCmd = (id: string, status: "inProgress" | "completed") => ({
+        type: "commandExecution" as const,
+        id,
+        command: `echo ${id}`,
+        cwd: "/workspace",
+        processId: id,
+        source: "unifiedExecStartup" as const,
+        status,
+        commandActions: [{ type: "unknown" as const, command: `echo ${id}` }],
+        aggregatedOutput: status === "completed" ? `${id}\n` : null,
+        exitCode: status === "completed" ? 0 : null,
+        durationMs: status === "completed" ? 20 : null,
+      });
+      const transcript = makeCodexReplayTranscript({
+        scenario: "codex-parallel-fg",
+        entries: [
+          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+          {
+            type: "emit_inbound",
+            label: "item/started/cmd-1",
+            frame: {
+              method: "item/started",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: makeCmd("cmd-par-1", "inProgress"),
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "item/started/cmd-2",
+            frame: {
+              method: "item/started",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: makeCmd("cmd-par-2", "inProgress"),
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "item/completed/cmd-1",
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: makeCmd("cmd-par-1", "completed"),
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "item/completed/cmd-2",
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: makeCmd("cmd-par-2", "completed"),
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "turn/completed",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+              },
+            },
+          },
+        ],
+      });
+      const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+        event.type === "turn.terminal" ? Deferred.succeed(completedSignal, undefined) : Effect.void,
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-parallel-fg"),
+          text: prompt,
+        }),
+      );
+      yield* TestClock.adjust("200 millis");
+      yield* Deferred.await(completedSignal);
+      const yielded = harness.events.filter(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "command_execution" &&
+          event.turnItem.yieldedAt !== undefined,
+      );
+      assert.lengthOf(yielded, 0);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect.each(["activity", "spawn", "activity then spawn"] as const)(
     "creates a child from %s without the parent's effort",
     (source) =>

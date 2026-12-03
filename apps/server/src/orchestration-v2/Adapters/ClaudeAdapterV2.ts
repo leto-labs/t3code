@@ -264,6 +264,10 @@ import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/sel
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
+  resolveProviderTurnServiceTier,
+  TurnTimingTracker,
+} from "@t3tools/provider-core/server/turnTiming";
+import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriverCreateInput,
 } from "@t3tools/provider-core/server/adapterDriver";
@@ -5994,7 +5998,17 @@ function formatClaudeUsageLimitWait(waitMs: number): string {
   return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
+function extractClaudeServiceTier(usage: unknown): string | undefined {
+  const speed = text(field(usage, "speed"));
+  if (speed === "fast") return "fast";
+  return text(field(usage, "service_tier")) ?? speed ?? undefined;
+}
+
 interface ActiveClaudeTurnContext {
+  readonly timing: TurnTimingTracker;
+  activeResponseMessageId: string | null;
+  sawSegmentModelEvent: boolean;
+  reportedServiceTier: string | undefined;
   retryBudgetFailure?: OrchestrationV2ProviderFailure;
   // Set when the prompt starts or a request goes out; cleared by the turn's next frame.
   unansweredRequestSince?: DateTime.Utc | undefined;
@@ -8391,6 +8405,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ...(input.context.executedModel === undefined
             ? {}
             : { model: input.context.executedModel }),
+          serviceTier: resolveProviderTurnServiceTier(
+            input.context.input.modelSelection,
+            input.context.reportedServiceTier,
+          ),
         });
 
         const buildToolCallArtifacts = (input: {
@@ -9892,6 +9910,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(input.presentation === undefined ? {} : { presentation: input.presentation }),
           };
           input.registry.set(input.nativeItemId, toolCall);
+          if (input.context !== null && input.runId !== null) {
+            input.context.timing.onToolStart(input.nativeItemId, input.startedAt);
+          }
           yield* emitToolCallArtifacts(
             buildToolCallArtifacts({
               context: input.context,
@@ -10175,6 +10196,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }),
           );
           input.registry.delete(toolCall.nativeItemId);
+          if (input.context !== null && toolCall.runId !== null) {
+            input.context.timing.onToolEnd(toolCall.nativeItemId, input.completedAt);
+          }
         });
 
         const emitSubagentThinking = Effect.fnUntraced(function* (
@@ -10753,6 +10777,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             context.pendingSteers.delete(uuid);
             // Claude now answers this steer, and that answer's result ends the turn.
             absorbHeldResult(context);
+            context.sawSegmentModelEvent = false;
+            context.timing.resume(yield* DateTime.now);
             // A result echo arrives after the reply, too late to use as its start position.
             yield* emitSteerStatus(
               context,
@@ -11056,6 +11082,41 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   threadDisposition,
                   ...(promptDropped ? { promptDropped: true as const } : {}),
                 };
+          const resultServiceTier = extractClaudeServiceTier(input.result?.usage);
+          if (resultServiceTier !== undefined) {
+            input.context.reportedServiceTier = resultServiceTier;
+          }
+          const turnTokenUsage = normalizeClaudeTurnTokenUsage(
+            input.result,
+            input.context.subagentsByTaskId.size > 0 || input.context.subagentsByToolUseId.size > 0,
+            input.status,
+            input.context.steeredSegmentUsage,
+            {
+              rootModels: input.context.rootModels,
+              ...(input.result === undefined
+                ? {}
+                : {
+                    ledger: addClaudeLedgerUsage(
+                      input.context.steeredLedgerUsage,
+                      resultLedgerUsage.get(input.result),
+                    ),
+                  }),
+            },
+          );
+          if (
+            !input.context.sawSegmentModelEvent &&
+            input.result !== undefined &&
+            turnTokenUsage.usageStatus !== "unavailable"
+          ) {
+            input.context.timing.onApiUsage(input.completedAt);
+          }
+          const turnTiming = input.context.timing.finalize({
+            completedAt: input.completedAt,
+            ...(turnTokenUsage.outputTokens === undefined
+              ? {}
+              : { outputTokens: turnTokenUsage.outputTokens }),
+            ...(turnTokenUsage.usageStatus !== "unavailable" ? { hasModelActivity: true } : {}),
+          });
           yield* Effect.all(
             [
               emitProviderEvent({
@@ -11068,24 +11129,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     completedAt: input.completedAt,
                   }),
                   ...(promptDropped ? { promptDropped: true as const } : {}),
-                  turnTokenUsage: normalizeClaudeTurnTokenUsage(
-                    input.result,
-                    input.context.subagentsByTaskId.size > 0 ||
-                      input.context.subagentsByToolUseId.size > 0,
-                    input.status,
-                    input.context.steeredSegmentUsage,
-                    {
-                      rootModels: input.context.rootModels,
-                      ...(input.result === undefined
-                        ? {}
-                        : {
-                            ledger: addClaudeLedgerUsage(
-                              input.context.steeredLedgerUsage,
-                              resultLedgerUsage.get(input.result),
-                            ),
-                          }),
-                    },
-                  ),
+                  turnTokenUsage,
+                  turnTiming,
                 },
               }),
               // Emit the roster before root settlement so writeFinalRunEvents preserves it.
@@ -12469,6 +12514,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const event = message.event;
             const reasoning = context.reasoning;
             if (event.type === "message_start") {
+              context.activeResponseMessageId = event.message.id;
+              context.sawSegmentModelEvent = true;
+              context.timing.onApiUsage(yield* DateTime.now);
+              const tier = extractClaudeServiceTier(event.message.usage);
+              if (tier !== undefined) context.reportedServiceTier = tier;
               reasoning.messageId = event.message.id;
               reasoning.streamBlocks.clear();
               context.assistant.streamBlocks.clear();
@@ -12477,6 +12527,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               yield* emitContextUsage(context, usage, true);
             } else if (event.type === "message_delta") {
               const usage: typeof event.usage | null | undefined = event.usage;
+              const tier = extractClaudeServiceTier(usage);
+              if (tier !== undefined) context.reportedServiceTier = tier;
               const stream = context.streamUsage;
               if (stream?.usage && usage != null) {
                 stream.usage = mergeClaudeStreamUsage(stream.usage, usage);
@@ -12487,6 +12539,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               event.content_block.type === "thinking" &&
               reasoning.messageId !== null
             ) {
+              context.timing.onModelToken(yield* DateTime.now);
               const index = reasoning.nextBlockIndex.get(reasoning.messageId) ?? 0;
               reasoning.nextBlockIndex.set(reasoning.messageId, index + 1);
               const itemId = `${reasoning.messageId}:thinking:${index}`;
@@ -12501,6 +12554,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               event.type === "content_block_delta" &&
               event.delta.type === "thinking_delta"
             ) {
+              context.timing.onModelToken(yield* DateTime.now);
               const itemId = reasoning.streamBlocks.get(event.index);
               if (itemId !== undefined) {
                 yield* reasoningDeltas.append({
@@ -12514,6 +12568,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               event.content_block.type === "text" &&
               reasoning.messageId !== null
             ) {
+              const blockStartedAt = yield* DateTime.now;
+              context.timing.onModelToken(blockStartedAt);
               const assistant = context.assistant;
               const index = assistant.nextBlockIndex.get(reasoning.messageId) ?? 0;
               assistant.nextBlockIndex.set(reasoning.messageId, index + 1);
@@ -12521,7 +12577,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               assistant.streamBlocks.set(event.index, itemId);
               assistant.lastReply = null;
               assistant.streamItems.set(itemId, {
-                startedAt: yield* DateTime.now,
+                startedAt: blockStartedAt,
                 status: "completed",
                 text: null,
               });
@@ -12532,6 +12588,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 delta: event.content_block.text,
               });
             } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+              context.timing.onModelToken(yield* DateTime.now);
               const itemId = context.assistant.streamBlocks.get(event.index);
               if (itemId !== undefined) {
                 yield* assistantDeltas.append({
@@ -12540,6 +12597,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   delta: event.delta.text,
                 });
               }
+            } else if (
+              (event.type === "content_block_start" && event.content_block.type === "tool_use") ||
+              (event.type === "content_block_delta" && event.delta.type === "input_json_delta")
+            ) {
+              context.timing.onModelToken(yield* DateTime.now);
             } else if (event.type === "content_block_stop") {
               const itemId = reasoning.streamBlocks.get(event.index);
               if (itemId !== undefined) {
@@ -12656,6 +12718,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (message.parent_tool_use_id === null) {
               // CLI notices and API errors arrive as assistant messages from "<synthetic>".
               if (message.message.model && message.message.model !== "<synthetic>") {
+                // Separate assistant frames for parallel tool_use blocks share one message.id;
+                // only treat a new message.id as a new model response so foreground tools stay intact.
+                if (message.message.id !== context.activeResponseMessageId) {
+                  context.activeResponseMessageId = message.message.id;
+                  context.sawSegmentModelEvent = true;
+                  context.timing.onModelToken(yield* DateTime.now);
+                }
+                const tier = extractClaudeServiceTier(message.message.usage);
+                if (tier !== undefined) context.reportedServiceTier = tier;
                 context.rootModels.add(message.message.model);
                 context.executedModel = resolveClaudeReportedModelSlug(
                   modelCatalog,
@@ -13803,6 +13874,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               claudeEchoedPromptUuids(message).length > 0
             ) {
               context.heldResult = message;
+              context.timing.pause(completedAt, { hasModelActivity: true });
               // Claude ended its native turn on this reply; the run continues only for the steer.
               const answer = context.assistant.lastReply;
               if (answer !== null) {
@@ -15766,6 +15838,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               steerUuids: new Set(),
               heldResult: undefined,
               executedModel: undefined,
+              timing: new TurnTimingTracker({
+                turnStartedAt: startedAt,
+                ...(turnInput.runRequestedAt === undefined
+                  ? {}
+                  : { runRequestedAt: turnInput.runRequestedAt }),
+              }),
+              activeResponseMessageId: null,
+              sawSegmentModelEvent: false,
+              reportedServiceTier: undefined,
             };
             const attachTurn = Effect.gen(function* () {
               // Set before claiming: a query that exits after the claim finalizes this turn; one that exits before it fails the start.
