@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -50,6 +51,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
@@ -482,6 +484,8 @@ interface HarnessOptions {
   readonly hasActiveSubprocess?: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
   readonly projections?: ProjectionStore.ProjectionStoreV2Shape;
+  readonly useRealFileSystem?: boolean;
+  readonly effectOutbox?: EffectOutbox.EffectOutboxV2["Service"];
 }
 
 const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options: HarnessOptions) {
@@ -621,6 +625,32 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
           ? Effect.succeed(thread)
           : Effect.die(new Error(`Unexpected thread read: ${threadId}`));
       },
+      getThreadWorktreePaths: (readOptions) => {
+        if (options.projections?.getThreadWorktreePaths) {
+          return options.projections.getThreadWorktreePaths(readOptions);
+        }
+        const candidates = options.currentThreads ?? [];
+        return Effect.succeed(
+          candidates
+            .filter(
+              (thread) =>
+                thread.deletedAt === null &&
+                thread.worktreePath !== null &&
+                (readOptions?.includeArchived === true || thread.archivedAt === null),
+            )
+            .map((thread) => ({ threadId: thread.id, worktreePath: thread.worktreePath! })),
+        );
+      },
+      getThreadRecords: (threadId, fields) => {
+        if (options.projections?.getThreadRecords) {
+          return options.projections.getThreadRecords(threadId, fields);
+        }
+        const thread = options.currentThreads?.find((candidate) => candidate.id === threadId);
+        return Effect.succeed({
+          thread,
+          providerSessions: [],
+        } as never);
+      },
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
       streamDomainEvents: Stream.fromPubSub(domainEvents).pipe(
@@ -657,22 +687,29 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     Layer.succeed(ServerSettings.ServerSettingsService, serverSettings),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
-    FileSystem.layerNoop({
-      exists: (path) =>
-        options.unreadablePaths?.includes(path)
-          ? Effect.fail(
-              PlatformError.systemError({
-                _tag: "PermissionDenied",
-                module: "FileSystem",
-                method: "exists",
-                pathOrDescriptor: path,
-              }),
-            )
-          : (options.onExists?.(path) ?? Effect.void).pipe(
-              Effect.as(options.existingWorktreePaths?.includes(path) ?? false),
-            ),
-    }),
-    Path.layer,
+    options.useRealFileSystem === true
+      ? NodeServices.layer
+      : Layer.mergeAll(
+          FileSystem.layerNoop({
+            exists: (path) =>
+              options.unreadablePaths?.includes(path)
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "exists",
+                      pathOrDescriptor: path,
+                    }),
+                  )
+                : (options.onExists?.(path) ?? Effect.void).pipe(
+                    Effect.as(options.existingWorktreePaths?.includes(path) ?? false),
+                  ),
+          }),
+          Path.layer,
+        ),
+    ...(options.effectOutbox === undefined
+      ? []
+      : [Layer.succeed(EffectOutbox.EffectOutboxV2, options.effectOutbox)]),
   ).pipe(
     // Reuse the test's database, so what a harness stores outlives it as across a restart.
     Layer.provideMerge(
@@ -1755,6 +1792,183 @@ describe("ThreadSettlementServiceV2 terminals", () => {
         assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, own.id);
       }).pipe(Effect.provide(fixture.layer));
     }),
+  );
+
+  it.effect(
+    "gates t3.json onSettle path cleanup until provider-session.detach outbox effects complete",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-settle-detach-gate-" });
+          const repoRoot = path.join(root, "repo");
+          const worktree = path.join(root, "worktree");
+          yield* fs.makeDirectory(repoRoot, { recursive: true });
+          yield* fs.makeDirectory(path.join(worktree, "target"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(worktree, ".git"),
+            "gitdir: /repo/.git/worktrees/detach-gate\n",
+          );
+          yield* fs.writeFileString(path.join(worktree, "target", "artifact"), "data");
+          yield* fs.writeFileString(
+            path.join(worktree, "t3.json"),
+            JSON.stringify({ onSettle: { removePaths: ["target"] } }),
+          );
+
+          const archived: OrchestrationV2AppThread = {
+            ...appThread("archived-detach", null, worktree),
+            archivedAt: DateTime.makeUnsafe(NOW),
+          };
+          const detachSettled = yield* Deferred.make<void>();
+          let detachStatus: "pending" | "succeeded" = "pending";
+          const detachEffectId = "effect:cmd-archive:provider-session.detach:ps:1";
+          const makeDetachEffect = () =>
+            ({
+              id: detachEffectId,
+              commandId: "cmd-archive",
+              threadId: archived.id,
+              request: { type: "provider-session.detach", providerSessionId: "ps:1" },
+              status: detachStatus,
+              attemptCount: 1,
+              availableAt: NOW,
+              leaseOwner: null,
+              createdAt: NOW,
+              updatedAt: NOW,
+              completedAt: detachStatus === "succeeded" ? NOW : null,
+              lastError: null,
+            }) as unknown as EffectOutbox.OrchestrationEffectV2;
+
+          const fixture = yield* makeHarness({
+            snapshot: makeSnapshot([], [makeProject(PROJECT_ID, repoRoot)]),
+            currentThreads: [archived],
+            useRealFileSystem: true,
+            effectOutbox: {
+              listUnsettledByThread: () =>
+                Effect.succeed(detachStatus === "pending" ? [makeDetachEffect()] : []),
+              awaitSettled: () => Deferred.await(detachSettled),
+              get: () => Effect.succeedSome(makeDetachEffect()),
+            } as unknown as EffectOutbox.EffectOutboxV2["Service"],
+          });
+
+          yield* Effect.gen(function* () {
+            const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+            yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+            yield* fixture.publishEvent({
+              id: EventId.make("evt:archive-detach"),
+              type: "thread.archived",
+              threadId: archived.id,
+              occurredAt: DateTime.makeUnsafe(NOW),
+              payload: archived,
+            });
+            assert.strictEqual(
+              yield* Queue.take(fixture.observedEvents),
+              EventId.make("evt:archive-detach"),
+            );
+            yield* Queue.take(fixture.snapshotReads);
+            // Still pending detach: worktree target MUST remain intact.
+            assert.isTrue(yield* fs.exists(path.join(worktree, "target", "artifact")));
+
+            detachStatus = "succeeded";
+            yield* Deferred.succeed(detachSettled, undefined);
+            yield* service.drain;
+            assert.isFalse(yield* fs.exists(path.join(worktree, "target")));
+          }).pipe(Effect.provide(fixture.layer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "retries deferred t3.json onSettle path cleanup when an active sibling leaves the worktree",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-settle-sibling-move-" });
+          const repoRoot = path.join(root, "repo");
+          const worktree = path.join(root, "worktree");
+          const otherWorktree = path.join(root, "other-worktree");
+          yield* fs.makeDirectory(repoRoot, { recursive: true });
+          yield* fs.makeDirectory(path.join(worktree, "target"), { recursive: true });
+          yield* fs.makeDirectory(otherWorktree, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(worktree, ".git"),
+            "gitdir: /repo/.git/worktrees/sibling-move\n",
+          );
+          yield* fs.writeFileString(path.join(worktree, "target", "artifact"), "data");
+          yield* fs.writeFileString(
+            path.join(worktree, "t3.json"),
+            JSON.stringify({ onSettle: { removePaths: ["target"] } }),
+          );
+
+          const archived: OrchestrationV2AppThread = {
+            ...appThread("archived-shared", null, worktree),
+            archivedAt: DateTime.makeUnsafe(NOW),
+          };
+          const sibling = appThread("active-sibling", null, worktree);
+          const currentThreads = [archived, sibling];
+          const fixture = yield* makeHarness({
+            snapshot: makeSnapshot([], [makeProject(PROJECT_ID, repoRoot)]),
+            currentThreads,
+            useRealFileSystem: true,
+          });
+
+          yield* Effect.gen(function* () {
+            const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+            yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+            yield* fixture.publishEvent({
+              id: EventId.make("evt:archive-shared"),
+              type: "thread.archived",
+              threadId: archived.id,
+              occurredAt: DateTime.makeUnsafe(NOW),
+              payload: archived,
+            });
+            assert.strictEqual(
+              yield* Queue.take(fixture.observedEvents),
+              EventId.make("evt:archive-shared"),
+            );
+            yield* Queue.take(fixture.snapshotReads);
+            yield* service.drain;
+            // Active sibling still uses this worktree: cleanup must be deferred.
+            assert.isTrue(yield* fs.exists(path.join(worktree, "target", "artifact")));
+
+            // Sibling moves to another worktree via thread.metadata-updated.
+            const movedSibling: OrchestrationV2AppThread = {
+              ...sibling,
+              worktreePath: otherWorktree,
+            };
+            currentThreads[1] = movedSibling;
+            yield* fixture.publishEvent({
+              id: EventId.make("evt:sibling-moved"),
+              type: "thread.metadata-updated",
+              threadId: movedSibling.id,
+              occurredAt: DateTime.makeUnsafe(NOW),
+              payload: movedSibling,
+            });
+            // Publish a follow-up marker event so the sequential event loop finishes processing
+            // `evt:sibling-moved` before asserting on disk.
+            yield* fixture.publishEvent({
+              id: EventId.make("evt:sibling-moved-drain"),
+              type: "thread.metadata-updated",
+              threadId: movedSibling.id,
+              occurredAt: DateTime.makeUnsafe(NOW),
+              payload: movedSibling,
+            });
+            assert.strictEqual(
+              yield* Queue.take(fixture.observedEvents),
+              EventId.make("evt:sibling-moved"),
+            );
+            assert.strictEqual(
+              yield* Queue.take(fixture.observedEvents),
+              EventId.make("evt:sibling-moved-drain"),
+            );
+            yield* service.drain;
+            // Deferred cleanup runs and removes target/.
+            assert.isFalse(yield* fs.exists(path.join(worktree, "target")));
+          }).pipe(Effect.provide(fixture.layer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("runs one settle script at a time", () =>
