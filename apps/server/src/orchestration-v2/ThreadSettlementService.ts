@@ -33,6 +33,7 @@ import * as Stream from "effect/Stream";
 import * as GitManager from "../git/GitManager.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import { cleanUpDeclaredOnSettlePaths } from "../project/SettlePathCleanup.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -45,6 +46,7 @@ import {
   threadPullRequestKeyOf,
 } from "../sourceControl/threadPullRequests.ts";
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -340,6 +342,7 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const effectOutbox = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
   // A shell merge or close sends no event, and the branch lookup caches an open pull request for
   // a minute, so these threads' next lookup reads the host fresh.
   const shellClosedThreads = new Set<ThreadId>();
@@ -803,6 +806,218 @@ export const make = Effect.gen(function* () {
   const settleScriptSlot = yield* Semaphore.make(1);
   const pendingSettleScripts = yield* PendingSettleScripts.PendingSettleScripts;
 
+  const pathCleanupRunAt = new Map<ThreadId, number>();
+  const pathCleanupWaiters = yield* FiberSet.make<void>();
+  const waitingDetachCleanup = new Set<ThreadId>();
+  const deferredPathCleanupByWorktree = new Map<string, Set<ThreadId>>();
+
+  const clearDeferredPathCleanup = (threadId: ThreadId) => {
+    for (const [key, threads] of deferredPathCleanupByWorktree) {
+      threads.delete(threadId);
+      if (threads.size === 0) deferredPathCleanupByWorktree.delete(key);
+    }
+  };
+
+  const recordDeferredPathCleanup = (worktreeKey: string, threadId: ThreadId) => {
+    clearDeferredPathCleanup(threadId);
+    let threads = deferredPathCleanupByWorktree.get(worktreeKey);
+    if (threads === undefined) {
+      threads = new Set();
+      deferredPathCleanupByWorktree.set(worktreeKey, threads);
+    }
+    threads.add(threadId);
+  };
+
+  const canonicalWorktreeKey = Effect.fn("ThreadSettlementServiceV2.canonicalWorktreeKey")(
+    function* (candidate: string) {
+      const real = yield* fileSystem.realPath(candidate).pipe(Effect.orElseSucceed(() => null));
+      return real ?? path.resolve(candidate);
+    },
+  );
+
+  const worktreeHasOtherActiveThread = Effect.fn(
+    "ThreadSettlementServiceV2.worktreeHasOtherActiveThread",
+  )(function* (threadId: ThreadId, worktreePath: string) {
+    const targetKey = yield* canonicalWorktreeKey(worktreePath);
+    const entries = yield* projections.getThreadWorktreePaths({ includeArchived: false });
+    for (const entry of entries) {
+      if (entry.threadId === threadId) continue;
+      if (
+        path.resolve(entry.worktreePath) !== path.resolve(worktreePath) &&
+        (yield* canonicalWorktreeKey(entry.worktreePath)) !== targetKey
+      ) {
+        continue;
+      }
+      const other = yield* projections.getThread(entry.threadId).pipe(
+        Effect.catchTags({
+          ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+        }),
+      );
+      if (
+        other !== null &&
+        other.deletedAt === null &&
+        other.archivedAt === null &&
+        other.settledOverride !== "settled"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  const hasLiveProviderSession = Effect.fn("ThreadSettlementServiceV2.hasLiveProviderSession")(
+    function* (threadId: ThreadId) {
+      const records = yield* projections.getThreadRecords(threadId, ["providerSessions"]).pipe(
+        Effect.catchTags({
+          ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+        }),
+      );
+      if (records === null) return false;
+      return records.providerSessions.some(
+        (session) => session.status !== "stopped" && session.status !== "error",
+      );
+    },
+  );
+
+  const cleanUpThreadOnSettlePaths: (threadId: ThreadId) => Effect.Effect<void> = Effect.fn(
+    "ThreadSettlementServiceV2.cleanUpThreadOnSettlePaths",
+  )(
+    function* (threadId: ThreadId) {
+      const thread = yield* projections.getThread(threadId).pipe(
+        Effect.catchTags({
+          ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+        }),
+      );
+      if (
+        thread === null ||
+        thread.deletedAt !== null ||
+        (thread.archivedAt === null && thread.settledOverride !== "settled")
+      ) {
+        clearDeferredPathCleanup(threadId);
+        return;
+      }
+      const worktreePath = thread.worktreePath;
+      if (worktreePath === null) {
+        clearDeferredPathCleanup(threadId);
+        return;
+      }
+      const cleanupAtMs = toMillis(thread.archivedAt) ?? toMillis(thread.settledAt);
+      if (cleanupAtMs === null || pathCleanupRunAt.get(threadId) === cleanupAtMs) {
+        clearDeferredPathCleanup(threadId);
+        return;
+      }
+      if (!(yield* fileSystem.exists(worktreePath))) {
+        clearDeferredPathCleanup(threadId);
+        return;
+      }
+      // Wait for provider-session.detach outbox effects to finish before touching the worktree.
+      const listUnsettled = Option.isSome(effectOutbox)
+        ? effectOutbox.value.listUnsettledByThread
+        : undefined;
+      if (Option.isSome(effectOutbox) && listUnsettled !== undefined) {
+        const outbox = effectOutbox.value;
+        const pendingDetaches = yield* listUnsettled({
+          threadId,
+          effectTypes: ["provider-session.detach"],
+        }).pipe(Effect.orElseSucceed(() => []));
+        if (pendingDetaches.length > 0) {
+          if (!waitingDetachCleanup.has(threadId)) {
+            waitingDetachCleanup.add(threadId);
+            yield* Effect.gen(function* () {
+              yield* Effect.forEach(
+                pendingDetaches,
+                (effect) => outbox.awaitSettled(effect.id).pipe(Effect.ignore),
+                { concurrency: "unbounded", discard: true },
+              );
+              const outcomes = yield* Effect.forEach(pendingDetaches, (effect) =>
+                outbox
+                  .get(effect.id)
+                  .pipe(
+                    Effect.orElseSucceed(() => Option.none<EffectOutbox.OrchestrationEffectV2>()),
+                  ),
+              );
+              if (outcomes.some(Option.exists((effect) => effect.status === "failed"))) {
+                yield* Effect.logWarning(
+                  "Skipping t3.json onSettle path cleanup because provider-session.detach failed",
+                  { threadId, worktreePath },
+                );
+                return;
+              }
+              waitingDetachCleanup.delete(threadId);
+              yield* cleanUpThreadOnSettlePaths(threadId);
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  waitingDetachCleanup.delete(threadId);
+                }),
+              ),
+              FiberSet.run(pathCleanupWaiters),
+              Effect.asVoid,
+            );
+          }
+          return;
+        }
+      }
+      // Also defer while any provider session binding is still active in projections.
+      if (yield* hasLiveProviderSession(threadId)) return;
+      // Forks, side chats, and subagents can share a worktree; never delete under another active thread.
+      if (yield* worktreeHasOtherActiveThread(threadId, worktreePath)) {
+        const worktreeKey = yield* canonicalWorktreeKey(worktreePath);
+        recordDeferredPathCleanup(worktreeKey, threadId);
+        return;
+      }
+      // Re-check thread state after async I/O before touching the worktree.
+      const latest = yield* projections.getThread(threadId).pipe(
+        Effect.catchTags({
+          ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+        }),
+      );
+      if (
+        latest === null ||
+        latest.deletedAt !== null ||
+        (latest.archivedAt === null && latest.settledOverride !== "settled")
+      ) {
+        clearDeferredPathCleanup(threadId);
+        return;
+      }
+      const project = Option.getOrUndefined(yield* projectStore.getShell(latest.projectId));
+      yield* cleanUpDeclaredOnSettlePaths({
+        threadId,
+        worktreePath,
+        projectWorkspaceRoot: project?.workspaceRoot ?? null,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      clearDeferredPathCleanup(threadId);
+      pathCleanupRunAt.set(threadId, cleanupAtMs);
+    },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("cleaning up t3.json onSettle paths failed", {
+                threadId,
+                cause: Cause.pretty(cause),
+              }),
+        ),
+      ),
+  );
+
+  const retryDeferredPathCleanups = Effect.fn(
+    "ThreadSettlementServiceV2.retryDeferredPathCleanups",
+  )(function* () {
+    if (deferredPathCleanupByWorktree.size === 0) return;
+    const threadIds = [
+      ...new Set([...deferredPathCleanupByWorktree.values()].flatMap((entries) => [...entries])),
+    ];
+    yield* Effect.forEach(threadIds, cleanUpThreadOnSettlePaths, {
+      concurrency: 4,
+      discard: true,
+    });
+  });
+
   // Skip settle scripts in shared checkouts where other threads may still work.
   const runSettleScript = Effect.fn("ThreadSettlementServiceV2.runSettleScript")(
     function* (threadId: ThreadId, queuedAt: DateTime.Utc) {
@@ -847,6 +1062,7 @@ export const make = Effect.gen(function* () {
         );
         if (parent?.worktreePath === worktreePath) return yield* dequeue;
       }
+      yield* cleanUpThreadOnSettlePaths(threadId);
       const run = yield* projectScripts.runForThread({
         threadId,
         projectId: thread.projectId,
@@ -938,16 +1154,28 @@ export const make = Effect.gen(function* () {
   const processEvent = (event: OrchestrationV2DomainEvent) => {
     switch (event.type) {
       case "thread.settled":
-        return cleanUpSettledThread(event.threadId).pipe(Effect.andThen(enqueueFullSweep()));
+        return cleanUpSettledThread(event.threadId).pipe(
+          Effect.andThen(retryDeferredPathCleanups()),
+          Effect.andThen(enqueueFullSweep()),
+        );
       case "thread.archived":
+        return cleanUpThreadOnSettlePaths(event.threadId).pipe(
+          Effect.andThen(retryDeferredPathCleanups()),
+          Effect.andThen(enqueueFullSweep()),
+        );
       case "thread.deleted":
-        return enqueueFullSweep();
+        return retryDeferredPathCleanups().pipe(Effect.andThen(enqueueFullSweep()));
+      case "thread.metadata-updated":
+        return retryDeferredPathCleanups();
       case "thread.pull-request-link-updated":
       case "thread.pull-request-synced":
       case "thread.issue-synced":
-      case "provider-session.detached":
       case "run.background-work-cancelled":
         return enqueueThread(event.threadId);
+      case "provider-session.detached":
+        return cleanUpThreadOnSettlePaths(event.threadId).pipe(
+          Effect.andThen(enqueueThread(event.threadId)),
+        );
       // Sweep only when the work can have ended: progress updates cannot settle anything.
       case "subagent.updated":
         return isOrchestrationV2WorkActive(event.payload.status)
@@ -974,7 +1202,9 @@ export const make = Effect.gen(function* () {
       }
       case "provider-session.updated":
         return event.payload.status !== "starting" && event.payload.status !== "running"
-          ? enqueueThread(event.threadId)
+          ? cleanUpThreadOnSettlePaths(event.threadId).pipe(
+              Effect.andThen(enqueueThread(event.threadId)),
+            )
           : Effect.void;
       case "run.updated":
         return ["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(
@@ -1030,6 +1260,9 @@ export const make = Effect.gen(function* () {
 
   return {
     start,
-    drain: Effect.andThen(fullSweeps.drain, FiberSet.awaitEmpty(threadSweeps)),
+    drain: fullSweeps.drain.pipe(
+      Effect.andThen(FiberSet.awaitEmpty(threadSweeps)),
+      Effect.andThen(FiberSet.awaitEmpty(pathCleanupWaiters)),
+    ),
   } satisfies ThreadSettlementServiceV2["Service"];
 });
