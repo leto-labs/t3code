@@ -16,6 +16,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   isDeliveredProviderTurn,
+  isRuntimeModeAbove,
   parseGoalCommand,
   RunId,
   RunAttemptId,
@@ -71,6 +72,7 @@ import {
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
+import { isModelRefusalFailure } from "./safeguardsRefusal.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -996,6 +998,43 @@ export const layer: Layer.Layer<
       });
       const { isCurrentAttemptInStatus } = runControls;
 
+      if (run.safeguardsContinuationOfRunId !== undefined) {
+        const continuationRecords = yield* projectionStore
+          .getThreadRecords(projection.thread.id, ["runs", "attempts"])
+          .pipe(Effect.result);
+        if (continuationRecords._tag === "Failure") {
+          if (input.willRetry === true) return yield* continuationRecords.failure;
+          yield* settleStartFailure({
+            signal: "safeguards-continuation-state-read-failure",
+            title: "Couldn't verify safeguards recovery mode limits",
+            error: continuationRecords.failure,
+          });
+          return;
+        }
+        const sourceRun = continuationRecords.success.runs.find(
+          (candidate) => candidate.id === run.safeguardsContinuationOfRunId,
+        );
+        const sourceStartedModes = continuationRecords.success.attempts.find(
+          (candidate) => candidate.id === sourceRun?.activeAttemptId,
+        )?.startedModes;
+        if (
+          sourceStartedModes !== undefined &&
+          (isRuntimeModeAbove(projection.thread.runtimeMode, sourceStartedModes.runtimeMode) ||
+            projection.thread.interactionMode !== sourceStartedModes.interactionMode)
+        ) {
+          yield* settleStartFailure({
+            signal: "safeguards-continuation-mode-changed",
+            title: "Thread mode changed before safeguards recovery started",
+            error: new Error(
+              "Thread mode broadened or interaction mode changed before safeguards recovery.",
+            ),
+            message:
+              "Safeguards recovery was skipped because the thread's runtime or interaction mode changed.",
+          });
+          return;
+        }
+      }
+
       const resolvedPolicy = yield* runtimePolicy
         .resolve({
           thread: projection.thread,
@@ -1510,7 +1549,7 @@ export const layer: Layer.Layer<
           // Replaying a refused request would hand the flagged content to the renewed session.
           const refusedRunIds = new Set(
             history.flatMap((item) =>
-              item.type === "error" && item.failure.code === "model_refusal" && item.runId !== null
+              item.type === "error" && isModelRefusalFailure(item.failure) && item.runId !== null
                 ? [item.runId]
                 : [],
             ),
@@ -1831,7 +1870,7 @@ export const layer: Layer.Layer<
             item.type === "error" && item.nodeId === previous.rootNodeId ? [item.failure] : [],
           );
           // A flagged native session refuses every later turn, so the next turn renews it once.
-          if (previousFailures.some((failure) => failure.code === "model_refusal")) {
+          if (previousFailures.some(isModelRefusalFailure)) {
             // Refused again on the session a summary just opened: renewing again cannot help.
             return projection.contextHandoffs.some(
               (handoff) =>

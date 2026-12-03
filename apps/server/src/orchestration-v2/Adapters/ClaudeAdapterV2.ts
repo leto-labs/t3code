@@ -5462,7 +5462,7 @@ interface ClaudeRefusal {
 
 // Structured refusal evidence covers the CLI's other wordings.
 const CLAUDE_SAFEGUARDS_REFUSAL =
-  /^API Error: [^\n]{1,80}'s safeguards flagged this (?:session|message)\b/;
+  /^(?:API Error: [^\n]{1,80}'s safeguards flagged this (?:session|message)\b|API Error: (?:\d{3}\s+)?Output blocked by content filtering policy\b)/i;
 
 function claudeResultRefusal(
   message: SDKResultMessage,

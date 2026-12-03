@@ -627,7 +627,11 @@ function latestRestartContinuation(
 ): OrchestrationV2Run {
   let current = run;
   for (let hops = 0; hops < runs.length; hops++) {
-    const next = runs.find((candidate) => candidate.restartContinuationOfRunId === current.id);
+    const next = runs.find(
+      (candidate) =>
+        candidate.restartContinuationOfRunId === current.id ||
+        candidate.safeguardsContinuationOfRunId === current.id,
+    );
     if (next === undefined) break;
     current = next;
   }
@@ -1265,6 +1269,7 @@ const make = Effect.gen(function* () {
           run.restartContinuationOfRunId ??
           run.manualContinuationOfRunId ??
           run.usageLimitContinuationOfRunId ??
+          run.safeguardsContinuationOfRunId ??
           message?.delegatedCompletion?.parentRunId;
         const isOwned =
           run.delegatedTaskId !== undefined
@@ -1385,6 +1390,7 @@ const make = Effect.gen(function* () {
             run.restartContinuationOfRunId ??
             run.manualContinuationOfRunId ??
             run.usageLimitContinuationOfRunId ??
+            run.safeguardsContinuationOfRunId ??
             message?.delegatedCompletion?.parentRunId;
           // A linked send can start a separately tracked follow-up without a local task id.
           const owned =
@@ -1494,7 +1500,8 @@ const make = Effect.gen(function* () {
             untilDelegatedWorkSettled ||
             event.type !== "run.updated" ||
             event.payload.id === selectedRun.id ||
-            event.payload.restartContinuationOfRunId !== undefined
+            event.payload.restartContinuationOfRunId !== undefined ||
+            event.payload.safeguardsContinuationOfRunId !== undefined
           );
         }),
       ),
