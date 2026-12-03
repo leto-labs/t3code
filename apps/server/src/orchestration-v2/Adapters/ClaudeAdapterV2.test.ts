@@ -10159,6 +10159,217 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect("records serviceTier and turnTiming breakdown on completed Claude provider turns", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const requestedAt = yield* DateTime.now;
+      yield* TestClock.adjust("250 millis");
+      const now = yield* DateTime.now;
+      yield* harness.runtime.startTurn({
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("claude-timing-attempt"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make(ClaudeAdapterV2.CLAUDE_PROVIDER),
+            model: "claude-opus-4-6",
+            options: [{ id: "fastMode", value: true }],
+          },
+          text: "Check timing",
+          attachments: [],
+        }),
+        runRequestedAt: requestedAt,
+      });
+      yield* TestClock.adjust("500 millis");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "stream_event",
+          event: {
+            type: "message_start",
+            message: {
+              id: "msg_timing_1",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: {
+                input_tokens: 100,
+                output_tokens: 0,
+                speed: "fast",
+              },
+            },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000301",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "stream_event",
+          event: {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "Running tool" },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000302",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* TestClock.adjust("500 millis");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            id: "msg_timing_1",
+            type: "message",
+            role: "assistant",
+            model: "claude-opus-4-6",
+            content: [
+              { type: "tool_use", id: "toolu_timing_1", name: "Bash", input: { command: "pwd" } },
+            ],
+            stop_reason: "tool_use",
+            stop_sequence: null,
+            usage: { input_tokens: 100, output_tokens: 40 },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000303",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            id: "msg_timing_1",
+            type: "message",
+            role: "assistant",
+            model: "claude-opus-4-6",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_timing_2",
+                name: "Read",
+                input: { file_path: "/workspace/README.md" },
+              },
+            ],
+            stop_reason: "tool_use",
+            stop_sequence: null,
+            usage: { input_tokens: 100, output_tokens: 40 },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000313",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* TestClock.adjust("2 seconds");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: "toolu_timing_1", content: "/workspace" },
+              { type: "tool_result", tool_use_id: "toolu_timing_2", content: "# readme" },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000304",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* TestClock.adjust("1 second");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "stream_event",
+          event: {
+            type: "message_start",
+            message: {
+              id: "msg_timing_2",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: { input_tokens: 200, output_tokens: 0, speed: "fast" },
+            },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000305",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "stream_event",
+          event: {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "Done." },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000306",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000307",
+          result: "Done.",
+          modelUsage: {
+            "claude-opus-4-6": {
+              inputTokens: 200,
+              outputTokens: 100,
+              cacheReadInputTokens: 0,
+              cacheCreationInputTokens: 0,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+          },
+        }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const completed = harness.events.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.equal(completed?.type, "provider_turn.updated");
+      if (completed?.type === "provider_turn.updated") {
+        assert.equal(completed.providerTurn.serviceTier, "fast");
+        assert.isDefined(completed.providerTurn.turnTiming);
+        assert.equal(completed.providerTurn.turnTiming?.queueMs, 250);
+        assert.equal(completed.providerTurn.turnTiming?.apiCallCount, 2);
+        assert.isAtLeast(completed.providerTurn.turnTiming?.inferenceMs ?? 0, 1_500);
+        assert.isAtLeast(completed.providerTurn.turnTiming?.toolMs ?? 0, 1_500);
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
+  );
+
   describe("ClaudeAdapterV2 resumed modelUsage ledger", () => {
     const testLayer = Layer.mergeAll(
       NodeServices.layer,

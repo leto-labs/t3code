@@ -3955,6 +3955,157 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect(
+    "preserves serviceTier, turnTiming, and turnTokenUsage across provider turn updates and round-trips command yieldedAt",
+    () =>
+      Effect.gen(function* () {
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const yieldedAt = DateTime.add(now, { seconds: 2 });
+        const threadId = ThreadId.make("thread:turn-timing-and-yielded");
+        const providerThreadId = ProviderThreadId.make("provider-thread:turn-timing-and-yielded");
+        const providerTurnId = ProviderTurnId.make("provider-turn:turn-timing-and-yielded");
+        const nodeId = NodeId.make("node:turn-timing-and-yielded");
+        const turnItemId = TurnItemId.make("turn-item:command-yielded");
+        const turnTokenUsage = {
+          usageScope: "main_agent" as const,
+          usageStatus: "complete" as const,
+          hasSubagents: false,
+          inputTokens: 1_200,
+          outputTokens: 300,
+        };
+        const turnTiming = {
+          queueMs: 120,
+          inferenceMs: 2_500,
+          toolMs: 800,
+          apiCallCount: 2,
+          ttftMsP50: 410,
+          outputTokPerS: 120,
+        };
+
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:thread"),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project:turn-timing-and-yielded"),
+            title: "Turn timing and yieldedAt",
+            providerInstanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+
+        const baseTurn = {
+          id: providerTurnId,
+          providerThreadId,
+          nodeId,
+          runAttemptId: null,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "running" as const,
+          startedAt: now,
+          completedAt: null,
+        };
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:running"),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: now,
+          payload: { ...baseTurn, serviceTier: "ultrafast" as const },
+        });
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:completed"),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: now,
+          payload: {
+            ...baseTurn,
+            status: "completed" as const,
+            completedAt: yieldedAt,
+            turnTokenUsage,
+            turnTiming,
+          },
+        });
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:follow-up"),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: yieldedAt,
+          payload: {
+            ...baseTurn,
+            status: "completed" as const,
+            completedAt: yieldedAt,
+          },
+        });
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:command"),
+          type: "turn-item.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: yieldedAt,
+          payload: {
+            id: turnItemId,
+            threadId,
+            runId: null,
+            nodeId,
+            providerThreadId,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "command_execution",
+            status: "completed",
+            title: "Ran command",
+            input: "sleep 60",
+            output: "",
+            exitCode: 0,
+            yieldedAt,
+            startedAt: now,
+            completedAt: yieldedAt,
+            updatedAt: yieldedAt,
+          },
+        });
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.strictEqual(projection.providerTurns[0]?.serviceTier, "ultrafast");
+        assert.deepEqual(projection.providerTurns[0]?.turnTokenUsage, turnTokenUsage);
+        assert.deepEqual(projection.providerTurns[0]?.turnTiming, turnTiming);
+        const cmd = projection.turnItems.find((item) => item.id === turnItemId);
+        assert.strictEqual(cmd?.type, "command_execution");
+        if (cmd?.type === "command_execution") {
+          assert.strictEqual(
+            cmd.yieldedAt ? DateTime.formatIso(cmd.yieldedAt) : undefined,
+            DateTime.formatIso(yieldedAt),
+          );
+        }
+      }),
+  );
+
   it.effect("reads a fixed SQL turn-item window for long histories and repeated clients", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
