@@ -29,4 +29,18 @@ describe("parseT3ProjectFile", () => {
       }`),
     ).toEqual({ defaultThreadEnvMode: "worktree" });
   });
+
+  it("decodes declarative onSettle.removePaths entries", () => {
+    expect(
+      parseT3ProjectFile(`{
+        "onSettle": {
+          "removePaths": [" target ", "apps/web/.next"]
+        }
+      }`),
+    ).toEqual({
+      onSettle: {
+        removePaths: ["target", "apps/web/.next"],
+      },
+    });
+  });
 });
