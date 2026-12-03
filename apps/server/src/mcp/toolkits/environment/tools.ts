@@ -1,6 +1,7 @@
 import {
   BackgroundActivityProfile,
   BackgroundActivityProfileSelection,
+  EnvironmentHostMetrics,
   ExecutionEnvironmentDescriptor,
   HostPressureLevel,
   McpServerName,
@@ -78,6 +79,7 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
     preferences: Schema.Struct(PreferenceFields),
     /** Absent from older servers. */
     machine: Schema.optionalKey(Machine),
+    metrics: Schema.optional(EnvironmentHostMetrics),
   }),
 })
   .annotate(Tool.Readonly, true)

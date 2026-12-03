@@ -17,11 +17,12 @@ import {
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
@@ -31,6 +32,8 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
+import * as EnvironmentMetrics from "../environment/EnvironmentMetrics.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 import type { ProjectionTimelinePageOptions } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -921,4 +924,131 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
       expect(yield* Ref.get(b.bearers)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("includes local and reachable peer host metrics in t3_environment_links", () =>
+  Effect.gen(function* () {
+    const localMetrics = {
+      freeDiskGiB: 120.5,
+      availRamGiB: 42.1,
+      load1m: 1.25,
+      cpus: 16,
+      activeRuns: 2,
+    };
+    const boxMetrics = {
+      freeDiskGiB: 310.2,
+      availRamGiB: 96.4,
+      load1m: 0.5,
+      cpus: 32,
+      activeRuns: 1,
+    };
+    const now = yield* DateTime.now;
+    const expiresAt = DateTime.add(now, { seconds: 60 });
+    const offlineId = EnvironmentId.make("environment-offline");
+    const olderId = EnvironmentId.make("environment-older");
+    const linksLayer = Layer.succeed(PeerLinks.PeerLinks, {
+      enabled: Effect.succeed(true),
+      link: () => Effect.die("unused"),
+      linkUnlessLinked: () => Effect.die("unused"),
+      list: Effect.succeed([
+        {
+          environmentId: box.environmentId,
+          label: "Box",
+          urls: ["http://127.0.0.1:9001"],
+          access: "full-access" as const,
+          linkedAt: now,
+          expiresAt,
+          lastReachedAt: now,
+          lastError: null,
+          status: "reachable" as const,
+        },
+        {
+          environmentId: olderId,
+          label: "Older",
+          urls: ["http://127.0.0.1:9002"],
+          access: "full-access" as const,
+          linkedAt: now,
+          expiresAt,
+          lastReachedAt: now,
+          lastError: null,
+          status: "reachable" as const,
+        },
+        {
+          environmentId: offlineId,
+          label: "Offline",
+          urls: ["http://127.0.0.1:9003"],
+          access: "full-access" as const,
+          linkedAt: now,
+          expiresAt,
+          lastReachedAt: null,
+          lastError: "unreachable",
+          status: "unreachable" as const,
+        },
+      ]),
+      names: Effect.succeed([]),
+      get: () => Effect.succeedNone,
+      unlink: () => Effect.die("unused"),
+      resolve: () => Effect.die("unused"),
+      recordOutcome: () => Effect.void,
+      recordExpiry: () => Effect.void,
+    });
+    const peerCalls: Array<string> = [];
+    const peerMcpLayer = Layer.succeed(PeerMcpClient.PeerMcpClient, {
+      call: (input) => {
+        peerCalls.push(
+          `${input.environmentId}:${input.tool}:passive=${String(input.passiveProbe)}`,
+        );
+        if (input.environmentId === box.environmentId) {
+          return Effect.succeed({ metrics: boxMetrics } as never);
+        }
+        return Effect.fail(
+          new OrchestratorMcpFailure({ code: "orchestration_error", message: "older peer" }),
+        );
+      },
+    });
+    const threadLayer = Layer.succeed(ThreadManagement.ThreadManagementService, {
+      getThreadShell: () => Effect.succeed(liveThreadShell(ThreadId.make("thread:laptop"))),
+    } as never);
+    const forwarding = yield* PeerForwarding.PeerForwarding.pipe(
+      Effect.provide(
+        PeerForwarding.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              linksLayer,
+              peerMcpLayer,
+              threadLayer,
+              NodeCrypto.layer,
+              Layer.succeed(EnvironmentMetrics.EnvironmentMetrics, {
+                sample: Effect.succeed(localMetrics),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    const result = yield* forwarding.links({
+      environmentId: laptop.environmentId,
+      requestNamespace: "test",
+      capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+      thread: {
+        threadId: ThreadId.make("thread:laptop"),
+        providerSessionId: "provider-session:thread:laptop",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      issuedAt: 1,
+    });
+
+    expect(result.metrics).toEqual(localMetrics);
+    expect(result.links.find((link) => link.environmentId === box.environmentId)?.metrics).toEqual(
+      boxMetrics,
+    );
+    expect(result.links.find((link) => link.environmentId === olderId)?.metrics).toBeUndefined();
+    expect(result.links.find((link) => link.environmentId === offlineId)?.metrics).toBeUndefined();
+    expect(peerCalls).toEqual([
+      `${box.environmentId}:t3_environment_read:passive=true`,
+      `${olderId}:t3_environment_read:passive=true`,
+    ]);
+  }),
 );
