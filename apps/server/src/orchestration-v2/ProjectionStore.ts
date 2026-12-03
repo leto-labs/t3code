@@ -992,11 +992,16 @@ function upsertProviderTurn(
   next: OrchestrationV2ProviderTurn,
 ): Array<OrchestrationV2ProviderTurn> {
   const current = turns.find((turn) => turn.id === next.id);
+  const tokenUsage = next.tokenUsage ?? current?.tokenUsage;
+  const turnTokenUsage = next.turnTokenUsage ?? current?.turnTokenUsage;
+  const serviceTier = next.serviceTier ?? current?.serviceTier;
+  const turnTiming = next.turnTiming ?? current?.turnTiming;
   return upsertById(turns, {
     ...next,
-    ...((next.tokenUsage ?? current?.tokenUsage) === undefined
-      ? {}
-      : { tokenUsage: next.tokenUsage ?? current?.tokenUsage }),
+    ...(tokenUsage === undefined ? {} : { tokenUsage }),
+    ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
+    ...(serviceTier === undefined ? {} : { serviceTier }),
+    ...(turnTiming === undefined ? {} : { turnTiming }),
   });
 }
 
@@ -3047,7 +3052,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             }
             case "provider-turn.updated": {
               const existingRows =
-                event.payload.tokenUsage === undefined
+                event.payload.tokenUsage === undefined ||
+                event.payload.turnTokenUsage === undefined ||
+                event.payload.serviceTier === undefined ||
+                event.payload.turnTiming === undefined
                   ? yield* sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_turns

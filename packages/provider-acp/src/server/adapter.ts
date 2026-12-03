@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2ProviderTurnTokenUsage,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
@@ -84,6 +85,10 @@ import { makeAcpMcpOverAcpBridge, type AcpMcpOverAcpBridge } from "./mcpOverAcpB
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import {
+  resolveProviderTurnServiceTier,
+  TurnTimingTracker,
+} from "@t3tools/provider-core/server/turnTiming";
 import {
   applyAcpAgentTerminalUpdate,
   MAX_AGENT_TERMINAL_OUTPUT_CHARS,
@@ -428,6 +433,37 @@ export function acpPerTurnPromptUsage(
     ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
     ...(cacheCreationTokens === undefined ? {} : { cacheCreationTokens }),
     ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+  };
+}
+
+export function acpProviderTurnTokenUsage(
+  contextUsage: ThreadTokenUsageSnapshot | null,
+  turnTokenUsage: TurnTokenUsage | undefined,
+  updatedAt: DateTime.Utc,
+): OrchestrationV2ProviderTurnTokenUsage | undefined {
+  const perTurn =
+    turnTokenUsage !== undefined && turnTokenUsage.usageStatus !== "unavailable"
+      ? turnTokenUsage
+      : undefined;
+  const inputTokens = perTurn?.inputTokens ?? contextUsage?.inputTokens;
+  const cachedInputTokens = perTurn?.cachedInputTokens ?? contextUsage?.cachedInputTokens;
+  const outputTokens = perTurn?.outputTokens ?? contextUsage?.outputTokens;
+  const reasoningOutputTokens = perTurn?.reasoningTokens ?? contextUsage?.reasoningOutputTokens;
+  if (contextUsage === null && inputTokens === undefined && outputTokens === undefined) {
+    return undefined;
+  }
+  const usedTokens = contextUsage?.usedTokens ?? (inputTokens ?? 0) + (outputTokens ?? 0);
+  return {
+    usedTokens,
+    ...(contextUsage?.maxTokens === undefined ? {} : { maxTokens: contextUsage.maxTokens }),
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
+    ...(reasoningOutputTokens === undefined ? {} : { reasoningOutputTokens }),
+    ...(contextUsage?.autoCompactThreshold === undefined
+      ? {}
+      : { autoCompactThreshold: contextUsage.autoCompactThreshold }),
+    updatedAt: DateTime.formatIso(updatedAt),
   };
 }
 
@@ -1800,6 +1836,9 @@ interface ActiveAcpTurn {
   readonly nativeThreadId: string;
   readonly nativeTurnId: string;
   readonly startedAt: DateTime.Utc;
+  readonly timing: TurnTimingTracker;
+  readonly isContinuationTurn: boolean;
+  hasTurnContextUsage: boolean;
   readonly completed: Deferred.Deferred<void, never>;
   readonly itemOrdinals: Map<string, number>;
   readonly outgoingPrompt?: ReadonlyArray<EffectAcpSchema.ContentBlock> | undefined;
@@ -3268,7 +3307,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             new Map(current).set(notification.sessionId, usage),
           );
           const context = yield* Ref.get(activeTurn);
-          if (context?.nativeThreadId === notification.sessionId) context.contextUsage = usage;
+          if (context?.nativeThreadId === notification.sessionId) {
+            context.contextUsage = usage;
+            const belongsToCurrentTurn =
+              live &&
+              context.promptSentAt !== null &&
+              (flavor.cancelAfterPromptStarts?.isStart === undefined ||
+                (yield* Deferred.isDone(context.promptStarted)));
+            if (belongsToCurrentTurn) context.hasTurnContextUsage = true;
+          }
           if (live) yield* publishProviderThreadState(notification.sessionId, context);
         });
         let scheduleDeferredFinalize: (context: ActiveAcpTurn) => Effect.Effect<void> = () =>
@@ -5658,6 +5705,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const startedAt = context.toolStartedAt.get(toolCall.toolCallId) ?? now;
           context.toolStartedAt.set(toolCall.toolCallId, startedAt);
           const completedAt = completedAtForStatus(status, now);
+          if (completedAt !== null) {
+            context.timing.onToolEnd(toolCall.toolCallId, completedAt);
+          } else {
+            context.timing.onToolStart(toolCall.toolCallId, now);
+          }
           const title = toolCall.title ?? null;
           yield* emitProviderEvent({
             type: "node.updated",
@@ -6798,6 +6850,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (yield* projectAgentTerminalUpdate(notification, context)) return;
           if (yield* projectDetachedBackgroundCommand(notification, context)) return;
           if (yield* projectDetachedTool(notification, context)) return;
+          const isWakeReplyUsage =
+            flavor.replyEndsWithUsageUpdate === true &&
+            update.sessionUpdate === "usage_update" &&
+            context !== null &&
+            context.nativeThreadId === notification.sessionId &&
+            context.isContinuationTurn &&
+            (context.replyOpen || context.workAccepted);
           if (flavor.replyEndsWithUsageUpdate === true) {
             if (context === null) {
               // A reply can end before its continuation run starts; replay its end with its output.
@@ -6834,6 +6893,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               );
               if (context?.nativeThreadId === notification.sessionId) {
                 context.contextUsage = stateEvent.usage;
+                const belongsToCurrentTurn =
+                  isWakeReplyUsage ||
+                  (context.promptSentAt !== null &&
+                    (flavor.cancelAfterPromptStarts?.isStart === undefined ||
+                      (yield* Deferred.isDone(context.promptStarted))));
+                if (belongsToCurrentTurn) {
+                  context.hasTurnContextUsage = true;
+                  context.timing.onApiUsage(yield* DateTime.now);
+                }
               }
             } else {
               const metadata = yield* Ref.modify(nativeMetadataBySessionId, (current) => {
@@ -7144,6 +7212,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             case "agent_message_chunk": {
               const text = acpContentBlockDisplayText(update.content);
               if (text !== undefined) {
+                context.timing.onModelToken(yield* DateTime.now);
                 const startsNewAssistantSegment = context.assistant.current === null;
                 if (context.pendingInjectedReport.size > 0) {
                   const reportedTaskIds = [...context.pendingInjectedReport];
@@ -7163,6 +7232,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             case "agent_thought_chunk": {
               const text = acpContentBlockDisplayText(update.content);
               if (text !== undefined) {
+                context.timing.onModelToken(yield* DateTime.now);
                 yield* appendText(context, "reasoning", text, update.messageId);
               }
               break;
@@ -7171,6 +7241,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             case "agent_message":
             case "agent_thought": {
               if (update.content === undefined) break;
+              if (update.sessionUpdate !== "user_message") {
+                context.timing.onModelToken(yield* DateTime.now);
+              }
               const text = (update.content ?? [])
                 .flatMap((content) => {
                   const display = acpContentBlockDisplayText(content);
@@ -9519,32 +9592,54 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context: ActiveAcpTurn,
           status: OrchestrationV2ProviderTurn["status"],
           completedAt: DateTime.Utc | null,
-        ): OrchestrationV2ProviderTurn => ({
-          id: context.providerTurnId,
-          providerThreadId: context.input.providerThread.id,
-          nodeId: context.input.rootNodeId,
-          runAttemptId: context.input.attemptId,
-          nativeTurnRef:
-            context.nativePromptId === undefined
-              ? { driver, nativeId: context.nativeTurnId, strength: "weak" }
-              : { driver, nativeId: context.nativePromptId, strength: "strong" },
-          ordinal: context.input.providerTurnOrdinal,
-          status,
-          startedAt: context.startedAt,
-          completedAt,
-          ...(status === "running" || status === "pending"
-            ? {}
-            : {
-                // The prompt tap only captures usage for flavors that declared
-                // per-turn counters, so undeclared agents stay unavailable here.
-                turnTokenUsage: acpPerTurnPromptUsage(
-                  context.promptUsage,
-                  context.subagents.size > 0,
-                  status,
-                  flavor.geminiPromptUsage,
-                ),
-              }),
-        });
+        ): OrchestrationV2ProviderTurn => {
+          const serviceTier = resolveProviderTurnServiceTier(context.input.modelSelection);
+          const base: OrchestrationV2ProviderTurn = {
+            id: context.providerTurnId,
+            providerThreadId: context.input.providerThread.id,
+            nodeId: context.input.rootNodeId,
+            runAttemptId: context.input.attemptId,
+            nativeTurnRef:
+              context.nativePromptId === undefined
+                ? { driver, nativeId: context.nativeTurnId, strength: "weak" }
+                : { driver, nativeId: context.nativePromptId, strength: "strong" },
+            ordinal: context.input.providerTurnOrdinal,
+            status,
+            startedAt: context.startedAt,
+            completedAt,
+            serviceTier,
+          };
+          if (status === "running" || status === "pending") {
+            return base;
+          }
+          // The prompt tap only captures usage for flavors that declared
+          // per-turn counters, so undeclared agents stay unavailable here.
+          const turnTokenUsage = acpPerTurnPromptUsage(
+            context.promptUsage,
+            context.subagents.size > 0,
+            status,
+            flavor.geminiPromptUsage,
+          );
+          const finalizedAt = completedAt ?? context.startedAt;
+          const tokenUsage = acpProviderTurnTokenUsage(
+            context.hasTurnContextUsage ? context.contextUsage : null,
+            turnTokenUsage,
+            finalizedAt,
+          );
+          const turnTiming = context.timing.finalize({
+            completedAt: finalizedAt,
+            ...(turnTokenUsage.outputTokens === undefined
+              ? {}
+              : { outputTokens: turnTokenUsage.outputTokens }),
+            ...(turnTokenUsage.usageStatus !== "unavailable" ? { hasModelActivity: true } : {}),
+          });
+          return {
+            ...base,
+            ...(tokenUsage === undefined ? {} : { tokenUsage }),
+            turnTokenUsage,
+            turnTiming,
+          };
+        };
 
         const terminalizeOpenRunOwnedItems = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
@@ -10946,6 +11041,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               nativeThreadId: requestedSessionId,
               nativeTurnId,
               startedAt,
+              timing: new TurnTimingTracker({
+                turnStartedAt: startedAt,
+                ...(turnInput.runRequestedAt === undefined
+                  ? {}
+                  : { runRequestedAt: turnInput.runRequestedAt }),
+              }),
+              isContinuationTurn,
+              hasTurnContextUsage: false,
               completed,
               itemOrdinals: new Map(),
               outgoingPrompt:
