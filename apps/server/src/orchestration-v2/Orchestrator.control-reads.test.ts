@@ -2959,3 +2959,446 @@ it.effect("a message waits for the worktree a launch is still preparing", () =>
     assert.lengthOf(projection.runs, 1);
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, WorktreeSetupTracker.layer))),
 );
+
+it.effect("thread.archive cancels pending user_input requests, nodes, and turn items", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:archive-pending-user-input");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create:archive-pending-user-input"),
+      threadId,
+      projectId: ProjectId.make("project:archive-pending-user-input"),
+      title: "Archive pending user input",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const now = yield* DateTime.now;
+    const msgNodeId = NodeId.make("node:archive-msg-question");
+    const msgRequestId = RuntimeRequestId.make("request:archive-msg-question");
+    const liveNodeId = NodeId.make("node:archive-live-question");
+    const liveRequestId = RuntimeRequestId.make("request:archive-live-question");
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("event:archive-msg-node"),
+          type: "node.updated",
+          threadId,
+          nodeId: msgNodeId,
+          occurredAt: now,
+          payload: {
+            id: msgNodeId,
+            threadId,
+            runId: null,
+            parentNodeId: null,
+            rootNodeId: msgNodeId,
+            kind: "user_input_request",
+            status: "waiting",
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: msgRequestId,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make("event:archive-msg-request"),
+          type: "runtime-request.updated",
+          threadId,
+          nodeId: msgNodeId,
+          occurredAt: now,
+          payload: {
+            id: msgRequestId,
+            nodeId: msgNodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "message" },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        },
+        {
+          id: EventId.make("event:archive-msg-item"),
+          type: "turn-item.updated",
+          threadId,
+          nodeId: msgNodeId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("item:archive-msg-question"),
+            threadId,
+            runId: null,
+            nodeId: msgNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "waiting",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "user_input_request",
+            requestId: msgRequestId,
+            questions: [{ id: "q1", header: "Question", question: "Proceed?", options: [] }],
+          },
+        },
+        {
+          id: EventId.make("event:archive-live-node"),
+          type: "node.updated",
+          threadId,
+          nodeId: liveNodeId,
+          occurredAt: now,
+          payload: {
+            id: liveNodeId,
+            threadId,
+            runId: null,
+            parentNodeId: null,
+            rootNodeId: liveNodeId,
+            kind: "user_input_request",
+            status: "waiting",
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: liveRequestId,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make("event:archive-live-request"),
+          type: "runtime-request.updated",
+          threadId,
+          nodeId: liveNodeId,
+          occurredAt: now,
+          payload: {
+            id: liveRequestId,
+            nodeId: liveNodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: {
+              type: "live",
+              providerSessionId: ProviderSessionId.make("session:archive-live"),
+            },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        },
+      ],
+    });
+
+    yield* orchestrator.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make("archive:pending-user-input"),
+      threadId,
+    });
+
+    const records = yield* projections.getThreadRecords(threadId, [
+      "runtimeRequests",
+      "nodes",
+      "turnItems",
+    ]);
+    assert.lengthOf(
+      records.runtimeRequests.filter((request) => request.status === "pending"),
+      0,
+    );
+    for (const request of records.runtimeRequests) {
+      assert.strictEqual(request.status, "cancelled");
+      assert.deepStrictEqual(request.responseCapability, {
+        type: "not_resumable",
+        reason: "The thread was archived.",
+      });
+    }
+    assert.strictEqual(records.nodes.find((node) => node.id === msgNodeId)?.status, "cancelled");
+    assert.strictEqual(records.nodes.find((node) => node.id === liveNodeId)?.status, "cancelled");
+    assert.strictEqual(
+      records.turnItems.find(
+        (item) => item.type === "user_input_request" && item.requestId === msgRequestId,
+      )?.status,
+      "cancelled",
+    );
+    const shell = yield* projections.getThreadShell(threadId);
+    assert.isNull(shell?.pendingRuntimeRequest ?? null);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "interactive message.dispatch supersedes pending message-backed user_input requests",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("thread:supersede-msg-user-input");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:supersede-msg-user-input"),
+        threadId,
+        projectId: ProjectId.make("project:supersede-msg-user-input"),
+        title: "Supersede message question",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const now = yield* DateTime.now;
+      const nodeId = NodeId.make("node:supersede-msg-question");
+      const requestId = RuntimeRequestId.make("request:supersede-msg-question");
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:supersede-msg-node"),
+            type: "node.updated",
+            threadId,
+            nodeId,
+            occurredAt: now,
+            payload: {
+              id: nodeId,
+              threadId,
+              runId: null,
+              parentNodeId: null,
+              rootNodeId: nodeId,
+              kind: "user_input_request",
+              status: "waiting",
+              countsForRun: false,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: requestId,
+              checkpointScopeId: null,
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+          {
+            id: EventId.make("event:supersede-msg-request"),
+            type: "runtime-request.updated",
+            threadId,
+            nodeId,
+            occurredAt: now,
+            payload: {
+              id: requestId,
+              nodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        ],
+      });
+
+      // An automatic notification wake must leave the user's open question pending.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("notify:supersede-msg-user-input"),
+        threadId,
+        messageId: MessageId.make("msg:notify-supersede"),
+        text: "Background notice",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+        notification: {
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "Background notice",
+        },
+      });
+      assert.strictEqual(
+        (yield* projections.getRuntimeRequest(threadId, requestId))?.status,
+        "pending",
+      );
+
+      // An interactive follow-up message from a parent agent supersedes the open question.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send:supersede-msg-user-input"),
+        threadId,
+        messageId: MessageId.make("msg:agent-followup"),
+        text: "Proceed with option A.",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const after = yield* projections.getRuntimeRequest(threadId, requestId);
+      assert.strictEqual(after?.status, "resolved");
+      assert.strictEqual(after?.decision, "cancel");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("answering one message-backed question preserves unrelated pending questions", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:two-msg-questions");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create:two-msg-questions"),
+      threadId,
+      projectId: ProjectId.make("project:two-msg-questions"),
+      title: "Two pending questions",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const now = yield* DateTime.now;
+    const nodeA = NodeId.make("node:q-a");
+    const reqA = RuntimeRequestId.make("request:q-a");
+    const nodeB = NodeId.make("node:q-b");
+    const reqB = RuntimeRequestId.make("request:q-b");
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("event:q-a-node"),
+          type: "node.updated",
+          threadId,
+          nodeId: nodeA,
+          occurredAt: now,
+          payload: {
+            id: nodeA,
+            threadId,
+            runId: null,
+            parentNodeId: null,
+            rootNodeId: nodeA,
+            kind: "user_input_request",
+            status: "waiting",
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: reqA,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make("event:q-a-req"),
+          type: "runtime-request.updated",
+          threadId,
+          nodeId: nodeA,
+          occurredAt: now,
+          payload: {
+            id: reqA,
+            nodeId: nodeA,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "message" },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        },
+        {
+          id: EventId.make("event:q-a-item"),
+          type: "turn-item.updated",
+          threadId,
+          nodeId: nodeA,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("item:q-a"),
+            threadId,
+            runId: null,
+            nodeId: nodeA,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "waiting",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "user_input_request",
+            requestId: reqA,
+            questions: [{ id: "q1", header: "Q1", question: "First?", options: [] }],
+          },
+        },
+        {
+          id: EventId.make("event:q-b-node"),
+          type: "node.updated",
+          threadId,
+          nodeId: nodeB,
+          occurredAt: now,
+          payload: {
+            id: nodeB,
+            threadId,
+            runId: null,
+            parentNodeId: null,
+            rootNodeId: nodeB,
+            kind: "user_input_request",
+            status: "waiting",
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: reqB,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make("event:q-b-req"),
+          type: "runtime-request.updated",
+          threadId,
+          nodeId: nodeB,
+          occurredAt: now,
+          payload: {
+            id: reqB,
+            nodeId: nodeB,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "message" },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        },
+      ],
+    });
+
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("respond:q-a"),
+      threadId,
+      requestId: reqA,
+      answers: { q1: "Yes" },
+    });
+
+    assert.strictEqual((yield* projections.getRuntimeRequest(threadId, reqA))?.status, "resolved");
+    assert.strictEqual((yield* projections.getRuntimeRequest(threadId, reqB))?.status, "pending");
+  }).pipe(Effect.provide(layerTest)),
+);

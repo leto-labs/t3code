@@ -1272,6 +1272,7 @@ const make = Effect.gen(function* () {
           run.restartContinuationOfRunId ??
           run.manualContinuationOfRunId ??
           run.usageLimitContinuationOfRunId ??
+          run.safeguardsContinuationOfRunId ??
           message?.delegatedCompletion?.parentRunId;
         const isOwned =
           run.delegatedTaskId !== undefined
@@ -1392,6 +1393,7 @@ const make = Effect.gen(function* () {
             run.restartContinuationOfRunId ??
             run.manualContinuationOfRunId ??
             run.usageLimitContinuationOfRunId ??
+            run.safeguardsContinuationOfRunId ??
             message?.delegatedCompletion?.parentRunId;
           // A linked send can start a separately tracked follow-up without a local task id.
           const owned =
@@ -1502,7 +1504,8 @@ const make = Effect.gen(function* () {
             event.type !== "run.updated" ||
             event.payload.id === targetRunId ||
             (input.runId === undefined && event.payload.ordinal < selectedRun.ordinal) ||
-            event.payload.restartContinuationOfRunId !== undefined
+            event.payload.restartContinuationOfRunId !== undefined ||
+            event.payload.safeguardsContinuationOfRunId !== undefined
           );
         }),
       ),

@@ -94,6 +94,10 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
+  isSafeguardsContinuationEligible,
+  safeguardsRotationCommandId,
+} from "./safeguardsRefusal.ts";
+import {
   contextBoundaryOrdinal,
   isScheduledFreshRun,
   turnItemsSinceContextBoundary,
@@ -114,6 +118,7 @@ import {
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -629,6 +634,14 @@ export interface OrchestratorV2Shape {
   readonly streamDomainEvents: Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
 }
 
+/** Enables waiter hold-back for SafeguardsRecoveryWorker when that worker is mounted. */
+export const SafeguardsRecoveryActive = Context.Reference<boolean>(
+  "t3/orchestration-v2/SafeguardsRecoveryActive",
+  { defaultValue: () => false },
+);
+
+const SAFEGUARDS_CONTINUATION_WAIT_CEILING_MS = 15_000;
+
 export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
   "t3/orchestration-v2/Orchestrator/OrchestratorV2",
 ) {}
@@ -948,7 +961,8 @@ function mayStartSubagentFollowup(
   return (
     command.createdBy === "user" ||
     command.creationSource === "mcp" ||
-    command.usageLimitContinuationOfRunId !== undefined
+    command.usageLimitContinuationOfRunId !== undefined ||
+    command.safeguardsContinuationOfRunId !== undefined
   );
 }
 
@@ -1797,6 +1811,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const contextHandoffService = yield* ContextHandoffServiceV2;
   const eventSink = yield* EventSinkV2;
   const commandReceipts = yield* CommandReceiptStoreV2;
+  const safeguardsRecoveryActive = yield* SafeguardsRecoveryActive;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
@@ -6219,7 +6234,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.archive") {
       const projection = yield* loadProjectionForCommand(
         command,
-        ["runs", "attempts", "nodes", "subagents", "messages"],
+        ["runs", "attempts", "nodes", "subagents", "messages", "runtimeRequests"],
         { turnItemTypes: [], messageRoles: ["user"] },
       );
       const emitEvent = emit(events, command);
@@ -6287,6 +6302,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: { ...attempt, status: "cancelled", completedAt: now },
         });
       }
+      const cancelledNodeIds = new Set<NodeId>();
       for (const node of projection.nodes.filter(
         (candidate) =>
           candidate.runId !== null &&
@@ -6294,6 +6310,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ["pending", "running", "waiting"].includes(candidate.status),
       )) {
         const run = projection.runs.find((candidate) => candidate.id === node.runId)!;
+        cancelledNodeIds.add(node.id);
         yield* emitEvent({
           type: "node.updated",
           threadId: command.threadId,
@@ -6303,6 +6320,62 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: { ...node, status: "cancelled", completedAt: now },
         });
+      }
+      const pendingRequests = projection.runtimeRequests.filter(
+        (request) => request.status === "pending",
+      );
+      if (pendingRequests.length > 0) {
+        const pendingRequestIds = new Set(pendingRequests.map((request) => request.id));
+        const requestItems = (yield* loadProjectionForCommand(command, ["turnItems"], {
+          turnItemTypes: ["approval_request", "user_input_request"],
+          turnItemStatuses: ["waiting"],
+        })).turnItems;
+        for (const request of pendingRequests) {
+          const requestNode = projection.nodes.find((candidate) => candidate.id === request.nodeId);
+          yield* emitEvent({
+            type: "runtime-request.updated",
+            threadId: command.threadId,
+            ...(requestNode?.runId == null ? {} : { runId: requestNode.runId }),
+            nodeId: request.nodeId,
+            occurredAt: now,
+            payload: {
+              ...request,
+              status: "cancelled",
+              responseCapability: { type: "not_resumable", reason: "The thread was archived." },
+              resolvedAt: now,
+            },
+          });
+          if (
+            requestNode !== undefined &&
+            !cancelledNodeIds.has(requestNode.id) &&
+            ["pending", "running", "waiting"].includes(requestNode.status)
+          ) {
+            cancelledNodeIds.add(requestNode.id);
+            yield* emitEvent({
+              type: "node.updated",
+              threadId: command.threadId,
+              ...(requestNode.runId === null ? {} : { runId: requestNode.runId }),
+              nodeId: requestNode.id,
+              occurredAt: now,
+              payload: { ...requestNode, status: "cancelled", completedAt: now },
+            });
+          }
+        }
+        for (const item of requestItems) {
+          if (
+            (item.type !== "approval_request" && item.type !== "user_input_request") ||
+            !pendingRequestIds.has(item.requestId)
+          )
+            continue;
+          yield* emitEvent({
+            type: "turn-item.updated",
+            threadId: command.threadId,
+            ...(item.runId === null ? {} : { runId: item.runId }),
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            occurredAt: now,
+            payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+          });
+        }
       }
       yield* disposeAllDelegatedCompletionCohorts({
         command,
@@ -7782,12 +7855,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    options?: { readonly skipMessageQuestionSupersession?: boolean },
   ) {
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
       command.restartContinuationOfRunId,
       command.usageLimitContinuationOfRunId,
+      command.safeguardsContinuationOfRunId,
       command.steerFollowUpOfRunId,
       command.delegatedCompletion?.parentRunId,
       ...(command.dispatchMode.type === "steer_active" ||
@@ -7970,6 +8045,72 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    if (command.safeguardsContinuationOfRunId !== undefined) {
+      if (command.createdBy !== "agent" || command.creationSource !== "server") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Safeguards continuation must be a server-created command.",
+        });
+      }
+      const source = projection.runs.find(
+        (run) => run.id === command.safeguardsContinuationOfRunId,
+      );
+      // Command projections omit contextHandoffs on compacted threads; read them directly.
+      const { contextHandoffs } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["contextHandoffs"])
+        .pipe(mapDispatchError(command));
+      const startedModes =
+        source === undefined
+          ? undefined
+          : projection.attempts.find((attempt) => attempt.id === source.activeAttemptId)
+              ?.startedModes;
+      const modesChanged =
+        startedModes !== undefined &&
+        (isRuntimeModeAbove(projection.thread.runtimeMode, startedModes.runtimeMode) ||
+          projection.thread.interactionMode !== startedModes.interactionMode);
+      const selectionChanged =
+        source !== undefined &&
+        command.modelSelection !== undefined &&
+        !modelSelectionsEqual(command.modelSelection, source.modelSelection);
+      if (
+        command.dispatchMode.type !== "start_immediately" ||
+        source === undefined ||
+        modesChanged ||
+        selectionChanged ||
+        !isSafeguardsContinuationEligible({
+          thread: projection.thread,
+          source,
+          runs: projection.runs,
+          runtimeRequests: projection.runtimeRequests,
+          contextHandoffs,
+          turnItems: projection.turnItems,
+        }) ||
+        (yield* stopReachedRun(command, command.threadId, source.id))
+      ) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.metadata-updated",
+          threadId: command.threadId,
+          occurredAt: yield* DateTime.now,
+          payload: projection.thread,
+        });
+        return;
+      }
+      const original = projection.messages.find((message) => message.id === source.userMessageId);
+      if (original !== undefined) {
+        command = {
+          ...command,
+          modelSelection: source.modelSelection,
+          text: original.text,
+          attachments: original.attachments,
+          ...(original.context === undefined ? {} : { context: original.context }),
+        };
+      }
+    }
+
     if (command.restartContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.restartContinuationOfRunId);
       if (
@@ -8055,9 +8196,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     // A run the thread queues for itself continues the task of the run that sent it.
     const continuedTaskId = projection.runs.find((run) =>
-      command.restartContinuationOfRunId === undefined
-        ? command.senderThreadId === command.threadId && isActiveRun(run)
-        : run.id === command.restartContinuationOfRunId,
+      command.restartContinuationOfRunId !== undefined
+        ? run.id === command.restartContinuationOfRunId
+        : command.safeguardsContinuationOfRunId !== undefined
+          ? run.id === command.safeguardsContinuationOfRunId
+          : command.senderThreadId === command.threadId && isActiveRun(run),
     )?.delegatedTaskId;
 
     if (projection.thread.settledOverride !== null) {
@@ -8089,7 +8232,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const automaticWake =
       command.notification !== undefined ||
       command.delegatedCompletion !== undefined ||
-      command.scheduledTaskId !== undefined;
+      command.scheduledTaskId !== undefined ||
+      command.safeguardsContinuationOfRunId !== undefined;
     if (projection.thread.snoozedUntil != null && !automaticWake) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
@@ -8259,6 +8403,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const continuedRunId =
       command.restartContinuationOfRunId ??
       command.usageLimitContinuationOfRunId ??
+      command.safeguardsContinuationOfRunId ??
       command.manualContinuationOfRunId;
     const outputSchema =
       command.outputSchema ??
@@ -8574,6 +8719,76 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    if (
+      options?.skipMessageQuestionSupersession !== true &&
+      !automaticWake &&
+      !isNativeMaintenanceCommand(command) &&
+      command.idleCompaction === undefined &&
+      command.manualContinuationOfRunId === undefined &&
+      command.usageLimitContinuationOfRunId === undefined &&
+      command.safeguardsContinuationOfRunId === undefined &&
+      command.restartContinuationOfRunId === undefined &&
+      command.steerFollowUpOfRunId === undefined
+    ) {
+      // Sending a follow-up or steering message supersedes open message-backed questions
+      // that were not answered through runtime-request.respond.
+      const supersededQuestions = projection.runtimeRequests.filter(
+        (request) =>
+          request.status === "pending" &&
+          request.kind === "user_input" &&
+          request.responseCapability.type === "message",
+      );
+      if (supersededQuestions.length > 0) {
+        const now = yield* DateTime.now;
+        const emitEvent = emit(events, command);
+        const supersededIds = new Set(supersededQuestions.map((request) => request.id));
+        const questionItems = (yield* loadProjectionForCommand(command, ["turnItems"], {
+          turnItemTypes: ["user_input_request"],
+          turnItemStatuses: ["waiting"],
+        })).turnItems;
+        for (const request of supersededQuestions) {
+          const requestNode = projection.nodes.find((candidate) => candidate.id === request.nodeId);
+          yield* emitEvent({
+            type: "runtime-request.updated",
+            threadId: command.threadId,
+            ...(requestNode?.runId == null ? {} : { runId: requestNode.runId }),
+            nodeId: request.nodeId,
+            occurredAt: now,
+            payload: {
+              ...request,
+              status: "resolved",
+              decision: "cancel",
+              resolvedAt: now,
+            },
+          });
+          if (
+            requestNode !== undefined &&
+            ["pending", "running", "waiting"].includes(requestNode.status)
+          ) {
+            yield* emitEvent({
+              type: "node.updated",
+              threadId: command.threadId,
+              ...(requestNode.runId === null ? {} : { runId: requestNode.runId }),
+              nodeId: requestNode.id,
+              occurredAt: now,
+              payload: { ...requestNode, status: "cancelled", completedAt: now },
+            });
+          }
+        }
+        for (const item of questionItems) {
+          if (item.type !== "user_input_request" || !supersededIds.has(item.requestId)) continue;
+          yield* emitEvent({
+            type: "turn-item.updated",
+            threadId: command.threadId,
+            ...(item.runId === null ? {} : { runId: item.runId }),
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            occurredAt: now,
+            payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+          });
+        }
+        projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+      }
+    }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({
@@ -8843,6 +9058,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.notification === undefined &&
         command.restartContinuationOfRunId === undefined &&
         command.usageLimitContinuationOfRunId === undefined &&
+        command.safeguardsContinuationOfRunId === undefined &&
         command.idleCompaction === undefined &&
         command.creationSource !== "provider"
       ) {
@@ -8919,6 +9135,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+        ...(command.safeguardsContinuationOfRunId === undefined
+          ? {}
+          : { safeguardsContinuationOfRunId: command.safeguardsContinuationOfRunId }),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
@@ -9346,6 +9565,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+        ...(command.safeguardsContinuationOfRunId === undefined
+          ? {}
+          : { safeguardsContinuationOfRunId: command.safeguardsContinuationOfRunId }),
         ...(dispatchMode.type === "defer_start" && dispatchMode.workspaceStrategy !== undefined
           ? { workspacePreparation: dispatchMode.workspaceStrategy }
           : {}),
@@ -10203,6 +10425,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.usageLimitContinuationOfRunId === undefined
         ? {}
         : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+      ...(command.safeguardsContinuationOfRunId === undefined
+        ? {}
+        : { safeguardsContinuationOfRunId: command.safeguardsContinuationOfRunId }),
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
       ...output,
@@ -11003,6 +11228,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.notification === undefined &&
         command.createdBy !== "user" &&
         command.usageLimitContinuationOfRunId === undefined &&
+        command.safeguardsContinuationOfRunId === undefined &&
         command.senderThreadId === child.id)
     )
       return;
@@ -12965,7 +13191,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           creationSource: "server" as const,
           dispatchMode,
         };
-        yield* dispatchMessage(answer, events, effects);
+        yield* dispatchMessage(answer, events, effects, {
+          skipMessageQuestionSupersession: true,
+        });
         return yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));
       }
       if (providerSessionId === null) return;
@@ -16277,8 +16505,70 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const isPendingRestartContinuation = (effect: EffectOutbox.OrchestrationEffectV2) =>
     effect.status === "pending" || effect.status === "running";
 
+  const safeguardsContinuationSignals = new Map<RunId, Deferred.Deferred<void>>();
+
+  const signalSafeguardsContinuationSettled = (sourceRunId: RunId) =>
+    Effect.suspend(() => {
+      const signal = safeguardsContinuationSignals.get(sourceRunId);
+      if (signal === undefined) return Effect.void;
+      safeguardsContinuationSignals.delete(sourceRunId);
+      return Deferred.succeed(signal, undefined).pipe(Effect.asVoid);
+    });
+
+  const awaitsSafeguardsContinuation = Effect.fn("Orchestrator.awaitsSafeguardsContinuation")(
+    function* (run: OrchestrationV2Run) {
+      if (!safeguardsRecoveryActive) return false;
+      if (run.status !== "failed" || run.safeguardsContinuationOfRunId !== undefined) return false;
+      const completedAt = run.completedAt ?? run.requestedAt;
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      if (nowMs - DateTime.toEpochMillis(completedAt) >= SAFEGUARDS_CONTINUATION_WAIT_CEILING_MS) {
+        return false;
+      }
+      const commandId = safeguardsRotationCommandId(run.threadId, run.id);
+      const receipt = yield* commandReceipts
+        .getByCommandId(commandId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isSome(receipt)) {
+        return false;
+      }
+      const records = yield* projectionStore
+        .getThreadRecords(
+          run.threadId,
+          ["runs", "runtimeRequests", "contextHandoffs", "turnItems"],
+          {
+            turnItemTypes: ["error"],
+            turnItemRunIds: [run.id],
+          },
+        )
+        .pipe(Effect.orElseSucceed(() => null));
+      if (records === null) return false;
+      const source = records.runs.find((candidate) => candidate.id === run.id);
+      if (
+        !isSafeguardsContinuationEligible({
+          thread: records.thread,
+          source,
+          runs: records.runs,
+          runtimeRequests: records.runtimeRequests,
+          contextHandoffs: records.contextHandoffs,
+          turnItems: records.turnItems,
+        })
+      ) {
+        return false;
+      }
+      const stopped = yield* projectionStore
+        .hasRunInterruptRequest(run.threadId, run.id)
+        .pipe(Effect.orElseSucceed(() => false));
+      return !stopped;
+    },
+  );
+
   const awaitsRestartContinuation = (run: OrchestrationV2Run) =>
-    getRestartContinuation(run).pipe(Effect.map(Option.exists(isPendingRestartContinuation)));
+    getRestartContinuation(run).pipe(
+      Effect.map(Option.exists(isPendingRestartContinuation)),
+      Effect.flatMap((pending) =>
+        pending ? Effect.succeed(true) : awaitsSafeguardsContinuation(run),
+      ),
+    );
 
   const childAwaitsRestartContinuation = (
     runs: ReadonlyArray<OrchestrationV2Run>,
@@ -18177,6 +18467,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    if (
+      command.type === "message.dispatch" &&
+      command.safeguardsContinuationOfRunId !== undefined
+    ) {
+      yield* signalSafeguardsContinuationSettled(command.safeguardsContinuationOfRunId);
+    }
+
     return {
       sequence: committed.receipt.resultSequence,
       storedEvents: committed.storedEvents,
@@ -18223,10 +18520,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* awaitLaunchWorktree(command.threadId);
     }
-    const dispatch = threadDispatch.withLock(
-      commandThreadId(command),
-      dispatchWithReceiptEffect(command),
-    );
+    const dispatch = threadDispatch
+      .withLock(commandThreadId(command), dispatchWithReceiptEffect(command))
+      .pipe(
+        Effect.ensuring(
+          command.type === "message.dispatch" && command.safeguardsContinuationOfRunId !== undefined
+            ? signalSafeguardsContinuationSettled(command.safeguardsContinuationOfRunId)
+            : Effect.void,
+        ),
+      );
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
       return yield* nativeImportLocks.withLock(
@@ -18811,6 +19113,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
       }
       const sourceRunId = options?.sourceRunId;
+      if (sourceRunId !== undefined) {
+        yield* signalSafeguardsContinuationSettled(sourceRunId);
+      }
       const parentThreadId = yield* appOwnedSubagentParentThreadId(threadId);
       if (parentThreadId === undefined) return;
       if (
@@ -18920,8 +19225,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));
       },
     ),
-    awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
-      return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
+    awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function* (run) {
+      yield* effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
+      if (!(yield* awaitsSafeguardsContinuation(run))) return;
+      const signal = safeguardsContinuationSignals.get(run.id) ?? Deferred.makeUnsafe<void>();
+      safeguardsContinuationSignals.set(run.id, signal);
+      if (!(yield* awaitsSafeguardsContinuation(run))) {
+        yield* signalSafeguardsContinuationSettled(run.id);
+        return;
+      }
+      const completedAt = run.completedAt ?? run.requestedAt;
+      const elapsedMs =
+        DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(completedAt);
+      const remainingMs = Math.max(1, SAFEGUARDS_CONTINUATION_WAIT_CEILING_MS - elapsedMs);
+      yield* Deferred.await(signal).pipe(
+        Effect.timeoutOption(Duration.millis(remainingMs)),
+        Effect.tap((result) =>
+          Option.isNone(result) ? signalSafeguardsContinuationSettled(run.id) : Effect.void,
+        ),
+        Effect.asVoid,
+      );
     }),
     dispatch: dispatchWithReceipt,
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
