@@ -81,6 +81,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import {
   AcpProviderCapabilitiesV2,
   acpPerTurnPromptUsage,
+  acpProviderTurnTokenUsage,
   acpScopedNativeId,
   acpPostSettleWakeEvidence,
   acpToolCallDiffPatch,
@@ -1107,7 +1108,7 @@ describe("AcpAdapterV2", () => {
         runtimePolicy,
       });
       const now = yield* DateTime.now;
-      const completedUsage = (ordinal: number) =>
+      const completedTurn = (ordinal: number) =>
         Effect.gen(function* () {
           yield* runtime.startTurn(
             makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now, ordinal }),
@@ -1122,17 +1123,22 @@ describe("AcpAdapterV2", () => {
             (event) =>
               event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
           );
-          return completed?.type === "provider_turn.updated"
-            ? completed.providerTurn.turnTokenUsage
-            : null;
+          return completed?.type === "provider_turn.updated" ? completed.providerTurn : null;
         });
-      assert.deepEqual(yield* completedUsage(1), {
+      const firstTurn = yield* completedTurn(1);
+      assert.deepEqual(firstTurn?.turnTokenUsage, {
         usageScope: "main_agent",
         usageStatus: "complete",
         hasSubagents: false,
         inputTokens: 60,
         outputTokens: 15,
       });
+      assert.equal(firstTurn?.tokenUsage?.usedTokens, 75);
+      assert.equal(firstTurn?.tokenUsage?.inputTokens, 60);
+      assert.equal(firstTurn?.tokenUsage?.outputTokens, 15);
+      assert.equal(firstTurn?.serviceTier, "standard");
+      assert.isDefined(firstTurn?.turnTiming);
+      assert.isAtLeast(firstTurn?.turnTiming?.apiCallCount ?? 0, 1);
       // Continuation attach: drains wake traffic and finalizes without ever
       // dispatching session/prompt, so it must report unavailable usage.
       yield* runtime.startTurn(
@@ -1164,17 +1170,58 @@ describe("AcpAdapterV2", () => {
           : null,
         { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
       );
+      assert.isUndefined(
+        continuation?.type === "provider_turn.updated"
+          ? continuation.providerTurn.tokenUsage
+          : undefined,
+      );
       // The continuation must not disturb the next real prompt's sample.
-      assert.deepEqual(yield* completedUsage(3), {
+      const thirdTurn = yield* completedTurn(3);
+      assert.deepEqual(thirdTurn?.turnTokenUsage, {
         usageScope: "main_agent",
         usageStatus: "complete",
         hasSubagents: false,
         inputTokens: 130,
         outputTokens: 30,
       });
+      assert.equal(thirdTurn?.tokenUsage?.usedTokens, 160);
       assert.equal(promptOrdinal, 2, "continuation turn must not dispatch session/prompt");
     }).pipe(Effect.provide(layerTest)),
   );
+  it("merges ACP contextUsage window and per-turn prompt counters into providerTurn tokenUsage", () => {
+    const updatedAt = DateTime.makeUnsafe("2026-12-03T10:00:00.000Z");
+    assert.isUndefined(
+      acpProviderTurnTokenUsage(
+        null,
+        { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
+        updatedAt,
+      ),
+    );
+    assert.deepEqual(
+      acpProviderTurnTokenUsage(
+        { usedTokens: 42_000, maxTokens: 1_000_000 },
+        {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          hasSubagents: false,
+          inputTokens: 40_000,
+          cachedInputTokens: 30_000,
+          outputTokens: 1_200,
+          reasoningTokens: 400,
+        },
+        updatedAt,
+      ),
+      {
+        usedTokens: 42_000,
+        maxTokens: 1_000_000,
+        inputTokens: 40_000,
+        cachedInputTokens: 30_000,
+        outputTokens: 1_200,
+        reasoningOutputTokens: 400,
+        updatedAt: "2026-12-03T10:00:00.000Z",
+      },
+    );
+  });
   it.live("fails an end_turn the outcome check rejects and restarts before the next turn", () =>
     Effect.gen(function* () {
       const checking = yield* Deferred.make<void>();
@@ -5797,8 +5844,23 @@ describe("AcpAdapterV2", () => {
         requestId: pending.runtimeRequest.id,
         decision: "accept",
       });
-      const [approved] = yield* harness.terminals(1);
-      assert.equal(approved?.status, "completed");
+      const completedTurnEvents = Array.from(
+        yield* harness.runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+        ),
+      );
+      const completedTurn = completedTurnEvents.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      const terminal = completedTurnEvents.findLast((event) => event.type === "turn.terminal");
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      assert.equal(completedTurn?.type, "provider_turn.updated");
+      if (completedTurn?.type === "provider_turn.updated") {
+        assert.equal(completedTurn.providerTurn.turnTiming?.userWaitMs, 3_600_000);
+        assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+      }
       assert.lengthOf(harness.natives, 1);
     }).pipe(Effect.provide(layerTest)),
   );
