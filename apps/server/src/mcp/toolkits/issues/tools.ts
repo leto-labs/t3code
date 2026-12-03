@@ -45,7 +45,8 @@ export const IssueTargetInput = Schema.Struct({
   ),
   key: Schema.optional(
     TrimmedNonEmptyString.annotate({
-      description: "The issue's key in the project's tracker, such as its number.",
+      description:
+        "The issue's key in the project's configured remote tracker (such as its number or key).",
     }),
   ),
   projectId: Schema.optional(
@@ -340,7 +341,7 @@ const SetIssueStateTool = Tool.make("set_issue_state", {
 
 const LinkIssueTool = Tool.make("link_issue", {
   description:
-    "Link an issue to a thread so T3 Code shows it beside the thread. Link every issue you work on or file.",
+    "Link an issue from a supported remote tracker to a thread so T3 Code shows it beside the thread. Link every remote tracker issue you work on or file; never pass local or unsupported tracker IDs.",
   parameters: Schema.Struct({ ...IssueTargetInput.fields, ...ThreadTargetInput.fields }),
   success: LinkIssueResult,
   failure: IssueToolError,

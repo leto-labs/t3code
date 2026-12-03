@@ -23,7 +23,11 @@ describe("buildRuntimeInstructions", () => {
 
     assert.include(instructions, "Link each PR you create, take over, or push to");
     assert.include(instructions, "every stack layer");
-    assert.include(instructions, "link_issue");
+    assert.include(
+      instructions,
+      "link_issue for each issue you take on or file in a supported remote tracker",
+    );
+    assert.include(instructions, "never pass local or unsupported tracker IDs");
     assert.include(instructions, "Skip PRs you only read or review");
     assert.include(instructions, "If linking fails, say so.");
     assert.notInclude(instructions, "git log -1");
