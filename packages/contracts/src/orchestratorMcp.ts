@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { AuthMcpClientAccess } from "./auth.ts";
+import { EnvironmentHostMetrics } from "./environment.ts";
 import {
   ContextTransferId,
   EnvironmentId,
@@ -803,11 +804,15 @@ export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   access: AuthMcpClientAccess,
   expiresAt: IsoDateTime,
   lastError: Schema.NullOr(Schema.String),
+  /** Generic host resource metrics reported by the peer when reachable and supported. */
+  metrics: Schema.optional(EnvironmentHostMetrics),
 });
 export type OrchestratorMcpEnvironmentLink = typeof OrchestratorMcpEnvironmentLink.Type;
 
 export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
   environmentId: EnvironmentId,
+  /** Generic host resource metrics for this local environment. */
+  metrics: Schema.optional(EnvironmentHostMetrics),
   links: Schema.Array(OrchestratorMcpEnvironmentLink),
   /** What to do when the machine the user means is not among `links`. */
   notListed: Schema.String,

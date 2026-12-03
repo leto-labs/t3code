@@ -1679,7 +1679,13 @@ export const make = Effect.gen(function* () {
               : "read-only",
             peerLink: session.peerLink === true,
           } satisfies McpClientSession;
-          if (session.peerLink !== true || session.expiresAt === undefined) return client;
+          if (
+            session.peerLink !== true ||
+            session.expiresAt === undefined ||
+            request.headers["t3-passive-probe"] === "1"
+          ) {
+            return client;
+          }
           return {
             ...client,
             linkExpiresAt: yield* renewPeerLinkSession(session.sessionId, session.expiresAt),
