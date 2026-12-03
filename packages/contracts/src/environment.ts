@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
   ForwardCompatibleOptional,
+  NonNegativeInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -182,6 +183,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       in them. Absent on servers from before linking, which clients must not
       offer linking for. */
   peerLinks: Schema.optionalKey(Schema.Boolean),
+  /** Peer honors `T3-Passive-Probe: 1` on `/mcp` so metrics probes never renew idle link credentials. */
+  passiveMetricsProbe: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so
       a linked environment's calls keep its agent's limits. Another environment
       links to this one only when it is set. */
@@ -242,6 +245,20 @@ export const ExecutionEnvironmentDescriptor = Schema.Struct({
   capabilities: ExecutionEnvironmentCapabilities,
 });
 export type ExecutionEnvironmentDescriptor = typeof ExecutionEnvironmentDescriptor.Type;
+
+export const EnvironmentHostMetrics = Schema.Struct({
+  /** Available disk space in GiB on the environment's worktrees/state filesystem. */
+  freeDiskGiB: Schema.Number,
+  /** Available RAM in GiB (MemAvailable on Linux, free memory elsewhere). */
+  availRamGiB: Schema.Number,
+  /** 1-minute OS load average (0 where unavailable). */
+  load1m: Schema.Number,
+  /** Available logical CPU count on the host. */
+  cpus: NonNegativeInt,
+  /** Active runs (preparing, starting, running, waiting) on this environment. */
+  activeRuns: NonNegativeInt,
+});
+export type EnvironmentHostMetrics = typeof EnvironmentHostMetrics.Type;
 
 export const RepositoryIdentityLocator = Schema.Struct({
   source: Schema.Literal("git-remote"),

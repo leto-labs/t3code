@@ -1,5 +1,7 @@
 import { OrchestratorMcpFailure, type ServerSettings } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as EnvironmentMetrics from "../../../environment/EnvironmentMetrics.ts";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Settings from "../../../serverSettings.ts";
@@ -40,35 +42,43 @@ const access = Effect.gen(function* () {
     });
   return { ...context, descriptor, settings: yield* Settings.ServerSettingsService };
 });
-export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
-  t3_environment_read: McpToolAccess.reads(() =>
-    Effect.gen(function* () {
-      const { descriptor, settings } = yield* access;
-      const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
-      return {
-        environmentId: descriptor.environmentId,
-        label: descriptor.label,
-        serverVersion: descriptor.serverVersion,
-        platform: descriptor.platform,
-        preferences: preferences(current),
-      };
-    }),
-  ),
-  t3_environment_preferences_update: McpToolAccess.writesEnvironment((patch, check) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
-      const update = Effect.gen(function* () {
-        // The turn may have ended, or the thread's modes changed, while this waited for the lock.
-        yield* check;
-        const { settings } = yield* access;
-        return preferences(
-          yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
-        );
-      });
-      return yield* scope.thread === undefined
-        ? update
-        : executor.withLock(scope.thread.threadId, update);
-    }),
-  ),
+const make = Effect.gen(function* () {
+  const metricsService = yield* Effect.serviceOption(EnvironmentMetrics.EnvironmentMetrics);
+  return {
+    t3_environment_read: McpToolAccess.reads(() =>
+      Effect.gen(function* () {
+        const { descriptor, settings } = yield* access;
+        const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
+        const metrics = Option.isSome(metricsService)
+          ? yield* metricsService.value.sample
+          : undefined;
+        return {
+          environmentId: descriptor.environmentId,
+          label: descriptor.label,
+          serverVersion: descriptor.serverVersion,
+          platform: descriptor.platform,
+          preferences: preferences(current),
+          ...(metrics === undefined ? {} : { metrics }),
+        };
+      }),
+    ),
+    t3_environment_preferences_update: McpToolAccess.writesEnvironment((patch, check) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        const update = Effect.gen(function* () {
+          // The turn may have ended, or the thread's modes changed, while this waited for the lock.
+          yield* check;
+          const { settings } = yield* access;
+          return preferences(
+            yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
+          );
+        });
+        return yield* scope.thread === undefined
+          ? update
+          : executor.withLock(scope.thread.threadId, update);
+      }),
+    ),
+  } satisfies McpToolAccess.Handlers<typeof EnvironmentToolkit.tools>;
 });
+export const layer = McpToolAccess.toLayer(EnvironmentToolkit, make);

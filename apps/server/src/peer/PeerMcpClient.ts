@@ -49,6 +49,8 @@ export class PeerMcpClient extends Context.Service<
       readonly limits: PeerCallLimits;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
+      /** Read-only passive probe: skips sliding peer-link session renewal. */
+      readonly passiveProbe?: boolean;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -149,7 +151,10 @@ const make = Effect.gen(function* () {
     function* (
       { link, url, token }: PeerLinks.ResolvedPeerLink,
       limitHeader: Record<string, string>,
+      passiveProbe?: boolean,
     ) {
+      const probeHeader =
+        passiveProbe === true ? { [McpInvocationContext.PASSIVE_PROBE_HEADER]: "1" } : {};
       const initialized = yield* post(
         url,
         token,
@@ -163,7 +168,7 @@ const make = Effect.gen(function* () {
             clientInfo: { name: "t3code-peer", version: "1" },
           },
         },
-        limitHeader,
+        { ...limitHeader, ...probeHeader },
       );
       const sessionId = initialized.headers["mcp-session-id"];
       if (initialized.status === 403) return yield* linkedEnvironmentsOffThere;
@@ -176,12 +181,19 @@ const make = Effect.gen(function* () {
               : `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
         });
       }
-      yield* recordLinkExpiry(link, initialized.headers);
+      if (passiveProbe !== true) {
+        yield* recordLinkExpiry(link, initialized.headers);
+      }
       yield* post(
         url,
         token,
         { jsonrpc: "2.0", method: "notifications/initialized" },
-        { ...limitHeader, "mcp-session-id": sessionId, "mcp-protocol-version": PROTOCOL_VERSION },
+        {
+          ...limitHeader,
+          ...probeHeader,
+          "mcp-session-id": sessionId,
+          "mcp-protocol-version": PROTOCOL_VERSION,
+        },
       );
       return sessionId;
     },
@@ -194,6 +206,12 @@ const make = Effect.gen(function* () {
       const resolved = yield* links
         .resolve(input.environmentId)
         .pipe(Effect.mapError(fromLinkError));
+      if (input.passiveProbe === true && resolved.capabilities.passiveMetricsProbe !== true) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "The linked environment does not support passive probes.",
+        });
+      }
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };
@@ -211,6 +229,8 @@ const make = Effect.gen(function* () {
                 .map((part) => encodeURIComponent(part.toWellFormed()))
                 .join("/"),
             };
+      const probeHeader =
+        input.passiveProbe === true ? { [McpInvocationContext.PASSIVE_PROBE_HEADER]: "1" } : {};
       const sessionKey = `${input.environmentId} ${resolved.url}`;
       const callOnce = (sessionId: string) =>
         post(
@@ -225,19 +245,20 @@ const make = Effect.gen(function* () {
           {
             ...limitHeader,
             ...senderHeader,
+            ...probeHeader,
             "mcp-session-id": sessionId,
             "mcp-protocol-version": PROTOCOL_VERSION,
           },
         );
       const existing = (yield* Ref.get(sessions)).get(sessionKey);
-      const sessionId = existing ?? (yield* openSession(resolved, limitHeader));
+      const sessionId = existing ?? (yield* openSession(resolved, limitHeader, input.passiveProbe));
       // The initialized session outlives a tool request, including a long wait or cancellation.
       if (existing === undefined) {
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
       }
       let response = yield* callOnce(sessionId);
       if (response.status === 404) {
-        const renewed = yield* openSession(resolved, limitHeader);
+        const renewed = yield* openSession(resolved, limitHeader, input.passiveProbe);
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
         response = yield* callOnce(renewed);
       }
@@ -255,7 +276,9 @@ const make = Effect.gen(function* () {
           message: `The linked environment answered HTTP ${response.status}.`,
         });
       }
-      yield* recordLinkExpiry(resolved.link, response.headers);
+      if (input.passiveProbe !== true) {
+        yield* recordLinkExpiry(resolved.link, response.headers);
+      }
       const body = yield* decodeToolCallResponse(
         responseJson(response.headers["content-type"], yield* response.text),
       ).pipe(

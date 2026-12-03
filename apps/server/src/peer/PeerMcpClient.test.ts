@@ -297,6 +297,93 @@ it.effect("keeps the expiry the peer answers with, so a used link outlives its f
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("passiveProbe skips older peers without passiveMetricsProbe without hitting /mcp", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      let peerCalls = 0;
+      const handlers = McpToolAccess.toLayer(toolkit, {
+        probe: McpToolAccess.reads(() =>
+          Effect.sync(() => {
+            peerCalls += 1;
+            return { modes: "" };
+          }),
+        ),
+        hold: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
+        refuse: McpToolAccess.reads(() => Effect.fail(refusal)),
+      });
+      const olderBox = descriptorOf("environment-old", "Old");
+      const oldPeer = yield* servePeer(
+        olderBox,
+        McpHttpServer.toolkitRegistration(toolkit, handlers),
+      );
+      const context = yield* Layer.build(
+        layerLinkingEnvironment(descriptorOf("environment-a", "A")),
+      );
+      const links = Context.get(context, PeerLinks.PeerLinks);
+      const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+      const linkedOld = yield* linkTo(links, oldPeer);
+      const day = 24 * 60 * 60 * 1000;
+
+      yield* TestClock.adjust("20 days");
+      const olderFailure = yield* client
+        .call({
+          environmentId: olderBox.environmentId,
+          tool: "probe",
+          arguments: {},
+          limits: { runtimeMode: "full-access", interactionMode: "default" },
+          passiveProbe: true,
+          success: Result,
+        })
+        .pipe(Effect.flip);
+      expect(olderFailure.code).toBe("capability_denied");
+      expect(peerCalls).toBe(0);
+      expect((yield* oldPeer.linkedSessions)[0]?.expiresAt.epochMilliseconds).toBe(
+        linkedOld.linkedAt.epochMilliseconds + 30 * day,
+      );
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "passiveProbe succeeds without renewing idle credentials when peer advertises support",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handlers = McpToolAccess.toLayer(toolkit, {
+          probe: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
+          hold: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
+          refuse: McpToolAccess.reads(() => Effect.fail(refusal)),
+        });
+        const newerBox = descriptorOf("environment-new", "New", { passiveMetricsProbe: true });
+        const newPeer = yield* servePeer(
+          newerBox,
+          McpHttpServer.toolkitRegistration(toolkit, handlers),
+        );
+        const context = yield* Layer.build(
+          layerLinkingEnvironment(descriptorOf("environment-a", "A")),
+        );
+        const links = Context.get(context, PeerLinks.PeerLinks);
+        const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+        const linkedNew = yield* linkTo(links, newPeer);
+        const day = 24 * 60 * 60 * 1000;
+
+        yield* TestClock.adjust("20 days");
+        const newerResult = yield* client.call({
+          environmentId: newerBox.environmentId,
+          tool: "probe",
+          arguments: {},
+          limits: { runtimeMode: "full-access", interactionMode: "default" },
+          passiveProbe: true,
+          success: Result,
+        });
+        expect(newerResult).toEqual({ modes: "" });
+        expect((yield* newPeer.linkedSessions)[0]?.expiresAt.epochMilliseconds).toBe(
+          linkedNew.linkedAt.epochMilliseconds + 30 * day,
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("renews a missing peer session once and reuses its replacement", () =>
   Effect.gen(function* () {
     const sessionHeaders: Array<string | undefined> = [];
