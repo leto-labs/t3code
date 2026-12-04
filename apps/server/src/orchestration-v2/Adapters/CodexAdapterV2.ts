@@ -1518,6 +1518,11 @@ interface ActiveCodexTurnContext {
   readonly timing: TurnTimingTracker;
   apiUsageCount: number;
   pendingUsageForCurrentCall: boolean;
+  stepModerationActive: boolean;
+  stepResponseCompleted: boolean;
+  stepHasModelToken: boolean;
+  stepHasClientTool: boolean;
+  stepCallCounted: boolean;
   readonly unyieldedCommandIds: Set<string>;
   readonly yieldedCommandAt: Map<string, DateTime.Utc>;
   readonly neededUsageCountForYield: Map<string, number>;
@@ -3068,6 +3073,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }),
             apiUsageCount: 0,
             pendingUsageForCurrentCall: true,
+            stepModerationActive: false,
+            stepResponseCompleted: false,
+            stepHasModelToken: false,
+            stepHasClientTool: false,
+            stepCallCounted: false,
             unyieldedCommandIds: new Set(),
             yieldedCommandAt: new Map(),
             neededUsageCountForYield: new Map(),
@@ -3799,6 +3809,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               timing: new TurnTimingTracker({ turnStartedAt: yield* DateTime.now }),
               apiUsageCount: 0,
               pendingUsageForCurrentCall: true,
+              stepModerationActive: false,
+              stepResponseCompleted: false,
+              stepHasModelToken: false,
+              stepHasClientTool: false,
+              stepCallCounted: false,
               unyieldedCommandIds: new Set(),
               yieldedCommandAt: new Map(),
               neededUsageCountForYield: new Map(),
@@ -4569,6 +4584,75 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           reasoningParts.set(key, { turnId, nativeItemId, stream, index });
           return key;
         };
+        const startCodexTool = (
+          context: ActiveCodexTurnContext,
+          toolId: string,
+          now: DateTime.Utc,
+          options?: { readonly serverSide?: boolean },
+        ) => {
+          context.timing.onToolStart(toolId, now, {
+            countApiCall: !context.stepCallCounted,
+          });
+          context.stepCallCounted = true;
+          if (options?.serverSide !== true) {
+            context.stepHasClientTool = true;
+          }
+        };
+
+        const closeCompletedResponseStep = (context: ActiveCodexTurnContext, now: DateTime.Utc) => {
+          const wasStepCallCounted = context.stepCallCounted;
+          context.stepResponseCompleted = false;
+          context.stepModerationActive = false;
+          // Without a separate usage boundary we did not observe the next call's request start.
+          context.stepHasModelToken = true;
+          context.stepHasClientTool = false;
+          context.stepCallCounted = false;
+          recordYieldedCommands(context, now);
+          context.timing.closeToolStep(now, { countApiCall: !wasStepCallCounted });
+        };
+
+        const recordCodexModelActivity = (
+          context: ActiveCodexTurnContext,
+          now: DateTime.Utc,
+          options: { readonly token: boolean; readonly isItemStart?: boolean },
+        ) => {
+          if (context.stepResponseCompleted && (options.isItemStart === true || options.token)) {
+            closeCompletedResponseStep(context, now);
+          }
+          if (options.isItemStart === true) {
+            const yieldedAny = context.unyieldedCommandIds.size > 0;
+            recordYieldedCommands(context, now);
+            if (yieldedAny) {
+              context.stepModerationActive = false;
+              context.stepResponseCompleted = false;
+              context.stepHasModelToken = false;
+              context.stepHasClientTool = false;
+              context.stepCallCounted = false;
+              context.timing.clearToolStepBoundary();
+            } else if (!context.stepModerationActive && context.stepHasClientTool) {
+              context.stepHasModelToken = false;
+              context.stepHasClientTool = false;
+              context.stepCallCounted = false;
+            }
+            context.pendingUsageForCurrentCall = true;
+            const sampleTtft = !context.stepHasModelToken;
+            context.stepHasModelToken = true;
+            context.timing.onModelToken(now, { sampleTtft });
+          } else if (options.token && context.unyieldedCommandIds.size === 0) {
+            if (!context.stepModerationActive && context.stepHasClientTool) {
+              context.stepHasModelToken = false;
+              context.stepHasClientTool = false;
+              context.stepCallCounted = false;
+            }
+            const sampleTtft = !context.stepHasModelToken;
+            context.stepHasModelToken = true;
+            context.timing.onModelToken(now, { sampleTtft });
+          }
+          if (context.stepModerationActive) {
+            context.timing.markToolStepBoundary(now);
+          }
+        };
+
         const recordYieldedCommands = (
           context: ActiveCodexTurnContext,
           yieldedAt: DateTime.Utc,
@@ -4596,9 +4680,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (context === undefined || payload.delta.length === 0) return;
           const now = yield* DateTime.now;
           yield* completeProviderRetry(context, now);
-          if (context.unyieldedCommandIds.size === 0) {
-            context.timing.onModelToken(now);
-          }
+          recordCodexModelActivity(context, now, { token: true });
           const itemId = reasoningPartKey(payload.turnId, payload.itemId, stream, index);
           // Reserve positions before delayed flushes so later tools stay after them.
           yield* resolveItemOrdinal(context, itemId);
@@ -5614,8 +5696,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (context !== undefined) {
               const now = yield* DateTime.now;
               yield* completeProviderRetry(context, now);
-              if (context.unyieldedCommandIds.size === 0) {
-                context.timing.onModelToken(now);
+              if (!context.asyncMessageIds.has(payload.itemId)) {
+                recordCodexModelActivity(context, now, { token: true });
               }
             }
             yield* agentMessageDeltas.append({
@@ -5671,9 +5753,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const now = yield* DateTime.now;
             yield* completeProviderRetry(context, now);
-            if (context.unyieldedCommandIds.size === 0) {
-              context.timing.onModelToken(now);
-            }
+            recordCodexModelActivity(context, now, { token: true });
             yield* planDeltas.append({
               turnId: payload.turnId,
               itemId: payload.itemId,
@@ -5773,28 +5853,81 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ),
         );
 
-        yield* client.handleServerNotification("thread/tokenUsage/updated", (payload) =>
+        yield* client.handleServerNotification("rawResponse/completed", (payload) =>
           Effect.gen(function* () {
-            accumulateCodexTurnTokenUsage(
-              usageStateForThread(payload.threadId),
-              payload.turnId,
-              payload.tokenUsage,
-            );
             const context = yield* awaitActiveTurn(payload.turnId);
             if (context === undefined) {
               return;
             }
             const now = yield* DateTime.now;
-            context.apiUsageCount += 1;
-            context.pendingUsageForCurrentCall = false;
-            context.timing.onApiUsage(now);
-            recordYieldedCommands(
-              context,
-              now,
-              (id) =>
-                context.apiUsageCount >=
-                (context.neededUsageCountForYield.get(id) ?? Number.POSITIVE_INFINITY),
-            );
+            if (context.stepResponseCompleted) {
+              closeCompletedResponseStep(context, now);
+            }
+            // Distinguishes a completed upstream response (even with null usage) from a stale refresh.
+            context.stepModerationActive = true;
+            context.stepResponseCompleted = true;
+            context.timing.markToolStepBoundary(now);
+          }).pipe(Effect.orDie),
+        );
+
+        yield* client.handleServerNotification("turn/moderationMetadata", (payload) =>
+          Effect.gen(function* () {
+            const context = yield* awaitActiveTurn(payload.turnId);
+            if (context === undefined) {
+              return;
+            }
+            const now = yield* DateTime.now;
+            if (context.stepResponseCompleted) {
+              closeCompletedResponseStep(context, now);
+            }
+            // Mark the tentative step boundary without billing toolMs until thread/tokenUsage/updated
+            // confirms step completion; same-response output advances it and errors/interrupts drop it.
+            context.stepModerationActive = true;
+            context.timing.markToolStepBoundary(now);
+          }).pipe(Effect.orDie),
+        );
+
+        yield* client.handleServerNotification("thread/tokenUsage/updated", (payload) =>
+          Effect.gen(function* () {
+            const usageState = usageStateForThread(payload.threadId);
+            const previousBaseline = usageState.baseline;
+            accumulateCodexTurnTokenUsage(usageState, payload.turnId, payload.tokenUsage);
+            const context = yield* awaitActiveTurn(payload.turnId);
+            if (context === undefined) {
+              return;
+            }
+            const now = yield* DateTime.now;
+            const total = payload.tokenUsage.total;
+            const usageChanged =
+              previousBaseline === undefined ||
+              previousBaseline.inputTokens !== total.inputTokens ||
+              previousBaseline.cachedInputTokens !== total.cachedInputTokens ||
+              previousBaseline.outputTokens !== total.outputTokens ||
+              previousBaseline.reasoningTokens !== total.reasoningOutputTokens ||
+              previousBaseline.cacheCreationTokens !== total.cacheWriteInputTokens;
+            if (usageChanged || context.stepResponseCompleted) {
+              const wasStepCallCounted = context.stepCallCounted;
+              context.apiUsageCount += 1;
+              context.pendingUsageForCurrentCall = false;
+              context.stepResponseCompleted = false;
+              context.stepHasModelToken = false;
+              context.stepHasClientTool = false;
+              context.stepCallCounted = false;
+              context.timing.onApiUsage(now);
+              if (context.stepModerationActive) {
+                context.stepModerationActive = false;
+                recordYieldedCommands(context, now);
+                context.timing.closeToolStep(now, { countApiCall: !wasStepCallCounted });
+              } else {
+                recordYieldedCommands(
+                  context,
+                  now,
+                  (id) =>
+                    context.apiUsageCount >=
+                    (context.neededUsageCountForYield.get(id) ?? Number.POSITIVE_INFINITY),
+                );
+              }
+            }
             yield* emitProviderEvent({
               type: "provider_turn.updated",
               driver: CODEX_PROVIDER,
@@ -6011,6 +6144,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const context = yield* awaitActiveTurn(payload.turnId);
             if (context === undefined) {
               return;
+            }
+            if (context.stepModerationActive || context.stepResponseCompleted) {
+              context.stepModerationActive = false;
+              context.stepResponseCompleted = false;
+              context.stepHasModelToken = false;
+              context.stepHasClientTool = false;
+              context.stepCallCounted = false;
+              context.timing.clearToolStepBoundary();
             }
             const notificationCode = codexErrorInfoCode(payload.error.codexErrorInfo);
             if (!payload.willRetry) {
@@ -6253,19 +6394,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             yield* completeProviderRetry(context, now);
             if (
               payload.item.type === "reasoning" ||
-              payload.item.type === "agentMessage" ||
+              (payload.item.type === "agentMessage" && payload.item.delivery !== "async") ||
               payload.item.type === "plan"
             ) {
-              recordYieldedCommands(context, now);
-              context.pendingUsageForCurrentCall = true;
-              context.timing.onModelToken(now);
+              recordCodexModelActivity(context, now, { token: true, isItemStart: true });
             } else if (
-              payload.item.type === "fileChange" ||
-              payload.item.type === "imageGeneration" ||
-              payload.item.type === "commandExecution" ||
-              payload.item.type === "mcpToolCall" ||
-              payload.item.type === "dynamicToolCall" ||
-              payload.item.type === "webSearch"
+              !context.stepModerationActive &&
+              (payload.item.type === "fileChange" ||
+                payload.item.type === "imageGeneration" ||
+                payload.item.type === "commandExecution" ||
+                payload.item.type === "mcpToolCall" ||
+                payload.item.type === "dynamicToolCall" ||
+                payload.item.type === "webSearch" ||
+                payload.item.type === "collabAgentToolCall" ||
+                payload.item.type === "imageView" ||
+                payload.item.type === "sleep")
             ) {
               recordYieldedCommands(
                 context,
@@ -6284,7 +6427,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "fileChange") {
-              context.timing.onToolStart(payload.item.id, now);
+              startCodexTool(context, payload.item.id, now);
               context.fileChangeKindsByItem.set(
                 payload.item.id,
                 Object.fromEntries(payload.item.changes.map(({ path, kind }) => [path, kind])),
@@ -6311,7 +6454,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             if (payload.item.type === "imageGeneration") {
               if (!(yield* Ref.get(interruptingNativeTurns)).has(payload.turnId)) {
-                context.timing.onToolStart(payload.item.id, now);
+                startCodexTool(context, payload.item.id, now, { serverSide: true });
                 imageTurn(payload.turnId).running.set(payload.item.id, {
                   revisedPrompt: payload.item.revisedPrompt ?? null,
                   transparentBackground: payload.item.transparentBackground ?? null,
@@ -6329,7 +6472,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   payload.item.id,
                   context.apiUsageCount + (context.pendingUsageForCurrentCall ? 2 : 1),
                 );
-                context.timing.onToolStart(payload.item.id, now);
+                startCodexTool(context, payload.item.id, now);
                 yield* trackRunningCommandItem(payload.turnId, {
                   id: payload.item.id,
                   command: payload.item.command,
@@ -6359,7 +6502,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             if (payload.item.type === "mcpToolCall" || payload.item.type === "dynamicToolCall") {
               if (!codexItemStatus(payload.item.status).completed) {
-                context.timing.onToolStart(payload.item.id, now);
+                startCodexTool(context, payload.item.id, now);
                 yield* trackRunningDynamicTool(payload.turnId, payload.item);
               }
               const artifacts = yield* buildDynamicToolArtifacts(context, payload.item);
@@ -6382,11 +6525,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
 
+            if (payload.item.type === "collabAgentToolCall") {
+              if (payload.item.status === "inProgress") {
+                startCodexTool(context, payload.item.id, now);
+              }
+              return;
+            }
+
+            if (payload.item.type === "imageView" || payload.item.type === "sleep") {
+              startCodexTool(context, payload.item.id, now);
+              return;
+            }
+
             if (payload.item.type !== "webSearch") {
               return;
             }
 
-            context.timing.onToolStart(payload.item.id, now);
+            startCodexTool(context, payload.item.id, now, { serverSide: true });
             context.runningWebSearchItems.set(payload.item.id, payload.item);
             const artifacts = yield* buildWebSearchArtifacts({
               context,
@@ -6424,6 +6579,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
             if (payload.item.type === "collabAgentToolCall" && payload.item.tool !== "spawnAgent") {
+              const active = (yield* Ref.get(activeTurns)).get(payload.turnId);
+              if (active !== undefined) {
+                active.timing.onToolEnd(payload.item.id, yield* DateTime.now);
+              }
               yield* updateSubagentStates({ item: payload.item });
               return;
             }
@@ -6434,6 +6593,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const { context, settled } = resolved;
 
             if (payload.item.type === "reasoning") {
+              if (!settled) {
+                recordCodexModelActivity(context, yield* DateTime.now, { token: false });
+              }
               yield* completeReasoning(payload.turnId, payload.item);
               return;
             }
@@ -6620,6 +6782,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "plan") {
+              if (!settled) {
+                recordCodexModelActivity(context, yield* DateTime.now, { token: false });
+              }
               yield* planDeltas.complete({
                 turnId: payload.turnId,
                 itemId: payload.item.id,
@@ -6629,6 +6794,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "collabAgentToolCall") {
+              context.timing.onToolEnd(payload.item.id, yield* DateTime.now);
               if (payload.item.tool === "spawnAgent") markSubagentUsage(context);
               yield* registerSubagentThreads({
                 context,
@@ -6671,6 +6837,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "imageView") {
+              context.timing.onToolEnd(payload.item.id, yield* DateTime.now);
               const artifacts = yield* buildDynamicToolArtifacts(context, {
                 type: "dynamicToolCall",
                 id: payload.item.id,
@@ -6691,8 +6858,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
 
+            if (payload.item.type === "sleep") {
+              context.timing.onToolEnd(payload.item.id, yield* DateTime.now);
+              return;
+            }
+
             if (payload.item.type !== "agentMessage") {
               return;
+            }
+
+            if (
+              !settled &&
+              payload.item.delivery !== "async" &&
+              !context.asyncMessageIds.has(payload.item.id)
+            ) {
+              recordCodexModelActivity(context, yield* DateTime.now, { token: false });
             }
 
             if (payload.item.delivery === "async" && payload.item.questions?.length) {
@@ -8417,6 +8597,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }),
             apiUsageCount: 0,
             pendingUsageForCurrentCall: true,
+            stepModerationActive: false,
+            stepResponseCompleted: false,
+            stepHasModelToken: false,
+            stepHasClientTool: false,
+            stepCallCounted: false,
             unyieldedCommandIds: new Set(),
             yieldedCommandAt: new Map(),
             neededUsageCountForYield: new Map(),

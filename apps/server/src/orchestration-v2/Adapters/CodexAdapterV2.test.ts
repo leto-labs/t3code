@@ -10998,6 +10998,3094 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect(
+    "credits Codex Code Mode exec and wait intervals between turn/moderationMetadata and thread/tokenUsage/updated to toolMs",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-code-mode-timing-thread";
+        const nativeTurnId = "codex-code-mode-timing-turn";
+        const prompt = "Run cargo build and wait for completion";
+        const completedSignal = yield* Deferred.make<void>();
+        const tokenUsageFrame = (outputTokens: number, afterMs: number) => ({
+          type: "emit_inbound" as const,
+          afterMs,
+          label: `token-usage-${outputTokens}`,
+          frame: {
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId: nativeThreadId,
+              turnId: nativeTurnId,
+              tokenUsage: {
+                total: {
+                  totalTokens: 1_000 + outputTokens,
+                  inputTokens: 1_000,
+                  cachedInputTokens: 200,
+                  outputTokens,
+                  reasoningOutputTokens: 0,
+                },
+                last: {
+                  totalTokens: 1_000 + outputTokens,
+                  inputTokens: 1_000,
+                  cachedInputTokens: 200,
+                  outputTokens,
+                  reasoningOutputTokens: 0,
+                },
+                modelContextWindow: 200_000,
+              },
+            },
+          },
+        });
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-code-mode-timing",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Call 1: inference [0..3000] (TTFT 1500), exec command yields at 4000 (1000ms foreground tool)
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "step1-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-1", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "step1-moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  metadata: {},
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 50,
+              label: "step1-cmd-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "commandExecution",
+                    id: "cmd-cargo",
+                    command: "cargo test --workspace",
+                    cwd: "/workspace",
+                    processId: "42",
+                    source: "unifiedExecStartup",
+                    status: "inProgress",
+                    commandActions: [{ type: "unknown", command: "cargo test --workspace" }],
+                    aggregatedOutput: null,
+                    exitCode: null,
+                    durationMs: null,
+                  },
+                },
+              },
+            },
+            tokenUsageFrame(100, 950),
+            // Call 2: inference [4000..6000] (TTFT 1000), Code Mode functions.wait [6000..51000] (45000ms tool, no item/started)
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "step2-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-2", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "step2-moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  metadata: {},
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 44_950,
+              label: "step2-terminal-interaction",
+              frame: {
+                method: "item/commandExecution/terminalInteraction",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  itemId: "cmd-cargo",
+                  processId: "42",
+                  stdin: "",
+                },
+              },
+            },
+            tokenUsageFrame(200, 50),
+            // Call 3: inference [51000..54000] (TTFT 1000) while background cmd-cargo finishes at 52500
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "step3-agent-message-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-final",
+                    text: "",
+                    phase: "final_answer",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "step3-cmd-complete",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "commandExecution",
+                    id: "cmd-cargo",
+                    command: "cargo test --workspace",
+                    cwd: "/workspace",
+                    processId: "42",
+                    source: "unifiedExecStartup",
+                    status: "completed",
+                    commandActions: [{ type: "unknown", command: "cargo test --workspace" }],
+                    aggregatedOutput: "ok\n",
+                    exitCode: 0,
+                    durationMs: 49_450,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "step3-agent-message-complete",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-final",
+                    text: "All tests passed.",
+                    phase: "final_answer",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "step3-moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  metadata: {},
+                },
+              },
+            },
+            tokenUsageFrame(320, 0),
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        const requestedAt = yield* DateTime.now;
+        yield* TestClock.adjust("300 millis");
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-code-mode-timing"),
+            text: prompt,
+          }),
+          runRequestedAt: requestedAt,
+        });
+        // Advance TestClock past each replay afterMs hop (total 54,000ms)
+        for (const stepMs of [1_500, 1_500, 50, 950, 1_000, 1_000, 44_950, 50, 1_000, 500, 1_500]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const yieldedCmd = harness.events.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.yieldedAt !== undefined,
+        );
+        assert.isDefined(yieldedCmd);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 300,
+            inferenceMs: 8_000,
+            toolMs: 46_000,
+            apiCallCount: 3,
+            ttftMsP50: 1_000,
+            outputTokPerS: 40,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "computes exact foreground tool union across overlapping command, MCP, sleep, and pre-moderation fast command without double-counting calls",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-overlap-timing-thread";
+        const nativeTurnId = "codex-overlap-timing-turn";
+        const prompt = "Run overlapping tools";
+        const completedSignal = yield* Deferred.make<void>();
+        const makeCmd = (id: string, status: "inProgress" | "completed") => ({
+          type: "commandExecution" as const,
+          id,
+          command: `echo ${id}`,
+          cwd: "/workspace",
+          processId: id,
+          source: "unifiedExecStartup" as const,
+          status,
+          commandActions: [{ type: "unknown" as const, command: `echo ${id}` }],
+          aggregatedOutput: status === "completed" ? `${id}\n` : null,
+          exitCode: status === "completed" ? 0 : null,
+          durationMs: status === "completed" ? 200 : null,
+        });
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-overlap-timing",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Inference [0..1000] (TTFT 300), fast pre-moderation command [1000..1200] (200ms)
+            {
+              type: "emit_inbound",
+              afterMs: 300,
+              label: "reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-overlap", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 700,
+              label: "fast-cmd-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: makeCmd("cmd-fast", "inProgress"),
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 200,
+              label: "fast-cmd-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: makeCmd("cmd-fast", "completed"),
+                },
+              },
+            },
+            // 50ms gap [1200..1250], then moderation step [1250..4250] (3000ms union of cmd + mcp + sleep)
+            {
+              type: "emit_inbound",
+              afterMs: 50,
+              label: "moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 50,
+              label: "cmd-2-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: makeCmd("cmd-2", "inProgress"),
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 200,
+              label: "mcp-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "mcpToolCall",
+                    id: "mcp-1",
+                    server: "docs",
+                    tool: "search",
+                    status: "inProgress",
+                    arguments: { q: "timing" },
+                    result: null,
+                    error: null,
+                    durationMs: null,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "sleep-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "sleep", id: "sleep-1", durationMs: 1_500 },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "cmd-2-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: makeCmd("cmd-2", "completed"),
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "sleep-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "sleep", id: "sleep-1", durationMs: 1_500 },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "mcp-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "mcpToolCall",
+                    id: "mcp-1",
+                    server: "docs",
+                    tool: "search",
+                    status: "completed",
+                    arguments: { q: "timing" },
+                    result: { content: [] },
+                    error: null,
+                    durationMs: 2_500,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 250,
+              label: "token-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 605,
+                      inputTokens: 500,
+                      cachedInputTokens: 0,
+                      outputTokens: 105,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 605,
+                      inputTokens: 500,
+                      cachedInputTokens: 0,
+                      outputTokens: 105,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-overlap-timing"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [300, 700, 200, 50, 50, 200, 500, 1_000, 500, 500, 250]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 1_050,
+            toolMs: 3_200,
+            apiCallCount: 1,
+            ttftMsP50: 300,
+            outputTokPerS: 100,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "credits overlapping native commandExecution and sleep items to toolMs without turn/moderationMetadata",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-native-no-mod-thread";
+        const nativeTurnId = "codex-native-no-mod-turn";
+        const prompt = "Run native tools without moderation metadata";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-native-no-mod",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Inference [0..2000] (TTFT 500)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-nomod", summary: [], content: [] },
+                },
+              },
+            },
+            // Overlapping tools: cmd [2000..4000], sleep [3000..6000] -> exact union [2000..6000] = 4000ms
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "cmd-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "commandExecution",
+                    id: "cmd-nomod",
+                    command: "cargo check",
+                    cwd: "/workspace",
+                    processId: "7",
+                    source: "unifiedExecStartup",
+                    status: "inProgress",
+                    commandActions: [{ type: "unknown", command: "cargo check" }],
+                    aggregatedOutput: null,
+                    exitCode: null,
+                    durationMs: null,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "sleep-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "sleep", id: "sleep-nomod", durationMs: 3_000 },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "cmd-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "commandExecution",
+                    id: "cmd-nomod",
+                    command: "cargo check",
+                    cwd: "/workspace",
+                    processId: "7",
+                    source: "unifiedExecStartup",
+                    status: "completed",
+                    commandActions: [{ type: "unknown", command: "cargo check" }],
+                    aggregatedOutput: "ok\n",
+                    exitCode: 0,
+                    durationMs: 2_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 2_000,
+              label: "sleep-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "sleep", id: "sleep-nomod", durationMs: 3_000 },
+                },
+              },
+            },
+            // Final call inference [6000..8000] (TTFT 500)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "msg-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "agentMessage", id: "msg-nomod", text: "", phase: "final_answer" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "token-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 700,
+                      inputTokens: 500,
+                      cachedInputTokens: 0,
+                      outputTokens: 200,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 700,
+                      inputTokens: 500,
+                      cachedInputTokens: 0,
+                      outputTokens: 200,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-native-no-mod"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 1_500, 1_000, 1_000, 2_000, 500, 1_500]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 4_000,
+            toolMs: 4_000,
+            apiCallCount: 2,
+            ttftMsP50: 500,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "preserves Code Mode wait toolMs and next-call TTFT when commentary output streams after turn/moderationMetadata",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-midstream-mod-thread";
+        const nativeTurnId = "codex-midstream-mod-turn";
+        const prompt = "Stream commentary after moderation metadata then wait";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-midstream-mod",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Call 1: TTFT 500, moderation at 2000, same-response commentary [2100..2200], wait [2200..48200] (46000ms)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "c1-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-mid", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "c1-moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 100,
+              label: "c1-commentary-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "agentMessage", id: "msg-comm", text: "", phase: "commentary" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 50,
+              label: "c1-commentary-delta",
+              frame: {
+                method: "item/agentMessage/delta",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  itemId: "msg-comm",
+                  delta: "Waiting for build...",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 50,
+              label: "c1-commentary-complete",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-comm",
+                    text: "Waiting for build...",
+                    phase: "commentary",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 46_000,
+              label: "c1-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_100,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 1_100,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            // Call 2: inference [48200..51200] (3000ms, TTFT 1000ms -> median of [500, 1000] = 750ms)
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "c2-final-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "agentMessage", id: "msg-done", text: "", phase: "final_answer" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 2_000,
+              label: "c2-final-complete",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-done",
+                    text: "Done.",
+                    phase: "final_answer",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "c2-moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "c2-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_260,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 260,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 1_260,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 260,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-midstream-mod"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 1_500, 100, 50, 50, 46_000, 1_000, 2_000]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 5_200,
+            toolMs: 46_000,
+            apiCallCount: 2,
+            ttftMsP50: 750,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "keeps moderation step scoping per-step so a later unmarked parallel command batch is not yielded on usage refreshes",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-perstep-mod-thread";
+        const nativeTurnId = "codex-perstep-mod-turn";
+        const prompt = "Run moderated step then unmarked parallel commands";
+        const completedSignal = yield* Deferred.make<void>();
+        const makeCmd = (id: string, status: "inProgress" | "completed") => ({
+          type: "commandExecution" as const,
+          id,
+          command: `echo ${id}`,
+          cwd: "/workspace",
+          processId: id,
+          source: "unifiedExecStartup" as const,
+          status,
+          commandActions: [{ type: "unknown" as const, command: `echo ${id}` }],
+          aggregatedOutput: status === "completed" ? `${id}\n` : null,
+          exitCode: status === "completed" ? 0 : null,
+          durationMs: status === "completed" ? 3_000 : null,
+        });
+        const usageFrame = (label: string, outputTokens: number, afterMs: number) => ({
+          type: "emit_inbound" as const,
+          afterMs,
+          label,
+          frame: {
+            method: "thread/tokenUsage/updated",
+            params: {
+              threadId: nativeThreadId,
+              turnId: nativeTurnId,
+              tokenUsage: {
+                total: {
+                  totalTokens: 1_000 + outputTokens,
+                  inputTokens: 1_000,
+                  cachedInputTokens: 0,
+                  outputTokens,
+                  reasoningOutputTokens: 0,
+                },
+                last: {
+                  totalTokens: 1_000 + outputTokens,
+                  inputTokens: 1_000,
+                  cachedInputTokens: 0,
+                  outputTokens,
+                  reasoningOutputTokens: 0,
+                },
+                modelContextWindow: 200_000,
+              },
+            },
+          },
+        });
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-perstep-mod",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Step 1 (moderated): inference [0..1000], wait [1000..2000] (1000ms)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "s1-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-s1", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "s1-mod",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            usageFrame("s1-usage", 100, 1_000),
+            // Step 2 (UNMARKED — no moderationMetadata): inference [2000..3000], parallel cmd-a + cmd-b [3000..6000] (3000ms)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "s2-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-s2", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "s2-cmd-a-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: makeCmd("cmd-a", "inProgress"),
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 100,
+              label: "s2-cmd-b-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: makeCmd("cmd-b", "inProgress"),
+                },
+              },
+            },
+            // Duplicate rate-limit refresh (same total as s1) + batch usage refresh for s2 while both cmds run
+            usageFrame("s2-rate-limit-refresh", 100, 400),
+            usageFrame("s2-batch-usage", 200, 500),
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "s2-cmd-a-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: makeCmd("cmd-a", "completed"),
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "s2-cmd-b-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: makeCmd("cmd-b", "completed"),
+                },
+              },
+            },
+            // Step 3 final answer: inference [6000..8000] (2000ms)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "s3-final",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "agentMessage", id: "msg-s3", text: "", phase: "final_answer" },
+                },
+              },
+            },
+            usageFrame("s3-usage", 200, 1_500),
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-perstep-mod"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 500, 1_000, 500, 500, 100, 400, 500, 1_000, 1_000, 500, 1_500]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const yielded = harness.events.filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.yieldedAt !== undefined,
+        );
+        assert.lengthOf(yielded, 0);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 4_000,
+            toolMs: 4_000,
+            apiCallCount: 3,
+            ttftMsP50: 500,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "ends non-spawn collabAgentToolCall timing on early completion and preserves next-call TTFT",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-collab-wait-timing-thread";
+        const nativeTurnId = "codex-collab-wait-timing-turn";
+        const prompt = "Wait on child agent";
+        const completedSignal = yield* Deferred.make<void>();
+        const collabWait = (status: "inProgress" | "completed") => ({
+          type: "collabAgentToolCall" as const,
+          id: "collab-wait-1",
+          tool: "wait" as const,
+          status,
+          senderThreadId: nativeThreadId,
+          receiverThreadIds: ["child-thread-1"],
+          agentsStates: {
+            "child-thread-1": {
+              status: status === "completed" ? "completed" : "running",
+              message: status === "completed" ? "done" : null,
+            },
+          },
+        });
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-collab-wait-timing",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Call 1: inference [0..1000] (TTFT 400), collab wait [1000..3000] (2000ms)
+            {
+              type: "emit_inbound",
+              afterMs: 400,
+              label: "c1-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-cw1", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 600,
+              label: "collab-wait-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: collabWait("inProgress"),
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 2_000,
+              label: "collab-wait-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: collabWait("completed"),
+                },
+              },
+            },
+            // Call 2: model starts 3000ms later at t=6000 (TTFT = 3000ms), finishes at t=7000 (inference = 4000ms)
+            {
+              type: "emit_inbound",
+              afterMs: 3_000,
+              label: "c2-final-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "agentMessage", id: "msg-cw2", text: "", phase: "final_answer" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "c2-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_250,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 250,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 1_250,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 250,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-collab-wait-timing"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [400, 600, 2_000, 3_000, 1_000]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 5_000,
+            toolMs: 2_000,
+            apiCallCount: 2,
+            ttftMsP50: 1_700,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "cancels provisional moderation tool span on retryable stream error so retry backoff is not charged to toolMs",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-retry-mod-timing-thread";
+        const nativeTurnId = "codex-retry-mod-timing-turn";
+        const prompt = "Recover from stream disconnect after moderation metadata";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-retry-mod-timing",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Attempt 1 emits reasoning + moderationMetadata, then disconnects with willRetry: true before usage
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "attempt1-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-r1", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "attempt1-mod",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "attempt1-retry-error",
+              frame: {
+                method: "error",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  willRetry: true,
+                  error: {
+                    message: "Reconnecting... 1/5",
+                    codexErrorInfo: "responseStreamDisconnected",
+                    additionalDetails: "stream disconnected",
+                  },
+                },
+              },
+            },
+            // 4000ms retry backoff [2000..6000] -> retried response streams -> moderation at 7000 -> wait [7000..12000] (5000ms)
+            {
+              type: "emit_inbound",
+              afterMs: 4_000,
+              label: "attempt2-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-r2", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "attempt2-mod",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 5_000,
+              label: "attempt2-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_350,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 350,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 1_350,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 350,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-retry-mod-timing"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 1_000, 500, 4_000, 1_000, 5_000]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 7_000,
+            toolMs: 5_000,
+            apiCallCount: 1,
+            ttftMsP50: 500,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "preserves Code Mode wait toolMs after mixed native webSearch and same-response commentary following turn/moderationMetadata",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-websearch-commentary-wait-thread";
+        const nativeTurnId = "codex-websearch-commentary-wait-turn";
+        const prompt = "Search, stream commentary, and wait";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-websearch-commentary-wait",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Call 1: TTFT 500, moderation at 2000, webSearch [2100..2700] (600ms),
+            // commentary [2800..3000], itemless wait [3000..48000] (45000ms)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "c1-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-wcw", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "c1-mod",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 100,
+              label: "c1-websearch-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "webSearch",
+                    id: "ws-1",
+                    query: "codex timing",
+                    action: { type: "search", query: "codex timing" },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 600,
+              label: "c1-websearch-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "webSearch",
+                    id: "ws-1",
+                    query: "codex timing",
+                    action: { type: "search", query: "codex timing" },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 100,
+              label: "c1-commentary-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "agentMessage", id: "msg-wcw-comm", text: "", phase: "commentary" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 100,
+              label: "c1-commentary-delta",
+              frame: {
+                method: "item/agentMessage/delta",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  itemId: "msg-wcw-comm",
+                  delta: "Checking build status...",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 100,
+              label: "c1-commentary-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-wcw-comm",
+                    text: "Checking build status...",
+                    phase: "commentary",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 45_000,
+              label: "c1-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_100,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 1_100,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            // Call 2: inference [48000..51000] (3000ms, TTFT 1000ms)
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "c2-final-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-wcw-done",
+                    text: "",
+                    phase: "final_answer",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 2_000,
+              label: "c2-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_270,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 270,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 1_270,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 270,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-websearch-commentary-wait"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 1_500, 100, 600, 100, 100, 100, 45_000, 1_000, 2_000]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 5_400,
+            toolMs: 45_600,
+            apiCallCount: 2,
+            ttftMsP50: 750,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "excludes delivery: async tool messages from advancing the moderation step boundary",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-async-msg-timing-thread";
+        const nativeTurnId = "codex-async-msg-timing-turn";
+        const prompt = "Ask an async question during tool execution";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-async-msg-timing",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Inference [0..2000] -> moderation at 2000 -> async question at 17000..17050 -> usage at 22000 (20000ms toolMs)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-async", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 15_000,
+              label: "async-msg-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-async-q",
+                    text: "",
+                    delivery: "async",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 50,
+              label: "async-msg-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-async-q",
+                    text: "Continue?",
+                    delivery: "async",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 4_950,
+              label: "usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_100,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 1_100,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-async-msg-timing"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 1_500, 15_000, 50, 4_950]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 2_000,
+            toolMs: 20_000,
+            apiCallCount: 1,
+            ttftMsP50: 500,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "does not count a repeated previous-turn tokenUsage refresh as an API call on a continued thread",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-continued-usage-refresh-thread";
+        const turn1Id = "codex-continued-usage-turn-1";
+        const turn2Id = "codex-continued-usage-turn-2";
+        const turn1Done = yield* Deferred.make<void>();
+        const turn2Done = yield* Deferred.make<void>();
+        let terminalCount = 0;
+        const turn1Total = {
+          totalTokens: 1_100,
+          inputTokens: 1_000,
+          cachedInputTokens: 0,
+          outputTokens: 100,
+          reasoningOutputTokens: 0,
+        };
+        const turn2Total = {
+          totalTokens: 2_200,
+          inputTokens: 2_000,
+          cachedInputTokens: 0,
+          outputTokens: 200,
+          reasoningOutputTokens: 0,
+        };
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-continued-usage-refresh",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: turn1Id,
+              prompt: "Turn 1",
+            }),
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "t1-msg",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: turn1Id,
+                  item: { type: "agentMessage", id: "t1-msg", text: "", phase: "final_answer" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "t1-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: turn1Id,
+                  tokenUsage: {
+                    total: turn1Total,
+                    last: turn1Total,
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "t1-completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: turn1Id, items: [], status: "completed", error: null },
+                },
+              },
+            },
+            // Turn 2 on the same thread
+            {
+              type: "expect_outbound",
+              label: "turn2/start",
+              frame: {
+                id: 4,
+                method: "turn/start",
+                params: {
+                  threadId: nativeThreadId,
+                  input: [{ type: "text", text: "Turn 2" }],
+                  cwd: "/workspace",
+                  approvalPolicy: {
+                    granular: {
+                      mcp_elicitations: true,
+                      request_permissions: false,
+                      rules: false,
+                      sandbox_approval: false,
+                      skill_approval: false,
+                    },
+                  },
+                  approvalsReviewer: "user",
+                  collaborationMode: { mode: "default", settings: { model: "gpt-5.4" } },
+                  sandboxPolicy: { type: "dangerFullAccess" },
+                  model: "gpt-5.4",
+                  summary: "auto",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "turn2/start/response",
+              frame: {
+                id: 4,
+                result: { turn: { id: turn2Id, items: [], status: "inProgress", error: null } },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "turn2/started",
+              frame: {
+                method: "turn/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: turn2Id, items: [], status: "inProgress", error: null },
+                },
+              },
+            },
+            // Stale rate-limit refresh repeating Turn 1's exact thread-wide total
+            {
+              type: "emit_inbound",
+              afterMs: 200,
+              label: "t2-stale-refresh",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: turn2Id,
+                  tokenUsage: {
+                    total: turn1Total,
+                    last: turn1Total,
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 300,
+              label: "t2-msg",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: turn2Id,
+                  item: { type: "agentMessage", id: "t2-msg", text: "", phase: "final_answer" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "t2-real-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: turn2Id,
+                  tokenUsage: {
+                    total: turn2Total,
+                    last: {
+                      totalTokens: 1_100,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "t2-completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: turn2Id, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) => {
+          if (event.type !== "turn.terminal") return Effect.void;
+          terminalCount += 1;
+          return terminalCount === 1
+            ? Deferred.succeed(turn1Done, undefined)
+            : Deferred.succeed(turn2Done, undefined);
+        });
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-continued-usage-1"),
+            text: "Turn 1",
+          }),
+        );
+        for (const stepMs of [500, 1_500]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(turn1Done);
+
+        const updatedThread =
+          harness.events.findLast((event) => event.type === "provider_thread.updated")
+            ?.providerThread ?? harness.providerThread;
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: updatedThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-continued-usage-2"),
+            text: "Turn 2",
+          }),
+        );
+        for (const stepMs of [200, 300, 1_500]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(turn2Done);
+
+        const completedTurns = harness.events.filter(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        const turn2Completed = completedTurns[completedTurns.length - 1];
+        assert.equal(turn2Completed?.type, "provider_turn.updated");
+        if (turn2Completed?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(turn2Completed.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 2_000,
+            toolMs: 0,
+            apiCallCount: 1,
+            ttftMsP50: 500,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "does not bill early turn/moderationMetadata time to toolMs when turn completes interrupted directly",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-direct-interrupt-mod-thread";
+        const nativeTurnId = "codex-direct-interrupt-mod-turn";
+        const prompt = "Interrupt after early moderation metadata";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-direct-interrupt-mod",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-int", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "early-moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            // Interrupted directly 7 seconds later with no error and no usage update
+            {
+              type: "emit_inbound",
+              afterMs: 7_000,
+              label: "turn/completed-interrupted",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "interrupted", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-direct-interrupt-mod"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 1_500, 7_000]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const interruptedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "interrupted",
+        );
+        assert.equal(interruptedTurn?.type, "provider_turn.updated");
+        if (interruptedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(interruptedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 9_000,
+            toolMs: 0,
+            apiCallCount: 1,
+            ttftMsP50: 500,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "closes a completed wait step via rawResponse/completed even when cumulative token totals stay unchanged",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-raw-response-no-usage-thread";
+        const nativeTurnId = "codex-raw-response-no-usage-turn";
+        const prompt = "Handle completed response with omitted usage";
+        const completedSignal = yield* Deferred.make<void>();
+        const usageStep1 = {
+          totalTokens: 1_100,
+          inputTokens: 1_000,
+          cachedInputTokens: 0,
+          outputTokens: 100,
+          reasoningOutputTokens: 0,
+        };
+        const usageStep3 = {
+          totalTokens: 1_400,
+          inputTokens: 1_000,
+          cachedInputTokens: 0,
+          outputTokens: 400,
+          reasoningOutputTokens: 0,
+        };
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-raw-response-no-usage",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Step 1: inference [0..2000] (TTFT 500)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "s1-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-rr1", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "s1-raw-completed",
+              frame: {
+                method: "rawResponse/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  responseId: "resp-1",
+                  usage: usageStep1,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "s1-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: usageStep1,
+                    last: usageStep1,
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            // Step 2: inference [2000..4000] (TTFT 500), rawResponse/completed with usage: null,
+            // 45s wait [4000..49000], then tokenUsage repeats usageStep1 (unchanged totals!)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "s2-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-rr2", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "s2-raw-completed-no-usage",
+              frame: {
+                method: "rawResponse/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  responseId: "resp-2",
+                  usage: null,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 45_000,
+              label: "s2-unchanged-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: usageStep1,
+                    last: usageStep1,
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            // Step 3: inference [49000..53000] (TTFT 500)
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "s3-final",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "agentMessage", id: "msg-rr3", text: "", phase: "final_answer" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 3_500,
+              label: "s3-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: usageStep3,
+                    last: {
+                      totalTokens: 300,
+                      inputTokens: 0,
+                      cachedInputTokens: 0,
+                      outputTokens: 300,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-raw-response-no-usage"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 1_500, 500, 1_500, 45_000, 500, 3_500]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 8_000,
+            toolMs: 45_000,
+            apiCallCount: 3,
+            ttftMsP50: 500,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "preserves first-token TTFT when early turn/moderationMetadata precedes the first visible model item",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-early-mod-ttft-thread";
+        const nativeTurnId = "codex-early-mod-ttft-turn";
+        const prompt = "Moderation arrives before first reasoning item";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-early-mod-ttft",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            {
+              type: "emit_inbound",
+              afterMs: 300,
+              label: "early-moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "first-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-early", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_200,
+              label: "reasoning-complete",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-early", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 5_000,
+              label: "usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_100,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 1_100,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 100,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-early-mod-ttft"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [300, 500, 1_200, 5_000]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 2_000,
+            toolMs: 5_000,
+            apiCallCount: 1,
+            ttftMsP50: 800,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "deduplicates apiCallCount and TTFT across two sequential searches separated by commentary before turn/moderationMetadata",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-two-premod-tools-thread";
+        const nativeTurnId = "codex-two-premod-tools-turn";
+        const prompt = "Run two sequential searches with commentary before moderation metadata";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-two-premod-tools",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Inference [0..1000] (TTFT 500) -> search A [1000..1200] -> commentary [1250..1300]
+            // -> search B [1300..1500] -> gap [1500..1600] -> moderation at 1600 -> wait [1600..2600]
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-2tools", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "search-a-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "webSearch",
+                    id: "ws-a",
+                    query: "a",
+                    action: { type: "search", query: "a" },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 200,
+              label: "search-a-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "webSearch",
+                    id: "ws-a",
+                    query: "a",
+                    action: { type: "search", query: "a" },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 50,
+              label: "between-search-commentary-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-between-ws",
+                    text: "",
+                    phase: "commentary",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 25,
+              label: "between-search-commentary-delta",
+              frame: {
+                method: "item/agentMessage/delta",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  itemId: "msg-between-ws",
+                  delta: "Searching second source...",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 25,
+              label: "between-search-commentary-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-between-ws",
+                    text: "Searching second source...",
+                    phase: "commentary",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "search-b-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "webSearch",
+                    id: "ws-b",
+                    query: "b",
+                    action: { type: "search", query: "b" },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 200,
+              label: "search-b-end",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "webSearch",
+                    id: "ws-b",
+                    query: "b",
+                    action: { type: "search", query: "b" },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 100,
+              label: "moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_060,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 60,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 1_060,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 60,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-two-premod-tools"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 500, 200, 50, 25, 25, 200, 100, 1_000]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 1_200,
+            toolMs: 1_400,
+            apiCallCount: 1,
+            ttftMsP50: 500,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "closes a completed first response wait on a fresh thread when thread/tokenUsage/updated is omitted entirely",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-fresh-no-usage-wait-thread";
+        const nativeTurnId = "codex-fresh-no-usage-wait-turn";
+        const prompt = "First response omits usage notification entirely";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-fresh-no-usage-wait",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Step 1 on fresh thread: inference [0..2000] (TTFT 500), rawResponse/completed with usage: null,
+            // 45s wait [2000..47000] with NO thread/tokenUsage/updated emitted at all!
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "s1-reasoning",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "reasoning", id: "rs-fresh1", summary: [], content: [] },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_500,
+              label: "s1-raw-completed-no-usage",
+              frame: {
+                method: "rawResponse/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  responseId: "resp-fresh-1",
+                  usage: null,
+                },
+              },
+            },
+            // Step 2 begins with early moderation at t=47000 (closing Step 1's 45000ms wait)
+            // before its first visible item at t=47500 -> finishes at t=50000 (3000ms inference)
+            {
+              type: "emit_inbound",
+              afterMs: 45_000,
+              label: "s2-early-moderation",
+              frame: {
+                method: "turn/moderationMetadata",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, metadata: {} },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "s2-final-start",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "agentMessage", id: "msg-fresh2", text: "", phase: "final_answer" },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 2_500,
+              label: "s2-final-complete",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "msg-fresh2",
+                    text: "Done.",
+                    phase: "final_answer",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "s2-usage",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: {
+                    total: {
+                      totalTokens: 1_250,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 250,
+                      reasoningOutputTokens: 0,
+                    },
+                    last: {
+                      totalTokens: 1_250,
+                      inputTokens: 1_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 250,
+                      reasoningOutputTokens: 0,
+                    },
+                    modelContextWindow: 200_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-fresh-no-usage-wait"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 1_500, 45_000, 500, 2_500]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
+            queueMs: 0,
+            inferenceMs: 5_000,
+            toolMs: 45_000,
+            apiCallCount: 2,
+            ttftMsP50: 500,
+            outputTokPerS: 50,
+          });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect.each(["activity", "spawn", "activity then spawn"] as const)(
     "creates a child from %s without the parent's effort",
     (source) =>
