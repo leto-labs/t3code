@@ -2132,6 +2132,10 @@ interface ActiveAcpTurn {
   readonly stoppedToolCallIds: Set<string>;
   readonly toolUpdatesSkipped: Map<string, number>;
   readonly toolStartedAt: Map<string, DateTime.Utc>;
+  readonly startedTimingTools: Set<string>;
+  readonly openYieldableToolIds: Set<string>;
+  readonly yieldedTools: Map<string, DateTime.Utc>;
+  sawModelActivity: boolean;
   readonly subagents: Map<string, ActiveAcpSubagent>;
   readonly subagentsBySessionId: Map<string, ActiveAcpSubagent>;
   readonly pendingSubagentNotifications: Map<string, Array<EffectAcpSchema.SessionNotification>>;
@@ -2463,6 +2467,7 @@ function buildAcpStandardToolTurnItem(input: {
   readonly monitorCommand: string | undefined;
   readonly projectAsCommandExecution: boolean;
   readonly inputVariant: string;
+  readonly yieldedAt?: DateTime.Utc | undefined;
 }): OrchestrationV2TurnItem {
   const {
     base,
@@ -2478,6 +2483,7 @@ function buildAcpStandardToolTurnItem(input: {
     monitorCommand,
     projectAsCommandExecution,
     inputVariant,
+    yieldedAt,
   } = input;
   if (changes.length > 0) {
     return {
@@ -2564,6 +2570,7 @@ function buildAcpStandardToolTurnItem(input: {
         input: toolCall.command ?? monitorCommand ?? "",
         ...(textFromUnknown(rawOutput) === undefined ? {} : { output: textFromUnknown(rawOutput) }),
         ...(exitCode === undefined ? {} : { exitCode }),
+        ...(yieldedAt === undefined ? {} : { yieldedAt }),
       };
     }
     case "edit":
@@ -2609,6 +2616,7 @@ function buildAcpStandardToolTurnItem(input: {
             : { output: textFromUnknown(rawOutput) }),
           ...(exitCode === undefined ? {} : { exitCode }),
           ...(inputVariant === "monitor" ? { monitor: true } : {}),
+          ...(yieldedAt === undefined ? {} : { yieldedAt }),
         };
       }
       return {
@@ -3981,6 +3989,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           const state = context.providerRetry;
           if (state === undefined) return;
+          const now = yield* DateTime.now;
+          if (status === "running") {
+            context.timing.onRetryStart(now);
+          } else {
+            context.timing.onRetryEnd(now);
+          }
           yield* emitProviderEvent({
             type: "turn_item.updated",
             driver,
@@ -3993,7 +4007,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               providerTurnId: context.providerTurnId,
               ...state,
               status,
-              updatedAt: yield* DateTime.now,
+              updatedAt: now,
             }),
           });
           if (status !== "running") context.providerRetry = undefined;
@@ -5477,6 +5491,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             subagent.lifecycleEpoch += 1;
           }
           context.subagents.set(nativeTaskId, subagent);
+          if (acpSubagentStatusBlocksTurnSettlement(taskStatus)) {
+            if (existing === undefined) {
+              context.timing.onSubagentWaitStart(nativeTaskId, now);
+            }
+          } else {
+            context.timing.onSubagentWaitEnd(nativeTaskId, now);
+          }
 
           if (existing === undefined) {
             yield* emitProviderEvent({
@@ -6305,6 +6326,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           incoming: AcpToolCallState,
           projectedStatus?: ProjectedToolStatus,
           rawPayload?: unknown,
+          forcePersist?: boolean,
         ) => Effect.Effect<void> = () => Effect.void;
 
         const markAwaitingBackgroundHydration =
@@ -6358,6 +6380,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           incoming: AcpToolCallState,
           projectedStatus?: ProjectedToolStatus,
           rawPayload?: unknown,
+          forcePersist?: boolean,
         ) {
           const previous = context.tools.get(incoming.toolCallId);
           const merged = mergeToolCallState(previous, incoming);
@@ -6542,7 +6565,40 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               return;
             }
           }
+          const status =
+            stoppedStatus ??
+            (flavor.isCancelledToolCall === undefined
+              ? stoppedToolStatus(context, toolCall)
+              : undefined) ??
+            toolStatus(toolCall.status);
+          const now = yield* DateTime.now;
+          const completedAt = completedAtForStatus(status, now);
+          const isDetachedTool = flavor.toolContinuesDetached?.(toolCall) === true;
+          if (completedAt !== null) {
+            context.startedTimingTools.delete(toolCall.toolCallId);
+            context.openYieldableToolIds.delete(toolCall.toolCallId);
+            context.timing.onToolEnd(toolCall.toolCallId, completedAt);
+          } else {
+            if (
+              flavor.toolOutlivesPrompt?.(toolCall) === true &&
+              !context.yieldedTools.has(toolCall.toolCallId) &&
+              (status === "pending" || status === "running")
+            ) {
+              context.openYieldableToolIds.add(toolCall.toolCallId);
+            } else {
+              context.openYieldableToolIds.delete(toolCall.toolCallId);
+            }
+            if (
+              !isDetachedTool &&
+              !context.startedTimingTools.has(toolCall.toolCallId) &&
+              !context.yieldedTools.has(toolCall.toolCallId)
+            ) {
+              context.startedTimingTools.add(toolCall.toolCallId);
+              context.timing.onToolStart(toolCall.toolCallId, now);
+            }
+          }
           if (
+            forcePersist !== true &&
             stoppedStatus === undefined &&
             !shouldPersistToolUpdate(
               context,
@@ -6555,13 +6611,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* rearmDeferredFinalize(context);
             return;
           }
-          const status =
-            stoppedStatus ??
-            (flavor.isCancelledToolCall === undefined
-              ? stoppedToolStatus(context, toolCall)
-              : undefined) ??
-            toolStatus(toolCall.status);
-          const now = yield* DateTime.now;
           const nativeItemId = `${context.nativeThreadId}:tool:${toolCall.toolCallId}`;
           if (!context.itemOrdinals.has(nativeItemId)) {
             yield* closeTextStreamsForNewTool(context);
@@ -6576,12 +6625,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           };
           const startedAt = context.toolStartedAt.get(toolCall.toolCallId) ?? now;
           context.toolStartedAt.set(toolCall.toolCallId, startedAt);
-          const completedAt = completedAtForStatus(status, now);
-          if (completedAt !== null) {
-            context.timing.onToolEnd(toolCall.toolCallId, completedAt);
-          } else {
-            context.timing.onToolStart(toolCall.toolCallId, now);
-          }
           const title = toolCall.title ?? null;
           yield* emitProviderEvent({
             type: "node.updated",
@@ -6856,6 +6899,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               monitorCommand,
               projectAsCommandExecution,
               inputVariant,
+              yieldedAt: context.yieldedTools.get(toolCall.toolCallId),
             });
           }
           yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
@@ -6872,6 +6916,49 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (!context.promptSettled && !context.replyOpen) {
             yield* scheduleDetachedScheduleUnblock(context);
           }
+        });
+
+        const yieldRunningOutlivingTools = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          now: DateTime.Utc,
+        ) {
+          if (flavor.toolOutlivesPrompt === undefined || context.openYieldableToolIds.size === 0) {
+            return false;
+          }
+          const newlyYielded: Array<AcpToolCallState> = [];
+          for (const toolCallId of context.openYieldableToolIds) {
+            context.openYieldableToolIds.delete(toolCallId);
+            const tool = context.tools.get(toolCallId);
+            if (tool === undefined) continue;
+            const status = toolStatus(tool.status);
+            if (status !== "pending" && status !== "running") continue;
+            if (!flavor.toolOutlivesPrompt(tool)) continue;
+            if (context.yieldedTools.has(tool.toolCallId)) continue;
+            context.yieldedTools.set(tool.toolCallId, now);
+            context.startedTimingTools.delete(tool.toolCallId);
+            context.timing.onToolYield(tool.toolCallId, now);
+            newlyYielded.push(tool);
+          }
+          for (const tool of newlyYielded) {
+            const rawInputRecord = unknownRecord(tool.data.rawInput);
+            const inputVariant =
+              typeof rawInputRecord?.variant === "string"
+                ? rawInputRecord.variant.trim().toLowerCase()
+                : "";
+            if (tool.kind === "execute" || inputVariant === "monitor") {
+              yield* emitTool(context, tool, undefined, undefined, true);
+            }
+          }
+          return newlyYielded.length > 0;
+        });
+
+        const recordAcpModelToken = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          now: DateTime.Utc,
+        ) {
+          context.sawModelActivity = true;
+          const yieldedAny = yield* yieldRunningOutlivingTools(context, now);
+          context.timing.onModelToken(now, yieldedAny ? { sampleTtft: false } : undefined);
         });
 
         /**
@@ -7806,6 +7893,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               if (update.sessionUpdate === "usage_update") {
                 context.replyOpen = false;
                 yield* reconcileOutlivingSubagents(context);
+                if (
+                  context.promptSettled &&
+                  !context.finalized &&
+                  !context.interrupted &&
+                  hasDeferredBackgroundWork(context)
+                ) {
+                  context.timing.enterBackgroundHold(yield* DateTime.now, {
+                    hasModelActivity: context.sawModelActivity,
+                  });
+                }
                 yield* rearmDeferredFinalize(context);
                 yield* scheduleDetachedScheduleUnblock(context);
               } else if (acpRootSessionUpdateIngestsOutput(notification)) {
@@ -8124,7 +8221,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             case "agent_message_chunk": {
               const text = acpContentBlockDisplayText(update.content);
               if (text !== undefined) {
-                context.timing.onModelToken(yield* DateTime.now);
+                yield* recordAcpModelToken(context, yield* DateTime.now);
                 const startsNewAssistantSegment = context.assistant.current === null;
                 if (context.pendingInjectedReport.size > 0) {
                   const reportedTaskIds = [...context.pendingInjectedReport];
@@ -8144,7 +8241,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             case "agent_thought_chunk": {
               const text = acpContentBlockDisplayText(update.content);
               if (text !== undefined) {
-                context.timing.onModelToken(yield* DateTime.now);
+                yield* recordAcpModelToken(context, yield* DateTime.now);
                 yield* appendText(context, "reasoning", text, update.messageId);
               }
               break;
@@ -8154,7 +8251,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             case "agent_thought": {
               if (update.content === undefined) break;
               if (update.sessionUpdate !== "user_message") {
-                context.timing.onModelToken(yield* DateTime.now);
+                yield* recordAcpModelToken(context, yield* DateTime.now);
               }
               const text = (update.content ?? [])
                 .flatMap((content) => {
@@ -8606,39 +8703,48 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ).pipe(
               Effect.flatMap((pending) => {
                 if (Option.isNone(pending)) return Effect.never;
-                const { answers, requestId, transportRequestId } = pending.value;
-                return Deferred.await(answers).pipe(
-                  Effect.flatMap((result) =>
-                    runRuntimeCallbackAtGeneration(generation, Effect.succeed(result)).pipe(
-                      Effect.flatMap((checked) =>
-                        Option.isSome(checked)
-                          ? Effect.succeed({
-                              acknowledgeNativeResponse: acknowledgeNativeResponse(
-                                generation,
-                                transportRequestId,
-                              ),
-                              answers: checked.value,
-                            })
-                          : Effect.never,
+                const { answers, context, requestId, transportRequestId } = pending.value;
+                const userWaitId = String(requestId);
+                return DateTime.now.pipe(
+                  Effect.flatMap((waitStartedAt) => {
+                    context.timing.onUserWaitStart(userWaitId, waitStartedAt);
+                    return Deferred.await(answers).pipe(
+                      Effect.flatMap((result) =>
+                        runRuntimeCallbackAtGeneration(generation, Effect.succeed(result)).pipe(
+                          Effect.flatMap((checked) =>
+                            Option.isSome(checked)
+                              ? Effect.succeed({
+                                  acknowledgeNativeResponse: acknowledgeNativeResponse(
+                                    generation,
+                                    transportRequestId,
+                                  ),
+                                  answers: checked.value,
+                                })
+                              : Effect.never,
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  Effect.ensuring(
-                    runRuntimeCallbackAtGeneration(
-                      generation,
-                      Effect.gen(function* () {
-                        yield* Ref.update(pendingRuntimeRequests, (current) => {
-                          const updated = new Map(current);
-                          updated.delete(String(requestId));
-                          return updated;
-                        });
-                        const context = yield* Ref.get(activeTurn);
-                        if (context !== null && !context.promptSettled && !context.replyOpen) {
-                          yield* scheduleDetachedScheduleUnblock(context);
-                        }
-                      }),
-                    ).pipe(Effect.asVoid),
-                  ),
+                      Effect.ensuring(
+                        Effect.gen(function* () {
+                          context.timing.onUserWaitEnd(userWaitId, yield* DateTime.now);
+                          yield* runRuntimeCallbackAtGeneration(
+                            generation,
+                            Effect.gen(function* () {
+                              yield* Ref.update(pendingRuntimeRequests, (current) => {
+                                const updated = new Map(current);
+                                updated.delete(userWaitId);
+                                return updated;
+                              });
+                              const active = yield* Ref.get(activeTurn);
+                              if (active !== null && !active.promptSettled && !active.replyOpen) {
+                                yield* scheduleDetachedScheduleUnblock(active);
+                              }
+                            }),
+                          ).pipe(Effect.asVoid);
+                        }),
+                      ),
+                    );
+                  }),
                 );
               }),
             );
@@ -9490,22 +9596,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 transportRequestId: pendingTransportRequestId,
               } = admitted.value.pending;
               const parsedPermission = parsePermissionRequest(params);
+              const userWaitId = String(requestId);
+              context.timing.onUserWaitStart(userWaitId, yield* DateTime.now);
               const answered = yield* Deferred.await(pendingDecision).pipe(
                 Effect.ensuring(
-                  runRuntimeCallbackAtGeneration(
-                    handlerGeneration,
-                    Effect.gen(function* () {
-                      yield* Ref.update(pendingRuntimeRequests, (current) => {
-                        const updated = new Map(current);
-                        updated.delete(String(requestId));
-                        return updated;
-                      });
-                      const context = yield* Ref.get(activeTurn);
-                      if (context !== null && !context.promptSettled && !context.replyOpen) {
-                        yield* scheduleDetachedScheduleUnblock(context);
-                      }
-                    }),
-                  ).pipe(Effect.asVoid),
+                  Effect.gen(function* () {
+                    context.timing.onUserWaitEnd(userWaitId, yield* DateTime.now);
+                    yield* runRuntimeCallbackAtGeneration(
+                      handlerGeneration,
+                      Effect.gen(function* () {
+                        yield* Ref.update(pendingRuntimeRequests, (current) => {
+                          const updated = new Map(current);
+                          updated.delete(userWaitId);
+                          return updated;
+                        });
+                        const active = yield* Ref.get(activeTurn);
+                        if (active !== null && !active.promptSettled && !active.replyOpen) {
+                          yield* scheduleDetachedScheduleUnblock(active);
+                        }
+                      }),
+                    ).pipe(Effect.asVoid);
+                  }),
                 ),
               );
               // A card that never offered "this session" (Kiro's, whose
@@ -10557,6 +10668,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context: ActiveAcpTurn,
           status: OrchestrationV2ProviderTurn["status"],
           completedAt: DateTime.Utc | null,
+          finalizeTimingAt?: DateTime.Utc,
         ): OrchestrationV2ProviderTurn => {
           const serviceTier = resolveProviderTurnServiceTier(context.input.modelSelection);
           const base: OrchestrationV2ProviderTurn = {
@@ -10592,11 +10704,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             finalizedAt,
           );
           const turnTiming = context.timing.finalize({
-            completedAt: finalizedAt,
+            completedAt: finalizeTimingAt ?? finalizedAt,
             ...(turnTokenUsage.outputTokens === undefined
               ? {}
               : { outputTokens: turnTokenUsage.outputTokens }),
-            ...(turnTokenUsage.usageStatus !== "unavailable" ? { hasModelActivity: true } : {}),
+            ...(turnTokenUsage.usageStatus !== "unavailable" || context.sawModelActivity
+              ? { hasModelActivity: true }
+              : {}),
           });
           return {
             ...base,
@@ -10749,9 +10863,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           options?: {
             readonly childTurnsContinue?: boolean;
             readonly threadDisposition?: "reusable" | "broken";
+            readonly finalizeTimingAt?: DateTime.Utc;
           },
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
+          if (options?.finalizeTimingAt !== undefined) {
+            context.timing.pause(options.finalizeTimingAt, {
+              hasModelActivity: context.sawModelActivity,
+            });
+          }
           const settledStatus = context.interrupted ? "interrupted" : status;
           const threadDisposition = options?.threadDisposition ?? "reusable";
           context.finalizedStatus = settledStatus;
@@ -10866,7 +10986,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             flavor.executedModel === undefined
               ? undefined
               : yield* flavor.executedModel(context.nativeThreadId);
-          const settledTurn = providerTurnPayload(context, settledStatus, now);
+          const settledTurn = providerTurnPayload(
+            context,
+            settledStatus,
+            now,
+            options?.finalizeTimingAt,
+          );
           const turn: OrchestrationV2ProviderTurn =
             executedModel === undefined
               ? settledTurn
@@ -11000,6 +11125,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const callbackGeneration = yield* Ref.get(runtimeCallbackGeneration);
           const replyOpen = context.replyOpen;
           const debounce = replyOpen ? ACP_OPEN_REPLY_QUIET_LIMIT : ACP_DEFERRED_FINALIZE_DEBOUNCE;
+          const quietSince = yield* DateTime.now;
           yield* Effect.gen(function* () {
             yield* Effect.sleep(debounce);
             const stillCurrent = () =>
@@ -11023,7 +11149,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   return;
                 }
                 const status = context.promptSettledStatus ?? "completed";
-                yield* finalizeTurn(context, status);
+                yield* finalizeTurn(context, status, undefined, { finalizeTimingAt: quietSince });
               }),
             );
           }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
@@ -11174,6 +11300,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const hold = flavor.cancelDetachedScheduleHold;
             if (hold === undefined) return;
             if ((yield* openDetachedScheduleToolsOnly(context)).length === 0) return;
+            context.timing.enterBackgroundHold(yield* DateTime.now, {
+              hasModelActivity: context.sawModelActivity,
+            });
             context.detachedScheduleCancelGeneration += 1;
             const generation = context.detachedScheduleCancelGeneration;
             const callbackGeneration = yield* Ref.get(runtimeCallbackGeneration);
@@ -11850,6 +11979,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     if (!pendingReply && !pendingSteerReply) {
                       yield* settlePendingPromptSteers(context, status);
                     }
+                    const settledAt = yield* DateTime.now;
+                    if (deferredBackgroundWork) {
+                      yield* yieldRunningOutlivingTools(context, settledAt);
+                      for (const nativeTaskId of context.subagents.keys()) {
+                        context.timing.onSubagentWaitEnd(nativeTaskId, settledAt);
+                      }
+                    }
+                    context.timing.enterBackgroundHold(settledAt, {
+                      hasModelActivity: context.sawModelActivity,
+                    });
                     yield* closeTextStreams(context);
                     yield* schedulePostSettleHoldExpiry(context);
                     if (pendingReply || pendingSteerReply) {
@@ -12154,6 +12293,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               stoppedToolCallIds: new Set(),
               toolUpdatesSkipped: new Map(),
               toolStartedAt: new Map(),
+              startedTimingTools: new Set(),
+              openYieldableToolIds: new Set(),
+              yieldedTools: new Map(),
+              sawModelActivity: false,
               subagents: new Map(),
               subagentsBySessionId: new Map(),
               pendingSubagentNotifications: new Map(),
@@ -12346,6 +12489,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 ) {
                   if (detachedWakeReply) yield* schedulePostSettleHoldExpiry(context);
                   if (hasDeferredBackgroundWork(context)) {
+                    context.timing.enterBackgroundHold(yield* DateTime.now, {
+                      hasModelActivity: context.sawModelActivity,
+                    });
                     yield* rearmDeferredFinalize(context);
                   } else {
                     yield* scheduleDeferredFinalize(context);
@@ -12358,6 +12504,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               if (!context.finalized) {
                 yield* schedulePostSettleHoldExpiry(context);
                 if (hasDeferredBackgroundWork(context)) {
+                  context.timing.enterBackgroundHold(yield* DateTime.now, {
+                    hasModelActivity: context.sawModelActivity,
+                  });
                   yield* rearmDeferredFinalize(context);
                 } else {
                   yield* scheduleDeferredFinalize(context);
@@ -12567,6 +12716,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   context.promptSettledStatus = null;
                   context.backgroundFinalizeGeneration += 1;
                   context.detachedScheduleCancelGeneration += 1;
+                  context.timing.exitBackgroundHold(yield* DateTime.now, {
+                    suppressNextTtft: false,
+                  });
                   if (flavor.replyEndsWithUsageUpdate === true) {
                     context.replyOpen = true;
                   }

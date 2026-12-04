@@ -12637,12 +12637,489 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         if (completedTurn?.type === "provider_turn.updated") {
           assert.deepStrictEqual(completedTurn.providerTurn.turnTiming, {
             queueMs: 0,
-            inferenceMs: 7_000,
+            inferenceMs: 3_000,
             toolMs: 5_000,
+            retryMs: 4_000,
             apiCallCount: 1,
             ttftMsP50: 500,
-            outputTokPerS: 50,
+            outputTokPerS: 116.67,
           });
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "persists yieldedAt immediately on running command_execution turn_item.updated before item/completed",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-immediate-yielded-thread";
+        const nativeTurnId = "codex-immediate-yielded-turn";
+        const prompt = "Launch background PTY and continue";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-immediate-yielded",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            {
+              type: "emit_inbound",
+              afterMs: 500,
+              label: "cmd-started",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "commandExecution",
+                    id: "cmd-live-yield",
+                    command: "sleep 60",
+                    cwd: "/workspace",
+                    processId: "pty-99",
+                    status: "inProgress",
+                    commandActions: [],
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 2_000,
+              label: "cmd-terminal-interaction-yield",
+              frame: {
+                method: "item/commandExecution/terminalInteraction",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  itemId: "cmd-live-yield",
+                  processId: "pty-99",
+                  stdin: "",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 5_000,
+              label: "cmd-completed-later",
+              frame: {
+                method: "item/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "commandExecution",
+                    id: "cmd-live-yield",
+                    command: "sleep 60",
+                    cwd: "/workspace",
+                    processId: "pty-99",
+                    status: "completed",
+                    commandActions: [],
+                    exitCode: 0,
+                    aggregatedOutput: "done",
+                    durationMs: 7_000,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 0,
+              label: "turn-completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-immediate-yielded"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [500, 2_000, 5_000]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const commandEvents = harness.events.filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === "cmd-live-yield",
+        );
+        const runningYieldedIndex = commandEvents.findIndex(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.status === "running" &&
+            event.turnItem.completedAt === null &&
+            event.turnItem.yieldedAt !== undefined &&
+            event.turnItem.completionWake === "always",
+        );
+        const completedIndex = commandEvents.findIndex(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.status === "completed",
+        );
+        assert.isAtLeast(
+          runningYieldedIndex,
+          0,
+          "a running turn_item.updated with yieldedAt must be emitted on yield",
+        );
+        assert.isAbove(
+          completedIndex,
+          runningYieldedIndex,
+          "the running yieldedAt update must precede item/completed",
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect("routes Codex approval and requestUserInput waits strictly into userWaitMs", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "codex-user-wait-timing-thread";
+      const nativeTurnId = "codex-user-wait-timing-turn";
+      const prompt = "Ask approval and user input";
+      const completedSignal = yield* Deferred.make<void>();
+      const pendingRequests = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+      const transcript = makeCodexReplayTranscript({
+        scenario: "codex-user-wait-timing",
+        entries: [
+          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+          // Call 1 inference [0..1000]
+          {
+            type: "emit_inbound",
+            afterMs: 500,
+            label: "reasoning-start",
+            frame: {
+              method: "item/started",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: { type: "reasoning", id: "rs-uw-1", summary: [], content: [] },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            afterMs: 500,
+            label: "cmd-start",
+            frame: {
+              method: "item/started",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: {
+                  type: "commandExecution",
+                  id: "cmd-uw-1",
+                  command: "echo hi",
+                  cwd: "/workspace",
+                  processId: null,
+                  status: "inProgress",
+                  commandActions: [],
+                },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            afterMs: 0,
+            label: "cmd-approval",
+            frame: {
+              id: 101,
+              method: "item/commandExecution/requestApproval",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                itemId: "cmd-uw-1",
+                command: "curl https://example.com",
+                networkApprovalContext: { host: "example.com", protocol: "https" },
+              },
+            },
+          },
+          { type: "expect_outbound", frame: { id: 101, result: { decision: "accept" } } },
+          // Command executes for 2000ms after approval
+          {
+            type: "emit_inbound",
+            afterMs: 2_000,
+            label: "cmd-completed",
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: {
+                  type: "commandExecution",
+                  id: "cmd-uw-1",
+                  command: "echo hi",
+                  cwd: "/workspace",
+                  processId: null,
+                  status: "completed",
+                  commandActions: [],
+                  exitCode: 0,
+                  aggregatedOutput: "hi",
+                  durationMs: 2_000,
+                },
+              },
+            },
+          },
+          // User input request (4000ms wait)
+          {
+            type: "emit_inbound",
+            afterMs: 0,
+            label: "user-input-request",
+            frame: {
+              id: 102,
+              method: "item/tool/requestUserInput",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                itemId: "ask-uw-1",
+                questions: [
+                  {
+                    id: "q1",
+                    header: "Env",
+                    question: "Which env?",
+                    options: [{ label: "staging", description: "Staging" }],
+                  },
+                ],
+              },
+            },
+          },
+          {
+            type: "expect_outbound",
+            frame: { id: 102, result: { answers: { q1: { answers: ["staging"] } } } },
+          },
+          // Final response [1000ms]
+          {
+            type: "emit_inbound",
+            afterMs: 1_000,
+            label: "final-msg",
+            frame: {
+              method: "item/started",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: { type: "agentMessage", id: "msg-uw-1", text: "Using staging." },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            afterMs: 0,
+            label: "turn-completed",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+              },
+            },
+          },
+        ],
+      });
+      const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+        event.type === "turn.terminal"
+          ? Deferred.succeed(completedSignal, undefined)
+          : event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+            ? Queue.offer(pendingRequests, event.runtimeRequest)
+            : Effect.void,
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-user-wait-timing"),
+        text: prompt,
+      });
+      yield* harness.runtime.startTurn(turnInput);
+      yield* TestClock.adjust("500 millis");
+      yield* TestClock.adjust("500 millis");
+      const approvalReq = yield* Queue.take(pendingRequests);
+      yield* TestClock.adjust("5 seconds");
+      yield* harness.runtime.respondToRuntimeRequest({
+        requestId: approvalReq.id,
+        decision: "accept",
+      });
+      yield* TestClock.adjust("2 seconds");
+      const userInputReq = yield* Queue.take(pendingRequests);
+      yield* TestClock.adjust("4 seconds");
+      yield* harness.runtime.respondToRuntimeRequest({
+        requestId: userInputReq.id,
+        answers: { q1: "staging" },
+      });
+      yield* TestClock.adjust("1 second");
+      yield* Deferred.await(completedSignal);
+
+      const completedTurn = harness.events.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.equal(completedTurn?.type, "provider_turn.updated");
+      if (completedTurn?.type === "provider_turn.updated") {
+        assert.equal(completedTurn.providerTurn.turnTiming?.userWaitMs, 9_000);
+        assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 2_000);
+        assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 2_000);
+      }
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect(
+    "does not let an async agentMessage prematurely close Codex retryMs during a foreground retry",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-async-retry-timing-thread";
+        const nativeTurnId = "codex-async-retry-timing-turn";
+        const prompt = "Retry while async notice arrives";
+        const completedSignal = yield* Deferred.make<void>();
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-async-retry-timing",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            // Pre-token retry [0..30000]: error at 1000, async notice at 6000, real recovery at 30000
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "retry-error",
+              frame: {
+                method: "error",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  willRetry: true,
+                  error: {
+                    message: "Reconnecting... 1/5",
+                    codexErrorInfo: "responseStreamDisconnected",
+                    additionalDetails: "stream disconnected",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 5_000,
+              label: "async-msg-started",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: {
+                    type: "agentMessage",
+                    id: "async-msg-1",
+                    text: "",
+                    delivery: "async",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              label: "async-msg-delta",
+              frame: {
+                method: "item/agentMessage/delta",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  itemId: "async-msg-1",
+                  delta: "Child update arrived",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 23_000,
+              label: "real-recovery-msg",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  item: { type: "agentMessage", id: "real-msg-1", text: "Recovered." },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              afterMs: 2_000,
+              label: "turn-completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { id: nativeTurnId, items: [], status: "completed", error: null },
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
+          event.type === "turn.terminal"
+            ? Deferred.succeed(completedSignal, undefined)
+            : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-async-retry-timing"),
+            text: prompt,
+          }),
+        );
+        for (const stepMs of [1_000, 5_000, 1_000, 23_000, 2_000]) {
+          yield* TestClock.adjust(`${stepMs} millis`);
+        }
+        yield* Deferred.await(completedSignal);
+
+        const completedTurn = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.retryMs, 30_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 2_000);
         }
       }).pipe(
         Effect.provide(

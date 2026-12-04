@@ -5128,6 +5128,421 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         assert.equal(opened.cancels(), cancels);
       }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "persists yieldedAt on backgrounded run_command, ignores re-entrant chunks, bills post-settle hold to backgroundHoldMs, and excludes 3s debounce",
+    () =>
+      Effect.gen(function* () {
+        const { command, usage, send, startTurn, until, throughPromptSettled } =
+          yield* openSessionWithRunningCommand({ WaitMsBeforeAsync: 10000 });
+        yield* startTurn(1, false);
+        const promptEvents = yield* throughPromptSettled;
+
+        // Yielded command_execution item must already persist yieldedAt while status === "running".
+        const yieldedRunningItem = promptEvents.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId &&
+            event.turnItem.status === "running",
+        );
+        assert.isTrue(
+          yieldedRunningItem?.type === "turn_item.updated" &&
+            yieldedRunningItem.turnItem.type === "command_execution" &&
+            yieldedRunningItem.turnItem.yieldedAt !== undefined,
+          "yieldedAt must be persisted immediately on running command_execution item when model emits text",
+        );
+
+        // Re-entrant in_progress updates during 20 minutes of post-settle hold must stay in backgroundHoldMs.
+        yield* TestClock.adjust("10 minutes");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "in_progress",
+          rawOutput: { output: "chunk 1" },
+        });
+        yield* TestClock.adjust("10 minutes");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "done", exit_code: 0 },
+        });
+        // 5 seconds post-command hold before wake reply, then 2 seconds of reply streaming
+        yield* TestClock.adjust("5 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Part 1. " },
+        });
+        yield* TestClock.adjust("2 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Part 2." },
+        });
+        yield* send(usage);
+        // 3s deferred finalize debounce must NOT leak into inferenceMs or backgroundHoldMs.
+        yield* TestClock.adjust("3 seconds");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 1_205_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 2_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "bills Antigravity question wait to userWaitMs without leaking into backgroundHoldMs or inferenceMs",
+    () =>
+      Effect.gen(function* () {
+        const { command, usage, send, startTurn, until, throughPromptSettled, requestPermission } =
+          yield* openSessionWithRunningCommand({ WaitMsBeforeAsync: 10000 });
+        yield* startTurn(1, false);
+        yield* throughPromptSettled;
+        // 5s background hold -> 15s userWaitMs (question) -> command completes -> reply
+        yield* TestClock.adjust("5 seconds");
+        const questionFiber = yield* requestPermission(
+          {
+            sessionId: "mock-session-1",
+            toolCall: { toolCallId: "interaction_timing_1", kind: "other", title: "Proceed?" },
+            options: [
+              { optionId: "yes", name: "Yes", kind: "allow_once" },
+              { optionId: "no", name: "No", kind: "allow_once" },
+            ],
+          },
+          { requestId: "question-timing-1", method: "session/request_permission" },
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* until(
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+        );
+        yield* TestClock.adjust("15 seconds");
+        yield* Fiber.interrupt(questionFiber);
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "ok", exit_code: 0 },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Done." },
+        });
+        yield* send(usage);
+        yield* TestClock.adjust("3 seconds");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.userWaitMs, 15_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 5_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "bills Antigravity detached long schedule grace window to backgroundHoldMs instead of inferenceMs",
+    () =>
+      Effect.gen(function* () {
+        const { startTurn, until } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: false },
+          {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_grace_timing",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 83340, Prompt: "Next morning check" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_grace_timing",
+        );
+        yield* TestClock.adjust("35 seconds");
+        const finished = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = finished.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 30_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "restores backgroundHoldMs after an intervening post-settle reply while another command still runs, and exits hold on steer dispatch",
+    () =>
+      Effect.gen(function* () {
+        const cmd1 = {
+          toolCallId: "call_multi_bg_1",
+          kind: "execute" as const,
+          title: "Run cmd 1",
+          rawInput: { CommandLine: "sleep 10", WaitMsBeforeAsync: 5000 },
+        };
+        const cmd2 = {
+          toolCallId: "call_multi_bg_2",
+          kind: "execute" as const,
+          title: "Run cmd 2",
+          rawInput: { CommandLine: "sleep 70", WaitMsBeforeAsync: 5000 },
+        };
+        const { usage, send, startTurn, until, throughPromptSettled } =
+          yield* openSessionWithRunningCommand({}, undefined, undefined, {
+            initialToolCalls: [
+              { sessionUpdate: "tool_call", ...cmd1, status: "in_progress" },
+              { sessionUpdate: "tool_call", ...cmd2, status: "in_progress" },
+            ],
+          });
+        yield* startTurn(1, false);
+        yield* throughPromptSettled;
+        // 10s hold -> cmd1 finishes -> Reply 1 streams 2s -> usage_update restores hold while cmd2 runs 60s
+        yield* TestClock.adjust("10 seconds");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...cmd1,
+          status: "completed",
+          rawOutput: { output: "cmd1 done", exit_code: 0 },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Command 1 finished. " },
+        });
+        yield* TestClock.adjust("2 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Still waiting on command 2." },
+        });
+        yield* send(usage);
+        // 60s wait while cmd2 continues running MUST be billed to backgroundHoldMs, not inferenceMs!
+        yield* TestClock.adjust("60 seconds");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...cmd2,
+          status: "completed",
+          rawOutput: { output: "cmd2 done", exit_code: 0 },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Command 2 finished." },
+        });
+        yield* TestClock.adjust("1 second");
+        yield* send(usage);
+        yield* TestClock.adjust("3 seconds");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 70_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 3_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "exits backgroundHoldMs immediately when a steer is dispatched during a post-settle hold",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: false },
+        );
+        const {
+          command,
+          usage,
+          send,
+          session,
+          providerThread,
+          startTurn,
+          until,
+          throughPromptSettled,
+        } = opened;
+        yield* startTurn(1, false);
+        const started = yield* throughPromptSettled;
+        const providerTurnEvent = started.find((event) => event.type === "provider_turn.updated");
+        if (providerTurnEvent?.type !== "provider_turn.updated") {
+          return assert.fail("expected provider_turn.updated");
+        }
+        // Sit in background hold for 10s, then steer -> 4s to first steered token + 1s reply
+        yield* TestClock.adjust("10 seconds");
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId: providerTurnEvent.providerTurn.id,
+          message: {
+            messageId: MessageId.make("message-antigravity-steer-timing"),
+            text: "Steer while holding",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        yield* TestClock.adjust("4 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Steered reply." },
+        });
+        yield* TestClock.adjust("1 second");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "ok", exit_code: 0 },
+        });
+        yield* send(usage);
+        yield* opened.releaseSteer;
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 10_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 5_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "tracks foreground timing and yield for tools whose yieldable arguments arrive in a throttled tool_call_update",
+    () =>
+      Effect.gen(function* () {
+        const { usage, send, startTurn, until, session, providerThread } =
+          yield* openSessionWithRunningCommand({}, undefined, undefined, {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [],
+          });
+        yield* startTurn(1, false);
+        const started = yield* until(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+        );
+        const turnEvent = started.find((event) => event.type === "provider_turn.updated");
+        if (turnEvent?.type !== "provider_turn.updated")
+          return assert.fail("expected running turn");
+
+        // 1) Schedule starts detached ({}), then receives DurationSeconds: 60 in a throttled
+        // arguments-only update -> must immediately enter foreground tool timing and openYieldableToolIds.
+        yield* send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_schedule_late_args",
+          kind: "other",
+          title: "Run schedule",
+          status: "in_progress",
+          rawInput: {},
+        });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_late_args",
+          kind: "other",
+          title: "Run schedule",
+          status: "in_progress",
+          rawInput: { DurationSeconds: 60, Prompt: "Late args" },
+        });
+        // Foreground schedule runs 2s before the model emits text and yields it.
+        yield* TestClock.adjust("2 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Schedule armed." },
+        });
+        // 2) Command starts with IsDaemon: true (not yieldable), then receives IsDaemon: false
+        // in a throttled arguments-only update -> must enter openYieldableToolIds and persist yieldedAt.
+        yield* send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_cmd_late_args",
+          kind: "execute",
+          title: "Run command",
+          status: "in_progress",
+          rawInput: { CommandLine: "sleep 30", IsDaemon: true },
+        });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_cmd_late_args",
+          kind: "execute",
+          title: "Run command",
+          status: "in_progress",
+          rawInput: { CommandLine: "sleep 30", IsDaemon: false },
+        });
+        yield* TestClock.adjust("1 second");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Command backgrounded." },
+        });
+        const yieldedEvents = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_cmd_late_args" &&
+            event.turnItem.status === "running" &&
+            event.turnItem.yieldedAt !== undefined,
+        );
+        const yieldedCmd = yieldedEvents.at(-1);
+        assert.isTrue(
+          yieldedCmd?.type === "turn_item.updated" &&
+            yieldedCmd.turnItem.type === "command_execution" &&
+            yieldedCmd.turnItem.yieldedAt !== undefined,
+          "a command reclassified as yieldable by a throttled update must persist yieldedAt on yield",
+        );
+
+        // Complete both tools and finish the turn cleanly.
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_late_args",
+          status: "completed",
+        });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_cmd_late_args",
+          status: "completed",
+          rawOutput: { output: "ok", exit_code: 0 },
+        });
+        yield* send(usage);
+        yield* session.interruptTurn({
+          providerThread,
+          providerTurnId: turnEvent.providerTurn.id,
+        });
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "interrupted",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 3_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 describe("AntigravityAdapterV2 executed model", () => {
