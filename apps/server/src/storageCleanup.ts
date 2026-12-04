@@ -114,6 +114,104 @@ const DAY_MS = 86_400_000;
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
 // Worktree creation can precede its thread row, including review-guide checkouts.
 const ORPHAN_WORKTREE_GRACE_MS = 60 * 60 * 1_000;
+const LOCAL_CANONICAL_TRUNK_BRANCHES = ["main", "master", "w02-main", "leto"] as const;
+const LOCAL_CANONICAL_TRUNK_SET = new Set<string>(LOCAL_CANONICAL_TRUNK_BRANCHES);
+const STANDARD_IGNORED_CACHE_DIR_NAMES = new Set([
+  "node_modules",
+  "target",
+  ".venv",
+  "__pycache__",
+  ".pytest_cache",
+]);
+const STANDARD_IGNORED_CACHE_DIR =
+  /(^|\/)(?:node_modules|target|\.venv|__pycache__|\.pytest_cache)\/$/;
+
+interface ParsedWorktreeEntry {
+  readonly path: string;
+  readonly headSha: string;
+  readonly branch: string | null;
+  readonly isMainWorktree: boolean;
+}
+
+type LocalMergeTarget =
+  | {
+      readonly kind: "branch";
+      readonly cwd: string;
+      readonly ref: string;
+      readonly requireSideBranchMerge: boolean;
+    }
+  | {
+      readonly kind: "worktree";
+      readonly worktreePath: string;
+      readonly expectedBranch: string | null;
+      readonly requireSideBranchMerge: boolean;
+    };
+
+const IN_PROGRESS_GIT_OPERATIONS = [
+  "rebase-merge",
+  "rebase-apply",
+  "MERGE_HEAD",
+  "MERGE_AUTOSTASH",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "sequencer/todo",
+  "sequencer/head",
+  "BISECT_LOG",
+  "BISECT_START",
+] as const;
+
+const withOrderedWorkspaceLeases = <A, E, R>(
+  paths: ReadonlyArray<string>,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => {
+  const unique = [...new Set(paths)].toSorted();
+  return unique.reduceRight((inner, cwd) => withWorkspaceLease(cwd, inner), effect);
+};
+
+function parseWorktreeListPorcelainZ(stdout: string): ReadonlyArray<ParsedWorktreeEntry> {
+  const entries: Array<ParsedWorktreeEntry> = [];
+  let stanzaIndex = 0;
+  let worktreePath: string | null = null;
+  let headSha: string | null = null;
+  let branch: string | null = null;
+  let skip = false;
+  const flush = () => {
+    if (worktreePath !== null) {
+      const isMainWorktree = stanzaIndex === 0;
+      stanzaIndex++;
+      if (
+        !skip &&
+        headSha !== null &&
+        /^[0-9a-f]{40,64}$/i.test(headSha) &&
+        !/^0+$/.test(headSha)
+      ) {
+        entries.push({ path: worktreePath, headSha, branch, isMainWorktree });
+      }
+    }
+    worktreePath = null;
+    headSha = null;
+    branch = null;
+    skip = false;
+  };
+  for (const record of stdout.split("\0")) {
+    if (record === "") {
+      flush();
+      continue;
+    }
+    if (record === "bare" || record === "prunable" || record.startsWith("prunable ")) {
+      skip = true;
+    } else if (record.startsWith("worktree ")) {
+      // Preserve exact path bytes (including trailing spaces) from NUL-delimited Git records.
+      worktreePath = record.slice("worktree ".length);
+    } else if (record.startsWith("HEAD ")) {
+      headSha = record.slice("HEAD ".length).trim();
+    } else if (record.startsWith("branch refs/heads/")) {
+      branch = record.slice("branch refs/heads/".length);
+    }
+  }
+  flush();
+  return entries;
+}
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const REPORT_ENTRY_LIMIT = 200;
@@ -349,6 +447,7 @@ const make = Effect.gen(function* () {
   const orphanSizes = new Map<string, number | null>();
 
   const isWindows = yield* HostProcess.isWindows;
+  const stripTrailingNewline = (value: string) => value.replace(isWindows ? /\r?\n$/ : /\n$/, "");
   const pathKey = (target: string) => {
     const resolved = path.resolve(target);
     return isWindows ? resolved.toLowerCase() : resolved;
@@ -793,35 +892,27 @@ const make = Effect.gen(function* () {
         result.stderr.trim().split(/\r?\n/)[0]?.slice(0, 1000) || "command failed",
       );
     });
+    const gitDirResult = yield* read(["rev-parse", "--absolute-git-dir"]);
+    if (gitDirResult === null) return true;
+    const gitDir = stripTrailingNewline(gitDirResult.stdout);
+    if (gitDir === "") return true;
     const index = yield* read(["rev-parse", "--git-path", "index"]);
     if (index === null) return true;
-    if (yield* fs.exists(`${path.resolve(cwd, index.stdout.trim())}.lock`))
+    if (yield* fs.exists(`${path.resolve(cwd, stripTrailingNewline(index.stdout))}.lock`))
       return yield* failure(
         "Git index is locked. Status will resume when the index lock is removed.",
       );
+    // A paused rebase, merge, cherry-pick, revert, sequencer, or bisect can hold progress or
+    // MERGE_AUTOSTASH even while HEAD remains attached and git status is clean.
+    // Check worktree-local markers directly inside --absolute-git-dir so newlines in paths stay intact.
+    for (const marker of IN_PROGRESS_GIT_OPERATIONS) {
+      if (yield* fs.exists(path.join(gitDir, marker))) return true;
+    }
     // Detached HEAD exits 1; full refs avoid shortening when a tag shares the branch name.
     const head = yield* read(["symbolic-ref", "--quiet", "HEAD"], 1);
     if (head === null) return true;
     // Removal keeps branches but drops a detached HEAD, so only commits held elsewhere are safe.
     if (head.exitCode !== 0) {
-      // A paused rebase, merge or bisect would lose its progress (and any autostash) on removal.
-      const operations = yield* read([
-        "rev-parse",
-        "--git-path",
-        "rebase-merge",
-        "--git-path",
-        "rebase-apply",
-        "--git-path",
-        "MERGE_HEAD",
-        "--git-path",
-        "MERGE_AUTOSTASH",
-        "--git-path",
-        "BISECT_LOG",
-      ]);
-      if (operations === null) return true;
-      for (const state of operations.stdout.trim().split(/\r?\n/)) {
-        if (yield* fs.exists(path.resolve(cwd, state))) return true;
-      }
       const unreachable = yield* read([
         "rev-list",
         "--max-count=1",
@@ -872,8 +963,12 @@ const make = Effect.gen(function* () {
     ]);
     // Sparse checkouts flag every file outside the cone; Git 2.37+ unflags those it finds on disk.
     const hiddenTag = sparse.stdout.trim() === "true" ? /^[a-z]$/ : /^(?:S|[a-z])$/;
-    const flagged: Array<{ readonly mode: string; readonly id: string; readonly file: string }> =
-      [];
+    const flagged: Array<{
+      readonly tag: string;
+      readonly mode: string;
+      readonly id: string;
+      readonly file: string;
+    }> = [];
     let overflow = false;
     yield* git.execute({
       operation: "StorageCleanup.hiddenTrackedChanges",
@@ -888,7 +983,7 @@ const make = Effect.gen(function* () {
             const match = /^(\S) (\d+) ([0-9a-f]+) \d\t(.*)$/s.exec(line);
             if (match === null || !hiddenTag.test(match[1]!) || match[2] === "160000") return;
             if (flagged.length < 10_000)
-              flagged.push({ mode: match[2]!, id: match[3]!, file: match[4]! });
+              flagged.push({ tag: match[1]!, mode: match[2]!, id: match[3]!, file: match[4]! });
             else overflow = true;
           }),
       },
@@ -899,6 +994,14 @@ const make = Effect.gen(function* () {
     // decode to text that is not the path on disk.
     const unreadable = flagged.find(({ file }) => file.startsWith('"') || file.includes("\uFFFD"));
     if (unreadable !== undefined) return reason(unreadable.file);
+    const trackFileMode =
+      flagged.length > 0 &&
+      (yield* inspect([
+        "config",
+        "--type=bool",
+        "--default=true",
+        "core.fileMode",
+      ])).stdout.trim() === "true";
     const onDisk = yield* Effect.forEach(
       flagged,
       (entry) => {
@@ -907,11 +1010,14 @@ const make = Effect.gen(function* () {
           Effect.map((target) => ({ ...entry, type: "SymbolicLink", target })),
           Effect.catchIf(
             (error) => errorCode(error) === "EINVAL",
-            () => fs.stat(file).pipe(Effect.map((info) => ({ ...entry, type: info.type }))),
+            () =>
+              fs
+                .stat(file)
+                .pipe(Effect.map((info) => ({ ...entry, type: info.type, fileMode: info.mode }))),
           ),
           Effect.catchIf(
             (error) => errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR",
-            () => Effect.succeed(null),
+            () => Effect.succeed({ ...entry, type: "Missing" as const }),
           ),
         );
       },
@@ -921,9 +1027,22 @@ const make = Effect.gen(function* () {
     // Without core.symlinks a tracked link is a regular file holding its target, compared unfiltered.
     const linkFiles: typeof files = [];
     for (const entry of onDisk) {
-      if (entry === null) continue;
-      if (entry.type === "File") (entry.mode === "120000" ? linkFiles : files).push(entry);
-      else if (!("target" in entry) || entry.mode !== "120000") return reason(entry.file);
+      if (entry.type === "Missing") {
+        // Sparse checkouts omit skip-worktree (`S`) files; missing assume-unchanged files are deletions.
+        if (entry.tag === "S") continue;
+        return reason(entry.file);
+      }
+      if (entry.type === "File") {
+        if (
+          entry.mode !== "120000" &&
+          trackFileMode &&
+          "fileMode" in entry &&
+          typeof entry.fileMode === "number" &&
+          ((entry.fileMode & 0o100) !== 0) !== (entry.mode === "100755")
+        )
+          return reason(entry.file);
+        (entry.mode === "120000" ? linkFiles : files).push(entry);
+      } else if (!("target" in entry) || entry.mode !== "120000") return reason(entry.file);
       // Hashing a link's path would hash the file it points to.
       else if (
         (yield* inspect(["hash-object", "--stdin"], entry.target)).stdout.trim() !== entry.id
@@ -998,10 +1117,71 @@ const make = Effect.gen(function* () {
       appendTruncationMarker: true,
     });
     if (ignored.stdoutTruncated) return "ignored files exceed the inspection limit";
-    const file = ignored.stdout
-      .split("\0")
-      .find((entry) => entry !== "" && !/(^|\/)node_modules\/$/.test(entry));
-    return file === undefined ? null : `has ignored files (${file})`;
+    const escapeGitGlob = (value: string) => value.replace(/[*?[\]\\]/g, "\\$&");
+    const ignoredDotEnvInside = Effect.fnUntraced(function* (relativeDir: string) {
+      const escaped = escapeGitGlob(relativeDir.endsWith("/") ? relativeDir : `${relativeDir}/`);
+      const envFiles = yield* git
+        .execute({
+          operation: "StorageCleanup.ignoredCacheEnvCheck",
+          cwd,
+          args: [
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+            "--",
+            `:(glob)${escaped}.env*`,
+            `:(glob)${escaped}.env*/**`,
+            `:(glob)${escaped}**/.env*`,
+            `:(glob)${escaped}**/.env*/**`,
+          ],
+          maxOutputBytes: 64 * 1024,
+          appendTruncationMarker: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (envFiles === null || envFiles.stdoutTruncated) return relativeDir;
+      const match = envFiles.stdout.split("\0").find((name) => name !== "");
+      return match ?? null;
+    });
+    // Git collapses an untracked parent directory that contains only ignored cache subdirs (e.g.
+    // `pkg/` holding only `pkg/__pycache__/`). Inspect bounded directory wrappers fail-closed,
+    // and still protect ignored `.env*` secrets placed inside cache-named directories.
+    const blockingIgnoredEntry = Effect.fnUntraced(function* (entry: string) {
+      if (STANDARD_IGNORED_CACHE_DIR.test(entry)) {
+        return yield* ignoredDotEnvInside(entry);
+      }
+      if (!entry.endsWith("/")) return entry;
+      const pending = [path.join(cwd, entry)];
+      let inspected = 0;
+      while (pending.length > 0) {
+        if (++inspected > 64) return entry;
+        const dir = pending.pop()!;
+        const stat = yield* fs.lstat(dir).pipe(Effect.orElseSucceed(() => null));
+        if (stat === null || stat.type !== "Directory") return entry;
+        const names = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => null));
+        if (names === null || names.length === 0) return entry;
+        for (const name of names) {
+          const child = path.join(dir, name);
+          const childStat = yield* fs.lstat(child).pipe(Effect.orElseSucceed(() => null));
+          if (childStat === null || childStat.type !== "Directory") return entry;
+          if (!STANDARD_IGNORED_CACHE_DIR_NAMES.has(name)) {
+            pending.push(child);
+          }
+        }
+      }
+      return yield* ignoredDotEnvInside(entry);
+    });
+    let blockingIgnored: string | undefined;
+    for (const entry of ignored.stdout.split("\0")) {
+      if (entry === "") continue;
+      const blocked = yield* blockingIgnoredEntry(entry);
+      if (blocked !== null) {
+        blockingIgnored = blocked;
+        break;
+      }
+    }
+    return blockingIgnored === undefined ? null : `has ignored files (${blockingIgnored})`;
   });
 
   const submoduleRemoval = Effect.fn("StorageCleanup.submoduleRemoval")(
@@ -1049,6 +1229,11 @@ const make = Effect.gen(function* () {
         if ((yield* fs.stat(directory)).type !== "Directory")
           return { force: false, reason: "submodule repository could not be inspected" };
         if (yield* fs.exists(path.join(directory, "HEAD"))) {
+          for (const marker of IN_PROGRESS_GIT_OPERATIONS) {
+            if (yield* fs.exists(path.join(directory, marker))) {
+              return { force: false, reason: "submodule has a Git operation in progress" };
+            }
+          }
           const unpushed = yield* inspect([
             "--git-dir",
             directory,
@@ -1076,6 +1261,16 @@ const make = Effect.gen(function* () {
       }
       // Check files after walking stored history to shorten the gap before forced removal.
       for (const submodule of paths) {
+        const smGitDirResult = yield* inspect(["-C", submodule, "rev-parse", "--absolute-git-dir"]);
+        if (smGitDirResult.stdoutTruncated || smGitDirResult.stderrTruncated)
+          return { force: false, reason: "submodule inspection exceeded the limit" };
+        const smGitDir = stripTrailingNewline(smGitDirResult.stdout);
+        if (smGitDir === "")
+          return { force: false, reason: "submodule repository could not be inspected" };
+        for (const marker of IN_PROGRESS_GIT_OPERATIONS) {
+          if (yield* fs.exists(path.join(smGitDir, marker)))
+            return { force: false, reason: "submodule has a Git operation in progress" };
+        }
         const changes = yield* localChangesReason(submodule, rules);
         if (changes !== null) return { force: false, reason: `submodule ${changes}` };
       }
@@ -1111,9 +1306,28 @@ const make = Effect.gen(function* () {
             (yield* fs.stat(target)).type !== "Directory"
           )
             return { force: false, reason: "submodule has local files" };
-          if (path.basename(target) === "node_modules") continue;
+          if (path.basename(target) === "node_modules") {
+            if (rules.worktreeKeepWhen !== "any-local-files") continue;
+            const envPending = [target];
+            while (envPending.length > 0) {
+              const dir = envPending.pop()!;
+              const names = yield* fs.readDirectory(dir);
+              inspected += names.length;
+              if (inspected > 10_000)
+                return { force: false, reason: "submodule inspection exceeded the limit" };
+              for (const name of names) {
+                if (name.startsWith(".env"))
+                  return { force: false, reason: "submodule has local files" };
+                const childPath = path.join(dir, name);
+                if ((yield* fs.lstat(childPath)).type === "Directory") envPending.push(childPath);
+              }
+            }
+            continue;
+          }
           const names = yield* fs.readDirectory(target);
           inspected += names.length;
+          if (inspected > 10_000)
+            return { force: false, reason: "submodule inspection exceeded the limit" };
           for (const name of names) unchecked.push(path.join(target, name));
         }
       }
@@ -1434,6 +1648,337 @@ const make = Effect.gen(function* () {
       string,
       { readonly remote: string; readonly branch: string } | null
     >();
+    const commonDirCache = new Map<string, string | null>();
+    const checkoutRootCache = new Map<string, string | null>();
+    const localBranchCommitCache = new Map<string, string | null>();
+    const localTrunkCache = new Map<
+      string,
+      ReadonlyArray<{
+        readonly ref: string;
+        readonly branch: string;
+        readonly commitSha: string;
+        readonly isProjectHead: boolean;
+        readonly isCanonicalTrunk: boolean;
+      }>
+    >();
+    const repoWorktreeListCache = new Map<string, ReadonlyArray<ParsedWorktreeEntry>>();
+    const firstParentSpineCache = new Map<
+      string,
+      { readonly commits: ReadonlySet<string>; readonly reachedRoot: boolean } | null
+    >();
+    const resolveCommonDir = Effect.fnUntraced(function* (cwd: string, bypassCache = false) {
+      const resolved = path.resolve(cwd);
+      if (!bypassCache && commonDirCache.has(resolved)) return commonDirCache.get(resolved) ?? null;
+      const result = yield* git
+        .execute({
+          operation: "StorageCleanup.resolveCommonDir",
+          cwd: resolved,
+          args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+          allowNonZeroExit: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (result === null || result.exitCode !== 0) {
+        if (!bypassCache) commonDirCache.set(resolved, null);
+        return null;
+      }
+      const raw = stripTrailingNewline(result.stdout);
+      const real = yield* fs.realPath(raw).pipe(Effect.orElseSucceed(() => path.resolve(raw)));
+      const key = pathKey(real);
+      if (!bypassCache) commonDirCache.set(resolved, key);
+      return key;
+    });
+    const resolveCheckoutRoot = Effect.fnUntraced(function* (cwd: string) {
+      const resolved = path.resolve(cwd);
+      if (checkoutRootCache.has(resolved)) return checkoutRootCache.get(resolved) ?? null;
+      const result = yield* git
+        .execute({
+          operation: "StorageCleanup.resolveCheckoutRoot",
+          cwd: resolved,
+          args: ["rev-parse", "--show-toplevel"],
+          allowNonZeroExit: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const raw =
+        result !== null && result.exitCode === 0 ? stripTrailingNewline(result.stdout) : "";
+      const root =
+        raw !== ""
+          ? yield* fs.realPath(raw).pipe(Effect.orElseSucceed(() => path.resolve(raw)))
+          : null;
+      checkoutRootCache.set(resolved, root);
+      return root;
+    });
+    const resolveLocalBranchCommit = Effect.fnUntraced(function* (
+      repositoryCwd: string,
+      branchName: string,
+      bypassCache = false,
+    ) {
+      const cacheKey = `${repositoryCwd}\0${branchName}`;
+      if (!bypassCache && localBranchCommitCache.has(cacheKey)) {
+        return localBranchCommitCache.get(cacheKey) ?? null;
+      }
+      const resolved = yield* git
+        .execute({
+          operation: "StorageCleanup.resolveLocalBranchCommit",
+          cwd: repositoryCwd,
+          args: ["rev-parse", "--verify", "--quiet", `refs/heads/${branchName}^{commit}`],
+          allowNonZeroExit: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const sha = resolved !== null && resolved.exitCode === 0 ? resolved.stdout.trim() : null;
+      if (!bypassCache) localBranchCommitCache.set(cacheKey, sha);
+      return sha;
+    });
+    const resolveLocalCanonicalTrunks = Effect.fnUntraced(function* (
+      repositoryCwd: string,
+      configuredDefaultBranch: string | null,
+      remoteConfigured: boolean,
+    ) {
+      const cacheKey = `${repositoryCwd}\0${configuredDefaultBranch ?? ""}\0${remoteConfigured ? "1" : "0"}`;
+      const cached = localTrunkCache.get(cacheKey);
+      if (cached !== undefined) return cached;
+      const entries: Array<{
+        readonly ref: string;
+        readonly branch: string;
+        readonly commitSha: string;
+        readonly isProjectHead: boolean;
+        readonly isCanonicalTrunk: boolean;
+      }> = [];
+      const seen = new Set<string>();
+      const addBranch = Effect.fnUntraced(function* (
+        branchName: string,
+        isProjectHead: boolean,
+        isCanonicalTrunk: boolean,
+      ) {
+        const ref = `refs/heads/${branchName}`;
+        if (seen.has(ref)) return;
+        const commitSha = yield* resolveLocalBranchCommit(repositoryCwd, branchName);
+        if (commitSha === null) return;
+        seen.add(ref);
+        entries.push({ ref, branch: branchName, commitSha, isProjectHead, isCanonicalTrunk });
+      });
+      const projectHead = yield* git
+        .execute({
+          operation: "StorageCleanup.resolveProjectBranch",
+          cwd: repositoryCwd,
+          args: ["symbolic-ref", "--quiet", "HEAD"],
+          allowNonZeroExit: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const projectBranch =
+        projectHead !== null &&
+        projectHead.exitCode === 0 &&
+        projectHead.stdout.trim().startsWith("refs/heads/")
+          ? projectHead.stdout.trim().slice("refs/heads/".length)
+          : null;
+      const existingCanonicalNames: Array<string> = [];
+      for (const candidate of LOCAL_CANONICAL_TRUNK_BRANCHES) {
+        if ((yield* resolveLocalBranchCommit(repositoryCwd, candidate)) !== null) {
+          existingCanonicalNames.push(candidate);
+        }
+      }
+      if (projectBranch !== null) {
+        // Avoid treating an arbitrary experiment branch or unverified local main as canonical trunk.
+        const projectBranchIsCanonical =
+          (configuredDefaultBranch !== null && projectBranch === configuredDefaultBranch) ||
+          (LOCAL_CANONICAL_TRUNK_SET.has(projectBranch) &&
+            (!remoteConfigured ||
+              (configuredDefaultBranch !== null &&
+                LOCAL_CANONICAL_TRUNK_SET.has(configuredDefaultBranch)))) ||
+          (!remoteConfigured && existingCanonicalNames.length === 0);
+        yield* addBranch(projectBranch, true, projectBranchIsCanonical);
+      }
+      if (configuredDefaultBranch !== null && configuredDefaultBranch !== "") {
+        yield* addBranch(configuredDefaultBranch, false, true);
+      }
+      if (
+        !remoteConfigured ||
+        (configuredDefaultBranch !== null && LOCAL_CANONICAL_TRUNK_SET.has(configuredDefaultBranch))
+      ) {
+        for (const candidate of existingCanonicalNames) {
+          yield* addBranch(candidate, false, true);
+        }
+      }
+      localTrunkCache.set(cacheKey, entries);
+      return entries;
+    });
+    const listRepoWorktrees = Effect.fnUntraced(function* (
+      repositoryCwd: string,
+      commonDirKey: string,
+    ) {
+      const cached = repoWorktreeListCache.get(commonDirKey);
+      if (cached !== undefined) return cached;
+      let listed = yield* git
+        .execute({
+          operation: "StorageCleanup.listWorktreesPorcelain",
+          cwd: repositoryCwd,
+          args: ["worktree", "list", "--porcelain", "-z"],
+          allowNonZeroExit: true,
+          maxOutputBytes: 4 * 1024 * 1024,
+          appendTruncationMarker: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (listed === null || listed.exitCode !== 0) {
+        const lineListed = yield* git
+          .execute({
+            operation: "StorageCleanup.listWorktreesPorcelain",
+            cwd: repositoryCwd,
+            args: ["worktree", "list", "--porcelain"],
+            allowNonZeroExit: true,
+            maxOutputBytes: 4 * 1024 * 1024,
+            appendTruncationMarker: true,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        listed =
+          lineListed === null
+            ? null
+            : { ...lineListed, stdout: lineListed.stdout.replace(/\r?\n/g, "\0") };
+      }
+      const parsed =
+        listed !== null && listed.exitCode === 0 && !listed.stdoutTruncated
+          ? parseWorktreeListPorcelainZ(listed.stdout)
+          : [];
+      repoWorktreeListCache.set(commonDirKey, parsed);
+      return parsed;
+    });
+    const branchesContainingCommit = Effect.fnUntraced(function* (
+      repositoryCwd: string,
+      commitSha: string,
+    ) {
+      const result = yield* git
+        .execute({
+          operation: "StorageCleanup.branchesContaining",
+          cwd: repositoryCwd,
+          args: ["for-each-ref", "--contains", commitSha, "--format=%(refname)", "refs/heads/"],
+          allowNonZeroExit: true,
+          maxOutputBytes: 4 * 1024 * 1024,
+          appendTruncationMarker: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (result === null || result.exitCode !== 0 || result.stdoutTruncated) return null;
+      const branches = new Set<string>();
+      for (const line of result.stdout.split(/\r?\n/)) {
+        if (line.startsWith("refs/heads/")) {
+          branches.add(line.slice("refs/heads/".length));
+        }
+      }
+      return branches;
+    });
+    const worktreeStartCommit = Effect.fnUntraced(function* (cwd: string) {
+      const logPathResult = yield* git
+        .execute({
+          operation: "StorageCleanup.worktreeStartCommit",
+          cwd,
+          args: ["rev-parse", "--git-path", "logs/HEAD"],
+          allowNonZeroExit: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (logPathResult === null || logPathResult.exitCode !== 0) return null;
+      const rawLogPath = stripTrailingNewline(logPathResult.stdout);
+      if (rawLogPath === "") return null;
+      const logPath = path.resolve(cwd, rawLogPath);
+      const headChunk = yield* Effect.scoped(
+        fs.open(logPath, { flag: "r" }).pipe(
+          Effect.flatMap((file) => {
+            const buffer = new Uint8Array(512);
+            return file
+              .read(buffer)
+              .pipe(
+                Effect.map((bytes) => new TextDecoder().decode(buffer.subarray(0, Number(bytes)))),
+              );
+          }),
+        ),
+      ).pipe(Effect.orElseSucceed(() => null));
+      if (headChunk === null) return null;
+      const firstLine = headChunk.split(/\r?\n/, 1)[0] ?? "";
+      const match = /^0{40,64} ([0-9a-f]{40,64}) /i.exec(firstLine);
+      return match?.[1] ?? null;
+    });
+    const isCommitAncestor = Effect.fnUntraced(function* (
+      cwd: string,
+      ancestorSha: string,
+      descendantSha: string,
+    ) {
+      const result = yield* git
+        .execute({
+          operation: "StorageCleanup.integratedBranch",
+          cwd,
+          args: ["merge-base", "--is-ancestor", ancestorSha, descendantSha],
+          allowNonZeroExit: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      return result !== null && result.exitCode === 0;
+    });
+    // Proves `commitSha` entered `targetSha` via a non-first merge parent rather than `targetSha`
+    // simply being branched off `commitSha` (which keeps `commitSha` on `targetSha`'s first-parent spine).
+    const isSideBranchMerge = Effect.fnUntraced(function* (
+      cwd: string,
+      commitSha: string,
+      targetSha: string,
+    ) {
+      if (commitSha === targetSha) return false;
+      const walk = yield* git
+        .execute({
+          operation: "StorageCleanup.sideBranchMerge",
+          cwd,
+          args: ["rev-list", "--first-parent", "--parents", `${commitSha}..${targetSha}`],
+          allowNonZeroExit: true,
+          maxOutputBytes: 1024 * 1024,
+          appendTruncationMarker: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (walk === null || walk.exitCode !== 0 || walk.stdoutTruncated) return false;
+      for (const line of walk.stdout.split(/\r?\n/)) {
+        if (line === "") continue;
+        const parts = line.split(" ");
+        if (parts[1] === commitSha) return false;
+      }
+      return true;
+    });
+    const isSideBranchMergeCached = Effect.fnUntraced(function* (
+      repositoryCwd: string,
+      commonDirKey: string,
+      commitSha: string,
+      targetSha: string,
+      fallbackBudget: { count: number },
+    ) {
+      if (commitSha === targetSha) return false;
+      const cacheKey = `${commonDirKey}\0${targetSha}`;
+      let spine = firstParentSpineCache.get(cacheKey);
+      if (spine === undefined) {
+        const walk = yield* git
+          .execute({
+            operation: "StorageCleanup.firstParentSpine",
+            cwd: repositoryCwd,
+            args: ["rev-list", "--first-parent", "--max-count=256", "--parents", targetSha],
+            allowNonZeroExit: true,
+            maxOutputBytes: 512 * 1024,
+            appendTruncationMarker: true,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (walk === null || walk.exitCode !== 0 || walk.stdoutTruncated) {
+          spine = null;
+        } else {
+          const lines = walk.stdout.split(/\r?\n/).filter(Boolean);
+          const commits = new Set<string>();
+          for (const line of lines) {
+            const parts = line.split(" ");
+            if (parts[0] !== undefined) commits.add(parts[0]);
+            if (parts[1] !== undefined) commits.add(parts[1]);
+          }
+          const lastLine = lines.at(-1);
+          const reachedRoot =
+            lines.length < 256 && (lastLine === undefined || lastLine.split(" ").length === 1);
+          spine = { commits, reachedRoot };
+        }
+        firstParentSpineCache.set(cacheKey, spine);
+      }
+      if (spine !== null) {
+        if (spine.commits.has(commitSha)) return false;
+        if (spine.reachedRoot) return true;
+      }
+      if (++fallbackBudget.count > 16) return false;
+      return yield* isSideBranchMerge(repositoryCwd, commitSha, targetSha);
+    });
     // A cwd in a deleted folder cannot be resolved, so stored spellings are compared too.
     const occupies = Effect.fnUntraced(function* (
       worktreePaths: ReadonlyArray<string>,
@@ -1482,6 +2027,18 @@ const make = Effect.gen(function* () {
       ),
       ...deletedThreads.filter((_thread, index) => !groups.has(deletedKeys[index]!)),
     ];
+    let projectCheckoutKeys: Set<string> | null = null;
+    const getProjectCheckoutKeys = Effect.fnUntraced(function* () {
+      if (projectCheckoutKeys !== null) return projectCheckoutKeys;
+      const keys = new Set<string>();
+      for (const project of snapshot.projects) {
+        keys.add(yield* canonical(project.workspaceRoot));
+        const checkoutRoot = yield* resolveCheckoutRoot(project.workspaceRoot);
+        if (checkoutRoot !== null) keys.add(yield* canonical(checkoutRoot));
+      }
+      projectCheckoutKeys = keys;
+      return keys;
+    });
     for (const thread of candidates) {
       const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
       if (!worktreeCleanupEnabled(settings)) continue;
@@ -1584,13 +2141,23 @@ const make = Effect.gen(function* () {
           : old
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} days`
             : `settled for ${settledDays} days`;
-        const onMerge =
+        const prOnMerge =
           settings.worktreeOnMerge && serverSettings.backgroundPullRequestRefreshEnabled;
+        const settledOrArchived = settledThread !== undefined || thread.archivedAt !== null;
+        const completedSubagent =
+          !deleted &&
+          thread.lineage.relationshipToParent === "subagent" &&
+          thread.status === "completed" &&
+          thread.pinnedAt == null &&
+          thread.settledOverride !== "active" &&
+          now - activityAt >= SETTLE_SCRIPT_GRACE_MS;
         const delegatedFinished =
           settings.worktreeOnMerge &&
           !deleted &&
           isDelegatedAppThread(thread) &&
           settledThread !== undefined;
+        const localMergeApplies =
+          settings.worktreeOnMerge && !deleted && (settledOrArchived || completedSubagent);
         const notDueReason =
           !deleted && settings.worktreeAfterDays !== null
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} of ${settings.worktreeAfterDays} days`
@@ -1598,7 +2165,7 @@ const make = Effect.gen(function* () {
               ? settledFor === null
                 ? "not settled"
                 : `settled for ${settledDays} of ${settings.worktreeSettledAfterDays} days`
-              : onMerge || delegatedFinished
+              : prOnMerge || delegatedFinished || localMergeApplies
                 ? "not merged"
                 : unchangedApplies
                   ? "has commits beyond the default branch"
@@ -1613,7 +2180,13 @@ const make = Effect.gen(function* () {
               : "no rules apply",
           );
         // Only Git-based rules can make a not-yet-due worktree eligible, so skip Git otherwise.
-        if (!eligible && !unchangedApplies && !onMerge && !delegatedFinished)
+        if (
+          !eligible &&
+          !unchangedApplies &&
+          !prOnMerge &&
+          !delegatedFinished &&
+          !localMergeApplies
+        )
           return keep(notDueReason);
         // Re-read this path's threads and sessions so new activity cancels removal; full per-worktree snapshots take seconds.
         const blockedSinceCheck = Effect.fnUntraced(function* () {
@@ -1691,6 +2264,19 @@ const make = Effect.gen(function* () {
             )
               return "parent settlement changed since check";
           }
+          if (
+            latestGroup.some((shell) => {
+              const previous = group.find((member) => member.id === shell.id);
+              return (
+                previous === undefined ||
+                shell.status !== previous.status ||
+                !Equal.equals(shell.archivedAt, previous.archivedAt) ||
+                !Equal.equals(shell.pinnedAt, previous.pinnedAt) ||
+                shell.settledOverride !== previous.settledOverride
+              );
+            })
+          )
+            return waitForStop("thread activity or shared worktree changed since check");
           // Sessions can outlive their run and can be shared across app threads.
           const sessionRows = yield* sql<{ payload_json: string }>`
             SELECT payload_json FROM orchestration_v2_projection_provider_sessions
@@ -1842,8 +2428,273 @@ const make = Effect.gen(function* () {
           return keep("repository or branch changed");
         }
         const head = yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" });
+        let localMergeTarget: LocalMergeTarget | null = null;
         if (!eligible) {
           const repositoryCwd = path.resolve(project.workspaceRoot);
+          const groupThreadIds = new Set(group.map((member) => member.id));
+          const isDescendantOfCandidate = (candidate: OrchestrationV2ThreadShell): boolean => {
+            const seen = new Set<string>();
+            let current: OrchestrationV2ThreadShell | undefined = candidate;
+            while (current !== undefined && !seen.has(current.id)) {
+              seen.add(current.id);
+              if (
+                (current.lineage.parentThreadId !== null &&
+                  groupThreadIds.has(current.lineage.parentThreadId)) ||
+                groupThreadIds.has(current.lineage.rootThreadId) ||
+                (current.delegatedFrom !== undefined &&
+                  groupThreadIds.has(current.delegatedFrom.threadId))
+              ) {
+                return true;
+              }
+              const nextParentId: ThreadId | null =
+                current.lineage.parentThreadId ?? current.delegatedFrom?.threadId ?? null;
+              current = nextParentId === null ? undefined : threadsById.get(nextParentId);
+            }
+            return false;
+          };
+          // Unsettled completed subagents must prove they committed work beyond their starting
+          // commit so an unchanged leaf at a historically merged commit is never removed early.
+          const requireUnsettledLeafAdvancement = !settledOrArchived && completedSubagent;
+          let unsettledLeafAdvanced: boolean | undefined;
+          const hasUnsettledLeafAdvanced = Effect.fnUntraced(function* () {
+            if (!requireUnsettledLeafAdvancement) return true;
+            if (unsettledLeafAdvanced !== undefined) return unsettledLeafAdvanced;
+            const startSha = yield* worktreeStartCommit(worktreePath);
+            if (startSha === null || startSha === head.commitSha) {
+              unsettledLeafAdvanced = false;
+              return false;
+            }
+            unsettledLeafAdvanced = !(yield* isCommitAncestor(
+              worktreePath,
+              head.commitSha,
+              startSha,
+            ));
+            return unsettledLeafAdvanced;
+          });
+          let sameRepoChecked: boolean | undefined;
+          let repoCommonDirValue: string | null = null;
+          let containingBranchesLoaded = false;
+          let containingBranches: Set<string> | null = null;
+          const ensureSameRepo = Effect.fnUntraced(function* () {
+            if (sameRepoChecked !== undefined) return sameRepoChecked;
+            const worktreeCommonDir = yield* resolveCommonDir(worktreePath);
+            repoCommonDirValue = yield* resolveCommonDir(repositoryCwd);
+            sameRepoChecked =
+              worktreeCommonDir !== null &&
+              repoCommonDirValue !== null &&
+              worktreeCommonDir === repoCommonDirValue;
+            return sameRepoChecked;
+          });
+          const getContainingBranches = Effect.fnUntraced(function* () {
+            if (containingBranchesLoaded) return containingBranches;
+            containingBranchesLoaded = true;
+            if (!(yield* ensureSameRepo())) return null;
+            containingBranches = yield* branchesContainingCommit(repositoryCwd, head.commitSha);
+            return containingBranches;
+          });
+          const checkLocalCanonicalTrunks = Effect.fnUntraced(function* (
+            configuredDefaultBranch: string | null,
+            remoteConfigured: boolean,
+            allowUnchangedProjectHead: boolean,
+          ) {
+            if (!(yield* ensureSameRepo())) {
+              return { matched: false, reason: null, target: null, trunkCount: 0 } as const;
+            }
+            const localTrunks = yield* resolveLocalCanonicalTrunks(
+              repositoryCwd,
+              configuredDefaultBranch,
+              remoteConfigured,
+            );
+            const containing = yield* getContainingBranches();
+            for (const trunk of localTrunks) {
+              if (trunk.branch === thread.branch) continue;
+              const isAnc =
+                containing !== null
+                  ? containing.has(trunk.branch)
+                  : yield* isCommitAncestor(worktreePath, head.commitSha, trunk.commitSha);
+              if (!isAnc) continue;
+              if (allowUnchangedProjectHead && unchangedApplies && trunk.isProjectHead) {
+                return {
+                  matched: true,
+                  reason: "no commits beyond the project branch",
+                  target: {
+                    kind: "branch",
+                    cwd: repositoryCwd,
+                    ref: trunk.ref,
+                    requireSideBranchMerge: false,
+                  } as LocalMergeTarget,
+                  trunkCount: localTrunks.length,
+                } as const;
+              }
+              if (localMergeApplies && trunk.isCanonicalTrunk) {
+                if (!(yield* hasUnsettledLeafAdvanced())) {
+                  continue;
+                }
+                return {
+                  matched: true,
+                  reason: `merged into local branch (${trunk.branch})`,
+                  target: {
+                    kind: "branch",
+                    cwd: repositoryCwd,
+                    ref: trunk.ref,
+                    requireSideBranchMerge: false,
+                  } as LocalMergeTarget,
+                  trunkCount: localTrunks.length,
+                } as const;
+              }
+            }
+            return {
+              matched: false,
+              reason: null,
+              target: null,
+              trunkCount: localTrunks.length,
+            } as const;
+          });
+          const checkEpicOrIntegrationWorktree = Effect.fnUntraced(function* () {
+            if (!localMergeApplies || !(yield* ensureSameRepo()) || repoCommonDirValue === null) {
+              return null;
+            }
+            if (!(yield* hasUnsettledLeafAdvanced())) {
+              return null;
+            }
+            const repoWorktrees = yield* listRepoWorktrees(repositoryCwd, repoCommonDirValue);
+            const worktreeByKey = new Map<string, ParsedWorktreeEntry>();
+            for (const wt of repoWorktrees) {
+              worktreeByKey.set(yield* canonical(wt.path), wt);
+            }
+            const projectCheckoutKey = yield* canonical(repositoryCwd);
+            const projectCheckoutRoot = yield* resolveCheckoutRoot(repositoryCwd);
+            const projectCheckoutRootKey =
+              projectCheckoutRoot === null ? null : yield* canonical(projectCheckoutRoot);
+            const containing = yield* getContainingBranches();
+            // Tier 1: explicit parent / epic ancestor chain (subagent lineage or local delegatedFrom).
+            const seenParents = new Set<string>([thread.id]);
+            const inspectedParentWorktreeKeys = new Set<string>();
+            let cursor: OrchestrationV2ThreadShell | undefined = thread;
+            while (cursor !== undefined) {
+              const parentId: ThreadId | null =
+                cursor.lineage.parentThreadId ?? cursor.delegatedFrom?.threadId ?? null;
+              if (parentId === null || seenParents.has(parentId)) break;
+              seenParents.add(parentId);
+              const parent = threadsById.get(parentId);
+              if (parent === undefined) break;
+              cursor = parent;
+              if (parent.projectId !== thread.projectId) continue;
+              const parentWorktreeKey =
+                parent.worktreePath === null ? null : yield* canonical(parent.worktreePath);
+              if (parentWorktreeKey !== null) {
+                inspectedParentWorktreeKeys.add(parentWorktreeKey);
+                const parentCheckoutRoot = yield* resolveCheckoutRoot(parent.worktreePath!);
+                if (parentCheckoutRoot !== null) {
+                  inspectedParentWorktreeKeys.add(yield* canonical(parentCheckoutRoot));
+                }
+                if (parentWorktreeKey === worktreeKey) continue;
+              }
+              let parentSha: string | null = null;
+              let parentLabel: string | null = null;
+              let parentTarget: LocalMergeTarget | null = null;
+              if (parentWorktreeKey !== null) {
+                const parentWt = worktreeByKey.get(parentWorktreeKey);
+                if (parentWt === undefined) continue;
+                if (parent.branch !== null && parentWt.branch !== parent.branch) continue;
+                if (parentWt.branch !== null && parentWt.branch === thread.branch) continue;
+                parentSha = parentWt.headSha;
+                parentLabel = parentWt.branch;
+                parentTarget = {
+                  kind: "worktree",
+                  worktreePath: parentWt.path,
+                  expectedBranch: parentWt.branch,
+                  requireSideBranchMerge: false,
+                };
+              } else if (parent.branch !== null && parent.branch !== thread.branch) {
+                const parentBranchSha = yield* resolveLocalBranchCommit(
+                  repositoryCwd,
+                  parent.branch,
+                );
+                if (parentBranchSha !== null) {
+                  parentSha = parentBranchSha;
+                  parentLabel = parent.branch;
+                  parentTarget = {
+                    kind: "branch",
+                    cwd: repositoryCwd,
+                    ref: `refs/heads/${parent.branch}`,
+                    requireSideBranchMerge: false,
+                  };
+                }
+              }
+              if (parentSha === null || parentTarget === null) continue;
+              const isAnc =
+                parentLabel !== null && containing !== null
+                  ? containing.has(parentLabel)
+                  : yield* isCommitAncestor(worktreePath, head.commitSha, parentSha);
+              if (!isAnc) continue;
+              return {
+                reason:
+                  parentLabel !== null
+                    ? `merged into parent branch (${parentLabel})`
+                    : "merged into parent worktree",
+                target: parentTarget,
+              } as const;
+            }
+            // Tier 2: active non-self linked integration worktrees in the same repository.
+            // Excludes project/main checkouts (governed by canonical trunk checks) and any parent
+            // worktree already checked by Tier 1, and requires side-branch merge commit proof.
+            const allProjectCheckoutKeys = yield* getProjectCheckoutKeys();
+            let detachedChecks = 0;
+            const sideBranchFallbackBudget = { count: 0 };
+            for (const [wtKey, wt] of worktreeByKey) {
+              if (
+                wt.isMainWorktree ||
+                wtKey === worktreeKey ||
+                wtKey === projectCheckoutKey ||
+                (projectCheckoutRootKey !== null && wtKey === projectCheckoutRootKey) ||
+                allProjectCheckoutKeys.has(wtKey) ||
+                inspectedParentWorktreeKeys.has(wtKey)
+              ) {
+                continue;
+              }
+              if (wt.branch !== null && wt.branch === thread.branch) continue;
+              const wtGroup = groups.get(wtKey);
+              if (wtGroup !== undefined && wtGroup.length > 0) {
+                if (wtGroup.some(isDescendantOfCandidate)) continue;
+                if (wtGroup.every((member) => member.archivedAt !== null)) continue;
+              } else if (deletedByPath.has(wtKey)) {
+                continue;
+              }
+              let isAnc: boolean;
+              if (wt.branch !== null) {
+                if (containing === null) continue;
+                isAnc = containing.has(wt.branch);
+              } else {
+                if (++detachedChecks > 16) continue;
+                isAnc = yield* isCommitAncestor(worktreePath, head.commitSha, wt.headSha);
+              }
+              if (!isAnc) continue;
+              if (
+                yield* isSideBranchMergeCached(
+                  repositoryCwd,
+                  repoCommonDirValue,
+                  head.commitSha,
+                  wt.headSha,
+                  sideBranchFallbackBudget,
+                )
+              ) {
+                return {
+                  reason:
+                    wt.branch !== null
+                      ? `merged into worktree branch (${wt.branch})`
+                      : "merged into active worktree",
+                  target: {
+                    kind: "worktree",
+                    worktreePath: wt.path,
+                    expectedBranch: wt.branch,
+                    requireSideBranchMerge: true,
+                  } as LocalMergeTarget,
+                } as const;
+              }
+            }
+            return null;
+          });
           let repoRemotes = repositoryRemotes.get(repositoryCwd);
           if (repoRemotes === undefined) {
             const remotes = yield* git.execute({
@@ -1861,166 +2712,274 @@ const make = Effect.gen(function* () {
             repositoryRemotes.set(repositoryCwd, repoRemotes);
           }
           let remote = repoRemotes.primaryRemote;
-          let branch: string | null | undefined;
-          let defaultRef: string;
+          let branch: string | null = null;
+          let defaultRef: string | null = null;
+          let remoteUnavailableReason: string | null = null;
+          let remoteRefreshError: Exit.Exit<void, GitCommandError> | null = null;
           if (remote === null) {
-            if (!unchangedApplies)
-              return keep(
-                settings.worktreeUnchanged
-                  ? notDueReason
-                  : "no remote is configured for merged-worktree cleanup",
-              );
-            const projectHead = yield* git.execute({
-              operation: "StorageCleanup.resolveProjectBranch",
-              cwd: repositoryCwd,
-              args: ["symbolic-ref", "--quiet", "HEAD"],
-              allowNonZeroExit: true,
-            });
-            if (projectHead.exitCode !== 0) return keep("project branch is unavailable");
-            defaultRef = trimAsciiWhitespace(projectHead.stdout);
-            branch = defaultRef.slice("refs/heads/".length);
+            const localTrunkCheck = yield* checkLocalCanonicalTrunks(null, false, true);
+            if (localTrunkCheck.matched) {
+              eligible = true;
+              removalReason = localTrunkCheck.reason;
+              localMergeTarget = localTrunkCheck.target;
+            } else {
+              const epicMatch = yield* checkEpicOrIntegrationWorktree();
+              if (epicMatch !== null) {
+                eligible = true;
+                removalReason = epicMatch.reason;
+                localMergeTarget = epicMatch.target;
+              } else if (localTrunkCheck.trunkCount === 0) {
+                return keep("project branch is unavailable");
+              } else {
+                return keep(
+                  unchangedApplies ? "has commits beyond the project branch" : notDueReason,
+                );
+              }
+            }
           } else {
+            const needsRemoteDefault = unchangedApplies || delegatedFinished || prOnMerge;
             const defaultTargetKey = `${repositoryCwd}\0${remote}`;
             let target = defaultTargets.get(defaultTargetKey);
-            if (target === undefined) {
-              let resolvedBranch = yield* git.resolveDefaultBranchName(repositoryCwd, remote);
-              let originHeadEmpty = false;
-              // Without a local HEAD ref, only the remote can identify its default;
-              // a conventional name may be a feature branch.
-              if (resolvedBranch === null) {
-                const lsRemote = yield* Effect.exit(
-                  git.execute({
-                    operation: "StorageCleanup.resolveDefaultBranch",
-                    cwd: repositoryCwd,
-                    args: ["ls-remote", "--symref", "--", remote, "HEAD"],
-                    timeoutMs: 20_000,
-                  }),
+            let localTrunksCheckedLocally = false;
+            let epicCheckedLocally = false;
+            // Try independently verifiable local targets (known local default trunk and parent/epic
+            // worktrees) before paying for network `ls-remote`, `fetch`, or PR queries.
+            if (localMergeApplies && !delegatedFinished && !unchangedApplies) {
+              const localDefaultBranch =
+                target !== undefined
+                  ? (target?.branch ?? null)
+                  : yield* git.resolveDefaultBranchName(repositoryCwd, remote);
+              if (localDefaultBranch !== null) {
+                if (target === undefined) {
+                  target = { remote, branch: localDefaultBranch };
+                  defaultTargets.set(defaultTargetKey, target);
+                }
+                localTrunksCheckedLocally = true;
+                const localTrunkCheck = yield* checkLocalCanonicalTrunks(
+                  localDefaultBranch,
+                  true,
+                  false,
                 );
-                if (Exit.isSuccess(lsRemote)) {
-                  resolvedBranch =
-                    /^ref: refs\/heads\/(.+)\tHEAD\r?$/m.exec(lsRemote.value.stdout)?.[1] ?? null;
-                  originHeadEmpty = lsRemote.value.stdout.trim() === "";
+                if (localTrunkCheck.matched) {
+                  eligible = true;
+                  removalReason = localTrunkCheck.reason;
+                  localMergeTarget = localTrunkCheck.target;
                 }
               }
-              if (resolvedBranch !== null) {
-                target = { remote, branch: resolvedBranch };
+              if (!eligible) {
+                epicCheckedLocally = true;
+                const epicMatch = yield* checkEpicOrIntegrationWorktree();
+                if (epicMatch !== null) {
+                  eligible = true;
+                  removalReason = epicMatch.reason;
+                  localMergeTarget = epicMatch.target;
+                }
+              }
+            }
+            // When no remote rule can qualify this candidate and its HEAD is not on any other local
+            // branch, local canonical trunk checks cannot match so skip remote default discovery.
+            let skipRemoteDiscovery = false;
+            if (!eligible && !needsRemoteDefault) {
+              if (localTrunksCheckedLocally) {
+                skipRemoteDiscovery = true;
               } else {
-                target = null;
-                // Only fall back when origin itself returned empty HEAD output; never on outage or detached HEAD.
-                if (originHeadEmpty && remote === "origin") {
-                  for (const otherRemote of repoRemotes.remoteNames) {
-                    if (otherRemote === remote) continue;
-                    const fallbackBranch = yield* git.resolveDefaultBranchName(
-                      repositoryCwd,
-                      otherRemote,
-                    );
-                    if (fallbackBranch !== null) {
-                      target = { remote: otherRemote, branch: fallbackBranch };
-                      break;
+                const containing = yield* getContainingBranches();
+                if (
+                  containing !== null &&
+                  ![...containing].some((branchName) => branchName !== thread.branch)
+                ) {
+                  skipRemoteDiscovery = true;
+                }
+              }
+            }
+            if (!eligible && !skipRemoteDiscovery) {
+              if (target === undefined) {
+                let resolvedBranch = yield* git.resolveDefaultBranchName(repositoryCwd, remote);
+                let originHeadEmpty = false;
+                // Without a local HEAD ref, only the remote can identify its default;
+                // a conventional name may be a feature branch.
+                if (resolvedBranch === null) {
+                  const lsRemote = yield* Effect.exit(
+                    git.execute({
+                      operation: "StorageCleanup.resolveDefaultBranch",
+                      cwd: repositoryCwd,
+                      args: ["ls-remote", "--symref", "--", remote, "HEAD"],
+                      timeoutMs: 20_000,
+                    }),
+                  );
+                  if (Exit.isSuccess(lsRemote)) {
+                    resolvedBranch =
+                      /^ref: refs\/heads\/(.+)\tHEAD\r?$/m.exec(lsRemote.value.stdout)?.[1] ?? null;
+                    originHeadEmpty = lsRemote.value.stdout.trim() === "";
+                  }
+                }
+                if (resolvedBranch !== null) {
+                  target = { remote, branch: resolvedBranch };
+                } else {
+                  target = null;
+                  // Only fall back when origin itself returned empty HEAD output; never on outage or detached HEAD.
+                  if (originHeadEmpty && remote === "origin") {
+                    for (const otherRemote of repoRemotes.remoteNames) {
+                      if (otherRemote === remote) continue;
+                      const fallbackBranch = yield* git.resolveDefaultBranchName(
+                        repositoryCwd,
+                        otherRemote,
+                      );
+                      if (fallbackBranch !== null) {
+                        target = { remote: otherRemote, branch: fallbackBranch };
+                        break;
+                      }
                     }
                   }
                 }
+                defaultTargets.set(defaultTargetKey, target);
               }
-              defaultTargets.set(defaultTargetKey, target);
-            }
-            if (target === null) return keep("default branch is unavailable");
-            remote = target.remote;
-            branch = target.branch;
-            defaultRef = `refs/remotes/${remote}/${branch}`;
-            const refreshed =
-              refreshedDefaultRefs.get(repositoryCwd) ??
-              new Map<string, Exit.Exit<void, GitCommandError>>();
-            let refresh = refreshed.get(defaultRef);
-            if (refresh === undefined) {
-              refresh = yield* Effect.exit(
-                git.fetchRemoteTrackingBranch({
-                  cwd: repositoryCwd,
-                  remoteName: remote,
-                  remoteBranch: branch,
-                }),
-              );
-              refreshed.set(defaultRef, refresh);
-              refreshedDefaultRefs.set(repositoryCwd, refreshed);
-            }
-            yield* refresh;
-          }
-          const base = yield* git.resolveCommit({
-            cwd: repositoryCwd,
-            revision: defaultRef,
-          });
-          const ancestor = yield* git.execute({
-            operation: "StorageCleanup.integratedBranch",
-            cwd: worktreePath,
-            args: ["merge-base", "--is-ancestor", head.commitSha, base.commitSha],
-            allowNonZeroExit: true,
-          });
-          const integrated = ancestor.exitCode === 0;
-          eligible = integrated && unchangedApplies;
-          if (eligible)
-            removalReason =
-              remote === null
-                ? "no commits beyond the project branch"
-                : "no commits beyond the default branch";
-          // A subagent or cross-host delegated task's isolated branch ships through its parent's
-          // pull request or a direct merge, never a PR of its own, so a finished one counts once on default.
-          if (!eligible && integrated && remote !== null && delegatedFinished) {
-            eligible = true;
-            removalReason = "work is on the default branch";
-          }
-          if (!eligible && remote !== null && onMerge && thread.branch !== null) {
-            const pullRequest = yield* gitManager.branchPullRequest(
-              { cwd: worktreePath, branch: thread.branch },
-              { refresh: true, retryFailure: trigger === "manual", includeHeadRepository: true },
-            );
-            eligible = storageCleanupPullRequestMerged(pullRequest, {
-              branch: thread.branch,
-              defaultBranch: branch,
-              headSha: head.commitSha,
-              integrated,
-            });
-            if (eligible) removalReason = "pull request was merged";
-          }
-          // Squash and rebase merges leave a subagent's commits off the default branch, so
-          // its work counts as shipped when a parent's merged pull request head contains it.
-          if (
-            !eligible &&
-            delegatedFinished &&
-            onMerge &&
-            thread.lineage.relationshipToParent === "subagent" &&
-            remote !== null
-          ) {
-            const seen = new Set<string>([thread.id]);
-            let child: Pick<OrchestrationV2ThreadShell, "lineage"> = thread;
-            while (!eligible && child.lineage.relationshipToParent === "subagent") {
-              const parent = threadsById.get(child.lineage.parentThreadId!);
-              if (parent === undefined || seen.has(parent.id)) break;
-              seen.add(parent.id);
-              child = parent;
-              if (parent.branch === null || parent.branch === thread.branch) continue;
-              const pullRequest = yield* gitManager.branchPullRequest(
-                { cwd: worktreePath, branch: parent.branch },
-                { refresh: true, retryFailure: trigger === "manual", includeHeadRepository: true },
-              );
-              const headSha = pullRequest?.headSha;
+              if (target === null) {
+                remoteUnavailableReason = "default branch is unavailable";
+              } else {
+                remote = target.remote;
+                branch = target.branch;
+                defaultRef = `refs/remotes/${remote}/${branch}`;
+              }
               if (
-                pullRequest?.state !== "merged" ||
-                pullRequest.baseRef !== branch ||
-                typeof headSha !== "string" ||
-                !/^[0-9a-f]{40,64}$/i.test(headSha)
-              )
-                continue;
-              const shipped = yield* git.execute({
-                operation: "StorageCleanup.shippedThroughParent",
-                cwd: worktreePath,
-                args: ["merge-base", "--is-ancestor", head.commitSha, headSha],
-                allowNonZeroExit: true,
-              });
-              eligible = shipped.exitCode === 0;
-              if (eligible) removalReason = "parent's pull request was merged";
+                localMergeApplies &&
+                !delegatedFinished &&
+                !unchangedApplies &&
+                !localTrunksCheckedLocally
+              ) {
+                localTrunksCheckedLocally = true;
+                const localTrunkCheck = yield* checkLocalCanonicalTrunks(branch, true, false);
+                if (localTrunkCheck.matched) {
+                  eligible = true;
+                  removalReason = localTrunkCheck.reason;
+                  localMergeTarget = localTrunkCheck.target;
+                }
+              }
+              if (!eligible && needsRemoteDefault && defaultRef !== null && branch !== null) {
+                const refreshed =
+                  refreshedDefaultRefs.get(repositoryCwd) ??
+                  new Map<string, Exit.Exit<void, GitCommandError>>();
+                let refresh = refreshed.get(defaultRef);
+                if (refresh === undefined) {
+                  refresh = yield* Effect.exit(
+                    git.fetchRemoteTrackingBranch({
+                      cwd: repositoryCwd,
+                      remoteName: remote,
+                      remoteBranch: branch,
+                    }),
+                  );
+                  refreshed.set(defaultRef, refresh);
+                  refreshedDefaultRefs.set(repositoryCwd, refreshed);
+                }
+                if (Exit.isFailure(refresh)) {
+                  remoteRefreshError = refresh;
+                }
+              }
+              if (
+                !eligible &&
+                needsRemoteDefault &&
+                defaultRef !== null &&
+                remoteRefreshError === null
+              ) {
+                const base = yield* git.resolveCommit({
+                  cwd: repositoryCwd,
+                  revision: defaultRef,
+                });
+                const integrated = yield* isCommitAncestor(
+                  worktreePath,
+                  head.commitSha,
+                  base.commitSha,
+                );
+                eligible = integrated && unchangedApplies;
+                if (eligible) removalReason = "no commits beyond the default branch";
+                // A subagent or cross-host delegated task's isolated branch ships through its parent's
+                // pull request or a direct merge, never a PR of its own, so a finished one counts once on default.
+                if (!eligible && integrated && delegatedFinished) {
+                  eligible = true;
+                  removalReason = "work is on the default branch";
+                }
+                if (!eligible && prOnMerge && thread.branch !== null && branch !== null) {
+                  const pullRequest = yield* gitManager.branchPullRequest(
+                    { cwd: worktreePath, branch: thread.branch },
+                    {
+                      refresh: true,
+                      retryFailure: trigger === "manual",
+                      includeHeadRepository: true,
+                    },
+                  );
+                  eligible = storageCleanupPullRequestMerged(pullRequest, {
+                    branch: thread.branch,
+                    defaultBranch: branch,
+                    headSha: head.commitSha,
+                    integrated,
+                  });
+                  if (eligible) removalReason = "pull request was merged";
+                }
+                // Squash and rebase merges leave a subagent's commits off the default branch, so
+                // its work counts as shipped when a parent's merged pull request head contains it.
+                if (
+                  !eligible &&
+                  delegatedFinished &&
+                  prOnMerge &&
+                  thread.lineage.relationshipToParent === "subagent" &&
+                  branch !== null
+                ) {
+                  const seen = new Set<string>([thread.id]);
+                  let child: Pick<OrchestrationV2ThreadShell, "lineage"> = thread;
+                  while (!eligible && child.lineage.relationshipToParent === "subagent") {
+                    const parent = threadsById.get(child.lineage.parentThreadId!);
+                    if (parent === undefined || seen.has(parent.id)) break;
+                    seen.add(parent.id);
+                    child = parent;
+                    if (parent.branch === null || parent.branch === thread.branch) continue;
+                    const pullRequest = yield* gitManager.branchPullRequest(
+                      { cwd: worktreePath, branch: parent.branch },
+                      {
+                        refresh: true,
+                        retryFailure: trigger === "manual",
+                        includeHeadRepository: true,
+                      },
+                    );
+                    const headSha = pullRequest?.headSha;
+                    if (
+                      pullRequest?.state !== "merged" ||
+                      pullRequest.baseRef !== branch ||
+                      typeof headSha !== "string" ||
+                      !/^[0-9a-f]{40,64}$/i.test(headSha)
+                    )
+                      continue;
+                    const shipped = yield* isCommitAncestor(worktreePath, head.commitSha, headSha);
+                    eligible = shipped;
+                    if (eligible) removalReason = "parent's pull request was merged";
+                  }
+                }
+              }
+              // Local canonical trunk & epic/parent worktree checks handle local merges when origin
+              // lags behind local trunk, is offline, or work merged into an active epic worktree.
+              if (!eligible && localMergeApplies && needsRemoteDefault) {
+                if (!localTrunksCheckedLocally) {
+                  const localTrunkCheck = yield* checkLocalCanonicalTrunks(branch, true, false);
+                  if (localTrunkCheck.matched) {
+                    eligible = true;
+                    removalReason = localTrunkCheck.reason;
+                    localMergeTarget = localTrunkCheck.target;
+                  }
+                }
+                if (!eligible && !epicCheckedLocally) {
+                  const epicMatch = yield* checkEpicOrIntegrationWorktree();
+                  if (epicMatch !== null) {
+                    eligible = true;
+                    removalReason = epicMatch.reason;
+                    localMergeTarget = epicMatch.target;
+                  }
+                }
+              }
+              if (!eligible) {
+                if (remoteUnavailableReason !== null) return keep(remoteUnavailableReason);
+                if (remoteRefreshError !== null) yield* remoteRefreshError;
+              }
             }
           }
-          if (!eligible && remote === null)
-            return keep(integrated ? notDueReason : "has commits beyond the project branch");
         }
         if (!eligible) return keep(notDueReason);
         if (taskFolder !== null) return yield* removeTaskFolder(taskFolder, head.commitSha);
@@ -2033,8 +2992,25 @@ const make = Effect.gen(function* () {
         const inspection = yield* measureWorktree(worktreePath, true);
         if (inspection.reason !== null) return keep(inspection.reason);
         const bytes = inspection.bytes;
-        yield* withWorkspaceLease(
-          worktreePath,
+        const worktreeRealPath = yield* fs
+          .realPath(worktreePath)
+          .pipe(Effect.orElseSucceed(() => worktreePath));
+        const leasePaths = [worktreePath, worktreeRealPath];
+        if (localMergeTarget !== null) {
+          const targetRawPath = path.resolve(
+            localMergeTarget.kind === "branch"
+              ? localMergeTarget.cwd
+              : localMergeTarget.worktreePath,
+          );
+          const targetCheckoutRoot = yield* resolveCheckoutRoot(targetRawPath);
+          const targetRealPath = yield* fs
+            .realPath(targetRawPath)
+            .pipe(Effect.orElseSucceed(() => targetRawPath));
+          leasePaths.push(targetRawPath, targetRealPath);
+          if (targetCheckoutRoot !== null) leasePaths.push(targetCheckoutRoot);
+        }
+        yield* withOrderedWorkspaceLeases(
+          leasePaths,
           Effect.gen(function* () {
             const pathReason = yield* worktreePathReason(worktreePath);
             if (pathReason !== null) return keep(pathReason);
@@ -2057,6 +3033,65 @@ const make = Effect.gen(function* () {
               if (changes !== null) return keep(changes);
             }
             const repository = yield* worktreeRepository(worktreePath);
+            // Revalidate local/epic merge target identity, checkout state, and ancestry right
+            // before deletion under the ordered leases so concurrent resets cannot slip through.
+            if (localMergeTarget !== null) {
+              const targetRepoCwd =
+                localMergeTarget.kind === "branch"
+                  ? localMergeTarget.cwd
+                  : localMergeTarget.worktreePath;
+              const liveWorktreeCommonDir = yield* resolveCommonDir(worktreePath, true);
+              const liveTargetCommonDir = yield* resolveCommonDir(targetRepoCwd, true);
+              let latestTargetSha: string | null = null;
+              if (
+                liveWorktreeCommonDir !== null &&
+                liveTargetCommonDir !== null &&
+                liveWorktreeCommonDir === liveTargetCommonDir
+              ) {
+                if (localMergeTarget.kind === "branch") {
+                  const branchName = localMergeTarget.ref.startsWith("refs/heads/")
+                    ? localMergeTarget.ref.slice("refs/heads/".length)
+                    : localMergeTarget.ref;
+                  latestTargetSha = yield* resolveLocalBranchCommit(
+                    localMergeTarget.cwd,
+                    branchName,
+                    true,
+                  );
+                } else {
+                  const targetHead = yield* git
+                    .execute({
+                      operation: "StorageCleanup.revalidateMergeTarget",
+                      cwd: localMergeTarget.worktreePath,
+                      args: ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                      allowNonZeroExit: true,
+                    })
+                    .pipe(Effect.orElseSucceed(() => null));
+                  const targetRef = yield* git
+                    .execute({
+                      operation: "StorageCleanup.revalidateMergeTargetBranch",
+                      cwd: localMergeTarget.worktreePath,
+                      args: ["symbolic-ref", "--quiet", "HEAD"],
+                      allowNonZeroExit: true,
+                    })
+                    .pipe(Effect.orElseSucceed(() => null));
+                  const branchMatches =
+                    localMergeTarget.expectedBranch === null
+                      ? targetRef !== null && targetRef.exitCode === 1
+                      : targetRef !== null &&
+                        targetRef.exitCode === 0 &&
+                        targetRef.stdout.trim() === `refs/heads/${localMergeTarget.expectedBranch}`;
+                  if (branchMatches && targetHead !== null && targetHead.exitCode === 0) {
+                    latestTargetSha = targetHead.stdout.trim();
+                  }
+                }
+              }
+              const stillMerged =
+                latestTargetSha !== null &&
+                (yield* isCommitAncestor(worktreePath, head.commitSha, latestTargetSha)) &&
+                (!localMergeTarget.requireSideBranchMerge ||
+                  (yield* isSideBranchMerge(worktreePath, head.commitSha, latestTargetSha)));
+              if (!stillMerged) return keep("merge target changed since check");
+            }
             // Forced removal already discards local files; do not widen its final-check window.
             if (settings.worktreeKeepWhen === "tracked-changes" && !submodules.force)
               yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
