@@ -77,6 +77,7 @@ export class TurnTimingTracker {
   private inferredApiCalls = 0;
   private reportedApiCalls = 0;
   private readonly activeForegroundTools = new Set<string>();
+  private toolStepBoundaryInferenceMs: number | null = null;
   private readonly ttftSamplesMs: Array<number> = [];
 
   constructor(input: {
@@ -136,6 +137,7 @@ export class TurnTimingTracker {
    */
   pause(now: DateTime.Utc, options?: { readonly hasModelActivity?: boolean }): void {
     const t = this.clamp(now);
+    this.toolStepBoundaryInferenceMs = null;
     if (this.phase === "inference") {
       if (this.hasInferenceActivity || options?.hasModelActivity === true) {
         this.inferenceMs += t - this.phaseStartedAtMs;
@@ -156,7 +158,7 @@ export class TurnTimingTracker {
     this.resumeIfPaused(this.clamp(now));
   }
 
-  onModelToken(now: DateTime.Utc): void {
+  onModelToken(now: DateTime.Utc, options?: { readonly sampleTtft?: boolean }): void {
     const t = this.clamp(now);
     this.resumeIfPaused(t);
     if (this.phase === "tool") {
@@ -172,7 +174,9 @@ export class TurnTimingTracker {
       return;
     }
     if (!this.firstTokenSeenInCall) {
-      this.ttftSamplesMs.push(Math.max(0, Math.round(t - this.phaseStartedAtMs)));
+      if (options?.sampleTtft !== false) {
+        this.ttftSamplesMs.push(Math.max(0, Math.round(t - this.phaseStartedAtMs)));
+      }
       this.firstTokenSeenInCall = true;
     }
     this.hasInferenceActivity = true;
@@ -184,12 +188,16 @@ export class TurnTimingTracker {
     this.reportedApiCalls += 1;
   }
 
-  onToolStart(toolId: string, now: DateTime.Utc): void {
+  onToolStart(
+    toolId: string,
+    now: DateTime.Utc,
+    options?: { readonly countApiCall?: boolean },
+  ): void {
     const t = this.clamp(now);
     this.resumeIfPaused(t);
     if (this.phase === "inference") {
       this.inferenceMs += t - this.phaseStartedAtMs;
-      if (!this.callCountedInPhase) {
+      if (!this.callCountedInPhase && options?.countApiCall !== false) {
         this.inferredApiCalls += 1;
         this.callCountedInPhase = true;
       }
@@ -201,11 +209,75 @@ export class TurnTimingTracker {
     this.activeForegroundTools.add(toolId);
   }
 
+  /**
+   * Marks the latest point in the current step where model output finished before post-response
+   * tool execution (including itemless tools). Unlike `onToolStart`, this does not bill tool time
+   * until `closeToolStep` confirms the step actually completed at a usage boundary.
+   */
+  markToolStepBoundary(now: DateTime.Utc): void {
+    const t = this.clamp(now);
+    this.resumeIfPaused(t);
+    this.toolStepBoundaryInferenceMs =
+      this.inferenceMs + (this.phase === "inference" ? t - this.phaseStartedAtMs : 0);
+  }
+
+  clearToolStepBoundary(): void {
+    this.toolStepBoundaryInferenceMs = null;
+  }
+
+  /**
+   * Closes a confirmed post-response tool step: ends any open foreground tools (e.g. yielded PTYs)
+   * and reclassifies any remaining uncredited time since `markToolStepBoundary` into `toolMs`
+   * without double-counting native tool spans that already ran inside the step.
+   */
+  closeToolStep(now: DateTime.Utc, options?: { readonly countApiCall?: boolean }): void {
+    const t = this.clamp(now);
+    this.resumeIfPaused(t);
+    const boundaryInferenceMs = this.toolStepBoundaryInferenceMs;
+    this.toolStepBoundaryInferenceMs = null;
+    if (this.activeForegroundTools.size > 0) {
+      this.endAllForegroundTools(now);
+    }
+    if (boundaryInferenceMs !== null) {
+      const currentInferenceMs =
+        this.inferenceMs + (this.phase === "inference" ? t - this.phaseStartedAtMs : 0);
+      const uncreditedToolMs = Math.max(0, currentInferenceMs - boundaryInferenceMs);
+      this.inferenceMs = Math.min(currentInferenceMs, boundaryInferenceMs);
+      this.toolMs += uncreditedToolMs;
+      if (!this.callCountedInPhase && options?.countApiCall !== false) {
+        this.inferredApiCalls += 1;
+      }
+      this.phase = "inference";
+      this.phaseStartedAtMs = t;
+      this.firstTokenSeenInCall = false;
+      this.callCountedInPhase = false;
+      this.hasInferenceActivity = false;
+    }
+  }
+
   onToolEnd(toolId: string, now: DateTime.Utc): void {
     if (!this.activeForegroundTools.has(toolId)) return;
     const t = this.clamp(now);
     this.activeForegroundTools.delete(toolId);
     if (this.phase === "tool" && this.activeForegroundTools.size === 0) {
+      this.toolMs += t - this.phaseStartedAtMs;
+      this.phase = "inference";
+      this.phaseStartedAtMs = t;
+      this.firstTokenSeenInCall = false;
+      this.callCountedInPhase = false;
+      this.hasInferenceActivity = false;
+    }
+  }
+
+  /**
+   * Ends all currently active foreground tools at once (e.g. when a provider step-end boundary
+   * closes tools that yielded into background execution).
+   */
+  endAllForegroundTools(now: DateTime.Utc): void {
+    if (this.activeForegroundTools.size === 0) return;
+    const t = this.clamp(now);
+    this.activeForegroundTools.clear();
+    if (this.phase === "tool") {
       this.toolMs += t - this.phaseStartedAtMs;
       this.phase = "inference";
       this.phaseStartedAtMs = t;

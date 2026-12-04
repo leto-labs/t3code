@@ -146,4 +146,104 @@ describe("TurnTimingTracker", () => {
       ttftMsP50: 200,
     });
   });
+
+  it("closes overlapping foreground tools as an exact interval union on endAllForegroundTools", () => {
+    const tracker = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Call 1: [0..2000] (2000ms), TTFT = 400ms
+    tracker.onModelToken(at(400));
+    tracker.onToolStart("__codex_step__", at(2_000));
+    tracker.onToolStart("cmd-1", at(2_100));
+    tracker.onToolStart("mcp-1", at(2_500));
+    tracker.onToolEnd("cmd-1", at(3_500));
+    // Step closes at 7000 while __codex_step__ and mcp-1 are still open -> exact union [2000..7000] = 5000ms
+    tracker.onApiUsage(at(7_000));
+    tracker.endAllForegroundTools(at(7_000));
+    // Call 2: [7000..10000] (3000ms), TTFT = 600ms
+    tracker.onModelToken(at(7_600));
+    tracker.onApiUsage(at(10_000));
+
+    assert.deepStrictEqual(tracker.finalize({ completedAt: at(10_000), outputTokens: 250 }), {
+      queueMs: 0,
+      inferenceMs: 5_000,
+      toolMs: 5_000,
+      apiCallCount: 2,
+      ttftMsP50: 500,
+      outputTokPerS: 50,
+    });
+  });
+
+  it("supports countApiCall: false so pre-step fast tools do not double-count apiCallCount", () => {
+    const tracker = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Call 1: [0..1000] (1000ms) -> fast cmd [1000..1200] (200ms) -> 50ms gap -> step [1250..4250] (3000ms)
+    tracker.onModelToken(at(300));
+    tracker.onToolStart("fast-cmd", at(1_000));
+    tracker.onToolEnd("fast-cmd", at(1_200));
+    tracker.onToolStart("__codex_step__", at(1_250), { countApiCall: false });
+    tracker.onApiUsage(at(4_250));
+    tracker.endAllForegroundTools(at(4_250));
+
+    assert.deepStrictEqual(
+      tracker.finalize({ completedAt: at(4_250), outputTokens: 105, hasModelActivity: true }),
+      {
+        queueMs: 0,
+        inferenceMs: 1_050,
+        toolMs: 3_200,
+        apiCallCount: 1,
+        ttftMsP50: 300,
+        outputTokPerS: 100,
+      },
+    );
+  });
+
+  it("credits itemless tail tool time cleanly after mixed native tool and same-response commentary", () => {
+    const tracker = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Call 1: TTFT 500 -> moderation at 2000 -> webSearch [2100..2700] (600ms)
+    // -> same-response commentary [2800..3000] -> itemless wait [3000..48000] (45000ms)
+    // -> Call 2 [48000..51000] (TTFT 1000).
+    tracker.onModelToken(at(500));
+    tracker.markToolStepBoundary(at(2_000));
+    tracker.onToolStart("ws-1", at(2_100));
+    tracker.onToolEnd("ws-1", at(2_700));
+    tracker.onModelToken(at(2_800), { sampleTtft: false });
+    tracker.markToolStepBoundary(at(2_800));
+    tracker.markToolStepBoundary(at(3_000));
+    tracker.onApiUsage(at(48_000));
+    tracker.closeToolStep(at(48_000), { countApiCall: false });
+    tracker.onModelToken(at(49_000));
+    tracker.onApiUsage(at(51_000));
+
+    assert.deepStrictEqual(tracker.finalize({ completedAt: at(51_000), outputTokens: 270 }), {
+      queueMs: 0,
+      inferenceMs: 5_400,
+      toolMs: 45_600,
+      apiCallCount: 2,
+      ttftMsP50: 750,
+      outputTokPerS: 50,
+    });
+  });
+
+  it("does not bill an unclosed step boundary to toolMs when finalized directly on interrupt", () => {
+    const tracker = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    tracker.onModelToken(at(500));
+    tracker.markToolStepBoundary(at(2_000));
+    assert.deepStrictEqual(tracker.finalize({ completedAt: at(9_000) }), {
+      queueMs: 0,
+      inferenceMs: 9_000,
+      toolMs: 0,
+      apiCallCount: 1,
+      ttftMsP50: 500,
+    });
+  });
 });
