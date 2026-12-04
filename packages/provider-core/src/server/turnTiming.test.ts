@@ -246,4 +246,219 @@ describe("TurnTimingTracker", () => {
       ttftMsP50: 500,
     });
   });
+
+  it("bills userWaitMs cleanly without overlapping toolMs or inferenceMs and preserves tool resumption", () => {
+    const tracker = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Call 1: [0..1000] (1000ms), TTFT = 200ms
+    tracker.onModelToken(at(200));
+    tracker.onToolStart("cmd-1", at(1_000));
+    // Tool pre-approval setup: [1000..1500] (500ms) -> human approval [1500..11500] (10000ms)
+    tracker.onUserWaitStart("req-1", at(1_500));
+    // Incidental stream event during human wait does not break user_wait.
+    tracker.onModelToken(at(5_000));
+    tracker.onUserWaitEnd("req-1", at(11_500));
+    // Tool runs [11500..13000] (1500ms) -> Call 2 [13000..15000] (2000ms), TTFT = 400ms
+    tracker.onToolEnd("cmd-1", at(13_000));
+    tracker.onModelToken(at(13_400));
+    tracker.onApiUsage(at(15_000));
+
+    assert.deepStrictEqual(tracker.finalize({ completedAt: at(15_000), outputTokens: 300 }), {
+      queueMs: 0,
+      inferenceMs: 3_000,
+      toolMs: 2_000,
+      userWaitMs: 10_000,
+      apiCallCount: 2,
+      ttftMsP50: 300,
+      outputTokPerS: 100,
+    });
+  });
+
+  it("isolates pre-token and mid-stream retryMs and suppresses corrupted post-retry TTFT", () => {
+    const preToken = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Pre-token 429 at 1000 -> backoff [1000..5000] -> retried response [5000..7000]
+    preToken.onRetryStart(at(1_000));
+    preToken.onRetryEnd(at(5_000));
+    preToken.onModelToken(at(5_200));
+    preToken.onApiUsage(at(7_000));
+    assert.deepStrictEqual(preToken.finalize({ completedAt: at(7_000), outputTokens: 200 }), {
+      queueMs: 0,
+      inferenceMs: 2_000,
+      toolMs: 0,
+      retryMs: 5_000,
+      apiCallCount: 1,
+      outputTokPerS: 100,
+    });
+
+    const midStream = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Attempt 1 streams [0..2000] (TTFT 400), disconnects -> backoff [2000..6000] -> Attempt 2 [6000..9000]
+    midStream.onModelToken(at(400));
+    midStream.onRetryStart(at(2_000));
+    midStream.onRetryEnd(at(6_000));
+    midStream.onModelToken(at(6_000));
+    midStream.onApiUsage(at(9_000));
+    assert.deepStrictEqual(midStream.finalize({ completedAt: at(9_000), outputTokens: 250 }), {
+      queueMs: 0,
+      inferenceMs: 5_000,
+      toolMs: 0,
+      retryMs: 4_000,
+      apiCallCount: 1,
+      ttftMsP50: 400,
+      outputTokPerS: 50,
+    });
+
+    // Mid-stream disconnect that fails/stops during retry without recovery still counts the call
+    // that produced tokens, rather than reporting ttftMsP50 with apiCallCount: 0.
+    const unrecovered = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    unrecovered.onModelToken(at(400));
+    unrecovered.onRetryStart(at(2_000));
+    assert.deepStrictEqual(unrecovered.finalize({ completedAt: at(6_000) }), {
+      queueMs: 0,
+      inferenceMs: 2_000,
+      toolMs: 0,
+      retryMs: 4_000,
+      apiCallCount: 1,
+      ttftMsP50: 400,
+    });
+
+    // Pre-token 429 that fails without recovery still reports apiCallCount: 0 and no TTFT.
+    const preTokenUnrecovered = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    preTokenUnrecovered.onRetryStart(at(1_000));
+    assert.deepStrictEqual(preTokenUnrecovered.finalize({ completedAt: at(5_000) }), {
+      queueMs: 0,
+      inferenceMs: 0,
+      toolMs: 0,
+      retryMs: 5_000,
+      apiCallCount: 0,
+    });
+  });
+
+  it("tracks backgroundHoldMs cleanly and wakes without phantom API calls or leaked debounce", () => {
+    const tracker = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Call 1 [0..2000] (TTFT 300) -> prompt settles into background hold [2000..32000] (30000ms)
+    tracker.onModelToken(at(300));
+    tracker.enterBackgroundHold(at(2_000), { hasModelActivity: true });
+    // Post-settle continuation wakes at 32000 -> Call 2 [32000..34000] (2000ms)
+    tracker.onModelToken(at(32_000));
+    // Quiet at 34000 -> 3000ms deferred finalize debounce excluded by pause
+    tracker.pause(at(34_000), { hasModelActivity: true });
+
+    assert.deepStrictEqual(
+      tracker.finalize({ completedAt: at(37_000), outputTokens: 400, hasModelActivity: true }),
+      {
+        queueMs: 0,
+        inferenceMs: 4_000,
+        toolMs: 0,
+        backgroundHoldMs: 30_000,
+        apiCallCount: 2,
+        ttftMsP50: 300,
+        outputTokPerS: 100,
+      },
+    );
+  });
+
+  it("tracks foreground subagentWaitMs with nested userWaitMs and no overlap with toolMs", () => {
+    const tracker = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Call 1 [0..1000] (TTFT 250) -> foreground subagent [1000..2000] -> approval [2000..7000]
+    // -> subagent resumes [7000..17000] -> Call 2 [17000..19000] (TTFT 350)
+    tracker.onModelToken(at(250));
+    tracker.onSubagentWaitStart("sub-1", at(1_000));
+    assert.strictEqual(tracker.hasActiveForegroundWork(), true);
+    tracker.onUserWaitStart("req-sub", at(2_000));
+    tracker.onUserWaitEnd("req-sub", at(7_000));
+    tracker.onSubagentWaitEnd("sub-1", at(17_000));
+    assert.strictEqual(tracker.hasActiveForegroundWork(), false);
+    tracker.onModelToken(at(17_350));
+    tracker.onApiUsage(at(19_000));
+
+    assert.deepStrictEqual(tracker.finalize({ completedAt: at(19_000), outputTokens: 300 }), {
+      queueMs: 0,
+      inferenceMs: 3_000,
+      toolMs: 0,
+      userWaitMs: 5_000,
+      subagentWaitMs: 11_000,
+      apiCallCount: 2,
+      ttftMsP50: 300,
+      outputTokPerS: 100,
+    });
+  });
+
+  it("keeps userWaitMs out of closeToolStep uncredited tail reclassification", () => {
+    const tracker = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Call 1 [0..2000] -> boundary at 2000 -> approval [2000..12000] (10000ms)
+    // -> itemless tool [12000..15000] (3000ms) -> usage at 15000 -> Call 2 [15000..17000]
+    tracker.onModelToken(at(400));
+    tracker.markToolStepBoundary(at(2_000));
+    tracker.onUserWaitStart("approval-1", at(2_000), { countApiCall: false });
+    tracker.onUserWaitEnd("approval-1", at(12_000));
+    tracker.onApiUsage(at(15_000));
+    tracker.closeToolStep(at(15_000), { countApiCall: false });
+    tracker.onModelToken(at(15_600));
+    tracker.onApiUsage(at(17_000));
+
+    assert.deepStrictEqual(tracker.finalize({ completedAt: at(17_000), outputTokens: 400 }), {
+      queueMs: 0,
+      inferenceMs: 4_000,
+      toolMs: 3_000,
+      userWaitMs: 10_000,
+      apiCallCount: 2,
+      ttftMsP50: 500,
+      outputTokPerS: 100,
+    });
+  });
+
+  it("carries onApiUsage inference evidence across backgroundHold and retry transitions without fabricating TTFT", () => {
+    const intoHold = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Usage reported at 4000ms with no prior token event -> immediately enters background hold [4000..10000].
+    intoHold.onApiUsage(at(4_000));
+    intoHold.enterBackgroundHold(at(4_000));
+    assert.deepStrictEqual(intoHold.finalize({ completedAt: at(10_000) }), {
+      queueMs: 0,
+      inferenceMs: 4_000,
+      toolMs: 0,
+      backgroundHoldMs: 6_000,
+      apiCallCount: 1,
+    });
+
+    const intoRetry = new TurnTimingTracker({
+      runRequestedAt: at(0),
+      turnStartedAt: at(0),
+    });
+    // Usage reported at 4000ms -> retry starts at 4000ms -> [0..4000] stays in inferenceMs, [4000..9000] in retryMs.
+    intoRetry.onApiUsage(at(4_000));
+    intoRetry.onRetryStart(at(4_000));
+    assert.deepStrictEqual(intoRetry.finalize({ completedAt: at(9_000) }), {
+      queueMs: 0,
+      inferenceMs: 4_000,
+      toolMs: 0,
+      retryMs: 5_000,
+      apiCallCount: 1,
+    });
+  });
 });

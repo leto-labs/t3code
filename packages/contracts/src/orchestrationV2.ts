@@ -1486,6 +1486,14 @@ export const OrchestrationV2ProviderTurnTiming = Schema.Struct({
   ttftMsP50: Schema.optional(NonNegativeInt),
   /** Output tokens per second of inference time when inferenceMs >= 1000. */
   outputTokPerS: Schema.optional(Schema.Number),
+  /** Time paused awaiting human approval/input runtime requests (ms). */
+  userWaitMs: Schema.optional(NonNegativeInt),
+  /** Time spent in provider rate-limit or stream retry backoff (ms). */
+  retryMs: Schema.optional(NonNegativeInt),
+  /** Time held open waiting on deferred background work after prompt settlement or schedule grace (ms). */
+  backgroundHoldMs: Schema.optional(NonNegativeInt),
+  /** Time spent blocked on foreground subagent waits (ms). */
+  subagentWaitMs: Schema.optional(NonNegativeInt),
 });
 export type OrchestrationV2ProviderTurnTiming = typeof OrchestrationV2ProviderTurnTiming.Type;
 

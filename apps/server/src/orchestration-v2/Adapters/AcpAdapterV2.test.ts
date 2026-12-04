@@ -5386,8 +5386,23 @@ describe("AcpAdapterV2", () => {
         requestId: pending.runtimeRequest.id,
         decision: "accept",
       });
-      const [approved] = yield* harness.terminals(1);
-      assert.equal(approved?.status, "completed");
+      const completedTurnEvents = Array.from(
+        yield* harness.runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+        ),
+      );
+      const completedTurn = completedTurnEvents.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      const terminal = completedTurnEvents.findLast((event) => event.type === "turn.terminal");
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      assert.equal(completedTurn?.type, "provider_turn.updated");
+      if (completedTurn?.type === "provider_turn.updated") {
+        assert.equal(completedTurn.providerTurn.turnTiming?.userWaitMs, 3_600_000);
+        assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+      }
       assert.lengthOf(harness.natives, 1);
     }).pipe(Effect.provide(layerTest)),
   );
