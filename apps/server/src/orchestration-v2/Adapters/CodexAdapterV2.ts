@@ -2813,6 +2813,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (providerRetry === undefined) {
             return;
           }
+          context.timing.onRetryEnd(updatedAt);
           context.recoveredProviderRetries = (context.recoveredProviderRetries ?? 0) + 1;
           yield* emitProviderEvent({
             type: "turn_item.updated",
@@ -4378,7 +4379,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }
         };
 
-        const closeCompletedResponseStep = (context: ActiveCodexTurnContext, now: DateTime.Utc) => {
+        const closeCompletedResponseStep = Effect.fnUntraced(function* (
+          context: ActiveCodexTurnContext,
+          now: DateTime.Utc,
+        ) {
           const wasStepCallCounted = context.stepCallCounted;
           context.stepResponseCompleted = false;
           context.stepModerationActive = false;
@@ -4386,21 +4390,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           context.stepHasModelToken = true;
           context.stepHasClientTool = false;
           context.stepCallCounted = false;
-          recordYieldedCommands(context, now);
+          yield* recordYieldedCommands(context, now);
           context.timing.closeToolStep(now, { countApiCall: !wasStepCallCounted });
-        };
+        });
 
-        const recordCodexModelActivity = (
+        const recordCodexModelActivity = Effect.fnUntraced(function* (
           context: ActiveCodexTurnContext,
           now: DateTime.Utc,
           options: { readonly token: boolean; readonly isItemStart?: boolean },
-        ) => {
+        ) {
           if (context.stepResponseCompleted && (options.isItemStart === true || options.token)) {
-            closeCompletedResponseStep(context, now);
+            yield* closeCompletedResponseStep(context, now);
           }
           if (options.isItemStart === true) {
             const yieldedAny = context.unyieldedCommandIds.size > 0;
-            recordYieldedCommands(context, now);
+            yield* recordYieldedCommands(context, now);
             if (yieldedAny) {
               context.stepModerationActive = false;
               context.stepResponseCompleted = false;
@@ -4430,25 +4434,75 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (context.stepModerationActive) {
             context.timing.markToolStepBoundary(now);
           }
-        };
+        });
 
-        const recordYieldedCommands = (
+        const recordYieldedCommands = Effect.fnUntraced(function* (
           context: ActiveCodexTurnContext,
           yieldedAt: DateTime.Utc,
           filter?: (commandId: string) => boolean,
-        ) => {
+        ) {
           if (context.unyieldedCommandIds.size === 0) return;
+          const newlyYielded: Array<string> = [];
           for (const commandId of context.unyieldedCommandIds) {
             if (filter !== undefined && !filter(commandId)) continue;
             context.unyieldedCommandIds.delete(commandId);
             context.neededUsageCountForYield.delete(commandId);
             context.yieldedCommandAt.set(commandId, yieldedAt);
             context.timing.onToolYield(commandId, yieldedAt);
+            newlyYielded.push(commandId);
           }
           if (context.unyieldedCommandIds.size === 0) {
             context.pendingUsageForCurrentCall = true;
           }
-        };
+          if (newlyYielded.length === 0) return;
+          const trackedByItem = (yield* Ref.get(runningCommandItemsByTurn)).get(
+            context.nativeTurnId,
+          );
+          if (trackedByItem === undefined) return;
+          for (const commandId of newlyYielded) {
+            const tracked = trackedByItem.get(commandId);
+            if (tracked === undefined) continue;
+            const nodeId = idAllocator.derive.nodeFromProviderItem({
+              driver: CODEX_PROVIDER,
+              nativeItemId: tracked.id,
+            });
+            const turnItemId = idAllocator.derive.turnItemFromProviderItem({
+              driver: CODEX_PROVIDER,
+              nativeItemId: tracked.id,
+            });
+            const { ordinal, startedAt } = yield* resolveItemPosition(context, tracked.id);
+            yield* emitProviderEvent({
+              type: "turn_item.updated",
+              driver: CODEX_PROVIDER,
+              turnItem: {
+                id: turnItemId,
+                threadId: context.projectionThreadId,
+                runId: context.projectionRunId,
+                nodeId,
+                providerThreadId: context.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef: codexNativeItemRef(tracked.id),
+                parentItemId: null,
+                ordinal,
+                status: "running",
+                title: null,
+                startedAt,
+                yieldedAt,
+                completedAt: null,
+                updatedAt: yieldedAt,
+                type: "command_execution",
+                input: tracked.command,
+                ...(tracked.aggregatedOutput === undefined
+                  ? {}
+                  : { output: tracked.aggregatedOutput }),
+                // Matches the continuation offered when it completes after the turn.
+                ...(context.subagent === null && continuationRequests !== undefined
+                  ? { completionWake: "always" as const }
+                  : {}),
+              },
+            });
+          }
+        });
 
         const appendReasoning = Effect.fn("CodexAdapterV2.appendReasoning")(function* (
           payload: { turnId: string; itemId: string; delta: string },
@@ -4459,7 +4513,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (context === undefined || payload.delta.length === 0) return;
           const now = yield* DateTime.now;
           yield* completeProviderRetry(context, now);
-          recordCodexModelActivity(context, now, { token: true });
+          yield* recordCodexModelActivity(context, now, { token: true });
           const itemId = reasoningPartKey(payload.turnId, payload.itemId, stream, index);
           // Reserve positions before delayed flushes so later tools stay after them.
           yield* resolveItemOrdinal(context, itemId);
@@ -5448,12 +5502,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         yield* client.handleServerNotification("item/agentMessage/delta", (payload) =>
           Effect.gen(function* () {
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
-            if (context !== undefined) {
+            if (context !== undefined && !context.asyncMessageIds.has(payload.itemId)) {
               const now = yield* DateTime.now;
               yield* completeProviderRetry(context, now);
-              if (!context.asyncMessageIds.has(payload.itemId)) {
-                recordCodexModelActivity(context, now, { token: true });
-              }
+              yield* recordCodexModelActivity(context, now, { token: true });
             }
             yield* agentMessageDeltas.append({
               turnId: payload.turnId,
@@ -5469,7 +5521,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             Effect.gen(function* () {
               const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
               if (context === undefined) return;
-              recordYieldedCommands(context, yield* DateTime.now, (id) => id === payload.itemId);
+              yield* recordYieldedCommands(
+                context,
+                yield* DateTime.now,
+                (id) => id === payload.itemId,
+              );
             }).pipe(Effect.orDie),
         );
 
@@ -5508,7 +5564,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const now = yield* DateTime.now;
             yield* completeProviderRetry(context, now);
-            recordCodexModelActivity(context, now, { token: true });
+            yield* recordCodexModelActivity(context, now, { token: true });
             yield* planDeltas.append({
               turnId: payload.turnId,
               itemId: payload.itemId,
@@ -5616,7 +5672,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const now = yield* DateTime.now;
             if (context.stepResponseCompleted) {
-              closeCompletedResponseStep(context, now);
+              yield* closeCompletedResponseStep(context, now);
             }
             // Distinguishes a completed upstream response (even with null usage) from a stale refresh.
             context.stepModerationActive = true;
@@ -5633,7 +5689,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const now = yield* DateTime.now;
             if (context.stepResponseCompleted) {
-              closeCompletedResponseStep(context, now);
+              yield* closeCompletedResponseStep(context, now);
             }
             // Mark the tentative step boundary without billing toolMs until thread/tokenUsage/updated
             // confirms step completion; same-response output advances it and errors/interrupts drop it.
@@ -5671,10 +5727,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               context.timing.onApiUsage(now);
               if (context.stepModerationActive) {
                 context.stepModerationActive = false;
-                recordYieldedCommands(context, now);
+                yield* recordYieldedCommands(context, now);
                 context.timing.closeToolStep(now, { countApiCall: !wasStepCallCounted });
               } else {
-                recordYieldedCommands(
+                yield* recordYieldedCommands(
                   context,
                   now,
                   (id) =>
@@ -5928,6 +5984,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
             const updatedAt = yield* DateTime.now;
+            context.timing.onRetryStart(updatedAt);
             const previous = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
             const progress = parseCodexRetryProgress(payload.error.message);
             const retry: OrchestrationV2ProviderRetry = {
@@ -6113,13 +6170,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             const now = yield* DateTime.now;
-            yield* completeProviderRetry(context, now);
+            const isAsyncAgentMessage =
+              payload.item.type === "agentMessage" && payload.item.delivery === "async";
+            if (!isAsyncAgentMessage) {
+              yield* completeProviderRetry(context, now);
+            }
             if (
               payload.item.type === "reasoning" ||
               (payload.item.type === "agentMessage" && payload.item.delivery !== "async") ||
               payload.item.type === "plan"
             ) {
-              recordCodexModelActivity(context, now, { token: true, isItemStart: true });
+              yield* recordCodexModelActivity(context, now, { token: true, isItemStart: true });
             } else if (
               !context.stepModerationActive &&
               (payload.item.type === "fileChange" ||
@@ -6132,7 +6193,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload.item.type === "imageView" ||
                 payload.item.type === "sleep")
             ) {
-              recordYieldedCommands(
+              yield* recordYieldedCommands(
                 context,
                 now,
                 (id) =>
@@ -6315,7 +6376,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             if (payload.item.type === "reasoning") {
               if (!settled) {
-                recordCodexModelActivity(context, yield* DateTime.now, { token: false });
+                yield* recordCodexModelActivity(context, yield* DateTime.now, { token: false });
               }
               yield* completeReasoning(payload.turnId, payload.item);
               return;
@@ -6503,7 +6564,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             if (payload.item.type === "plan") {
               if (!settled) {
-                recordCodexModelActivity(context, yield* DateTime.now, { token: false });
+                yield* recordCodexModelActivity(context, yield* DateTime.now, { token: false });
               }
               yield* planDeltas.complete({
                 turnId: payload.turnId,
@@ -6592,7 +6653,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               payload.item.delivery !== "async" &&
               !context.asyncMessageIds.has(payload.item.id)
             ) {
-              recordCodexModelActivity(context, yield* DateTime.now, { token: false });
+              yield* recordCodexModelActivity(context, yield* DateTime.now, { token: false });
             }
 
             if (payload.item.delivery === "async" && payload.item.questions?.length) {
@@ -6687,6 +6748,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
         );
 
+        const awaitCodexUserWait = Effect.fn("CodexAdapterV2.awaitUserWait")(function* <A>(
+          context: ActiveCodexTurnContext,
+          requestId: string,
+          deferred: Deferred.Deferred<A, never>,
+        ) {
+          const countApiCall = !context.stepCallCounted;
+          context.stepCallCounted = true;
+          context.timing.onUserWaitStart(requestId, yield* DateTime.now, { countApiCall });
+          return yield* Deferred.await(deferred).pipe(
+            Effect.ensuring(
+              Effect.gen(function* () {
+                context.timing.onUserWaitEnd(requestId, yield* DateTime.now);
+                yield* Ref.update(pendingRuntimeRequests, (current) => {
+                  const updated = new Map(current);
+                  updated.delete(requestId);
+                  return updated;
+                });
+              }),
+            ),
+          );
+        });
+
         yield* client.handleServerRequest("item/commandExecution/requestApproval", (payload) =>
           Effect.gen(function* () {
             const context = yield* awaitActiveTurn(payload.turnId);
@@ -6752,14 +6835,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeRequest: artifacts.request,
             });
 
-            const resolved = yield* Deferred.await(decision).pipe(
-              Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
-                }),
-              ),
+            const resolved = yield* awaitCodexUserWait(
+              context,
+              String(artifacts.request.id),
+              decision,
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("command");
@@ -6825,14 +6904,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeRequest: artifacts.request,
             });
 
-            const resolved = yield* Deferred.await(decision).pipe(
-              Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
-                }),
-              ),
+            const resolved = yield* awaitCodexUserWait(
+              context,
+              String(artifacts.request.id),
+              decision,
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("file-change");
@@ -6889,14 +6964,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeRequest: artifacts.request,
             });
 
-            const resolved = yield* Deferred.await(decision).pipe(
-              Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
-                }),
-              ),
+            const resolved = yield* awaitCodexUserWait(
+              context,
+              String(artifacts.request.id),
+              decision,
             );
             return permissionsResponseFromDecision({
               decision: resolved,
@@ -6989,14 +7060,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeRequest: artifacts.request,
             });
 
-            const resolved = yield* Deferred.await(decision).pipe(
-              Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
-                }),
-              ),
+            const resolved = yield* awaitCodexUserWait(
+              context,
+              String(artifacts.request.id),
+              decision,
             );
             const response = toMcpElicitationResponse(payload, resolved);
             // The person's answer in the app is what T3 Code's own request goes by, so it is
@@ -7068,14 +7135,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeRequest: artifacts.request,
             });
 
-            const resolved = yield* Deferred.await(decision).pipe(
-              Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
-                }),
-              ),
+            const resolved = yield* awaitCodexUserWait(
+              context,
+              String(artifacts.request.id),
+              decision,
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("command");
@@ -7137,14 +7200,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeRequest: artifacts.request,
             });
 
-            const resolved = yield* Deferred.await(decision).pipe(
-              Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
-                }),
-              ),
+            const resolved = yield* awaitCodexUserWait(
+              context,
+              String(artifacts.request.id),
+              decision,
             );
             if (resolved === "acceptForSession" || resolved === "acceptAlways") {
               allowance.add("file-change");
@@ -7197,14 +7256,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeRequest: artifacts.request,
             });
 
-            const resolved = yield* Deferred.await(answers).pipe(
-              Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
-                }),
-              ),
+            const resolved = yield* awaitCodexUserWait(
+              context,
+              String(artifacts.request.id),
+              answers,
             );
             return {
               answers: toCodexUserInputAnswers(resolved, artifacts.nativeQuestionIds),

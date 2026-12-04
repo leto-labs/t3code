@@ -5764,6 +5764,7 @@ function extractClaudeServiceTier(usage: unknown): string | undefined {
 interface ActiveClaudeTurnContext {
   readonly timing: TurnTimingTracker;
   activeResponseMessageId: string | null;
+  messageStartedToolMessageId: string | null;
   sawSegmentModelEvent: boolean;
   reportedServiceTier: string | undefined;
   retryBudgetFailure?: OrchestrationV2ProviderFailure;
@@ -5873,6 +5874,7 @@ interface ActiveClaudeTurnContext {
   nativeWakeStarted: boolean;
   gatedFramesBeforeEcho: number;
   readonly heldRootFrames: Array<SDKMessage>;
+  readonly heldRootFrameArrivedAt: WeakMap<SDKMessage, DateTime.Utc>;
   // Steers Claude has not started or echoed yet, by prompt uuid. Claude holds
   // a steer behind a running foreground tool call without saying so, and Stop
   // drops it unread.
@@ -7349,6 +7351,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (providerRetry === undefined) {
             return;
           }
+          context.timing.onRetryEnd(updatedAt);
           yield* emitProviderEvent({
             type: "turn_item.updated",
             driver: CLAUDE_PROVIDER,
@@ -9553,7 +9556,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           };
           input.registry.set(input.nativeItemId, toolCall);
           if (input.context !== null && input.runId !== null) {
-            input.context.timing.onToolStart(input.nativeItemId, input.startedAt);
+            const sameMessageTool =
+              input.context.activeResponseMessageId !== null &&
+              input.context.messageStartedToolMessageId === input.context.activeResponseMessageId;
+            input.context.messageStartedToolMessageId = input.context.activeResponseMessageId;
+            input.context.timing.onToolStart(input.nativeItemId, input.startedAt, {
+              countApiCall: !sameMessageTool,
+            });
           }
           yield* emitToolCallArtifacts(
             buildToolCallArtifacts({
@@ -11743,6 +11752,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly query: ClaudeAgentSdkQuerySession;
           readonly message: SDKMessage;
           readonly replayed?: boolean;
+          readonly heldReplay?: boolean;
+          readonly heldReplayAt?: DateTime.Utc | undefined;
         }) {
           const liveQuery = yield* Ref.get(queryContext);
           if (liveQuery?.query !== input.query) {
@@ -12005,10 +12016,33 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (message.type === "stream_event" && !message.parent_tool_use_id) {
             const event = message.event;
             const reasoning = context.reasoning;
+            const retryBlocksHeldReplay =
+              input.heldReplay === true &&
+              (yield* Ref.get(providerRetries)).has(context.providerTurnId);
+            const recordStreamedModelToken = (at: DateTime.Utc) => {
+              if (
+                context.activeResponseMessageId !== null &&
+                context.messageStartedToolMessageId === context.activeResponseMessageId
+              ) {
+                return;
+              }
+              if (input.heldReplayAt !== undefined) {
+                context.timing.confirmPreRetryInference(input.heldReplayAt, { sampleTtft: true });
+              }
+              if (retryBlocksHeldReplay) {
+                return;
+              }
+              context.timing.onModelToken(at);
+            };
             if (event.type === "message_start") {
+              const now = yield* DateTime.now;
               context.activeResponseMessageId = event.message.id;
+              context.messageStartedToolMessageId = null;
               context.sawSegmentModelEvent = true;
-              context.timing.onApiUsage(yield* DateTime.now);
+              if (input.heldReplayAt !== undefined) {
+                context.timing.confirmPreRetryInference(input.heldReplayAt);
+              }
+              context.timing.onApiUsage(now);
               const tier = extractClaudeServiceTier(event.message.usage);
               if (tier !== undefined) context.reportedServiceTier = tier;
               reasoning.messageId = event.message.id;
@@ -12031,7 +12065,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               event.content_block.type === "thinking" &&
               reasoning.messageId !== null
             ) {
-              context.timing.onModelToken(yield* DateTime.now);
+              recordStreamedModelToken(yield* DateTime.now);
               const index = reasoning.nextBlockIndex.get(reasoning.messageId) ?? 0;
               reasoning.nextBlockIndex.set(reasoning.messageId, index + 1);
               const itemId = `${reasoning.messageId}:thinking:${index}`;
@@ -12046,7 +12080,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               event.type === "content_block_delta" &&
               event.delta.type === "thinking_delta"
             ) {
-              context.timing.onModelToken(yield* DateTime.now);
+              recordStreamedModelToken(yield* DateTime.now);
               const itemId = reasoning.streamBlocks.get(event.index);
               if (itemId !== undefined) {
                 yield* reasoningDeltas.append({
@@ -12061,7 +12095,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               reasoning.messageId !== null
             ) {
               const blockStartedAt = yield* DateTime.now;
-              context.timing.onModelToken(blockStartedAt);
+              recordStreamedModelToken(blockStartedAt);
               const assistant = context.assistant;
               const index = assistant.nextBlockIndex.get(reasoning.messageId) ?? 0;
               assistant.nextBlockIndex.set(reasoning.messageId, index + 1);
@@ -12080,7 +12114,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 delta: event.content_block.text,
               });
             } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-              context.timing.onModelToken(yield* DateTime.now);
+              recordStreamedModelToken(yield* DateTime.now);
               const itemId = context.assistant.streamBlocks.get(event.index);
               if (itemId !== undefined) {
                 yield* assistantDeltas.append({
@@ -12093,7 +12127,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               (event.type === "content_block_start" && event.content_block.type === "tool_use") ||
               (event.type === "content_block_delta" && event.delta.type === "input_json_delta")
             ) {
-              context.timing.onModelToken(yield* DateTime.now);
+              // Parallel tool_use blocks in the same message may finish streaming after an earlier
+              // sibling already started executing; skip onModelToken so active tool spans stay open.
+              recordStreamedModelToken(yield* DateTime.now);
             } else if (event.type === "content_block_stop") {
               const itemId = reasoning.streamBlocks.get(event.index);
               if (itemId !== undefined) {
@@ -12214,8 +12250,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 // only treat a new message.id as a new model response so foreground tools stay intact.
                 if (message.message.id !== context.activeResponseMessageId) {
                   context.activeResponseMessageId = message.message.id;
+                  context.messageStartedToolMessageId = null;
                   context.sawSegmentModelEvent = true;
-                  context.timing.onModelToken(yield* DateTime.now);
+                  if (input.heldReplayAt !== undefined) {
+                    context.timing.confirmPreRetryInference(input.heldReplayAt, {
+                      sampleTtft: true,
+                    });
+                  }
+                  const retryBlocksHeldReplay =
+                    input.heldReplay === true &&
+                    (yield* Ref.get(providerRetries)).has(context.providerTurnId);
+                  if (!retryBlocksHeldReplay) {
+                    context.timing.onModelToken(yield* DateTime.now);
+                  }
                 }
                 const tier = extractClaudeServiceTier(message.message.usage);
                 if (tier !== undefined) context.reportedServiceTier = tier;
@@ -12469,6 +12516,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           if (message.type === "system" && message.subtype === "api_retry") {
             const updatedAt = yield* DateTime.now;
+            context.timing.onRetryStart(updatedAt);
             const previous = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
             const retry: OrchestrationV2ProviderRetry = {
               attempt: Math.max(1, Math.trunc(message.attempt)),
@@ -12518,10 +12566,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           if (message.type === "assistant" && input.replayed !== true) {
-            if (message.message.model !== "<synthetic>") {
-              const now = yield* DateTime.now;
-              yield* completeProviderRetry(context, now);
-            }
             // CLI-generated <synthetic> frames report zero usage, not context usage.
             if (
               message.parent_tool_use_id === null &&
@@ -12678,6 +12722,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 message.is_backgrounded === true &&
                 !(yield* isNestedSubagentTask(message.task_id))
               ) {
+                if (message.tool_use_id !== undefined) {
+                  context.timing.onSubagentWaitEnd(message.tool_use_id, yield* DateTime.now);
+                }
                 yield* Ref.update(backgroundedSubagentTaskIds, (current) =>
                   new Set(current).add(message.task_id),
                 );
@@ -12876,6 +12923,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               message,
               activeContext: context,
             });
+            if (message.tool_use_id !== undefined) {
+              context.timing.onSubagentWaitEnd(message.tool_use_id, yield* DateTime.now);
+            }
             if (
               !wasBackgroundTask &&
               !context.ignoredTaskIds.has(message.task_id) &&
@@ -12913,14 +12963,27 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           for (const toolUse of claudeToolUseBlocksFromAssistantMessage(message)) {
             const nativeToolInput = claudeNativeToolInputFromUnknown(toolUse.input);
             if (toolUse.name === "Agent") {
+              const parentToolUseId = parentToolUseIdFromSdkMessage(message);
               rememberClaudeSubagentLaunch(
                 modelCatalog,
                 context,
                 pendingSubagentLaunchesByToolUseId,
                 toolUse.id,
                 nativeToolInput,
-                parentToolUseIdFromSdkMessage(message),
+                parentToolUseId,
               );
+              if (
+                parentToolUseId === null &&
+                inputRecordValue(nativeToolInput, "run_in_background") !== true
+              ) {
+                const sameMessageTool =
+                  context.activeResponseMessageId !== null &&
+                  context.messageStartedToolMessageId === context.activeResponseMessageId;
+                context.messageStartedToolMessageId = context.activeResponseMessageId;
+                context.timing.onSubagentWaitStart(toolUse.id, yield* DateTime.now, {
+                  countApiCall: !sameMessageTool,
+                });
+              }
               continue;
             }
             if (toolUse.name === "TodoWrite" && parentToolUseIdFromSdkMessage(message) === null) {
@@ -12956,8 +13019,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           for (const { toolResult, output } of claudeToolResultEntriesFromMessage(message)) {
+            const toolResultParentId = parentToolUseIdFromSdkMessage(message);
             // A foreground fork's stream opens with a placeholder result for its own launch call.
-            if (parentToolUseIdFromSdkMessage(message) === toolResult.tool_use_id) continue;
+            if (toolResultParentId === toolResult.tool_use_id) continue;
+            if (toolResultParentId === null) {
+              context.timing.onSubagentWaitEnd(toolResult.tool_use_id, yield* DateTime.now);
+            }
             const subagent = yield* resolveSubagentByToolUseId(context, toolResult.tool_use_id);
             const runHandles = parseClaudeWorkflowRunHandles(claudeNativeToolOutputValue(output));
             if (subagent !== undefined && runHandles !== undefined) {
@@ -13417,6 +13484,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const routeSdkMessage = Effect.fnUntraced(function* (input: {
           readonly query: ClaudeAgentSdkQuerySession;
           readonly message: SDKMessage;
+          readonly heldReplay?: boolean;
+          readonly heldReplayAt?: DateTime.Utc | undefined;
         }) {
           if (input.message.type !== "system" || input.message.subtype !== "task_started") {
             for (const message of yield* takeReleasableSubagentFrames(input.message)) {
@@ -13432,6 +13501,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const handleRoutedSdkMessage = Effect.fnUntraced(function* (input: {
           readonly query: ClaudeAgentSdkQuerySession;
           readonly message: SDKMessage;
+          readonly heldReplay?: boolean;
+          readonly heldReplayAt?: DateTime.Utc | undefined;
         }) {
           const parentToolUseId = Reflect.get(input.message, "parent_tool_use_id");
           // The fork's frames end where the root turn resumes; a system frame (init) can come between.
@@ -13490,7 +13561,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return;
           }
           for (const message of held) {
-            yield* handleRoutedSdkMessage({ query: liveQuery.query, message });
+            yield* handleRoutedSdkMessage({
+              query: liveQuery.query,
+              message,
+              heldReplay: true,
+              heldReplayAt: context.heldRootFrameArrivedAt.get(message),
+            });
           }
         });
 
@@ -13506,8 +13582,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (
             context !== null &&
             liveQuery?.query === input.query &&
-            message.type === "stream_event" &&
-            message.event.type === "message_start"
+            ((message.type === "stream_event" &&
+              !message.parent_tool_use_id &&
+              message.event.type === "message_start") ||
+              (message.type === "assistant" &&
+                message.parent_tool_use_id === null &&
+                message.message.model !== "<synthetic>"))
           ) {
             yield* completeProviderRetry(context, yield* DateTime.now);
           }
@@ -13579,6 +13659,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context.heldRootFrames.length > 0 &&
               claudeFrameToolUseIds(message).some((id) => heldToolUseIds(context).has(id))
             ) {
+              context.heldRootFrameArrivedAt.set(message, yield* DateTime.now);
               context.heldRootFrames.push(message);
               return;
             }
@@ -13637,6 +13718,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return;
           }
           if (message.type !== "result") {
+            context.heldRootFrameArrivedAt.set(message, yield* DateTime.now);
             context.heldRootFrames.push(message);
             return;
           }
@@ -13742,15 +13824,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ],
               { concurrency: 1 },
             );
+            const userWaitId = String(artifacts.request.id);
+            context.timing.onUserWaitStart(userWaitId, yield* DateTime.now);
             const resolvedAnswers = yield* awaitClaudeUserInputAnswers(
               answers,
               callbackOptions.signal,
             ).pipe(
               Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
+                Effect.gen(function* () {
+                  context.timing.onUserWaitEnd(userWaitId, yield* DateTime.now);
+                  yield* Ref.update(pendingRuntimeRequests, (current) => {
+                    const updated = new Map(current);
+                    updated.delete(userWaitId);
+                    return updated;
+                  });
                 }),
               ),
             );
@@ -13794,6 +13881,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             context.input.runtimePolicy.interactionMode === "plan" &&
             context.input.runtimePolicy.approvalPolicy === "never"
           ) {
+            if (toolName === "Agent") {
+              context.timing.onSubagentWaitEnd(nativeRequestId, yield* DateTime.now);
+            }
             return {
               behavior: "deny",
               message:
@@ -13884,21 +13974,26 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             { concurrency: 1 },
           );
 
+          const userWaitId = String(artifacts.request.id);
+          context.timing.onUserWaitStart(userWaitId, yield* DateTime.now);
           const resolvedDecision = yield* awaitClaudeApprovalDecision(
             decision,
             callbackOptions.signal,
           ).pipe(
             Effect.ensuring(
-              Ref.update(pendingRuntimeRequests, (current) => {
-                const updated = new Map(current);
-                updated.delete(String(artifacts.request.id));
-                return updated;
+              Effect.gen(function* () {
+                context.timing.onUserWaitEnd(userWaitId, yield* DateTime.now);
+                yield* Ref.update(pendingRuntimeRequests, (current) => {
+                  const updated = new Map(current);
+                  updated.delete(userWaitId);
+                  return updated;
+                });
               }),
             ),
           );
           if (!(yield* Deferred.isDone(decision))) yield* cancelWithdrawnRequest(artifacts);
 
-          return permissionResultFromDecision({
+          const permissionResult = permissionResultFromDecision({
             toolName,
             ...resolvedDecision,
             toolInput,
@@ -13908,6 +14003,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { suggestions: callbackOptions.suggestions }),
           });
+          if (toolName === "Agent" && permissionResult.behavior === "deny") {
+            context.timing.onSubagentWaitEnd(nativeRequestId, yield* DateTime.now);
+          }
+          return permissionResult;
         });
 
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
@@ -14009,15 +14108,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           // Closing the query aborts the signal, so a stopped session settles
           // this as cancel and a late response finds no pending request.
+          const userWaitId = String(artifacts.request.id);
+          context.timing.onUserWaitStart(userWaitId, yield* DateTime.now);
           const { decision: resolved } = yield* awaitClaudeApprovalDecision(
             decision,
             callbackOptions.signal,
           ).pipe(
             Effect.ensuring(
-              Ref.update(pendingRuntimeRequests, (current) => {
-                const updated = new Map(current);
-                updated.delete(String(artifacts.request.id));
-                return updated;
+              Effect.gen(function* () {
+                context.timing.onUserWaitEnd(userWaitId, yield* DateTime.now);
+                yield* Ref.update(pendingRuntimeRequests, (current) => {
+                  const updated = new Map(current);
+                  updated.delete(userWaitId);
+                  return updated;
+                });
               }),
             ),
           );
@@ -15189,6 +15293,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               nativeWakeStarted: false,
               gatedFramesBeforeEcho: 0,
               heldRootFrames: [],
+              heldRootFrameArrivedAt: new WeakMap(),
               pendingSteers: new Map(),
               steerUuids: new Set(),
               heldResult: undefined,
@@ -15200,6 +15305,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   : { runRequestedAt: turnInput.runRequestedAt }),
               }),
               activeResponseMessageId: null,
+              messageStartedToolMessageId: null,
               sawSegmentModelEvent: false,
               reportedServiceTier: undefined,
             };
@@ -15579,16 +15685,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const move = yield* live.query.backgroundTasks(toolUseId).pipe(
               Effect.flatMap((moved) =>
                 moved
-                  ? Ref.get(sessionSubagentsByTaskId).pipe(
-                      Effect.flatMap((registry) =>
+                  ? Effect.gen(function* () {
+                      const turn = yield* Ref.get(activeTurn);
+                      if (turn !== null) {
+                        turn.timing.onSubagentWaitEnd(toolUseId, yield* DateTime.now);
+                      }
+                      const registry = yield* Ref.get(sessionSubagentsByTaskId);
+                      if (
                         registry.get(taskId)?.task.status === "running" &&
                         registry.get(taskId)?.runToolUseId === toolUseId
-                          ? Ref.update(backgroundedSubagentTaskIds, (current) =>
-                              new Set(current).add(taskId),
-                            )
-                          : Effect.void,
-                      ),
-                    )
+                      ) {
+                        yield* Ref.update(backgroundedSubagentTaskIds, (current) =>
+                          new Set(current).add(taskId),
+                        );
+                      }
+                    })
                   : Effect.void,
               ),
               Effect.catch((cause) =>
