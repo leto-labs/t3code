@@ -317,8 +317,10 @@ export function makeAntigravityAcpAdapterFlavor(
     compactViaAdvertisedCommand: true,
     requiresSignIn: isAntigravitySignInRequiredError,
     checksVersionAtHandshake: true,
-    // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
+    // Antigravity can leave a prompt open without updates; long tools and approvals pause this,
+    // with a finite ceiling on silent tool/subagent holds so a wedged tool cannot stall forever.
     promptInactivityTimeout: "15 minutes",
+    promptInactivityMaxToolPause: "60 minutes",
     reportsPerTurnPromptUsage: true,
     geminiPromptUsage: true,
     ...(profileDirectory === undefined

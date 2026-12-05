@@ -1385,6 +1385,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     readonly profileDirectory?: string;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
     readonly holdPromptUntilCancelled?: boolean;
+    readonly holdCancelUntilReleased?: boolean;
+    readonly holdThirdPrompt?: boolean;
     readonly omitInitialUsage?: boolean;
     readonly secondPromptFailsOnCancel?: EffectAcpSchema.SessionUpdate;
   },
@@ -1409,6 +1411,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     rawInput: { CommandLine: "node fetch_throughput.mjs", ...commandInput },
   } as const;
   let cancels = 0;
+  const cancelRequested = yield* Deferred.make<void>();
+  const releaseCancel = yield* Deferred.make<void>();
   const cancelled = yield* Deferred.make<void>();
   const prompts: Array<{
     readonly prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>;
@@ -1416,10 +1420,12 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   }> = [];
   const steered = yield* Deferred.make<void>();
   const releaseSteer = yield* Deferred.make<void>();
+  const releaseThirdPrompt = yield* Deferred.make<void>();
   let terminate: AntigravityAdapterV2RuntimeInput["onTermination"];
   const usage = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
   const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
   const scheduledFinalizes = yield* Queue.unbounded<Duration.Input>();
+  const promptSettled = yield* Queue.unbounded<void>();
   const instanceId = ProviderInstanceId.make("antigravity-wake-test");
   const threadId = ThreadId.make("thread-antigravity-wake");
   const selfInvocation = yield* resolveSelfInvocation();
@@ -1446,9 +1452,14 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         Effect.provideService(SecureRandom.SecureRandom, crypto),
         Effect.map((runtime): RuntimeService => ({
           ...runtime,
-          cancel: Effect.sync(() => {
+          cancel: Effect.gen(function* () {
             cancels += 1;
-          }).pipe(Effect.andThen(Deferred.succeed(cancelled, undefined).pipe(Effect.asVoid))),
+            yield* Deferred.succeed(cancelRequested, undefined);
+            if (options?.holdCancelUntilReleased === true) {
+              yield* Deferred.await(releaseCancel);
+            }
+            yield* Deferred.succeed(cancelled, undefined);
+          }),
           handleSessionUpdate: (handler) =>
             Effect.sync(() => {
               sessionUpdate = handler;
@@ -1478,7 +1489,11 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                   });
                 }
                 yield* Deferred.succeed(steered, undefined);
-                yield* Deferred.await(releaseSteer);
+                if (options?.holdThirdPrompt === true && prompts.length >= 3) {
+                  yield* Deferred.await(releaseThirdPrompt);
+                } else {
+                  yield* Deferred.await(releaseSteer);
+                }
                 return { stopReason: "end_turn" as const };
               }
               if (options?.initialToolCalls !== undefined) {
@@ -1520,26 +1535,24 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     defaultModel: Effect.undefined,
     ...(profileDirectory === undefined ? {} : { profileDirectory }),
   };
-  const adapter =
-    options === undefined
-      ? yield* makeAntigravityAdapterV2(adapterOptions)
-      : yield* makeAcpAdapterV2({
-          instanceId,
-          flavor: makeAntigravityAcpAdapterFlavor({
-            ...adapterOptions,
-            random: crypto,
-            fileSystem: yield* FileSystem.FileSystem,
-            path,
-            host: yield* ProviderHost.ProviderHost,
-          }),
-          selfInvocation,
-          ...(adapterOptions.continuationRequests === undefined
-            ? {}
-            : { continuationRequests: adapterOptions.continuationRequests }),
-          testHooks: {
-            onDeferredFinalizeScheduled: (debounce) => Queue.offer(scheduledFinalizes, debounce),
-          },
-        });
+  const adapter = yield* makeAcpAdapterV2({
+    instanceId,
+    flavor: makeAntigravityAcpAdapterFlavor({
+      ...adapterOptions,
+      random: crypto,
+      fileSystem: yield* FileSystem.FileSystem,
+      path,
+      host: yield* ProviderHost.ProviderHost,
+    }),
+    selfInvocation,
+    ...(adapterOptions.continuationRequests === undefined
+      ? {}
+      : { continuationRequests: adapterOptions.continuationRequests }),
+    testHooks: {
+      afterPromptCallback: () => Queue.offer(promptSettled, undefined).pipe(Effect.asVoid),
+      onDeferredFinalizeScheduled: (debounce) => Queue.offer(scheduledFinalizes, debounce),
+    },
+  });
   const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
     runtimeMode: "full-access",
     interactionMode: "default",
@@ -1631,20 +1644,35 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     startTurn,
     until,
     throughTerminal: until((event) => event.type === "turn.terminal"),
-    // The reply before end_turn closes when the prompt settles, held open or not.
-    throughPromptSettled: until(
-      (event) =>
-        event.type === "turn_item.updated" &&
-        event.turnItem.type === "assistant_message" &&
-        event.turnItem.status === "completed",
-    ),
+    // Wait for the actual prompt settlement callback, not just the earlier usage_update close.
+    throughPromptSettled: Effect.gen(function* () {
+      const before = yield* until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "assistant_message" &&
+          event.turnItem.status === "completed",
+      );
+      yield* Queue.take(promptSettled);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      const rest = yield* Queue.takeAll(events);
+      const terminalIndex = rest.findIndex((event) => event.type === "turn.terminal");
+      if (terminalIndex === -1) return [...before, ...rest];
+      for (const deferred of rest.slice(terminalIndex)) {
+        yield* Queue.offer(events, deferred);
+      }
+      return [...before, ...rest.slice(0, terminalIndex)];
+    }),
     requestPermission: (...args: Parameters<NonNullable<typeof requestPermission>>) =>
       requestPermission === undefined
         ? Effect.die("the adapter must handle permission requests")
         : requestPermission(...args),
     cancels: () => cancels,
+    awaitCancel: Deferred.await(cancelRequested),
+    releaseCancel: Deferred.succeed(releaseCancel, undefined),
     prompts,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
+    releaseThirdPrompt: Deferred.succeed(releaseThirdPrompt, undefined),
     runtimeDies: Effect.suspend(
       () =>
         terminate?.(
@@ -4316,6 +4344,599 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 3_000);
           assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
         }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "cancels a pre-settle silent yielded background command after 30 minutes, bills idle wait to backgroundHoldMs, and unblocks queued turns",
+    () =>
+      Effect.gen(function* () {
+        const {
+          command,
+          events,
+          send,
+          startTurn,
+          until,
+          cancels,
+          releaseSteer,
+          releaseThirdPrompt,
+        } = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            holdThirdPrompt: true,
+          },
+        );
+        yield* startTurn(1, false);
+        // Model emits reply + usage_update (closing assistant_message) while session/prompt stays open.
+        const initial = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+        assert.isTrue(
+          initial.some(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.type === "command_execution" &&
+              event.turnItem.nativeItemRef?.nativeId === command.toolCallId &&
+              event.turnItem.yieldedAt !== undefined,
+          ),
+        );
+
+        // Passing 20 minutes crosses promptInactivityTimeout (15m) without resetting the 30m hold timer.
+        yield* TestClock.adjust("20 minutes");
+        const midDrained = yield* Queue.clear(events);
+        assert.isFalse(midDrained.some((event) => event.type === "turn.terminal"));
+        assert.equal(cancels(), 0);
+
+        // At 30 minutes of total silence, pre-settle command hold cancels the hung command and settles completed.
+        yield* TestClock.adjust("10 minutes");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        assert.equal(cancels(), 1);
+        const terminal = run.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.equal(terminal?.type === "turn.terminal" && terminal.failure, null);
+
+        const failedCommand = run.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.equal(
+          failedCommand?.type === "turn_item.updated" && failedCommand.turnItem.status,
+          "failed",
+        );
+        assert.include(
+          failedCommand?.type === "turn_item.updated" &&
+            failedCommand.turnItem.type === "command_execution"
+            ? failedCommand.turnItem.output
+            : "",
+          "30 minutes",
+        );
+
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 1_800_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+
+        // Next turn starts cleanly after hold cancellation and can reuse the same toolCallId via a fresh tool_call.
+        yield* startTurn(2, false);
+        yield* until(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.ordinal === 2 &&
+            event.providerTurn.status === "running",
+        );
+        yield* send({ sessionUpdate: "tool_call", ...command, status: "in_progress" });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "reused ok", exit_code: 0 },
+        });
+        yield* releaseSteer;
+        const turn2Run = yield* until((event) => event.type === "turn.terminal");
+        const turn2Terminal = turn2Run.at(-1);
+        assert.equal(turn2Terminal?.type === "turn.terminal" && turn2Terminal.status, "completed");
+        const reusedCmd = turn2Run.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.equal(
+          reusedCmd?.type === "turn_item.updated" && reusedCmd.turnItem.status,
+          "completed",
+          "a fresh tool_call on the next turn must reclaim a previously hold-cancelled toolCallId",
+        );
+        assert.notEqual(
+          reusedCmd?.type === "turn_item.updated" ? reusedCmd.turnItem.id : null,
+          failedCommand?.type === "turn_item.updated" ? failedCommand.turnItem.id : null,
+          "reclaimed toolCallId must get a distinct turnItemId so Turn 1's timeout record survives in SQLite",
+        );
+        assert.notEqual(
+          reusedCmd?.type === "turn_item.updated" ? reusedCmd.turnItem.nodeId : null,
+          failedCommand?.type === "turn_item.updated" ? failedCommand.turnItem.nodeId : null,
+          "reclaimed toolCallId must get a distinct nodeId so Turn 1's node survives in SQLite",
+        );
+
+        // A third reuse after Turn 2 completed normally must still get a distinct persisted ID from Turn 1 & Turn 2.
+        yield* startTurn(3, false);
+        yield* until(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.ordinal === 3 &&
+            event.providerTurn.status === "running",
+        );
+        yield* send({ sessionUpdate: "tool_call", ...command, status: "in_progress" });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "reused third time", exit_code: 0 },
+        });
+        yield* releaseThirdPrompt;
+        const turn3Run = yield* until((event) => event.type === "turn.terminal");
+        const turn3Terminal = turn3Run.at(-1);
+        assert.equal(turn3Terminal?.type === "turn.terminal" && turn3Terminal.status, "completed");
+        const thirdCmd = turn3Run.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.notEqual(
+          thirdCmd?.type === "turn_item.updated" ? thirdCmd.turnItem.id : null,
+          failedCommand?.type === "turn_item.updated" ? failedCommand.turnItem.id : null,
+          "third use of a toolCallId must not overwrite Turn 1's timeout record",
+        );
+        assert.notEqual(
+          thirdCmd?.type === "turn_item.updated" ? thirdCmd.turnItem.id : null,
+          reusedCmd?.type === "turn_item.updated" ? reusedCmd.turnItem.id : null,
+          "third use of a toolCallId must not overwrite Turn 2's completed record",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "keeps the 30-minute pre-settle hold active when one of two yielded commands finishes without a reply, and exits backgroundHold when the last finishes",
+    () =>
+      Effect.gen(function* () {
+        const cmd1 = {
+          toolCallId: "call_pre_multi_1",
+          kind: "execute" as const,
+          title: "Run cmd 1",
+          rawInput: { CommandLine: "sleep 10", WaitMsBeforeAsync: 5000 },
+        };
+        const cmd2 = {
+          toolCallId: "call_pre_multi_2",
+          kind: "execute" as const,
+          title: "Run cmd 2",
+          rawInput: { CommandLine: "sleep 9999", WaitMsBeforeAsync: 5000 },
+        };
+        const { events, send, startTurn, until, cancels } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [
+              { sessionUpdate: "tool_call", ...cmd1, status: "in_progress" },
+              { sessionUpdate: "tool_call", ...cmd2, status: "in_progress" },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+
+        // 10m in hold, then cmd1 completes without any follow-up assistant reply; cmd2 remains silent.
+        yield* TestClock.adjust("10 minutes");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...cmd1,
+          status: "completed",
+          rawOutput: { output: "cmd1 done", exit_code: 0 },
+        });
+        yield* TestClock.adjust("20 minutes");
+        const midDrained = yield* Queue.clear(events);
+        assert.isFalse(midDrained.some((event) => event.type === "turn.terminal"));
+        assert.equal(cancels(), 0);
+
+        // 30m after cmd1 completed (40m total), cmd2 must expire on the 30m hold timer, NOT the 60m watchdog.
+        yield* TestClock.adjust("10 minutes");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        assert.equal(cancels(), 1);
+        const runTerminal = run.at(-1);
+        assert.equal(runTerminal?.type === "turn.terminal" && runTerminal.status, "completed");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 2_400_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+        }
+
+        // Now verify that when the ONLY yielded command finishes pre-settle, backgroundHold stops immediately.
+        const single = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 5000 },
+          undefined,
+          undefined,
+          { holdPromptUntilCancelled: true },
+        );
+        yield* single.startTurn(1, false);
+        const singleStart = yield* single.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+        const singleTurn = singleStart.find((event) => event.type === "provider_turn.updated");
+        if (singleTurn?.type !== "provider_turn.updated") {
+          return assert.fail("expected provider_turn.updated");
+        }
+        yield* TestClock.adjust("5 seconds");
+        yield* single.send({
+          sessionUpdate: "tool_call_update",
+          ...single.command,
+          status: "completed",
+          rawOutput: { output: "done", exit_code: 0 },
+        });
+        // Wait 7 seconds after command completion before model replies -> must bill to inferenceMs, not backgroundHoldMs.
+        yield* TestClock.adjust("7 seconds");
+        yield* single.send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "All done." },
+        });
+        yield* single.send(single.usage);
+        yield* single.session.interruptTurn({
+          providerThread: single.providerThread,
+          providerTurnId: singleTurn.providerTurn.id,
+        });
+        const singleRun = yield* single.until((event) => event.type === "turn.terminal");
+        const singleTiming = singleRun.findLast((event) => event.type === "provider_turn.updated");
+        assert.equal(singleTiming?.type, "provider_turn.updated");
+        if (singleTiming?.type === "provider_turn.updated") {
+          assert.equal(singleTiming.providerTurn.turnTiming?.backgroundHoldMs, 5_000);
+          assert.equal(singleTiming.providerTurn.turnTiming?.inferenceMs, 7_000);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "extends the pre-settle silent yielded-command hold on streaming tool_call_update while preserving backgroundHoldMs",
+    () =>
+      Effect.gen(function* () {
+        const { command, events, send, startTurn, until, cancels } =
+          yield* openSessionWithRunningCommand({ WaitMsBeforeAsync: 10000 }, undefined, undefined, {
+            holdPromptUntilCancelled: true,
+          });
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+
+        yield* TestClock.adjust("20 minutes");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "in_progress",
+          rawOutput: { output: "chunk 1" },
+        });
+        yield* TestClock.adjust("20 minutes");
+        const midDrained = yield* Queue.clear(events);
+        assert.isFalse(midDrained.some((event) => event.type === "turn.terminal"));
+        assert.equal(cancels(), 0);
+
+        yield* TestClock.adjust("10 minutes");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        assert.equal(cancels(), 1);
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 3_000_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "enforces the 60-minute promptInactivityMaxToolPause ceiling on a silent wedged foreground tool",
+    () =>
+      Effect.gen(function* () {
+        const { events, startTurn, until } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            omitInitialUsage: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_wedged_fg_tool",
+                kind: "execute",
+                title: "Run wedged_tool",
+                status: "in_progress",
+                rawInput: { CommandLine: "hang-forever" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_wedged_fg_tool",
+        );
+
+        yield* TestClock.adjust("50 minutes");
+        const midDrained = yield* Queue.clear(events);
+        assert.isFalse(midDrained.some((event) => event.type === "turn.terminal"));
+
+        yield* TestClock.adjust("10 minutes");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const terminal = run.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "failed");
+        assert.include(
+          terminal?.type === "turn.terminal" ? (terminal.failure?.message ?? "") : "",
+          "60 minutes",
+        );
+        const failedTool = run.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_wedged_fg_tool",
+        );
+        assert.equal(
+          failedTool?.type === "turn_item.updated" && failedTool.turnItem.status,
+          "failed",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "closes open assistant text streams on usage_update and on steerWithPrompt so steered replies never concatenate",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: true },
+        );
+        const { command, usage, send, session, providerThread, startTurn, until } = opened;
+        yield* startTurn(1, false);
+        // First reply closes immediately on usage_update even though session/prompt is still held open.
+        const first = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+        const providerTurnEvent = first.find((event) => event.type === "provider_turn.updated");
+        if (providerTurnEvent?.type !== "provider_turn.updated") {
+          return assert.fail("expected provider_turn.updated");
+        }
+        const firstAssistant = first.findLast(
+          (event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+        );
+        assert.equal(
+          firstAssistant?.type === "turn_item.updated" && firstAssistant.turnItem.status,
+          "completed",
+        );
+
+        // Steer #1 emits text WITHOUT usage_update before Steer #2 arrives.
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId: providerTurnEvent.providerTurn.id,
+          message: {
+            messageId: MessageId.make("message-antigravity-steer-close-1"),
+            text: "First steer",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Steer 1 reply." },
+        });
+        yield* until(
+          (event) => event.type === "message.updated" && event.message.text === "Steer 1 reply.",
+        );
+
+        // Steer #2 must close Steer #1's open text stream so Steer #2 opens a separate assistant message.
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId: providerTurnEvent.providerTurn.id,
+          message: {
+            messageId: MessageId.make("message-antigravity-steer-close-2"),
+            text: "Second steer",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        const steer1Closed = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+        const steer1Item = steer1Closed.at(-1);
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Steer 2 reply." },
+        });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "done", exit_code: 0 },
+        });
+        yield* send(usage);
+        yield* opened.releaseSteer;
+        const rest = yield* until((event) => event.type === "turn.terminal");
+        const messages = [...first, ...steer1Closed, ...rest]
+          .filter((event) => event.type === "message.updated" && event.message.role === "assistant")
+          .map((event) => (event.type === "message.updated" ? event.message : null))
+          .filter((message): message is NonNullable<typeof message> => message !== null);
+        const finalById = new Map(messages.map((message) => [message.id, message.text]));
+        assert.deepEqual(
+          [...finalById.values()],
+          ["I'll render once the fetch finishes.", "Steer 1 reply.", "Steer 2 reply."],
+          "each reply must remain its own message instead of concatenating across steers",
+        );
+        assert.notEqual(
+          firstAssistant?.type === "turn_item.updated" ? firstAssistant.turnItem.id : null,
+          steer1Item?.type === "turn_item.updated" ? steer1Item.turnItem.id : null,
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "quarantines late tool_call_update and tool_call_content_chunk after interruptTurn so they do not overwrite the stopped or next turn",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          { holdPromptUntilCancelled: true, holdCancelUntilReleased: true },
+        );
+        const { command, send, session, providerThread, startTurn, until } = opened;
+        yield* startTurn(1, false);
+        const turn1Initial = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+        const turn1ProviderTurn = turn1Initial.find(
+          (event) => event.type === "provider_turn.updated",
+        );
+        if (turn1ProviderTurn?.type !== "provider_turn.updated") {
+          return assert.fail("expected turn 1 provider_turn.updated");
+        }
+
+        // Interrupt turn 1 while holding session/cancel open to exercise the same-turn Stop race window.
+        const interruptFiber = yield* session
+          .interruptTurn({
+            providerThread,
+            providerTurnId: turn1ProviderTurn.providerTurn.id,
+          })
+          .pipe(Effect.forkScoped);
+        yield* opened.awaitCancel;
+        // Inject late completed update + content chunk BEFORE session/cancel finishes on the same turn.
+        yield* send({
+          sessionUpdate: "tool_call_content_chunk",
+          toolCallId: command.toolCallId,
+          content: {
+            type: "content",
+            content: { type: "text", text: "same-turn late chunk after stop" },
+          },
+        });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "stale completion", exit_code: 0 },
+        });
+        // ACP v2 cancellation update (`status: "cancelled"`) IS admitted so its cancellation output is preserved.
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "cancelled",
+          rawOutput: { output: "cancelled by stop", exit_code: 130 },
+        });
+        yield* opened.releaseCancel;
+        yield* Fiber.join(interruptFiber);
+        const turn1End = yield* until((event) => event.type === "turn.terminal");
+        const interruptedCmd = turn1End.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.equal(
+          interruptedCmd?.type === "turn_item.updated" && interruptedCmd.turnItem.status,
+          "interrupted",
+          "same-turn late completed update after Stop must not override interrupted status",
+        );
+        assert.include(
+          interruptedCmd?.type === "turn_item.updated" &&
+            interruptedCmd.turnItem.type === "command_execution"
+            ? interruptedCmd.turnItem.output
+            : "",
+          "cancelled by stop",
+          "same-turn ACP v2 cancelled update must preserve its cancellation output",
+        );
+
+        // Start turn 2 on the same ACP session, then deliver delayed cancel failure updates for turn 1's toolCallId.
+        yield* startTurn(2, false);
+        const turn2Start = yield* until(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.ordinal === 2 &&
+            event.providerTurn.status === "running",
+        );
+        const turn2ProviderTurn = turn2Start.at(-1);
+        if (turn2ProviderTurn?.type !== "provider_turn.updated") {
+          return assert.fail("expected turn 2 provider_turn.updated");
+        }
+        yield* send({
+          sessionUpdate: "tool_call_content_chunk",
+          toolCallId: command.toolCallId,
+          content: { type: "content", content: { type: "text", text: "late output after cancel" } },
+        });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "failed",
+          rawOutput: { error: "cancelled" },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Turn 2 clean reply." },
+        });
+        yield* opened.releaseSteer;
+        const turn2End = yield* until((event) => event.type === "turn.terminal");
+        const leakedToolUpdates = [...turn2Start, ...turn2End].filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.lengthOf(
+          leakedToolUpdates,
+          0,
+          "late updates for an interrupted turn's toolCallId must never project onto the next turn",
+        );
       }).pipe(Effect.provide(layerSession)),
   );
 });
