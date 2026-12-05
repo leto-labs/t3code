@@ -193,23 +193,64 @@ it("readThread preserves caller access errors and matches shell status and lates
     updatedAt: now,
   } as unknown as OrchestrationV2ThreadProjection;
 
+  const recordQueries: Array<{
+    readonly fields: ReadonlyArray<string>;
+    readonly filter: unknown;
+  }> = [];
   const layer = layerOrchestratorService.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getTimelinePage: () =>
             Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
-          getThreadRecords: (threadId) =>
-            callerUnavailable
-              ? Effect.fail(
-                  new Orchestrator.OrchestratorProjectionError({
-                    threadId,
-                    cause: "Caller unavailable",
-                  }),
-                )
-              : threadId === parentThreadId
-                ? Effect.succeed(projection)
-                : Effect.die(`unexpected thread ${threadId}`),
+          getThreadRecords: (threadId, fields, filter) => {
+            recordQueries.push({ fields: fields ?? [], filter });
+            if (callerUnavailable) {
+              return Effect.fail(
+                new Orchestrator.OrchestratorProjectionError({
+                  threadId,
+                  cause: "Caller unavailable",
+                }),
+              );
+            }
+            if (threadId !== parentThreadId) {
+              return Effect.die(`unexpected thread ${threadId}`);
+            }
+            const rawTurnItems =
+              (
+                projection as unknown as {
+                  readonly turnItems?: ReadonlyArray<{
+                    readonly runId: RunId | null;
+                    readonly type: string;
+                    readonly status: string;
+                  }>;
+                }
+              ).turnItems ?? [];
+            const filteredTurnItems = rawTurnItems.filter((item) => {
+              if (filter?.turnItemRunId !== undefined && item.runId !== filter.turnItemRunId) {
+                return false;
+              }
+              if (
+                filter?.turnItemTypes !== undefined &&
+                !(filter.turnItemTypes as ReadonlyArray<string>).includes(item.type)
+              ) {
+                return false;
+              }
+              if (
+                filter?.turnItemStatuses !== undefined &&
+                !(filter.turnItemStatuses as ReadonlyArray<string>).includes(item.status)
+              ) {
+                return false;
+              }
+              return true;
+            });
+            return Effect.succeed({
+              ...projection,
+              ...((fields as ReadonlyArray<string> | undefined)?.includes("turnItems")
+                ? { turnItems: filteredTurnItems }
+                : {}),
+            } as unknown as OrchestrationV2ThreadProjection);
+          },
           getThreadShell: (threadId) =>
             callerUnavailable
               ? Effect.die("A failed caller read must not reach the target")
@@ -259,6 +300,123 @@ it("readThread preserves caller access errors and matches shell status and lates
     expect(result.thread.pendingBackgroundTasks).toEqual([
       { taskId: "task-subagent", kind: "subagent", childThreadId },
     ]);
+
+    Object.assign(projection, {
+      turnItems: [
+        {
+          id: TurnItemId.make("turn-item-yielded-cmd"),
+          threadId: parentThreadId,
+          runId: activeRunId,
+          nodeId: NodeId.make("node-yielded-cmd"),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: {
+            driver: "antigravity",
+            nativeId: "call_yielded_cmd_1",
+            strength: "strong",
+          },
+          parentItemId: null,
+          ordinal: 1,
+          type: "command_execution",
+          status: "running",
+          title: null,
+          input: "scip-cli analyze --check cycles --limit 30",
+          output: "",
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          yieldedAt: now,
+        },
+        {
+          id: TurnItemId.make("turn-item-fg-cmd"),
+          threadId: parentThreadId,
+          runId: activeRunId,
+          nodeId: NodeId.make("node-fg-cmd"),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: { driver: "antigravity", nativeId: "call_fg_cmd_1", strength: "strong" },
+          parentItemId: null,
+          ordinal: 2,
+          type: "command_execution",
+          status: "running",
+          title: null,
+          input: "echo foreground",
+          output: "",
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        },
+        {
+          id: TurnItemId.make("turn-item-done-yielded-cmd"),
+          threadId: parentThreadId,
+          runId: activeRunId,
+          nodeId: NodeId.make("node-done-yielded-cmd"),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: {
+            driver: "antigravity",
+            nativeId: "call_done_yielded_cmd_1",
+            strength: "strong",
+          },
+          parentItemId: null,
+          ordinal: 3,
+          type: "command_execution",
+          status: "completed",
+          title: null,
+          input: "echo finished",
+          output: "done",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          yieldedAt: now,
+        },
+        {
+          id: TurnItemId.make("turn-item-pending-yielded-cmd"),
+          threadId: parentThreadId,
+          runId: activeRunId,
+          nodeId: NodeId.make("node-pending-yielded-cmd"),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: {
+            driver: "antigravity",
+            nativeId: "call_yielded_pending_cmd_1",
+            strength: "strong",
+          },
+          parentItemId: null,
+          ordinal: 4,
+          type: "command_execution",
+          status: "pending",
+          title: null,
+          input: `sleep 300 && echo ${"x".repeat(300)}`,
+          output: "",
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          yieldedAt: now,
+        },
+      ],
+    });
+    recordQueries.length = 0;
+    const withYielded = yield* service.readThread(makeScope(), { threadId: parentThreadId });
+    expect(recordQueries.find((entry) => entry.fields.includes("turnItems"))?.filter).toEqual({
+      turnItemRunId: activeRunId,
+      turnItemTypes: ["command_execution"],
+      turnItemStatuses: ["pending", "running", "waiting"],
+    });
+    expect(withYielded.thread.pendingBackgroundTasks).toEqual([
+      { taskId: "task-subagent", kind: "subagent", childThreadId },
+      {
+        taskId: "call_yielded_cmd_1",
+        kind: "command",
+        description: "scip-cli analyze --check cycles --limit 30",
+      },
+      {
+        taskId: "call_yielded_pending_cmd_1",
+        kind: "command",
+        description: `${`sleep 300 && echo ${"x".repeat(300)}`.slice(0, 197)}...`,
+      },
+    ]);
+    Object.assign(projection, { turnItems: [] });
     // Every page read must not repeat each linked PR, and an open PR shows whether it is watched.
     // A thread with many open PRs previews a few, watched first, then newest.
     const listed = result.thread.pullRequests ?? [];
