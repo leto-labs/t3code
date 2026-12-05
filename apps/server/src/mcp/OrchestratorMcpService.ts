@@ -38,6 +38,7 @@ import {
   type OrchestratorMcpUpdateScheduledTaskInput,
   type OrchestratorMcpListScheduledTasksInput,
   type ProjectId,
+  type OrchestratorMcpThreadBackgroundTask,
   type OrchestratorMcpThreadDetail,
   type OrchestratorMcpThreadInterruptInput,
   type OrchestratorMcpThreadInterruptResult,
@@ -1026,19 +1027,80 @@ function threadSnooze(
 // Provider-internal links (parentTaskId, providerInstanceId) stay out of agent results.
 function threadBackgroundWork(
   thread: Pick<OrchestrationV2ThreadShell, "blockedOnThreadWait" | "pendingBackgroundTasks">,
+  activeYieldedTasks: ReadonlyArray<OrchestratorMcpThreadBackgroundTask> = [],
 ): Required<Pick<OrchestratorMcpThreadListItem, "blockedOnThreadWait" | "pendingBackgroundTasks">> {
+  const tasks: Array<OrchestratorMcpThreadBackgroundTask> = (
+    thread.pendingBackgroundTasks ?? []
+  ).map((task) => ({
+    taskId: task.taskId,
+    kind: task.kind,
+    ...(task.description === undefined ? {} : { description: task.description }),
+    ...(task.awaited === undefined ? {} : { awaited: task.awaited }),
+    ...(task.kind === "subagent" && task.childThreadId !== undefined
+      ? { childThreadId: task.childThreadId }
+      : {}),
+  }));
+  if (activeYieldedTasks.length > 0) {
+    const seen = new Set(tasks.map((task) => task.taskId));
+    for (const task of activeYieldedTasks) {
+      if (seen.has(task.taskId)) continue;
+      seen.add(task.taskId);
+      tasks.push(task);
+    }
+  }
   return {
     blockedOnThreadWait: thread.blockedOnThreadWait === true,
-    pendingBackgroundTasks: (thread.pendingBackgroundTasks ?? []).map((task) => ({
-      taskId: task.taskId,
-      kind: task.kind,
-      ...(task.description === undefined ? {} : { description: task.description }),
-      ...(task.awaited === undefined ? {} : { awaited: task.awaited }),
-      ...(task.kind === "subagent" && task.childThreadId !== undefined
-        ? { childThreadId: task.childThreadId }
-        : {}),
-    })),
+    pendingBackgroundTasks: tasks,
   };
+}
+
+const MAX_ACTIVE_YIELDED_BACKGROUND_TASKS = 20;
+const MAX_ACTIVE_YIELDED_TASK_DESCRIPTION_CHARS = 200;
+
+function boundBackgroundTaskDescription(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  if (trimmed.length <= MAX_ACTIVE_YIELDED_TASK_DESCRIPTION_CHARS) return trimmed;
+  let end = MAX_ACTIVE_YIELDED_TASK_DESCRIPTION_CHARS - 3;
+  const previous = trimmed.charCodeAt(end - 1);
+  const next = trimmed.charCodeAt(end);
+  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    end -= 1;
+  }
+  return `${trimmed.slice(0, end)}...`;
+}
+
+function activeYieldedBackgroundTasks(
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+  activeRunId: RunId | undefined,
+): ReadonlyArray<OrchestratorMcpThreadBackgroundTask> {
+  if (activeRunId === undefined) return [];
+  const tasks: Array<OrchestratorMcpThreadBackgroundTask> = [];
+  for (const item of turnItems) {
+    if (tasks.length >= MAX_ACTIVE_YIELDED_BACKGROUND_TASKS) break;
+    if (
+      item.runId !== activeRunId ||
+      item.type !== "command_execution" ||
+      (item.status !== "pending" && item.status !== "running" && item.status !== "waiting") ||
+      item.yieldedAt === undefined
+    ) {
+      continue;
+    }
+    const taskId =
+      typeof item.nativeItemRef?.nativeId === "string" && item.nativeItemRef.nativeId.length > 0
+        ? item.nativeItemRef.nativeId
+        : String(item.id);
+    const description =
+      typeof item.title === "string" && item.title.trim().length > 0
+        ? boundBackgroundTaskDescription(item.title)
+        : boundBackgroundTaskDescription(item.input);
+    tasks.push({
+      taskId,
+      kind: item.monitor === true ? "monitor" : "command",
+      ...(description === undefined ? {} : { description }),
+    });
+  }
+  return tasks;
 }
 
 function threadPullRequests(
@@ -1155,10 +1217,12 @@ function threadDetail(
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
+  activeRunTurnItems: ReadonlyArray<OrchestrationV2TurnItem> = [],
 ): OrchestratorMcpThreadDetail {
   const remoteQuestions = projection.subagents.flatMap((task) =>
     task.result === null ? (task.remoteChild?.pendingQuestions ?? []) : [],
   );
+  const activeRunId = detailActiveRunId(shell, projection);
   return {
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
@@ -1166,9 +1230,12 @@ function threadDetail(
     link: threadLinkFor(scope, projection.thread.id, projection.thread.title),
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
-    status: threadStatus(shell, remoteQuestions.some((question) => question.blocking)),
+    status: threadStatus(
+      shell,
+      remoteQuestions.some((question) => question.blocking),
+    ),
     latestRunId: shell.latestRunId,
-    activeRunId: detailActiveRunId(shell, projection),
+    activeRunId,
     providerInstanceId: projection.thread.modelSelection.instanceId,
     model: projection.thread.modelSelection.model,
     runtimeMode: projection.thread.runtimeMode,
@@ -1212,7 +1279,10 @@ function threadDetail(
     ...threadSettlement(projection.thread),
     ...threadSnooze(shell, nowMs),
     pinned: shell.pinnedAt != null,
-    ...threadBackgroundWork(shell),
+    ...threadBackgroundWork(
+      shell,
+      activeYieldedBackgroundTasks(activeRunTurnItems, activeRunId ?? undefined),
+    ),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),
   };
@@ -3938,6 +4008,17 @@ const make = Effect.gen(function* () {
         { concurrency: 1 },
       );
       const messagesByThreadId = new Map(sourceMessages);
+      const activeRun = ThreadManagementService.latestActiveRun(target);
+      const activeRunTurnItems =
+        activeRun === undefined
+          ? []
+          : ((yield* threadManagement
+              .getThreadRecords(input.threadId, ["turnItems"], {
+                turnItemRunId: activeRun.id,
+                turnItemTypes: ["command_execution"],
+                turnItemStatuses: ["pending", "running", "waiting"],
+              })
+              .pipe(Effect.mapError(threadManagementFailure))).turnItems ?? []);
       const thread = threadDetail(
         scope,
         target,
@@ -3948,6 +4029,7 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
           input.itemId === undefined &&
           (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),
+        activeRunTurnItems,
       );
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
