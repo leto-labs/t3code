@@ -47,6 +47,7 @@ import {
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -581,7 +582,11 @@ export interface ThreadManagementServiceShape {
     /** Only a person can end the awaited work; ignored when unmarking. */
     readonly needsUserAction?: boolean;
   }) => Effect.Effect<
-    { readonly matched: ReadonlyArray<string>; readonly unmatched: ReadonlyArray<string> },
+    {
+      readonly matched: ReadonlyArray<string>;
+      readonly unmatched: ReadonlyArray<string>;
+      readonly completed?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2CompletedBackgroundTask>;
+    },
     ThreadManagementBackgroundWaitError
   >;
   readonly stopDelegatedTasks: (input: {
@@ -2107,7 +2112,11 @@ const make = Effect.gen(function* () {
         reason: "user_action_unsupported",
       });
     }
-    const { matched, unmatchedKind } = yield* runtime.value
+    const {
+      matched,
+      completed = [],
+      unmatchedKind,
+    } = yield* runtime.value
       .awaitBackgroundTasks({
         providerThread,
         taskIds: input.taskIds,
@@ -2125,7 +2134,7 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-    if (input.awaited && matched.length === 0) {
+    if (input.awaited && matched.length === 0 && completed.length === 0) {
       return yield* new ThreadManagementBackgroundWaitError({
         threadId: input.threadId,
         reason: "unmatched",
@@ -2133,7 +2142,14 @@ const make = Effect.gen(function* () {
       });
     }
     const matchedIds = new Set(matched);
-    return { matched, unmatched: input.taskIds.filter((taskId) => !matchedIds.has(taskId)) };
+    const completedIds = new Set(completed.map((task) => task.taskId));
+    return {
+      matched,
+      unmatched: input.taskIds.filter(
+        (taskId) => !matchedIds.has(taskId) && !completedIds.has(taskId),
+      ),
+      ...(completed.length === 0 ? {} : { completed }),
+    };
   });
 
   // Mirrors what Orchestrator's thread.stop would change; a clause missing here leaves that work running.

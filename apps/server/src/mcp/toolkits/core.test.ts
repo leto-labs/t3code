@@ -1111,6 +1111,12 @@ it.effect(
         );
       const result = yield* callWait(["checks"]);
       expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
+      const alreadyDone = yield* callWait(["done-task"]);
+      expect(alreadyDone.structuredContent).toEqual({
+        matched: [],
+        unmatched: [],
+        completed: [{ taskId: "done-task", status: "completed", summary: "Finished early" }],
+      });
       const analytics: { code?: string } = {};
       const missing = yield* callWait(["missing"]).pipe(
         Effect.provideService(ToolFailures.ToolCallFailure, analytics),
@@ -1135,15 +1141,23 @@ it.effect(
               awaitBackgroundTasks: ({ threadId, taskIds }) =>
                 taskIds.includes("checks")
                   ? Effect.succeed({ matched: taskIds, unmatched: [] })
-                  : Effect.fail(
-                      new ThreadManagement.ThreadManagementBackgroundWaitError({
-                        threadId,
-                        reason: "unmatched",
-                        ...(taskIds.includes("finished")
-                          ? { unmatchedKind: "finished" as const }
-                          : {}),
-                      }),
-                    ),
+                  : taskIds.includes("done-task")
+                    ? Effect.succeed({
+                        matched: [],
+                        unmatched: [],
+                        completed: [
+                          { taskId: "done-task", status: "completed", summary: "Finished early" },
+                        ],
+                      })
+                    : Effect.fail(
+                        new ThreadManagement.ThreadManagementBackgroundWaitError({
+                          threadId,
+                          reason: "unmatched",
+                          ...(taskIds.includes("finished")
+                            ? { unmatchedKind: "finished" as const }
+                            : {}),
+                        }),
+                      ),
             }),
           ),
           Layer.provide(ServerSettings.layerTest()),
