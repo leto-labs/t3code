@@ -989,14 +989,16 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         else gate.release("shell-exit");
         yield* Fiber.join(settled);
         assert.isFalse(yield* runtime.hasPendingBackgroundWorkForThread!(thread));
-        assert.deepEqual(
-          yield* runtime.awaitBackgroundTasks!({
-            providerThread: thread,
-            taskIds: [shellID],
-            awaited: true,
-          }),
-          { matched: [] },
-        );
+        const afterEnd = yield* runtime.awaitBackgroundTasks!({
+          providerThread: thread,
+          taskIds: [shellID],
+          awaited: true,
+        });
+        assert.deepEqual(afterEnd.matched, []);
+        assert.deepInclude(afterEnd.completed?.[0], {
+          taskId: shellID,
+          status: stopped ? "cancelled" : stop === "failed" ? "failed" : "completed",
+        });
         assert.deepInclude(items.filter((i) => i.type === "command_execution").at(-1), {
           type: "command_execution",
           status: stopped ? "interrupted" : stop === "failed" ? "failed" : "completed",
@@ -1163,7 +1165,12 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           taskIds: [id, "sh_other"],
           awaited: true,
         }),
-        { matched: discovery === "settled" ? [] : [id] },
+        discovery === "settled"
+          ? {
+              matched: [],
+              completed: [{ taskId: id, status: "completed", summary: "retained" }],
+            }
+          : { matched: [id] },
       );
       assert.equal(
         yield* runtime.hasPendingBackgroundWorkForThread!(thread),

@@ -47,6 +47,7 @@ import {
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   delegatedTaskProgress,
   subagentHoldsCompletion,
@@ -571,7 +572,11 @@ export interface ThreadManagementServiceShape {
     readonly taskIds: ReadonlyArray<string>;
     readonly awaited: boolean;
   }) => Effect.Effect<
-    { readonly matched: ReadonlyArray<string>; readonly unmatched: ReadonlyArray<string> },
+    {
+      readonly matched: ReadonlyArray<string>;
+      readonly unmatched: ReadonlyArray<string>;
+      readonly completed?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2CompletedBackgroundTask>;
+    },
     ThreadManagementBackgroundWaitError
   >;
   readonly stopDelegatedTasks: (input: {
@@ -2064,7 +2069,7 @@ const make = Effect.gen(function* () {
         reason: "unsupported",
       });
     }
-    const { matched } = yield* runtime.value
+    const { matched, completed = [] } = yield* runtime.value
       .awaitBackgroundTasks({ providerThread, taskIds: input.taskIds, awaited: input.awaited })
       .pipe(
         Effect.timeout("15 seconds"),
@@ -2077,14 +2082,21 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-    if (input.awaited && matched.length === 0) {
+    if (input.awaited && matched.length === 0 && completed.length === 0) {
       return yield* new ThreadManagementBackgroundWaitError({
         threadId: input.threadId,
         reason: "unmatched",
       });
     }
     const matchedIds = new Set(matched);
-    return { matched, unmatched: input.taskIds.filter((taskId) => !matchedIds.has(taskId)) };
+    const completedIds = new Set(completed.map((task) => task.taskId));
+    return {
+      matched,
+      unmatched: input.taskIds.filter(
+        (taskId) => !matchedIds.has(taskId) && !completedIds.has(taskId),
+      ),
+      ...(completed.length === 0 ? {} : { completed }),
+    };
   });
 
   // Mirrors what Orchestrator's thread.stop would change; a clause missing here leaves that work running.

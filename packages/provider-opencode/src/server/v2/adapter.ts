@@ -1053,6 +1053,40 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     };
 
     const shellInfo = new Map<string, Shell.Info>();
+    const completedShells = new Map<
+      string,
+      {
+        readonly state: ThreadState;
+        readonly task: ProviderAdapter.ProviderAdapterV2CompletedBackgroundTask;
+      }
+    >();
+    const recordCompletedShell = (
+      state: ThreadState,
+      taskId: string,
+      status: "completed" | "failed" | "cancelled",
+      summary?: string,
+    ) => {
+      completedShells.delete(taskId);
+      const trimmed = summary?.trim();
+      const bounded =
+        trimmed === undefined || trimmed.length === 0
+          ? undefined
+          : trimmed.length > 512
+            ? trimmed.slice(-512)
+            : trimmed;
+      completedShells.set(taskId, {
+        state,
+        task: {
+          taskId,
+          status,
+          ...(bounded === undefined ? {} : { summary: bounded }),
+        },
+      });
+      for (const oldest of completedShells.keys()) {
+        if (completedShells.size <= 64) break;
+        completedShells.delete(oldest);
+      }
+    };
     const shells = new Map<
       string,
       {
@@ -2006,6 +2040,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     ) {
       const shell = shells.get(id);
       if (shell === undefined) return;
+      if (status !== "running") {
+        recordCompletedShell(
+          shell.state,
+          id,
+          status === "interrupted" ? "cancelled" : status,
+          shell.output,
+        );
+      }
       if (shell.turn === undefined || shell.toolId === undefined || shell.tool === undefined) {
         const updatedAt = yield* DateTime.now;
         yield* emit({
@@ -5602,13 +5644,24 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const state = nativeThreadId == null ? undefined : threads.get(nativeThreadId);
           if (state === undefined) return { matched: [] };
           const sessions = sessionsOf(state);
-          const matched = [...new Set(taskIds)].filter((taskId) => {
+          const uniqueTaskIds = [...new Set(taskIds)];
+          const matched = uniqueTaskIds.filter((taskId) => {
             const shell = shells.get(taskId);
             return shell === undefined
               ? wakeLaunchingShell(state, taskId) !== undefined
               : shell.running && sessions.includes(shell.state);
           });
-          if (matched.length === 0) return { matched };
+          const matchedSet = new Set(matched);
+          const completed = uniqueTaskIds.flatMap((taskId) => {
+            if (matchedSet.has(taskId)) return [];
+            const finished = completedShells.get(taskId);
+            return finished !== undefined && sessions.includes(finished.state)
+              ? [finished.task]
+              : [];
+          });
+          if (matched.length === 0) {
+            return { matched, ...(completed.length === 0 ? {} : { completed }) };
+          }
           for (const taskId of matched) {
             const shell = shells.get(taskId);
             if (shell === undefined) {
@@ -5620,7 +5673,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             shell.awaited = awaited;
             yield* syncRosterAncestors(shell.state);
           }
-          return { matched };
+          return { matched, ...(completed.length === 0 ? {} : { completed }) };
         },
         (effect) => effect.pipe(lock.withPermit),
       ),

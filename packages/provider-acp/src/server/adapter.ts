@@ -13958,7 +13958,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     (tool) => toolStatus(tool.status) === "running" && outlives(tool),
                   );
                   if (awaited) {
-                    if (runningOutliving.length === 0) return { matched: [] };
+                    if (runningOutliving.length === 0) {
+                      const completedOutliving = [...context.tools.values()].filter(
+                        (tool) => outlives(tool) && toolStatus(tool.status) !== "running",
+                      );
+                      if (completedOutliving.length === 0) return { matched: [] };
+                      const byId = new Map(
+                        completedOutliving.map((tool) => [tool.toolCallId, tool] as const),
+                      );
+                      const fallback = completedOutliving.at(-1)!;
+                      return {
+                        matched: [],
+                        completed: [...new Set(taskIds)].map((taskId) => {
+                          const tool = byId.get(taskId) ?? fallback;
+                          const status =
+                            toolStatus(tool.status) === "failed"
+                              ? ("failed" as const)
+                              : ("completed" as const);
+                          return { taskId, status };
+                        }),
+                      };
+                    }
                     for (const tool of runningOutliving) {
                       context.unawaitedToolCallIds.delete(tool.toolCallId);
                     }

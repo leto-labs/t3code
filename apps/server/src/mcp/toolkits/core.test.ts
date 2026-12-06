@@ -1105,6 +1105,12 @@ it.effect(
         );
       const result = yield* callWait(["checks"]);
       expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
+      const alreadyDone = yield* callWait(["done-task"]);
+      expect(alreadyDone.structuredContent).toEqual({
+        matched: [],
+        unmatched: [],
+        completed: [{ taskId: "done-task", status: "completed", summary: "Finished early" }],
+      });
       const missing = yield* callWait(["missing"]);
       expect(declaredFailure(missing)).toMatchObject({ code: "task_not_found" });
     }).pipe(
@@ -1119,12 +1125,20 @@ it.effect(
               awaitBackgroundTasks: ({ threadId, taskIds }) =>
                 taskIds.includes("checks")
                   ? Effect.succeed({ matched: taskIds, unmatched: [] })
-                  : Effect.fail(
-                      new ThreadManagement.ThreadManagementBackgroundWaitError({
-                        threadId,
-                        reason: "unmatched",
-                      }),
-                    ),
+                  : taskIds.includes("done-task")
+                    ? Effect.succeed({
+                        matched: [],
+                        unmatched: [],
+                        completed: [
+                          { taskId: "done-task", status: "completed", summary: "Finished early" },
+                        ],
+                      })
+                    : Effect.fail(
+                        new ThreadManagement.ThreadManagementBackgroundWaitError({
+                          threadId,
+                          reason: "unmatched",
+                        }),
+                      ),
             }),
           ),
           Layer.provide(ServerSettings.layerTest()),

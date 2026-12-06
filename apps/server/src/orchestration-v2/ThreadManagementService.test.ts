@@ -1092,6 +1092,7 @@ it.effect(
 
 it.effect.each([
   "live",
+  "already-finished",
   "no-match",
   "no-match-clear",
   "no-session",
@@ -1142,7 +1143,20 @@ it.effect.each([
                     providerThreadId: input.providerThread.id,
                     awaited: input.awaited,
                   });
-                  return { matched: input.taskIds.filter((taskId) => taskId === "tests") };
+                  return {
+                    matched: input.taskIds.filter((taskId) => taskId === "tests"),
+                    ...(input.taskIds.includes("already-finished")
+                      ? {
+                          completed: [
+                            {
+                              taskId: "already-finished",
+                              status: "completed" as const,
+                              summary: "Done before wait",
+                            },
+                          ],
+                        }
+                      : {}),
+                  };
                 }),
             }),
       } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
@@ -1174,7 +1188,12 @@ it.effect.each([
         return yield* service
           .awaitBackgroundTasks({
             threadId,
-            taskIds: state.startsWith("no-match") ? ["finished"] : ["tests", "finished"],
+            taskIds:
+              state === "already-finished"
+                ? ["already-finished"]
+                : state.startsWith("no-match")
+                  ? ["finished"]
+                  : ["tests", "finished"],
             awaited: state !== "no-match-clear",
           })
           .pipe(Effect.result);
@@ -1183,6 +1202,21 @@ it.effect.each([
       if (state === "live") {
         expect(result).toMatchObject({
           success: { matched: ["tests"], unmatched: ["finished"] },
+        });
+        expect(calls).toEqual([{ providerThreadId, awaited: true }]);
+      } else if (state === "already-finished") {
+        expect(result).toMatchObject({
+          success: {
+            matched: [],
+            unmatched: [],
+            completed: [
+              {
+                taskId: "already-finished",
+                status: "completed",
+                summary: "Done before wait",
+              },
+            ],
+          },
         });
         expect(calls).toEqual([{ providerThreadId, awaited: true }]);
       } else if (state === "no-match") {
