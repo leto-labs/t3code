@@ -162,6 +162,16 @@ const BackgroundWaitTool = Tool.make("t3_background_wait", {
   success: Schema.Struct({
     matched: Schema.Array(Schema.String),
     unmatched: Schema.Array(Schema.String),
+    completed: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          taskId: Schema.String,
+          status: Schema.Literals(["completed", "failed", "cancelled"]),
+          summary: Schema.optional(Schema.String),
+          outputFile: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",

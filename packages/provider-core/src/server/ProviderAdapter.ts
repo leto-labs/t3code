@@ -788,6 +788,13 @@ export type ProviderAdapterV2SubagentOutcome = {
   readonly result: OrchestrationV2Subagent["result"];
 };
 
+export interface ProviderAdapterV2CompletedBackgroundTask {
+  readonly taskId: string;
+  readonly status: "completed" | "failed" | "cancelled";
+  readonly summary?: string;
+  readonly outputFile?: string;
+}
+
 export interface ProviderAdapterV2SessionRuntime {
   /** False after an internal process replacement failed; reopen rather than reuse that runtime. */
   readonly isReusable?: Effect.Effect<boolean>;
@@ -876,13 +883,19 @@ export interface ProviderAdapterV2SessionRuntime {
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
   /**
    * Marks or unmarks background tasks the agent will resume from, using the ids the agent saw.
-   * Ids not running on this provider thread come back unmatched and change nothing.
+   * Tasks that already finished on this provider thread come back in `completed` instead of failing.
    */
   readonly awaitBackgroundTasks?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly taskIds: ReadonlyArray<string>;
     readonly awaited: boolean;
-  }) => Effect.Effect<{ readonly matched: ReadonlyArray<string> }, ProviderAdapterV2Error>;
+  }) => Effect.Effect<
+    {
+      readonly matched: ReadonlyArray<string>;
+      readonly completed?: ReadonlyArray<ProviderAdapterV2CompletedBackgroundTask>;
+    },
+    ProviderAdapterV2Error
+  >;
   readonly interruptTurn: (
     input: ProviderAdapterV2InterruptInput,
   ) => Effect.Effect<void, ProviderAdapterV2Error>;

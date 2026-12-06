@@ -14393,6 +14393,32 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           [WAKE_TASK_ID, false],
         ],
       );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          ...wakeNotification,
+          summary: "Checks passed",
+          output_file: "/tmp/checks.log",
+          uuid: "00000000-0000-4000-8000-000000000305",
+        }),
+      );
+      yield* nextRoster((tasks) => tasks.length === 1 && tasks[0]?.taskId === "dev-server");
+      const alreadyDone = yield* awaitBackgroundTasks({
+        providerThread: harness.providerThread,
+        taskIds: [WAKE_TASK_ID, "unknown-task"],
+        awaited: true,
+      });
+      assert.deepStrictEqual(alreadyDone, {
+        matched: [],
+        completed: [
+          {
+            taskId: WAKE_TASK_ID,
+            status: "completed",
+            summary: "Checks passed",
+            outputFile: "/tmp/checks.log",
+          },
+        ],
+      });
       yield* Queue.offer(harness.sdkMessages, turnOneResult);
       yield* Queue.take(harness.terminalReceipts);
     }).pipe(
