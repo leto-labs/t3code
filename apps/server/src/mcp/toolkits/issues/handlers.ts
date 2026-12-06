@@ -1,5 +1,6 @@
 import {
   IssueOperationError,
+  OrchestratorMcpFailure,
   threadIssueKeysEqual,
   type IssueDetail,
   type IssueRef,
@@ -27,6 +28,10 @@ import {
   IssueThreadRequiredError,
   type ListThreadIssuesResult,
 } from "./tools.ts";
+
+const LOCAL_BEADS_ISSUE_ID_RE = /^leto-[a-z0-9]/i;
+const LOCAL_BEADS_ISSUE_HINT =
+  "Use bd / t3-fleet lease for local leto-* IDs; link_issue accepts remote GitHub/Linear keys only.";
 
 /** A resolved reference, with the host the link stores and whether it may be written. */
 interface ResolvedTarget extends IssueRef {
@@ -270,9 +275,26 @@ const make = Effect.gen(function* () {
     ),
     link_issue: writesThread((input) =>
       Effect.gen(function* () {
+        const rawTarget = input.key ?? input.url;
+        if (rawTarget !== undefined && LOCAL_BEADS_ISSUE_ID_RE.test(rawTarget.trim())) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: LOCAL_BEADS_ISSUE_HINT,
+          });
+        }
         const thread = yield* requireThread(input.threadId);
         const projectId = input.projectId ?? thread.projectId;
-        const target: ResolvedTarget = yield* resolveTarget({ ...input, projectId });
+        const target: ResolvedTarget = yield* resolveTarget({ ...input, projectId }).pipe(
+          Effect.catchTags({
+            IssueProjectNotFoundError: (error) =>
+              Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `Project ${error.projectId} has no configured remote issue tracker. ${LOCAL_BEADS_ISSUE_HINT}`,
+                }),
+              ),
+          }),
+        );
         // A project that only lent its tracker to read the issue does not own the link: the
         // asked-for project's issues would never show it.
         if (!target.writable && target.projectId !== projectId) {
