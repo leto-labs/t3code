@@ -4,12 +4,14 @@ import {
   ProviderInstanceId,
   ProviderSetupError,
   ThreadId,
+  type AutoPoolThreadClass,
   type ServerProvider,
   type ServerProviderModel,
   type ProjectId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -23,10 +25,13 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as ServerConfig from "../config.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { AutoPoolAccountLoad } from "./AutoPoolAccountLoad.ts";
+import { AutoPoolRoutingHintsStore } from "./AutoPoolRoutingHintsStore.ts";
 import * as ProviderInstanceLookup from "./ProviderInstanceLookup.ts";
 import {
   autoPoolAccountKey,
   autoPoolChoose,
+  autoPoolChooseWithHints,
+  autoPoolHintFor,
   AUTO_POOL_USAGE_REFRESH_INTERVAL_MS,
   autoPoolSubscriptionEligible,
   autoPoolUsageIsStale,
@@ -40,14 +45,22 @@ import { ProviderUsageLimitError } from "@t3tools/provider-core/server/failure";
 
 const Assignment = Schema.Struct({ memberId: ProviderInstanceId, accountKey: Schema.String });
 // Files written before cached routing also carry `cooldowns`; decoding ignores the key.
-const RoutingState = Schema.Struct({ assignments: Schema.Record(Schema.String, Assignment) });
-type RoutingState = typeof RoutingState.Type;
+// `order` preserves LRU order for numeric thread IDs that JSON objects enumerate first.
+const RoutingState = Schema.Struct({
+  assignments: Schema.Record(ThreadId, Assignment),
+  order: Schema.optionalKey(Schema.Array(ThreadId)),
+});
+type RoutingEntry = {
+  readonly filePath: string;
+  readonly lock: Semaphore.Semaphore;
+  assignments?: Map<ThreadId, typeof Assignment.Type>;
+};
 // Assignments only carry stickiness; dropping the oldest just lets a thread rebalance.
-const MAX_ASSIGNMENTS = 1_000;
+const MAX_ASSIGNMENTS = 4_000;
 const REFRESH_TIMEOUT = "20 seconds";
 
 export class AutoPoolRoutingStates extends Context.Reference<
-  Map<string, { readonly lock: Semaphore.Semaphore; state: RoutingState | undefined }> | undefined
+  Map<ProviderInstanceId, RoutingEntry> | undefined
 >("t3/provider/AutoPoolRoutingStates", { defaultValue: () => undefined }) {}
 export interface AutoPoolMember {
   readonly instance: ProviderInstance;
@@ -82,6 +95,7 @@ export class AutoPoolRouter extends Context.Service<
       selection: ModelSelection,
       projectId?: ProjectId,
       exclude?: ReadonlySet<string>,
+      threadClass?: AutoPoolThreadClass,
     ) => Effect.Effect<AutoPoolReservation, ProviderSetupError | ProviderUsageLimitError>;
     readonly reserveCurrent: (
       threadId: ThreadId,
@@ -118,13 +132,13 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
   const load = yield* AutoPoolAccountLoad;
+  const hintsStore = yield* AutoPoolRoutingHintsStore;
   const filePath = path.join(config.stateDir, input.stateDirectory, `${input.instanceId}.json`);
   const states = yield* AutoPoolRoutingStates;
-  const routing = states?.get(filePath) ?? {
-    lock: Semaphore.makeUnsafe(1),
-    state: undefined,
-  };
-  states?.set(filePath, routing);
+  const existing = states?.get(input.instanceId);
+  const routing: RoutingEntry =
+    existing?.filePath === filePath ? existing : { filePath, lock: Semaphore.makeUnsafe(1) };
+  states?.set(input.instanceId, routing);
   const { lock } = routing;
   const error = (detail: string) =>
     new ProviderSetupError({ instanceId: input.instanceId, operation: "session", detail });
@@ -133,7 +147,7 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
     Effect.catchTags({
       PlatformError: (cause) =>
         cause.reason._tag === "NotFound"
-          ? Effect.succeed({ assignments: {} } satisfies RoutingState)
+          ? Effect.succeed<typeof RoutingState.Type>({ assignments: {} })
           : Effect.fail(cause),
     }),
     Effect.mapError(() =>
@@ -142,21 +156,34 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
   );
   yield* lock.withPermit(
     Effect.gen(function* () {
-      routing.state ??= yield* read;
+      if (routing.assignments === undefined) {
+        const { assignments, order } = yield* read;
+        const ordered = new Map<ThreadId, typeof Assignment.Type>();
+        for (const id of order ?? []) {
+          if (Object.hasOwn(assignments, id)) ordered.set(id, assignments[id]!);
+        }
+        for (const [id, assignment] of Object.entries(assignments)) {
+          const threadId = ThreadId.make(id);
+          if (!ordered.has(threadId)) ordered.set(threadId, assignment);
+        }
+        routing.assignments = ordered;
+      }
     }),
   );
   const tokenFor = (threadId: ThreadId) => `${input.instanceId}:${threadId}`;
-  const save = (next: RoutingState) => {
-    const pruned = {
-      assignments: Object.fromEntries(Object.entries(next.assignments).slice(-MAX_ASSIGNMENTS)),
-    };
-    return writeFileStringAtomically({ filePath, contents: JSON.stringify(pruned) }).pipe(
+  const save = (next: NonNullable<RoutingEntry["assignments"]>) => {
+    while (next.size > MAX_ASSIGNMENTS) next.delete(next.keys().next().value!);
+    const contents = JSON.stringify({
+      assignments: Object.fromEntries(next),
+      order: [...next.keys()],
+    });
+    return writeFileStringAtomically({ filePath, contents }).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
       Effect.mapError(() => error(`${input.label} could not persist the account assignment.`)),
       Effect.tap(() =>
         Effect.sync(() => {
-          routing.state = pruned;
+          routing.assignments = next;
         }),
       ),
       Effect.uninterruptible,
@@ -182,12 +209,15 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
     selection: ModelSelection,
     projectId: ProjectId | undefined,
     exclude: ReadonlySet<string>,
+    threadClass: AutoPoolThreadClass,
     restrictTo?: AutoPoolMember,
   ) {
     const members = yield* input.members(projectId);
-    const now = yield* Clock.currentTimeMillis;
     const models = modelsFor(members);
     if (!autoPoolSelectionAllowed(models, selection)) return yield* unsupported();
+    const setting = input.maxRunningTurns ?? AUTO_POOL_DEFAULT_MAX_RUNNING_TURNS;
+    const maxRunningTurns = typeof setting === "number" ? setting : yield* setting;
+    const now = yield* Clock.currentTimeMillis;
     const activeAccount = restrictTo && autoPoolAccountKey(restrictTo.snapshot);
     const candidates = members.flatMap((member, order) => {
       const key = autoPoolAccountKey(member.snapshot);
@@ -195,26 +225,84 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
         return [];
       const headroom = headroomFor(member, selection, now);
       if (!key || !headroom || exclude.has(key)) return [];
-      return [{ member, key, running: load.count(key, tokenFor(threadId)), headroom, order }];
+      return [
+        {
+          member,
+          memberId: member.instance.instanceId,
+          key,
+          running: load.count(key, tokenFor(threadId)),
+          headroom,
+          order,
+        },
+      ];
     });
-    const state = routing.state!;
-    const sticky = state.assignments[threadId];
-    const setting = input.maxRunningTurns ?? AUTO_POOL_DEFAULT_MAX_RUNNING_TURNS;
-    const maxRunningTurns = typeof setting === "number" ? setting : yield* setting;
-    const chosen = autoPoolChoose(candidates, {
-      current: candidates.find(
-        (candidate) =>
-          candidate.member.instance.instanceId === sticky?.memberId &&
-          candidate.key === sticky.accountKey,
-      ),
-      maxRunningTurns,
-    });
+    const assignments = routing.assignments!;
+    const sticky = assignments.get(threadId);
+    const current = candidates.find(
+      (candidate) => candidate.memberId === sticky?.memberId && candidate.key === sticky.accountKey,
+    );
+    const effective = restrictTo === undefined ? hintsStore?.getEffective(now) : undefined;
+    const poolHints =
+      effective === undefined || effective.effectiveMode === "native_fallback"
+        ? undefined
+        : autoPoolHintFor(effective.loaded?.hints.pools, input.instanceId);
+    let chosen;
+    if (
+      effective === undefined ||
+      effective.effectiveMode === "native_fallback" ||
+      poolHints === undefined
+    ) {
+      chosen = autoPoolChoose(candidates, { current, maxRunningTurns });
+    } else {
+      const hinted = autoPoolChooseWithHints(candidates, {
+        current,
+        maxRunningTurns,
+        threadClass,
+        poolHints,
+        threadPreference: autoPoolHintFor(poolHints.threadPreferences, threadId),
+      });
+      if (effective.effectiveMode === "active") {
+        chosen = hinted;
+      } else {
+        chosen = autoPoolChoose(candidates, { current, maxRunningTurns });
+        hintsStore?.recordShadowDecision({
+          at: DateTime.formatIso(DateTime.makeUnsafe(now)),
+          poolId: input.instanceId,
+          threadId,
+          threadClass,
+          stickyAccountId: sticky?.memberId ?? null,
+          nativeAccountId: chosen?.memberId ?? null,
+          hintedAccountId: hinted?.memberId ?? null,
+        });
+      }
+    }
     if (!chosen) return undefined;
-    const assignment = { memberId: chosen.member.instance.instanceId, accountKey: chosen.key };
+    const assignment = { memberId: chosen.memberId, accountKey: chosen.key };
     load.reserve(tokenFor(threadId), chosen.key);
-    if (sticky?.memberId !== assignment.memberId || sticky.accountKey !== assignment.accountKey) {
-      const { [threadId]: _previous, ...assignments } = state.assignments;
-      yield* save({ assignments: { ...assignments, [threadId]: assignment } }).pipe(
+    // Persist sticky touches once a thread drifts into the oldest half so restarts cannot evict it,
+    // while avoiding full-file rewrites on every turn of recently used threads.
+    const isNearEviction = (map: ReadonlyMap<ThreadId, unknown>, target: ThreadId) => {
+      if (map.size < MAX_ASSIGNMENTS / 2) return false;
+      const cutoff = Math.floor(map.size / 2);
+      let index = 0;
+      for (const id of map.keys()) {
+        if (id === target) return true;
+        if (++index >= cutoff) return false;
+      }
+      return false;
+    };
+    if (
+      sticky?.memberId === assignment.memberId &&
+      sticky.accountKey === assignment.accountKey &&
+      !isNearEviction(assignments, threadId)
+    ) {
+      assignments.delete(threadId);
+      assignments.set(threadId, sticky);
+    } else {
+      const next = new Map(assignments);
+      next.delete(threadId);
+      next.set(threadId, assignment);
+      yield* save(next).pipe(
         Effect.onError(() => Effect.sync(() => load.release(tokenFor(threadId)))),
       );
     }
@@ -226,10 +314,11 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
     projectId: ProjectId | undefined,
     exclude: ReadonlySet<string>,
   ) {
-    const state = routing.state!;
-    if (state.assignments[threadId]) {
-      const { [threadId]: _stale, ...assignments } = state.assignments;
-      yield* save({ assignments });
+    const assignments = routing.assignments!;
+    if (assignments.has(threadId)) {
+      const next = new Map(assignments);
+      next.delete(threadId);
+      yield* save(next);
     }
     const members = yield* input.members(projectId);
     const now = yield* Clock.currentTimeMillis;
@@ -313,8 +402,11 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
       selection,
       projectId,
       exclude = new Set(),
+      threadClass = "long_lived",
     ) {
-      const cached = yield* lock.withPermit(choose(threadId, selection, projectId, exclude));
+      const cached = yield* lock.withPermit(
+        choose(threadId, selection, projectId, exclude, threadClass),
+      );
       if (cached) return cached;
       // Allowance can return before the next background refresh (a reset or banked credit).
       // Probes run outside the lock so one slow account cannot stall every reservation.
@@ -325,7 +417,7 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
         ),
       );
       return yield* lock.withPermit(
-        choose(threadId, selection, projectId, exclude).pipe(
+        choose(threadId, selection, projectId, exclude, threadClass).pipe(
           Effect.filterOrElse(
             (chosen) => chosen !== undefined,
             () => noAllowance(threadId, selection, projectId, exclude),
@@ -336,7 +428,7 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
     reserveCurrent: Effect.fn("AutoPoolRouter.reserveCurrent")(
       (threadId, selection, projectId, member) =>
         lock
-          .withPermit(choose(threadId, selection, projectId, new Set(), member))
+          .withPermit(choose(threadId, selection, projectId, new Set(), "long_lived", member))
           .pipe(Effect.map((reservation) => reservation !== undefined)),
     ),
     release: Effect.fn("AutoPoolRouter.release")((threadId) =>

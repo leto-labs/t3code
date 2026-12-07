@@ -1,4 +1,10 @@
+import { AUTO_POOL_HINTS_DEFAULT_FLOOR_PERCENT } from "@t3tools/contracts";
 import type {
+  AutoPoolAccountHint,
+  AutoPoolPoolHints,
+  AutoPoolThreadClass,
+  AutoPoolThreadPreference,
+  ProviderInstanceId,
   ModelSelection,
   ProviderOptionDescriptor,
   ServerProvider,
@@ -9,9 +15,6 @@ import type {
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import { isClaudeSubscriptionWindow, windowLimitsModel } from "./claudeUsageLimits.ts";
-
-/** Below this share of its binding window, a thread leaves its account at the next turn. */
-const AUTO_POOL_FLOOR_PERCENT = 5;
 
 export const AUTO_POOL_USAGE_REFRESH_INTERVAL_MS = Duration.toMillis(Duration.minutes(10));
 
@@ -254,12 +257,13 @@ export function autoPoolHeadroom(
   provider: ServerProvider,
   model: string | undefined,
   now: number,
+  includeExhausted = false,
 ): AutoPoolHeadroom | undefined {
   const windows = autoPoolWindows(provider, model, now);
   if (
     !windows ||
     (provider.driver !== "claudeAgent" && !windows.some((window) => !window.limitId)) ||
-    windows.some((window) => window.usedPercent >= 100)
+    (!includeExhausted && windows.some((window) => window.usedPercent >= 100))
   )
     return undefined;
   const long = windows.filter((window) => window.kind === "weekly" || window.kind === "monthly");
@@ -312,7 +316,7 @@ function autoPoolCompare(maxRunningTurns: number) {
 }
 
 const belowFloor = (candidate: AutoPoolCandidate) =>
-  candidate.headroom.binding.remaining < AUTO_POOL_FLOOR_PERCENT;
+  candidate.headroom.binding.remaining < AUTO_POOL_HINTS_DEFAULT_FLOOR_PERCENT;
 
 /**
  * The order for new threads: reset order, but accounts below the floor go last. A thread started
@@ -341,11 +345,122 @@ export function autoPoolChoose<C extends AutoPoolCandidate>(
   return ranked.find((candidate) => candidate !== current && !belowFloor(candidate)) ?? current;
 }
 
+interface HintedCandidate extends AutoPoolCandidate {
+  readonly memberId: ProviderInstanceId;
+}
+
+interface HintRankingInput {
+  readonly maxRunningTurns: number;
+  readonly threadClass: AutoPoolThreadClass;
+  readonly poolHints?: AutoPoolPoolHints | undefined;
+  readonly threadPreference?: AutoPoolThreadPreference | undefined;
+}
+
+export const autoPoolEffectiveFloorPercent = (hint: AutoPoolAccountHint | undefined) =>
+  hint?.floorPercent ?? AUTO_POOL_HINTS_DEFAULT_FLOOR_PERCENT;
+
+export const autoPoolEffectiveScore = (
+  hint: AutoPoolAccountHint | undefined,
+  threadClass: AutoPoolThreadClass,
+) => hint?.classScores?.[threadClass] ?? hint?.score ?? 0;
+
+export function autoPoolHintFor<K extends string, V>(
+  hints: Readonly<Record<K, V>> | undefined,
+  key: K,
+): V | undefined {
+  return hints !== undefined && Object.hasOwn(hints, key) ? hints[key] : undefined;
+}
+
+function softExcluded(
+  candidate: HintedCandidate,
+  hint: AutoPoolAccountHint | undefined,
+  avoided: boolean,
+) {
+  return (
+    hint?.drain === true ||
+    avoided ||
+    candidate.headroom.binding.remaining < autoPoolEffectiveFloorPercent(hint)
+  );
+}
+
+export function autoPoolRankWithHints<C extends HintedCandidate>(
+  candidates: readonly C[],
+  { maxRunningTurns, threadClass, poolHints, threadPreference }: HintRankingInput,
+): C[] {
+  if (poolHints === undefined) return autoPoolRank(candidates, maxRunningTurns);
+  const compareNative = autoPoolCompare(maxRunningTurns);
+  const avoidedIds = new Set(threadPreference?.avoidAccountIds);
+  const evaluated = candidates.map((candidate) => {
+    const hint = autoPoolHintFor(poolHints.accounts, candidate.memberId);
+    const avoided = avoidedIds.has(candidate.memberId);
+    const excluded = softExcluded(candidate, hint, avoided);
+    return {
+      candidate,
+      full: Number(candidate.running >= maxRunningTurns),
+      excluded,
+      preferred: Number(!excluded && threadPreference?.preferredAccountId === candidate.memberId),
+      score: autoPoolEffectiveScore(hint, threadClass),
+    };
+  });
+  const eligible = evaluated
+    .filter((entry) => !entry.excluded)
+    .toSorted(
+      (a, b) =>
+        a.full - b.full ||
+        b.preferred - a.preferred ||
+        b.score - a.score ||
+        compareNative(a.candidate, b.candidate),
+    )
+    .map(({ candidate }) => candidate);
+  // When every candidate is soft-excluded, fall back cleanly to native ranking.
+  const fallback = autoPoolRank(
+    evaluated.filter((entry) => entry.excluded).map(({ candidate }) => candidate),
+    maxRunningTurns,
+  );
+  return [...eligible, ...fallback];
+}
+
+export function autoPoolChooseWithHints<C extends HintedCandidate>(
+  candidates: readonly C[],
+  input: HintRankingInput & { readonly current?: C | undefined },
+): C | undefined {
+  const { current, poolHints, threadPreference } = input;
+  if (poolHints === undefined) {
+    return autoPoolChoose(candidates, { current, maxRunningTurns: input.maxRunningTurns });
+  }
+  if (
+    current !== undefined &&
+    current.headroom.binding.remaining >=
+      autoPoolEffectiveFloorPercent(autoPoolHintFor(poolHints.accounts, current.memberId))
+  ) {
+    return current;
+  }
+  const ranked = autoPoolRankWithHints(candidates, input);
+  if (current === undefined) return ranked[0];
+  return (
+    ranked.find(
+      (candidate) =>
+        candidate !== current &&
+        !softExcluded(
+          candidate,
+          autoPoolHintFor(poolHints.accounts, candidate.memberId),
+          threadPreference?.avoidAccountIds?.includes(candidate.memberId) === true,
+        ),
+    ) ?? current
+  );
+}
+
 /** Why an account is or is not next in line, for agents reading the usage report. */
 export function autoPoolNote(
   candidate: AutoPoolCandidate | undefined,
   rank: number,
   maxRunningTurns: number,
+  hint?: {
+    readonly drain?: boolean | undefined;
+    readonly floorPercent?: number | undefined;
+    readonly effectiveScore?: number;
+    readonly hinted: boolean;
+  },
 ): string {
   if (candidate === undefined) return "Not used: no allowance for any model, or no usage data.";
   const { binding } = candidate.headroom;
@@ -358,8 +473,23 @@ export function autoPoolNote(
         : `${binding.kind} window ${Math.round(binding.remaining)}% left, resets ${DateTime.formatIso(DateTime.makeUnsafe(binding.resetsAt))}`,
     `${candidate.running} of ${maxRunningTurns} running turns`,
   ];
-  if (candidate.running >= maxRunningTurns) parts.push("at the cap, so new threads go elsewhere");
-  if (belowFloor(candidate))
-    parts.push(`below ${AUTO_POOL_FLOOR_PERCENT}%, so threads move off at their next turn`);
+  if (candidate.running >= maxRunningTurns)
+    parts.push(
+      hint?.hinted
+        ? "at the cap (lower priority for new threads)"
+        : "at the cap, so new threads go elsewhere",
+    );
+  const floor = hint?.floorPercent ?? AUTO_POOL_HINTS_DEFAULT_FLOOR_PERCENT;
+  if (hint?.hinted) {
+    if (hint.drain) parts.push("draining (fallback for new threads)");
+    if (hint.floorPercent !== undefined) parts.push(`hinted floor ${floor}%`);
+    if (hint.effectiveScore !== undefined) parts.push(`hint score ${hint.effectiveScore}`);
+  }
+  if (binding.remaining < floor)
+    parts.push(
+      hint?.hinted
+        ? `below ${floor}% (threads can move if another preferred account has allowance)`
+        : `below ${floor}%, so threads move off at their next turn`,
+    );
   return `${parts.join("; ")}.`;
 }

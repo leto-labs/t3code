@@ -228,6 +228,7 @@ it.effect.each([
     const projection = {
       thread: {
         id: threadId,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
         projectId,
         worktreePath,
         branch,
@@ -484,6 +485,7 @@ it.effect.each([{ restoreFiles: true, status: "ready" }])(
       const projection = {
         thread: {
           id: threadId,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
           projectId: ProjectId.make("rollback-reservation-project"),
           worktreePath,
           branch: "feature/rollback-reservation",

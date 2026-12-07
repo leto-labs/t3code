@@ -6,6 +6,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -19,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import {
   HttpClient,
   HttpClientRequest,
@@ -36,9 +38,18 @@ import {
   MCP_APP_MAX_HTML_BYTES,
 } from "@t3tools/shared/mcpApp";
 import {
+  AUTO_POOL_HINTS_HTTP_PATH,
+  AUTO_POOL_HINTS_MIN_TTL_SECONDS,
+  AUTO_POOL_HINTS_MAX_TTL_SECONDS,
+  AUTO_POOL_HINTS_MAX_FLOOR_PERCENT,
+  AUTO_POOL_HINTS_MAX_THREAD_PREFERENCES_PER_POOL,
+  AutoPoolRoutingHintsSnapshot,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthSessionId,
   ORCHESTRATION_PROTOCOL_HEADER,
+  ProviderInstanceId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { layerOtlpSerialization } from "@t3tools/shared/observability";
 import {
@@ -54,6 +65,15 @@ import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
 import * as ServerHttp from "./http.ts";
+import * as ServerSettings from "./serverSettings.ts";
+import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
+import * as AutoPoolRoutingHints from "./provider/AutoPoolRoutingHints.ts";
+import * as AutoPoolRoutingHintsStore from "./provider/AutoPoolRoutingHintsStore.ts";
+import * as AutoPoolRouter from "./provider/AutoPoolRouter.ts";
+import * as AutoPoolAccountLoad from "./provider/AutoPoolAccountLoad.ts";
+import { makeCodexAutoRouter } from "./provider/Drivers/CodexAutoProvider.ts";
+import { autoPoolAccountKey } from "./provider/autoPoolPolicy.ts";
+import { codexAutoFixture, CODEX_AUTO_MODEL } from "./provider/testUtils/codexAuto.ts";
 
 describe("MCP app asset responses", () => {
   it.effect(
@@ -266,6 +286,243 @@ describe("browser API CORS", () => {
       await dispose();
     }
   });
+});
+
+const decodeAutoPoolHintsSnapshot = Schema.decodeUnknownEffect(AutoPoolRoutingHintsSnapshot);
+
+describe("Auto Pool routing hints", () => {
+  it.effect(
+    "authorizes scoped operations, preserves valid hints on malformed writes, and reads live routing state",
+    () =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const emittedAt = DateTime.formatIso(DateTime.makeUnsafe(now));
+        const poolId = ProviderInstanceId.make("codex_auto");
+        const alice = codexAutoFixture("alice", emittedAt);
+        const bob = codexAutoFixture("bob", emittedAt);
+        const members = [alice, bob];
+        const store = AutoPoolRoutingHintsStore.makeAutoPoolRoutingHintsStore();
+        const layerState = Layer.mergeAll(
+          Layer.succeed(AutoPoolRoutingHintsStore.AutoPoolRoutingHintsStore, store),
+          Layer.succeed(AutoPoolRouter.AutoPoolRoutingStates, new Map()),
+          Layer.sync(
+            AutoPoolAccountLoad.AutoPoolAccountLoad,
+            AutoPoolAccountLoad.makeAutoPoolAccountLoad,
+          ),
+        );
+        const layerRoute = AutoPoolRoutingHints.layer.pipe(
+          Layer.provide(
+            ServerSettings.ServerSettingsService.layerTest({
+              providerInstances: {
+                [poolId]: {
+                  driver: "codex",
+                  enabled: true,
+                  config: {
+                    autoPoolMemberIds: members.map((member) => member.instance.instanceId),
+                    autoPoolMaxRunningTurns: 2,
+                  },
+                },
+                [ProviderInstanceId.make("malformed_disabled_pool")]: {
+                  driver: "codex",
+                  enabled: false,
+                  config: {
+                    autoPoolMemberIds: ["!"],
+                  },
+                },
+              },
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry, {
+              getProviders: Effect.sync(() => members.map((member) => member.read())),
+            }),
+          ),
+        );
+        const layerAuth = Layer.mock(EnvironmentAuth.EnvironmentAuth, {
+          authenticateHttpRequest: (request) => {
+            const token = request.headers.authorization;
+            if (!token) return Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError());
+            return Effect.succeed({
+              sessionId: AuthSessionId.make("hints-test"),
+              subject: "hints-test",
+              method: "bearer-access-token",
+              scopes:
+                token === "Bearer operate"
+                  ? [AuthOrchestrationOperateScope]
+                  : token === "Bearer read"
+                    ? [AuthOrchestrationReadScope]
+                    : [],
+            });
+          },
+        });
+        yield* Effect.gen(function* () {
+          const route = yield* HttpRouter.toHttpEffect(ServerHttp.layerAutoPoolHintsRoutes);
+          const send = (method: string, token?: string, body?: string) =>
+            route.pipe(
+              Effect.provideService(
+                HttpServerRequest.HttpServerRequest,
+                HttpServerRequest.fromWeb(
+                  new Request(`https://backend.example${AUTO_POOL_HINTS_HTTP_PATH}`, {
+                    method,
+                    headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
+                    ...(body === undefined ? {} : { body }),
+                  }),
+                ),
+              ),
+              Effect.map((response) => HttpServerResponse.toWeb(response)),
+            );
+          const snapshot = Effect.fnUntraced(function* (response: Response) {
+            expect(response.status).toBe(200);
+            expect(response.headers.get("cache-control")).toBe("no-store");
+            return yield* decodeAutoPoolHintsSnapshot(yield* Effect.promise(() => response.json()));
+          });
+          expect((yield* send("GET")).status).toBe(401);
+          expect((yield* send("GET", "unscoped")).status).toBe(403);
+          expect((yield* send("PUT", "read", "{}")).status).toBe(403);
+          expect((yield* send("DELETE", "read")).status).toBe(403);
+
+          const envelope = {
+            schemaVersion: 1,
+            mode: "shadow",
+            revision: 1,
+            emittedAt,
+            pools: {
+              [poolId]: { accounts: { bob: { score: 2, floorPercent: 6, reason: " rebalance " } } },
+            },
+          };
+          const written = yield* snapshot(yield* send("PUT", "operate", JSON.stringify(envelope)));
+          expect(written).toMatchObject({
+            effectiveMode: "shadow",
+            receivedAt: emittedAt,
+            ttlRemainingSeconds: 300,
+            expired: false,
+            hints: {
+              revision: 1,
+              pools: { [poolId]: { accounts: { bob: { reason: "rebalance" } } } },
+            },
+          });
+          expect((yield* send("PUT", "operate", "{")).status).toBe(400);
+          for (const invalid of [
+            { ...envelope, emittedAt: "garbage" },
+            { ...envelope, emittedAt: "2026-02-29T12:00:00Z" },
+            { ...envelope, ttlSeconds: AUTO_POOL_HINTS_MIN_TTL_SECONDS - 1 },
+            { ...envelope, ttlSeconds: AUTO_POOL_HINTS_MAX_TTL_SECONDS + 1 },
+            {
+              ...envelope,
+              pools: {
+                [poolId]: {
+                  accounts: { bob: { floorPercent: AUTO_POOL_HINTS_MAX_FLOOR_PERCENT + 1 } },
+                },
+              },
+            },
+            {
+              ...envelope,
+              pools: {
+                [poolId]: {
+                  accounts: {},
+                  threadPreferences: Object.fromEntries(
+                    Array.from(
+                      { length: AUTO_POOL_HINTS_MAX_THREAD_PREFERENCES_PER_POOL + 1 },
+                      (_, i) => [`${" ".repeat(i)}worker`, { preferredAccountId: "bob" }],
+                    ),
+                  ),
+                },
+              },
+            },
+          ]) {
+            expect((yield* send("PUT", "operate", JSON.stringify(invalid))).status).toBe(400);
+          }
+          const oversized = " ".repeat(ServerHttp.API_MAX_BODY_BYTES + 1);
+          expect((yield* send("PUT", "operate", oversized)).status).toBe(413);
+          expect(yield* snapshot(yield* send("GET", "read"))).toEqual(written);
+
+          const router = yield* makeCodexAutoRouter({
+            instanceId: poolId,
+            members: () => Effect.sync(() => members.map((member) => member.member())),
+          });
+          const thread = ThreadId.make("live-assignment");
+          yield* router.reserve(thread, { instanceId: poolId, model: CODEX_AUTO_MODEL });
+          const accountKey = autoPoolAccountKey(alice.read())!;
+          store.recordQuotaFailure(accountKey, now);
+
+          const refreshed = yield* snapshot(
+            yield* send("PUT", "operate", JSON.stringify({ ...envelope, revision: 2 })),
+          );
+          expect(refreshed.pools[poolId]).toMatchObject({
+            maxRunningTurns: 2,
+            accounts: {
+              alice: {
+                accountKey,
+                activeTurns: 1,
+                assignedThreads: 1,
+                recentQuotaFailures: 1,
+                nativeRank: 2,
+                hintedRank: 2,
+                exhausted: false,
+              },
+              bob: {
+                floorPercent: 6,
+                effectiveScores: { default: 2, ephemeral: 2, long_lived: 2 },
+                nativeRank: 1,
+                hintedRank: 1,
+              },
+            },
+          });
+          expect(refreshed.shadow).toMatchObject({ totalDecisions: 1, divergences: 1 });
+          expect(
+            (yield* send("PUT", "operate", JSON.stringify({ ...envelope, emittedAt: "bad" })))
+              .status,
+          ).toBe(400);
+          expect(yield* snapshot(yield* send("GET", "read"))).toEqual(refreshed);
+
+          const aliceBefore = alice.read();
+          alice.set({
+            ...aliceBefore,
+            auth: {
+              ...aliceBefore.auth!,
+              email: "alice-replaced@example.test",
+              workspaceId: "alice-replaced",
+            },
+          });
+          const afterAccountReplace = yield* snapshot(yield* send("GET", "read"));
+          expect(
+            afterAccountReplace.pools[poolId]?.accounts[alice.instance.instanceId]?.assignedThreads,
+          ).toBe(0);
+          expect(Object.keys(afterAccountReplace.pools)).toEqual([poolId]);
+          alice.set(aliceBefore);
+
+          const cleared = yield* snapshot(yield* send("DELETE", "operate"));
+          expect(cleared).toMatchObject({
+            effectiveMode: "native_fallback",
+            hints: null,
+            receivedAt: null,
+            expiresAt: null,
+            ttlRemainingSeconds: 0,
+            shadow: { totalDecisions: 0, agreements: 0, divergences: 0, recentDivergences: [] },
+            pools: {
+              [poolId]: {
+                accounts: {
+                  alice: { assignedThreads: 1, recentQuotaFailures: 1 },
+                  bob: { floorPercent: 5, hintedRank: null },
+                },
+              },
+            },
+          });
+          yield* router.release(thread);
+          expect(alice.refreshes() + bob.refreshes()).toBe(0);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(layerRoute, layerAuth).pipe(Layer.provideMerge(layerState)),
+          ),
+        );
+      }).pipe(
+        Effect.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "http-auto-pool-hints-" }).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      ),
+  );
 });
 
 describe("browser trace export", () => {

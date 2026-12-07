@@ -26,6 +26,7 @@ import {
   type AutoPoolReservation,
   type AutoPoolRouter,
 } from "./AutoPoolRouter.ts";
+import { AutoPoolRoutingHintsStore } from "./AutoPoolRoutingHintsStore.ts";
 import { autoPoolAccountKey, autoPoolExhausted } from "./autoPoolPolicy.ts";
 
 type Runtime = ProviderAdapter.ProviderAdapterV2SessionRuntime;
@@ -122,6 +123,14 @@ export const makeAutoPoolAdapter = (input: {
     openSession: Effect.fn("AutoPoolAdapter.openSession")(function* (sessionInput) {
       const sessionScope = yield* Scope.Scope;
       const threadId = sessionInput.threadId;
+      const threadClass = sessionInput.autoPoolThreadClass ?? "long_lived";
+      const hintsStore = yield* AutoPoolRoutingHintsStore;
+      const recordQuotaFailure = Effect.fn("AutoPoolAdapter.recordQuotaFailure")(function* (
+        member: AutoPoolMember,
+      ) {
+        if (hintsStore !== undefined)
+          hintsStore.recordQuotaFailure(accountOf(member), yield* Clock.currentTimeMillis);
+      });
       // Serializes account switches against every call that uses the current native runtime.
       const lock = yield* Semaphore.make(1);
       const output = yield* Queue.unbounded<
@@ -158,7 +167,7 @@ export const makeAutoPoolAdapter = (input: {
         exclude?: ReadonlySet<string>,
       ) =>
         input.router
-          .reserve(threadId, selection, projectId, exclude)
+          .reserve(threadId, selection, projectId, exclude, threadClass)
           .pipe(Effect.mapError(setupError));
 
       const interruptLatest = (request: ProviderAdapter.ProviderAdapterV2InterruptInput) =>
@@ -232,6 +241,7 @@ export const makeAutoPoolAdapter = (input: {
                     input.isQuotaPause?.(event) === true
                   ) {
                     turn.quotaPaused = true;
+                    yield* recordQuotaFailure(current.member);
                     yield* current.runtime
                       .interruptTurn({ providerThread, providerTurnId })
                       .pipe(Effect.ignore, Effect.forkIn(sessionScope));
@@ -274,7 +284,10 @@ export const makeAutoPoolAdapter = (input: {
                   break;
                 let quotaTerminal: FailedTerminal | undefined;
                 if (event.status === "failed") {
-                  if (input.quotaFailure(event.failure) !== undefined) quotaTerminal = event;
+                  const quotaFailure = input.quotaFailure(event.failure);
+                  if (quotaFailure !== undefined) quotaTerminal = event;
+                  if (quotaFailure === "confirmed" && !turn.quotaPaused && native === current)
+                    yield* recordQuotaFailure(current.member);
                 } else if (turn.quotaPaused && event.status !== "completed") {
                   quotaTerminal = {
                     ...event,
@@ -424,8 +437,9 @@ export const makeAutoPoolAdapter = (input: {
             .pipe(Effect.mapError(setupError));
           const result = yield* operation(current, modelSelection).pipe(Effect.result);
           if (result._tag === "Success") return result.success;
-          if (!admissionQuota(result.failure) || turn?.stop !== undefined)
-            return yield* result.failure;
+          if (!admissionQuota(result.failure)) return yield* result.failure;
+          yield* recordQuotaFailure(current.member);
+          if (turn?.stop !== undefined) return yield* result.failure;
           rejected.add(accountOf(current.member));
           yield* input.router.refreshUsage(current.member);
           yield* switchTo(yield* reserve(modelSelection, projectId, rejected), runtimePolicy);
@@ -475,7 +489,10 @@ export const makeAutoPoolAdapter = (input: {
         current: Native,
         state: RootTurn,
       ): Effect.fn.Return<void> {
+        const confirmFromUsage =
+          !state.quotaPaused && input.quotaFailure(terminal.failure) === "unconfirmed";
         const confirmed = yield* quotaConfirmed(terminal, current, state);
+        if (confirmFromUsage && confirmed) yield* recordQuotaFailure(current.member);
         const outcome = yield* lock
           .withPermit(
             Effect.gen(function* () {
@@ -494,6 +511,7 @@ export const makeAutoPoolAdapter = (input: {
                 state.input.modelSelection,
                 state.input.appThread.projectId,
                 state.attempted,
+                threadClass,
               );
               if (state.stop !== undefined) return {};
               const goal = thread.goal;

@@ -270,6 +270,7 @@ export interface ProviderSessionManagerV2Shape {
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
+    readonly autoPoolThreadClass?: ProviderAdapter.ProviderAdapterV2OpenSessionInput["autoPoolThreadClass"];
     readonly projectId?: ProjectId;
     readonly providerSessionId: ProviderSessionId;
     readonly modelSelection: ModelSelection;
@@ -3815,6 +3816,9 @@ export const layerWithOptions = (
                   input.modelSelection.instanceId,
                   adapter.openSession({
                     threadId: input.threadId,
+                    ...(input.autoPoolThreadClass === undefined
+                      ? {}
+                      : { autoPoolThreadClass: input.autoPoolThreadClass }),
                     ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,

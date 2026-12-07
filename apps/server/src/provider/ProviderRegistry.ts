@@ -61,6 +61,7 @@ import {
 import type { ProviderSnapshotSource } from "./builtInProviderCatalog.ts";
 import { providerUsageReport } from "./providerUsageReport.ts";
 import { AutoPoolAccountLoad } from "./AutoPoolAccountLoad.ts";
+import { AutoPoolRoutingHintsStore } from "./AutoPoolRoutingHintsStore.ts";
 
 export type ProviderMaintenanceActionKind = "update";
 
@@ -495,6 +496,8 @@ const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource
 export const layer = Layer.effect(
   ProviderRegistry,
   Effect.gen(function* () {
+    const load = yield* AutoPoolAccountLoad;
+    const hintsStore = yield* AutoPoolRoutingHintsStore;
     const instanceRegistry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const instanceRegistryMutator =
       yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
@@ -1617,16 +1620,16 @@ export const layer = Layer.effect(
           );
           providers = yield* Ref.get(providersRef);
         }
-        const load = yield* AutoPoolAccountLoad;
-        return providerUsageReport(
-          providers.filter(selected),
-          DateTime.formatIso(yield* DateTime.now),
-          {
-            pools,
-            ...(healthRefreshIntervalMs === undefined ? {} : { healthRefreshIntervalMs }),
-            runningTurns: (accountKey) => load.count(accountKey, ""),
-          },
-        );
+        const now = yield* DateTime.now;
+        const hints = hintsStore?.getEffective(DateTime.toEpochMillis(now));
+        const activeHints =
+          hints?.effectiveMode === "active" ? hints.loaded?.hints.pools : undefined;
+        return providerUsageReport(providers.filter(selected), DateTime.formatIso(now), {
+          pools,
+          ...(healthRefreshIntervalMs === undefined ? {} : { healthRefreshIntervalMs }),
+          runningTurns: (accountKey) => load.count(accountKey),
+          ...(activeHints === undefined ? {} : { activeHints }),
+        });
       }),
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
