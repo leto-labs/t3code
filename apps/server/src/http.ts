@@ -1,5 +1,6 @@
 import * as Mime from "effect/http/Mime";
 import {
+  AUTO_POOL_HINTS_HTTP_PATH,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
@@ -50,6 +51,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import * as ServerConfig from "./config.ts";
+import * as AutoPoolRoutingHints from "./provider/AutoPoolRoutingHints.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
@@ -418,6 +420,50 @@ const authenticateRawRouteWithScope =
       return yield* failEnvironmentScopeRequired(scope);
     }
   });
+
+const autoPoolHintsResponse = (body: unknown, status = 200) =>
+  HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } });
+
+export const layerAutoPoolHintsRoutes = HttpRouter.addAll(
+  (["GET", "PUT", "DELETE"] as const).map((method) =>
+    HttpRouter.route(
+      method,
+      AUTO_POOL_HINTS_HTTP_PATH,
+      Effect.gen(function* () {
+        yield* authenticateRawRouteWithScope(
+          method === "GET" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope,
+        );
+        const hints = yield* AutoPoolRoutingHints.AutoPoolRoutingHints;
+        if (method === "GET") return autoPoolHintsResponse(yield* hints.getSnapshot);
+        if (method === "DELETE") return autoPoolHintsResponse(yield* hints.clearHints());
+
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const body = yield* Effect.result(request.json);
+        if (body._tag === "Failure") {
+          const { reason } = body.failure;
+          return reason._tag === "RequestParseError" && reason.reason === "BodyTooLarge"
+            ? autoPoolHintsResponse({ error: "body_too_large" }, 413)
+            : autoPoolHintsResponse({ error: "invalid_json" }, 400);
+        }
+        return yield* hints.replaceHints(body.success).pipe(
+          Effect.map((snapshot) => autoPoolHintsResponse(snapshot)),
+          Effect.catchTags({
+            AutoPoolHintsValidationError: (error) =>
+              Effect.succeed(
+                autoPoolHintsResponse({ error: "invalid_hints", message: error.message }, 400),
+              ),
+          }),
+        );
+      }).pipe(
+        Effect.catchTags({
+          EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+          EnvironmentInternalError: HttpServerRespondable.toResponse,
+          EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        }),
+      ),
+    ),
+  ),
+).pipe(Layer.provide(layerApiBodyLimit));
 
 export const layerServerEnvironmentHttpApi = HttpApiBuilder.group(
   EnvironmentHttpApi,

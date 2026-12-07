@@ -637,7 +637,11 @@ export const makeProviderInstanceRegistry = Effect.fn(
   >(new Map());
   const changes = yield* PubSub.unbounded<void>();
   yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
-  const driverContext = Context.add(baseContext, AutoPoolRoutingStates, new Map()).pipe(
+  const driverContext = Context.add(
+    baseContext,
+    AutoPoolRoutingStates,
+    (yield* AutoPoolRoutingStates) ?? new Map(),
+  ).pipe(
     Context.add(ProviderInstanceLookup.ProviderInstanceLookup, {
       get: (id) => Ref.get(entries).pipe(Effect.map((map) => map.get(id)?.instance)),
       environment: (id) =>

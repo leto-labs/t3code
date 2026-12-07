@@ -1,5 +1,7 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  readAutoPools,
+  type AutoPoolConfig,
   type McpServerName,
   type McpServerProjectOverride,
   ModelSelection,
@@ -368,6 +370,8 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    readonly getCachedAutoPools: Effect.Effect<readonly AutoPoolConfig[]>;
+
     readonly updateSettings: (
       patch: ServerSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
@@ -444,6 +448,9 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
+    getCachedAutoPools: Effect.map(getSettings, (settings) =>
+      readAutoPools(settings.providerInstances),
+    ),
     updateSettings: (patch) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
@@ -1736,6 +1743,14 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    getCachedAutoPools: Cache.getSuccess(settingsCache, cacheKey).pipe(
+      Effect.map((cached) =>
+        readAutoPools(
+          (Option.isSome(cached) ? toEffective(cached.value.settings) : materialized?.value)
+            ?.providerInstances ?? {},
+        ),
+      ),
+    ),
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(

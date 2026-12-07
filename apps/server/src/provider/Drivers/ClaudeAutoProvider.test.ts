@@ -23,6 +23,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -38,7 +39,16 @@ import { ChildProcessSpawner } from "effect/process";
 import { vi } from "vite-plus/test";
 import * as ServerConfig from "../../config.ts";
 import * as ClaudeAdapterV2 from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import { autoPoolAuthStatus, autoPoolChoose, autoPoolHeadroom } from "../autoPoolPolicy.ts";
+import {
+  autoPoolAccountKey,
+  autoPoolAuthStatus,
+  autoPoolChoose,
+  autoPoolHeadroom,
+} from "../autoPoolPolicy.ts";
+import {
+  AutoPoolRoutingHintsStore,
+  makeAutoPoolRoutingHintsStore,
+} from "../AutoPoolRoutingHintsStore.ts";
 import { providerUsageReport } from "../providerUsageReport.ts";
 import { codexAutoFixture } from "../testUtils/codexAuto.ts";
 import {
@@ -276,6 +286,7 @@ const harness = Effect.fn("ClaudeAutoProvider.test.harness")(function* (turns: {
   const transcript = (member: keyof typeof homes) =>
     path.join(homes[member], "projects", PROJECT, `${SESSION}.jsonl`);
   const records: Record[] = [];
+  const hints = makeAutoPoolRoutingHintsStore();
   const accounts = {
     // Alice's weekly allowance resets first, so new threads start there.
     alice: claudeMember("alice", [window("seven_day", "weekly", 20, 24)]),
@@ -474,12 +485,14 @@ const harness = Effect.fn("ClaudeAutoProvider.test.harness")(function* (turns: {
       }).pipe(Effect.provideContext(services)),
   });
   const threadId = ThreadId.make("claude-auto-thread");
-  const runtime = yield* adapter.openSession({
-    threadId,
-    providerSessionId: ProviderSessionId.make("claude-auto-session"),
-    modelSelection: selection,
-    runtimePolicy,
-  });
+  const runtime = yield* adapter
+    .openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make("claude-auto-session"),
+      modelSelection: selection,
+      runtimePolicy,
+    })
+    .pipe(Effect.provideService(AutoPoolRoutingHintsStore, hints));
   const terminals = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
   yield* runtime.events.pipe(
     Stream.filter((event) => event.type === "turn.terminal"),
@@ -530,7 +543,19 @@ const harness = Effect.fn("ClaudeAutoProvider.test.harness")(function* (turns: {
       runtimePolicy,
     } satisfies ProviderAdapter.ProviderAdapterV2TurnInput;
   };
-  return { fs, homes, transcript, records, runtime, threadId, terminals, turnInput, appendLine };
+  return {
+    fs,
+    homes,
+    transcript,
+    records,
+    runtime,
+    threadId,
+    terminals,
+    turnInput,
+    appendLine,
+    hints,
+    accounts,
+  };
 });
 
 const layer = Layer.mergeAll(
@@ -590,6 +615,12 @@ it.layer(layer)("Claude Auto account switching", (it) => {
 
         const terminal = yield* Queue.take(h.terminals);
         expect(terminal.type === "turn.terminal" && terminal.status).toBe("completed");
+        expect(
+          h.hints.recentQuotaFailureCount(
+            autoPoolAccountKey(h.accounts.alice.read())!,
+            yield* Clock.currentTimeMillis,
+          ),
+        ).toBe(1);
         expect(h.records.map((record) => `${record.type}:${record.member}`)).toEqual([
           "open:alice",
           "offer:alice",

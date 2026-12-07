@@ -7,8 +7,10 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { describe, it, assert, expect } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as TestClock from "effect/testing/TestClock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -77,6 +79,11 @@ import type {
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import {
+  AutoPoolRoutingHintsStore,
+  makeAutoPoolRoutingHintsStore,
+} from "./AutoPoolRoutingHintsStore.ts";
+import { codexAutoFixture } from "./testUtils/codexAuto.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -428,6 +435,7 @@ function makeMutableServerSettingsService(
       start: Effect.void,
       ready: Effect.void,
       getSettings: Ref.get(settingsRef),
+      getCachedAutoPools: Effect.succeed([]),
       updateSettings: (patch) =>
         Effect.gen(function* () {
           const current = yield* Ref.get(settingsRef);
@@ -510,6 +518,7 @@ const makeUpdateState = (status: ServerProviderUpdateState["status"]) =>
 // One Codex instance whose probe returns whatever `snapshot` currently holds.
 const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(function* (
   snapshot: Ref.Ref<ServerProvider>,
+  others: readonly ProviderInstance[] = [],
 ) {
   const driver = ProviderDriverKind.make("codex");
   const instance = {
@@ -533,8 +542,12 @@ const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(functio
   } satisfies ProviderInstance;
   const layerInstanceRegistry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
     getInstance: (instanceId) =>
-      Effect.succeed(instanceId === instance.instanceId ? instance : undefined),
-    listInstances: Effect.succeed([instance]),
+      Effect.succeed(
+        instanceId === instance.instanceId
+          ? instance
+          : others.find((other) => other.instanceId === instanceId),
+      ),
+    listInstances: Effect.succeed([instance, ...others]),
     listUnavailable: Effect.succeed([]),
     streamChanges: Stream.empty,
     subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
@@ -585,6 +598,59 @@ const layerTestNodeServices = Layer.mergeAll(
 it.layer(
   Layer.mergeAll(layerTestNodeServices, ServerSettingsModule.layerTest(), layerTestHttpClient),
 )("ProviderRegistry", (it) => {
+  it.effect("reports hint-based usage ranks only while active hints are fresh", () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const emittedAt = DateTime.formatIso(now);
+      const codex = codexAutoFixture("codex", emittedAt);
+      const bob = codexAutoFixture("bob", emittedAt);
+      const auto = codexAutoFixture("codex_auto", emittedAt);
+      const poolId = auto.instance.instanceId;
+      const snapshot = yield* Ref.make(codex.read());
+      const store = makeAutoPoolRoutingHintsStore();
+      const runtime = yield* buildRegistryOverSnapshot(snapshot, [
+        auto.instance,
+        bob.instance,
+      ]).pipe(Effect.provideService(AutoPoolRoutingHintsStore, store));
+      const registry = Context.get(runtime, ProviderRegistry.ProviderRegistry);
+      const pools = [
+        {
+          instanceId: poolId,
+          maxRunningTurns: 3,
+          memberIds: [codex.instance.instanceId, bob.instance.instanceId],
+        },
+      ];
+      const report = registry.usageReport({ refresh: false, instanceIds: [poolId] }, pools);
+      const envelope = {
+        schemaVersion: 1 as const,
+        emittedAt,
+        revision: 1,
+        ttlSeconds: 10,
+        pools: {
+          [poolId]: {
+            accounts: {
+              [codex.instance.instanceId]: { drain: true, floorPercent: 85 },
+              [bob.instance.instanceId]: { score: 2 },
+            },
+          },
+        },
+      };
+      store.replace({ ...envelope, mode: "shadow" }, DateTime.toEpochMillis(now));
+      const native = yield* report;
+      expect(native.instances[0]?.members?.[0]?.note).toMatch(/^First choice/);
+
+      store.replace({ ...envelope, mode: "active", revision: 2 }, DateTime.toEpochMillis(now));
+      expect((yield* report).instances[0]?.members?.map(({ note }) => note)).toEqual([
+        expect.stringMatching(/^Choice 2.*draining.*hinted floor 85%.*below 85%/),
+        expect.stringMatching(/^First choice.*hint score 2/),
+      ]);
+      yield* TestClock.adjust("10 seconds");
+      expect((yield* report).instances[0]?.members?.map(({ note }) => note)).toEqual(
+        native.instances[0]?.members?.map(({ note }) => note),
+      );
+    }),
+  );
+
   describe("checkCodexProviderStatus", () => {
     it.effect("uses the app-server account and model list for provider status", () =>
       Effect.gen(function* () {

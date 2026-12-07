@@ -844,23 +844,36 @@ export interface AutoPoolConfig {
   readonly maxRunningTurns: number;
 }
 
+const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
+
 /** Every configured Auto pool, whatever its driver, read without decoding whole provider configs. */
 export function readAutoPools(
   providerInstances: Readonly<Record<string, { readonly config?: unknown }>>,
 ): readonly AutoPoolConfig[] {
-  return Object.entries(providerInstances).flatMap(([instanceId, entry]) => {
+  return Object.entries(providerInstances).flatMap(([rawInstanceId, entry]) => {
     if (
       entry.config === null ||
       typeof entry.config !== "object" ||
+      Array.isArray(entry.config) ||
       !("autoPoolMemberIds" in entry.config)
     )
       return [];
+    const instanceId = decodeProviderInstanceId(rawInstanceId);
+    if (Option.isNone(instanceId)) return [];
+    const rawMembers = (entry.config as { readonly autoPoolMemberIds?: unknown }).autoPoolMemberIds;
+    if (!Array.isArray(rawMembers)) return [];
+    const memberIds: ProviderInstanceId[] = [];
+    for (const rawMember of rawMembers) {
+      const decoded = decodeProviderInstanceId(rawMember);
+      if (Option.isNone(decoded)) return [];
+      memberIds.push(decoded.value);
+    }
     const cap = (entry.config as { readonly autoPoolMaxRunningTurns?: unknown })
       .autoPoolMaxRunningTurns;
     return [
       {
-        instanceId: ProviderInstanceId.make(instanceId),
-        memberIds: readAutoPoolMemberIds(entry.config).map((id) => ProviderInstanceId.make(id)),
+        instanceId: instanceId.value,
+        memberIds,
         maxRunningTurns:
           typeof cap === "number" && Number.isInteger(cap) && cap >= 1
             ? cap

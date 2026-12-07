@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  ProviderInstanceId,
+  type AutoPoolAccountHint,
+  type AutoPoolThreadClass,
+  type AutoPoolThreadPreference,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import {
   autoPoolChoose,
+  autoPoolChooseWithHints,
+  autoPoolRankWithHints,
   autoPoolHeadroom,
   autoPoolResetAt,
   autoPoolSelectionAllowed,
@@ -463,5 +471,109 @@ describe("Auto pool order", () => {
         expect.objectContaining({ kind: "weekly", remainingPercent: 0, resetsAt: iso(2 * HOUR) }),
       ]),
     });
+  });
+});
+
+describe("Auto Pool hint ranking", () => {
+  const preferred = ProviderInstanceId.make("preferred");
+  const native = ProviderInstanceId.make("native");
+  const candidate = (
+    memberId: ProviderInstanceId,
+    remaining: number,
+    resetsAt: number,
+    running = 0,
+  ) => ({
+    memberId,
+    running,
+    order: 0,
+    headroom: { remaining, binding: { kind: "weekly" as const, remaining, resetsAt } },
+  });
+  const a = candidate(native, 25, 3);
+  const b = candidate(preferred, 80, 9);
+  const opts = (
+    hintA: AutoPoolAccountHint,
+    hintB: AutoPoolAccountHint,
+    threadClass: AutoPoolThreadClass = "long_lived",
+    threadPreference?: AutoPoolThreadPreference,
+  ) => ({
+    maxRunningTurns: 1,
+    threadClass,
+    threadPreference,
+    poolHints: { accounts: { [native]: hintA, [preferred]: hintB } },
+  });
+
+  it("uses higher scores with a neutral zero, class overrides, and native tie-breaking", () => {
+    expect(autoPoolRankWithHints([a, b], opts({}, { score: 0 }))).toEqual([a, b]);
+    expect(autoPoolRankWithHints([a, b], opts({ score: -4 }, {}))).toEqual([b, a]);
+    expect(
+      autoPoolRankWithHints([a, b], opts({}, { score: 2, classScores: { long_lived: -1 } })),
+    ).toEqual([a, b]);
+    expect(
+      autoPoolRankWithHints(
+        [a, b],
+        opts({}, { score: 2, classScores: { long_lived: -1 } }, "ephemeral"),
+      ),
+    ).toEqual([b, a]);
+    expect(
+      autoPoolRankWithHints(
+        [a, b],
+        opts({ score: 2 }, { score: -1, classScores: { ephemeral: 3 } }, "ephemeral"),
+      ),
+    ).toEqual([b, a]);
+  });
+
+  it("keeps eligible accounts ahead of soft-excluded fallbacks and sorts eligible by cap, preference, and score", () => {
+    const fullB = { ...b, running: 1 };
+    const drained = { drain: true };
+    expect(autoPoolRankWithHints([a, fullB], opts(drained, { score: 10 }))).toEqual([fullB, a]);
+    expect(autoPoolRankWithHints([a, b], opts(drained, { score: -10 }))).toEqual([b, a]);
+    expect(autoPoolRankWithHints([a, b], opts({ floorPercent: 26, score: 10 }, {}))).toEqual([
+      b,
+      a,
+    ]);
+    expect(
+      autoPoolRankWithHints(
+        [a, b],
+        opts({ score: 5 }, {}, "long_lived", { preferredAccountId: preferred }),
+      ),
+    ).toEqual([b, a]);
+    expect(
+      autoPoolRankWithHints(
+        [a, b],
+        opts(drained, drained, "long_lived", { preferredAccountId: preferred }),
+      ),
+    ).toEqual([a, b]);
+    expect(
+      autoPoolRankWithHints(
+        [a, b],
+        opts(drained, {}, "long_lived", {
+          preferredAccountId: preferred,
+          avoidAccountIds: [preferred],
+        }),
+      ),
+    ).toEqual([a, b]);
+    expect(
+      autoPoolRankWithHints([a, b], { maxRunningTurns: 1, threadClass: "long_lived" }),
+    ).toEqual([a, b]);
+  });
+
+  it("falls back to native ranking when every account is soft-excluded and keeps a warm sticky account", () => {
+    const bothDrained = opts({ drain: true }, { drain: true, score: 5 });
+    const bothBelow = opts({ floorPercent: 50 }, { floorPercent: 90, score: 5 });
+    const bothAvoided = opts({}, { score: 5 }, "long_lived", {
+      avoidAccountIds: [native, preferred],
+    });
+    for (const hints of [bothDrained, bothBelow, bothAvoided]) {
+      expect(autoPoolChooseWithHints([a, b], hints)).toBe(a);
+      expect(autoPoolChooseWithHints([a, b], { ...hints, current: a })).toBe(a);
+      expect(autoPoolChooseWithHints([a, b], { ...hints, current: b })).toBe(b);
+    }
+    const switchHints = opts({ drain: true, floorPercent: 25 }, { score: 5 }, "long_lived", {
+      preferredAccountId: preferred,
+      avoidAccountIds: [native],
+    });
+    expect(autoPoolChooseWithHints([a, b], { ...switchHints, current: a })).toBe(a);
+    const low = candidate(native, 24, 3);
+    expect(autoPoolChooseWithHints([low, b], { ...switchHints, current: low })).toBe(b);
   });
 });

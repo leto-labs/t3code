@@ -148,6 +148,10 @@ import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.t
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
+import * as AutoPoolAccountLoad from "./provider/AutoPoolAccountLoad.ts";
+import * as AutoPoolRouter from "./provider/AutoPoolRouter.ts";
+import * as AutoPoolRoutingHints from "./provider/AutoPoolRoutingHints.ts";
+import * as AutoPoolRoutingHintsStore from "./provider/AutoPoolRoutingHintsStore.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
@@ -805,6 +809,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
   ProviderUsageLimitsIngestion.layer,
+  AutoPoolRoutingHints.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
   ReplayMarkers.layer,
@@ -839,7 +844,20 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
   // reference, so the runtime layer shares it.
-  Layer.provideMerge(ProviderInstallationGate.layer),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      ProviderInstallationGate.layer,
+      Layer.sync(
+        AutoPoolAccountLoad.AutoPoolAccountLoad,
+        AutoPoolAccountLoad.makeAutoPoolAccountLoad,
+      ),
+      Layer.sync(AutoPoolRouter.AutoPoolRoutingStates, () => new Map()),
+      Layer.sync(
+        AutoPoolRoutingHintsStore.AutoPoolRoutingHintsStore,
+        AutoPoolRoutingHintsStore.makeAutoPoolRoutingHintsStore,
+      ),
+    ),
+  ),
   // Provider hydration builds the Claude runner, which reports agents to the same scanner the
   // terminal and preview layers share.
   Layer.provideMerge(layerPortScanner),
@@ -952,6 +970,7 @@ const layerMakeRoutes = Layer.mergeAll(
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
+    ServerHttp.layerAutoPoolHintsRoutes,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
