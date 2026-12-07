@@ -230,7 +230,9 @@ describe("AgentScope service", () => {
       withFakeSystemd(({ scope, units, calls }) =>
         Effect.gen(function* () {
           const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
-          expect(agent.args).toContain("--property=OOMPolicy=stop");
+          expect(agent.args).toContain("--property=OOMPolicy=continue");
+          expect(agent.args).not.toContain("--property=OOMPolicy=stop");
+          expect(agent.args).toContain("--collect");
           units.set(unitOf(agent), { activeState: "failed", result: "oom-kill" });
           expect(yield* scope.oomKilled("a")).toBe(true);
 
@@ -343,6 +345,8 @@ describe("AgentScope service", () => {
             survivesRestart: true,
           });
           expect(sliceOf(terminal)).toBe("app-t3code-agents.slice");
+          expect(terminal.args).toContain("--property=OOMPolicy=stop");
+          expect(terminal.args).toContain("--collect");
           expect(stopsOf(calls)).toHaveLength(1);
         }),
       { leftovers: true },
@@ -379,5 +383,63 @@ describe("AgentScope service", () => {
         expect(yield* scope.oomKilled("a")).toBe(false);
       }),
     ),
+  );
+
+  it.effect(
+    "keeps dedicated OOMPolicy=continue scopes tracked without polling on child OOMs and stops them on exit",
+    () =>
+      withFakeSystemd(({ scope, units, calls, stateDir, cgroupRoot }) =>
+        Effect.gen(function* () {
+          const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+          const unit = unitOf(agent);
+          expect(agent.args).toContain("--property=OOMPolicy=continue");
+          expect(agent.args).toContain("--collect");
+
+          // Dedicated continuing scopes still expose thread attribution for host telemetry.
+          units.set("app-t3code-agents.slice", {
+            activeState: "active",
+            result: "success",
+            controlGroup: "/agents",
+          });
+          NodeFS.mkdirSync(NodePath.join(cgroupRoot, "agents", ownedAgentSlice(stateDir), unit), {
+            recursive: true,
+          });
+          const groups = yield* scope.controlGroups;
+          expect(groups?.scopes).toEqual([
+            { path: `/agents/${ownedAgentSlice(stateDir)}/${unit}`, threadId: "a", agent: "t" },
+          ]);
+
+          // A child OOM leaves oom_kill > 0 while the provider CLI survives; oomKilled returns
+          // false in a single show call instead of polling, even while deactivating.
+          exitedAgent(units, cgroupRoot, unit, {
+            populated: true,
+            oomKills: 2,
+            oomPolicy: "continue",
+          });
+          const showsBefore = calls.filter(
+            ([, verb, target]) => verb === "show" && target === unit,
+          );
+          expect(yield* scope.oomKilled("a")).toBe(false);
+          expect(
+            calls.filter(([, verb, target]) => verb === "show" && target === unit).length -
+              showsBefore.length,
+          ).toBe(1);
+
+          units.get(unit)!.activeState = "deactivating";
+          const showsBeforeDeactivating = calls.filter(
+            ([, verb, target]) => verb === "show" && target === unit,
+          );
+          expect(yield* scope.oomKilled("a")).toBe(false);
+          expect(
+            calls.filter(([, verb, target]) => verb === "show" && target === unit).length -
+              showsBeforeDeactivating.length,
+          ).toBe(1);
+
+          // Exiting after an earlier child OOM still reaps leftover processes in the scope.
+          units.get(unit)!.activeState = "active";
+          yield* scope.stop(unit);
+          expect(stopsOf(calls)).toEqual([["--user", "stop", "--no-block", unit]]);
+        }),
+      ),
   );
 });
