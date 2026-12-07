@@ -67,6 +67,7 @@ function classifyScope(state: ScopeState): "oom-killed" | "gone" | "running" | "
   ) {
     return "gone";
   }
+  if (state.oomPolicy === "continue") return "running";
   if (
     state.activeState === "deactivating" ||
     (state.oomKills ?? 0) > 0 ||
@@ -196,7 +197,7 @@ export const make = Effect.gen(function* () {
           "true",
         ]).pipe(Effect.map((result) => result._tag === "Some" && result.value.code === 0));
       // Scopes take OOMPolicy from systemd 253; older managers still get scopes.
-      const supportsOomPolicy = yield* probe([...SCOPE_OPTIONS, "--property=OOMPolicy=stop"]);
+      const supportsOomPolicy = yield* probe([...SCOPE_OPTIONS, "--property=OOMPolicy=continue"]);
       if (!supportsOomPolicy && !(yield* probe(SCOPE_OPTIONS))) {
         yield* Effect.logInfo("Agent scopes are off: no systemd user manager");
         return undefined;
@@ -501,25 +502,25 @@ export const make = Effect.gen(function* () {
       if (scope === undefined) return agentScopeCommand({ command: resolved, args, shell });
       yield* scope.applyMemoryLimits;
       const unit = `t3code-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.scope`;
-      // A continuing shared scope cannot attribute a tool's OOM to one thread.
-      // Clear the launch thread's previous scope instead.
-      const continuing = shared === true && scope.supportsOomPolicy;
-      const owned = threadId !== undefined && !continuing;
+      // OOMPolicy=continue lets agent CLIs survive a runaway child's OOM and recover in-turn.
+      // Untracked non-shared scopes (terminals, browsers) do not call stop() on exit, so keep
+      // OOMPolicy=stop for them; keep dedicated agent scopes tracked for Force Stop and telemetry.
+      const continuing = scope.supportsOomPolicy && (shared === true || threadId !== undefined);
+      const tracked = threadId !== undefined && !(shared === true && continuing);
       if (threadId !== undefined)
-        yield* track(scope.systemctl, threadId, owned ? unit : undefined, shared === true);
+        yield* track(scope.systemctl, threadId, tracked ? unit : undefined, shared === true);
       const systemdScope: AgentSystemdScope = {
         systemdRun: scope.systemdRun,
         runtimeDir: scope.runtimeDir,
         slice: survivesRestart === true ? AGENT_SLICE : ownedSlice,
         unit,
-        // Without an owning thread nothing reads the result, so let systemd
-        // unload the unit even when it fails.
+        // Continuing scopes never stay failed, and untracked scopes have no reader for the result.
         options: [
           ...SCOPE_OPTIONS,
           ...(scope.supportsOomPolicy
             ? [`--property=OOMPolicy=${continuing ? "continue" : "stop"}`]
             : []),
-          ...(owned ? [] : ["--collect"]),
+          ...(tracked && !continuing ? [] : ["--collect"]),
         ],
       };
       return {
