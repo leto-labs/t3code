@@ -80,12 +80,11 @@ When every account is at the cap, the reset-aware order applies to all of them.
 
 ### Requirement: sticky routing with quota failover
 
-Auto MUST keep a thread on its account while it is usable, since switching loses
-the prompt cache. On a confirmed allowance failure, Auto MUST move the native
-conversation to another eligible account without resending the original request.
-A quota rejection MUST refresh that account's usage and move the request to an
-account that has not rejected it. A rate-limit error counts as a quota failure
-only when a usage read taken after it shows the allowance is spent.
+Auto MUST keep a thread on its account while usable to preserve the prompt cache,
+subject to active quarantine and explicit canary probe hints. On a quota rejection,
+Auto MUST refresh usage and move the native conversation to an eligible account
+that has not rejected the request, without resending the original request. A rate-limit
+error counts as a quota failure only when a later usage read shows spent allowance.
 
 #### Scenario: confirmed quota failure fails over
 
@@ -100,12 +99,27 @@ only when a usage read taken after it shows the allowance is spent.
 - **THEN** Auto retries on the other accounts without returning to A for that request
 - **AND** later requests may select A again once its usage is read
 
+### Requirement: quarantine sidelines accounts at a safe turn start
+
+When active routing hints mark an account `quarantined`, Auto MUST move its sticky
+threads at the next safe turn start if a usable non-quarantined account exists.
+Auto MUST rank usable non-quarantined accounts ahead of quarantined accounts for
+new threads, except for an explicit canary probe.
+
+#### Scenario: quarantined account evicts sticky threads at turn start
+
+- **WHEN** active routing hints mark account A as `quarantined`
+- **AND** a thread is sticky on A while account B is usable and not quarantined
+- **THEN** the thread's next safe turn moves to B
+- **AND** new threads prefer B
+
 ### Requirement: low-allowance threads move at a turn start
 
 At a turn start, a thread MUST move off its account when that account has less
-than 5% of its binding window left and another eligible account has at least 5%.
-For the same reason, a new thread MUST NOT start on an account below 5% while
-another eligible account is at or above it.
+than 5% (or the account's active routing-hint `floorPercent`) of its binding
+window left and another eligible account is at or above its floor. A new thread
+MUST avoid accounts below their floor while an eligible account is at or above
+its floor. Explicit canary probes may bypass the floor.
 
 #### Scenario: a nearly spent account releases its threads
 
@@ -119,6 +133,27 @@ another eligible account is at or above it.
 - **AND** account B has 40% left
 - **THEN** a new thread starts on B, and the usage report ranks B first
 - **AND** a new thread starts on A only when every eligible account is below 5%
+
+### Requirement: canary probes bypass routing hints below the cap
+
+Active `threadPreferences` with `allowQuarantinedProbe: true` and a
+`preferredAccountId` MAY bypass `quarantined`, `drain`, and `floorPercent` for
+the preferred account. The account MUST have allowance headroom, be below the
+per-account turn cap, and be absent from `avoidAccountIds`.
+
+#### Scenario: canary probe targets a quarantined seat below cap
+
+- **WHEN** active routing hints mark account A as `quarantined` and below its hinted floor
+- **AND** a probe thread specifies `preferredAccountId: A` and `allowQuarantinedProbe: true`
+- **AND** account A has allowance headroom and fewer running turns than the pool cap
+- **AND** account B is usable and not quarantined
+- **THEN** Auto routes the probe thread to account A while other threads still avoid A
+
+#### Scenario: a full quarantined account rejects the probe preference
+
+- **WHEN** a canary probe targets quarantined account A
+- **AND** A is at the turn cap while non-quarantined account B is draining and idle
+- **THEN** Auto routes the probe thread to B
 
 ### Requirement: pool members are not directly selectable
 

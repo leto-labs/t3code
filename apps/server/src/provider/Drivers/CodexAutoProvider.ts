@@ -46,7 +46,7 @@ import {
   type AutoPoolMember,
 } from "../AutoPoolRouter.ts";
 import { makeAutoPoolAdapter } from "../AutoPoolAdapter.ts";
-import { currentAutoPool } from "../autoPoolMember.ts";
+import { currentAutoPool, isAutoPoolMemberEnabledInRegistry } from "../autoPoolMember.ts";
 import { autoPoolTextGeneration } from "../autoPoolTextGeneration.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
 
@@ -131,6 +131,7 @@ export const makeCodexAutoProvider = Effect.fn("makeCodexAutoProvider")(function
         return yield* failure("Select Codex Auto subscription accounts before starting a session.");
       const result: AutoPoolMember[] = [];
       for (const id of memberIds) {
+        if (!isAutoPoolMemberEnabledInRegistry(settings, id)) continue;
         const entry = settings.providerInstances[id];
         if (entry?.driver !== undefined && entry.driver !== "codex")
           return yield* failure("Codex Auto only supports Codex subscription accounts.");
@@ -175,14 +176,16 @@ export const makeCodexAutoProvider = Effect.fn("makeCodexAutoProvider")(function
           return yield* failure(
             "A configured Codex Auto member is unavailable or has an incompatible session home.",
           );
+        const memberSnapshot = yield* instance.snapshot.getSnapshot;
+        if (!instance.enabled || !memberSnapshot.enabled) continue;
         result.push({
           instance,
-          snapshot: yield* instance.snapshot.getSnapshot,
-          allowed:
-            projectId === undefined ||
-            resolveProjectProviderInstanceEnabled(settings, projectId, id),
+          snapshot: memberSnapshot,
+          allowed: resolveProjectProviderInstanceEnabled(settings, projectId ?? null, id),
         });
       }
+      if (result.length === 0)
+        return yield* failure("All selected Codex Auto subscription accounts are disabled.");
       return result;
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),

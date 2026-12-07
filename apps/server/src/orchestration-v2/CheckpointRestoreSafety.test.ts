@@ -78,6 +78,10 @@ it.effect.each([
     const projection = {
       thread: {
         id: threadId,
+        lineage:
+          owner === "conversation"
+            ? { parentThreadId: otherId, relationshipToParent: "subagent", rootThreadId: otherId }
+            : { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
         projectId,
         worktreePath: cwd,
         activeProviderThreadId: providerThreadId,
@@ -162,14 +166,20 @@ it.effect.each([
           }),
           Layer.mock(EventSinkV2)({ write: () => Effect.succeed([]) }),
           Layer.mock(ProviderSessionManagerV2)({
-            open: () =>
-              Effect.succeed({
-                rollbackThread: () =>
-                  Effect.sync(() => {
-                    calls.push("provider");
-                    return { providerThread };
-                  }),
-              } as never),
+            open: (input) =>
+              Effect.sync(() => {
+                assert.equal(
+                  input.autoPoolThreadClass,
+                  owner === "conversation" ? "ephemeral" : "long_lived",
+                );
+                return {
+                  rollbackThread: () =>
+                    Effect.sync(() => {
+                      calls.push("provider");
+                      return { providerThread };
+                    }),
+                } as never;
+              }),
           }),
           Layer.mock(RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
         ),
@@ -517,6 +527,7 @@ it.effect(
       const projection = {
         thread: {
           id: threadId,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
           projectId,
           worktreePath,
           branch: "feature",

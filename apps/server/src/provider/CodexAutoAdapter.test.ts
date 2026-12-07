@@ -1,4 +1,9 @@
 import { AutoPoolAccountLoad } from "./AutoPoolAccountLoad.ts";
+import {
+  AutoPoolRoutingHintsStore,
+  makeAutoPoolRoutingHintsStore,
+} from "./AutoPoolRoutingHintsStore.ts";
+import * as Clock from "effect/Clock";
 import { autoPoolAccountKey } from "./autoPoolPolicy.ts";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -102,6 +107,7 @@ const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
   const iso = DateTime.formatIso(now);
   const accounts = [codexAutoFixture("a", iso), codexAutoFixture("b", iso)];
   const load = yield* AutoPoolAccountLoad;
+  const hints = makeAutoPoolRoutingHintsStore();
   const loadsAtStart: number[] = [];
   const sharedHome = path.join(stateDir, ".codex");
   const overlays = new Map<string, string>();
@@ -505,13 +511,15 @@ const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
         return runtime;
       }),
   });
-  const runtime = yield* adapter.openSession({
-    threadId,
-    projectId: ProjectId.make("project-auto"),
-    providerSessionId: providerThread.providerSessionId!,
-    modelSelection: requestedSelection,
-    runtimePolicy,
-  });
+  const runtime = yield* adapter
+    .openSession({
+      threadId,
+      projectId: ProjectId.make("project-auto"),
+      providerSessionId: providerThread.providerSessionId!,
+      modelSelection: requestedSelection,
+      runtimePolicy,
+    })
+    .pipe(Effect.provideService(AutoPoolRoutingHintsStore, hints));
   yield* runtime.ensureThread({ threadId, modelSelection: requestedSelection, runtimePolicy });
   const turn: ProviderAdapter.ProviderAdapterV2TurnInput = {
     appThread: { projectId: ProjectId.make("project-auto") } as OrchestrationV2AppThread,
@@ -549,6 +557,7 @@ const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
     );
   return {
     adapter,
+    hints,
     router,
     accounts,
     loadsAtStart,
@@ -696,6 +705,10 @@ it.layer(NodeServices.layer)("Codex Auto native recovery", (it) => {
         "resume:b",
         "start:b",
       ]);
+      const account = autoPoolAccountKey(h.accounts[0]!.read())!;
+      expect(h.hints.recentQuotaFailureCount(account, yield* Clock.currentTimeMillis)).toBe(1);
+      yield* TestClock.adjust("901 seconds");
+      expect(h.hints.recentQuotaFailureCount(account, yield* Clock.currentTimeMillis)).toBe(0);
       expect(h.starts[1]!.input).toMatchObject({
         runId: h.turn.runId,
         providerTurnOrdinal: h.turn.providerTurnOrdinal + 1,
@@ -807,6 +820,12 @@ it.layer(NodeServices.layer)("Codex Auto native recovery", (it) => {
           status: mode === "rate-current" ? "completed" : "failed",
         });
         expect(h.opens).toHaveLength(mode === "rate-current" ? 2 : 1);
+        expect(
+          h.hints.recentQuotaFailureCount(
+            autoPoolAccountKey(h.accounts[0]!.read())!,
+            yield* Clock.currentTimeMillis,
+          ),
+        ).toBe(mode === "rate-current" ? 1 : 0);
       }),
   );
 
@@ -845,6 +864,12 @@ it.layer(NodeServices.layer)("Codex Auto native recovery", (it) => {
         expect(h.starts).toHaveLength(1);
         expect(h.starts[0]!.account).toBe("b");
         expect(h.starts[0]!.input.message.text).toBe(h.turn.message.text);
+        expect(
+          h.hints.recentQuotaFailureCount(
+            autoPoolAccountKey(h.accounts[0]!.read())!,
+            yield* Clock.currentTimeMillis,
+          ),
+        ).toBe(1);
       }),
   );
 

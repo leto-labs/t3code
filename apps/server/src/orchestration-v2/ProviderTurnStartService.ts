@@ -20,6 +20,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   isCompactionCommandMessage,
+  isDelegatedAppThread,
   isDeliveredProviderTurn,
   isRuntimeModeAbove,
   parseGoalCommand,
@@ -1551,6 +1552,7 @@ export const layer: Layer.Layer<
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
+          autoPoolThreadClass: isDelegatedAppThread(projection.thread) ? "ephemeral" : "long_lived",
           projectId: projection.thread.projectId,
           providerSessionId,
           modelSelection: run.modelSelection,
