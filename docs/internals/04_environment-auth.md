@@ -48,12 +48,12 @@ model.
   RPC, WebSocket, or MCP route can accept one. Closing, replacing, or archiving the share revokes
   every token. Guest routes also require T3 Connect to still serve the link's hostname (never rely
   on the request `Host` header alone).
-- **MCP clients (`mcp-client`) are a separate audience.** Outside agents authenticate on `/mcp` via
-  PKCE OAuth ([McpOAuth](../../apps/server/src/auth/McpOAuth.ts)), with stateless client
-  registration so unauthenticated callers cannot grow server state. Users grant read-only access or
-  a runtime-mode ceiling rather than raw scopes. Every non-`/mcp` HTTP and WebSocket route rejects
-  `mcp-client` sessions (except the read-only thread relay and client-pairing routes restricted to
-  [peer links](./05_remote.md#peer-links)). Every MCP tool must statically declare its access level in
+- **MCP clients (`mcp-client`) are a separate audience.** Outside agents present a bearer token on `/mcp`,
+  issued by the host CLI or through PKCE OAuth ([McpOAuth](../../apps/server/src/auth/McpOAuth.ts)).
+  OAuth registration is stateless so unauthenticated callers cannot grow server state. Users grant
+  read-only access or a runtime-mode ceiling rather than raw scopes. Every non-`/mcp` HTTP and
+  WebSocket route rejects `mcp-client` sessions (except the read-only thread relay and client-pairing
+  routes restricted to [peer links](./05_remote.md#peer-links)). Every MCP tool must statically declare its access level in
   [`McpToolAccess.ts`](../../apps/server/src/mcp/McpToolAccess.ts), and thread-only tools must still
   refuse outside callers in handlers—hiding from tool listings is only discovery. A workflow run
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,

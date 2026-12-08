@@ -6,30 +6,41 @@ import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthStandardClientScopes, ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
+import {
+  AuthStandardClientScopes,
+  ORCHESTRATION_PROTOCOL_VERSION,
+  mcpClientScopes,
+} from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpServerRequest } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import { cli } from "../binCli.ts";
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
 } from "../cloud/serviceProtocol.ts";
 import * as ServiceLauncherClient from "../cloud/serviceLauncherClient.ts";
+import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import {
@@ -667,6 +678,176 @@ describe("auth session revoke", () => {
           outcome === "revoked locally" ? [] : [issued.sessionId],
         );
       }).pipe(Effect.scoped),
+    ),
+  );
+});
+
+describe("auth mcp-client issue", () => {
+  it.effect.each([
+    { format: "human", flags: [], access: "read-only", label: "MCP client", days: 30 },
+    {
+      format: "json",
+      flags: ["--json", "--access", "full-access", "--ttl", "90d", "--label", "Headless bot"],
+      access: "full-access",
+      label: "Headless bot",
+      days: 90,
+    },
+    {
+      format: "token-only",
+      flags: ["--token-only", "--label", "   "],
+      access: "read-only",
+      label: "MCP client",
+      days: 30,
+    },
+  ] as const)(
+    "issues an MCP-only credential with $format output",
+    ({ format, flags, access, label, days }) =>
+      provideCliTestLayers(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-mcp-client-" });
+            const logs: Array<unknown> = [];
+            yield* runCli([
+              "--log-level",
+              "debug",
+              "auth",
+              "mcp-client",
+              "issue",
+              "--base-dir",
+              baseDir,
+              ...flags,
+            ]).pipe(
+              Effect.provide(Logger.layer([Logger.make(({ message }) => logs.push(message))])),
+            );
+            const lines = yield* TestConsole.logLines;
+            expect(lines).toHaveLength(1);
+            const output = String(lines[0]);
+            const token =
+              format === "json"
+                ? (JSON.parse(output) as { token: string }).token
+                : format === "human"
+                  ? (output.match(/^Token: (.+)$/m)?.[1] ?? "")
+                  : output.trimEnd();
+            expect(token).toMatch(/^[\w-]+\.[\w-]+$/);
+            if (format === "human") {
+              expect(logs.length).toBeGreaterThan(0);
+            } else {
+              expect(logs).toEqual([]);
+            }
+
+            yield* Effect.gen(function* () {
+              const auth = yield* EnvironmentAuth.EnvironmentAuth;
+              const store = yield* SessionStore.SessionStore;
+              const session = yield* store.verify(token);
+              const { sessionId } = session;
+              const scopes = mcpClientScopes(access);
+              expect(session).toMatchObject({
+                subject: "mcp-client",
+                method: "bearer-access-token",
+                client: { label, deviceType: "bot" },
+                scopes,
+              });
+              expect(session.runtimeModeCeiling).toBe(
+                access === "full-access" ? access : undefined,
+              );
+              const request = HttpServerRequest.fromWeb(
+                new Request("http://localhost/mcp", {
+                  headers: { authorization: `Bearer ${token}` },
+                }),
+              );
+              expect(yield* auth.authenticateMcpClient(request)).toEqual({
+                sessionId,
+                access,
+                label,
+                peerLink: false,
+              });
+              expect(yield* auth.authenticateHttpRequest(request).pipe(Effect.flip)).toMatchObject({
+                _tag: "ServerAuthInvalidCredentialError",
+                diagnostic: "MCP client sessions are only accepted by the MCP endpoint.",
+              });
+
+              const listed = yield* auth.listSessions();
+              expect(listed).toMatchObject([
+                { sessionId, subject: "mcp-client", client: { label } },
+              ]);
+              const entry = listed[0]!;
+              expect(entry.expiresAt.epochMilliseconds - entry.issuedAt.epochMilliseconds).toBe(
+                Duration.toMillis(Duration.days(days)),
+              );
+              expect(session.expiresAt).toEqual(entry.expiresAt);
+              const expiresAt = DateTime.formatIso(entry.expiresAt);
+              if (format === "json") {
+                expect(JSON.parse(output)).toEqual({
+                  sessionId,
+                  token,
+                  method: "bearer-access-token",
+                  subject: "mcp-client",
+                  access,
+                  scopes,
+                  label,
+                  expiresAt,
+                });
+              } else if (format === "human") {
+                for (const value of [
+                  sessionId,
+                  "bearer-access-token",
+                  "mcp-client",
+                  access,
+                  scopes.join(" "),
+                  label,
+                  expiresAt,
+                ])
+                  expect(output).toContain(value);
+              } else {
+                expect(output).toBe(token);
+              }
+
+              expect(yield* auth.revokeClient(sessionId)).toBe(true);
+              expect(yield* auth.listSessions()).toEqual([]);
+              expect(yield* auth.authenticateMcpClient(request).pipe(Effect.flip)).toMatchObject({
+                _tag: "ServerAuthInvalidCredentialError",
+              });
+            }).pipe(
+              Effect.provide(
+                EnvironmentAuth.layerRuntime.pipe(
+                  Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+                ),
+              ),
+            );
+          }),
+        ),
+      ),
+  );
+
+  it.effect.each([
+    { case: "invalid TTL", flags: ["--ttl", "bananas", "--token-only"] },
+    { case: "zero TTL", flags: ["--ttl", "0s", "--token-only"] },
+    { case: "negative TTL", flags: ["--ttl=-1d", "--token-only"] },
+    { case: "sub-millisecond TTL", flags: ["--ttl", "1 nanos", "--token-only"] },
+    { case: "infinite TTL", flags: ["--ttl", "Infinity", "--token-only"] },
+    { case: "unrepresentable TTL", flags: ["--ttl", "100000000d", "--token-only"] },
+    { case: "overlong label", flags: ["--label", "a".repeat(101), "--token-only"] },
+    { case: "overlong emoji label", flags: ["--label", "😀".repeat(51), "--token-only"] },
+  ] as const)("rejects $case before issuing a session", ({ flags }) =>
+    provideCliTestLayers(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-mcp-client-bad-" });
+          const result = yield* runCli([
+            "auth",
+            "mcp-client",
+            "issue",
+            "--base-dir",
+            baseDir,
+            ...flags,
+          ]).pipe(Effect.exit);
+          expect(result._tag).toBe("Failure");
+          expect(yield* TestConsole.logLines).toEqual([]);
+          expect((yield* TestConsole.errorLines).length).toBeGreaterThan(0);
+        }),
+      ),
     ),
   );
 });

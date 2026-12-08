@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -33,7 +34,9 @@ import { HttpBody, HttpClient, HttpClientRequest, HttpRouter, HttpServer } from 
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -43,6 +46,12 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as McpOAuth from "../auth/McpOAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as HandoffImport from "../peer/handoff/HandoffImport.ts";
+import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as PreviewManager from "../preview/Manager.ts";
@@ -54,6 +63,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
@@ -65,10 +75,12 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
+import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import { FEEDBACK_CLI_CLIENT_LABEL } from "../feedback/FeedbackReport.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
+import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
@@ -1112,22 +1124,23 @@ it.effect("admits provider and OAuth client credentials and points only clients 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+const layerClientSessions = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
+  Layer.provideMerge(
+    Layer.mock(ServerEnvironment.ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(environmentId),
+    }),
+  ),
+  Layer.provideMerge(Sqlite.layerMemory),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(ManagedPolicy.layerTest()),
+  Layer.provideMerge(ServerEnvironment.layerIdentity),
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-client-test-" })),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
 it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected credentials", () => {
   const messages: Array<unknown> = [];
   const logger = Logger.make(({ message }) => messages.push(message));
-  const layerAuth = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
-    Layer.provideMerge(
-      Layer.mock(ServerEnvironment.ServerEnvironment)({
-        getEnvironmentId: Effect.succeed(environmentId),
-      }),
-    ),
-    Layer.provideMerge(Sqlite.layerMemory),
-    Layer.provide(ServerSecretStore.layer),
-    Layer.provide(ManagedPolicy.layerTest()),
-    Layer.provideMerge(ServerEnvironment.layerIdentity),
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-auth-header-test-" })),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
   return Effect.scoped(
     Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -1204,13 +1217,182 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
     }),
   ).pipe(
     Effect.provide(
-      layerAuth.pipe(
+      layerClientSessions.pipe(
         Layer.provideMerge(NodeHttpServer.layerTest),
         Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
       ),
     ),
   );
 });
+
+it.effect("enforces issued MCP client access on stateless thread calls", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const auth = yield* EnvironmentAuth.EnvironmentAuth;
+      const issue = (access: "full-access" | "read-only") =>
+        auth.issueMcpClientSession({
+          access,
+          label: "Stateless MCP client",
+          peerLink: false,
+          client: { deviceType: "bot" },
+        });
+      const full = yield* issue("full-access");
+      const readOnly = yield* issue("read-only");
+      const launches: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+      const projectId = ProjectId.make("project:stateless");
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
+      const now = yield* DateTime.now;
+
+      const layerTools = Layer.mergeAll(
+        McpHttpServer.toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer),
+        McpHttpServer.layerProjectRegistration,
+      ).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({
+              listThreads: () =>
+                Effect.succeed({
+                  projectId: null,
+                  currentThreadId: null,
+                  threads: [],
+                  nextCursor: null,
+                  total: 0,
+                }),
+            }),
+            McpToolAccessTestkit.liveThreadsLayer,
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              checkWorktreeBase: () => Effect.void,
+              launch: (input) =>
+                Effect.sync(() => {
+                  launches.push(input);
+                  const id = input.threadId ?? threadId;
+                  return {
+                    threadId: id,
+                    resumed: false,
+                    projection: McpToolAccessTestkit.idleThreadProjection({
+                      ...McpToolAccessTestkit.liveThreadShell(id),
+                      projectId: input.projectId,
+                      title: input.title,
+                      modelSelection: input.modelSelection,
+                    }),
+                  };
+                }),
+            }),
+            Layer.mock(ProjectService.ProjectService)({
+              getById: () =>
+                Effect.succeedSome({
+                  id: projectId,
+                  title: "Stateless project",
+                  workspaceRoot: "/project",
+                  defaultModelSelection: modelSelection,
+                  scripts: [],
+                  createdAt: DateTime.formatIso(now),
+                  updatedAt: DateTime.formatIso(now),
+                  deletedAt: null,
+                }),
+            }),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+            }),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            Layer.mock(DocumentText.DocumentText)({}),
+            Layer.mock(PeerForwarding.PeerForwarding)({}),
+            Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+            Layer.mock(PeerLinks.PeerLinks)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(ThreadHandoff.ThreadHandoff)({}),
+            Layer.mock(HandoffImport.HandoffImport)({}),
+            Layer.mock(ThreadImportService.ThreadImportService)({}),
+            Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+            Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
+            Layer.mock(ThreadMetadataMcpService.ThreadMetadataMcpService)({}),
+          ),
+        ),
+      );
+      yield* HttpRouter.serve(
+        McpHttpServer.layerMcpTransport(layerTools).pipe(
+          Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+          Layer.provide(ServerSettings.layerTest({ newWorktreesStartFromOrigin: true })),
+        ),
+        { disableListenLog: true, disableLogger: true },
+      ).pipe(Layer.build);
+
+      const httpClient = yield* HttpClient.HttpClient;
+      const rpc = (
+        token: string,
+        method: "tools/list" | "tools/call",
+        params: object,
+        name?: string,
+      ) =>
+        Effect.gen(function* () {
+          const response = yield* httpClient.post("/mcp", {
+            headers: {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              "mcp-protocol-version": "2026-07-28",
+              "mcp-method": method,
+              ...(name === undefined ? {} : { "mcp-name": name }),
+            },
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method,
+                params: {
+                  ...params,
+                  _meta: {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                  },
+                },
+              }),
+              "application/json",
+            ),
+          });
+          expect(response.status).toBe(200);
+          expect(response.headers["mcp-session-id"]).toBeUndefined();
+          return yield* response.json;
+        });
+      const call = (token: string, name: string, args: object) =>
+        rpc(token, "tools/call", { name, arguments: args }, name);
+      expect(yield* rpc(full.token, "tools/list", {})).toMatchObject({
+        result: {
+          tools: expect.arrayContaining(
+            ["t3_thread_list", "t3_thread_launch"].map((name) => expect.objectContaining({ name })),
+          ),
+        },
+      });
+      for (const token of [full.token, readOnly.token]) {
+        expect(yield* call(token, "t3_thread_list", { allProjects: true })).toMatchObject({
+          result: { structuredContent: { threads: [], total: 0 } },
+        });
+      }
+
+      const workspaceStrategy = {
+        type: "worktree",
+        baseRef: "0123456789abcdef0123456789abcdef01234567",
+        startFromOrigin: false,
+      } as const;
+      const args = {
+        projectId,
+        title: "Stateless launch",
+        modelSelection,
+        workspaceStrategy,
+        runtimeMode: "full-access",
+      };
+      expect(yield* call(full.token, "t3_thread_launch", args)).toMatchObject({
+        result: { structuredContent: { projectId, modelSelection, threadId: expect.any(String) } },
+      });
+      expect(yield* call(readOnly.token, "t3_thread_launch", args)).toMatchObject({
+        result: { isError: true, content: [{ text: expect.stringContaining("read-only access") }] },
+      });
+      expect(launches).toHaveLength(1);
+      expect(launches[0]?.workspaceStrategy).toEqual(workspaceStrategy);
+      expect(launches[0]?.runtimeMode).toBe("full-access");
+    }),
+  ).pipe(Effect.provide(layerClientSessions.pipe(Layer.provideMerge(NodeHttpServer.layerTest)))),
+);
 
 it.effect("gives outside clients an upload URL on the origin their request reached", () =>
   Effect.scoped(

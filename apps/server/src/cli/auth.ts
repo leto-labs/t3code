@@ -1,21 +1,25 @@
 import {
   AuthAccessWriteScope,
+  AuthMcpClientAccess,
   AuthRevokePairingLinkInput,
   AuthSessionId,
   AuthStandardClientScopes,
 } from "@t3tools/contracts";
 import * as Console from "effect/Console";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import * as CliError from "effect/cli/CliError";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 
 import {
   formatConnectDeviceList,
+  formatIssuedMcpClientSession,
   formatIssuedPairingCredential,
   formatIssuedSession,
   formatPairingCredentialList,
@@ -380,7 +384,98 @@ const sessionCommand = Command.make("session").pipe(
   Command.withSubcommands([sessionIssueCommand, sessionListCommand, sessionRevokeCommand]),
 );
 
+const MAX_MCP_CLIENT_TTL_MS = Duration.toMillis(Duration.days(3650));
+const MAX_MCP_CLIENT_LABEL_CHARS = 100;
+const decodeDuration = Schema.decodeUnknownOption(DurationFromString);
+
+class McpClientIssueOptionError extends Schema.TaggedError<McpClientIssueOptionError>()(
+  "McpClientIssueOptionError",
+  { detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+  override get [CliError.userMessage](): string {
+    return this.detail;
+  }
+}
+
+const mcpClientTtlFlag = Flag.String("ttl").pipe(
+  Flag.withDescription("TTL, for example `5m`, `1h`, `30d`, `90d`, or `365d` (max `3650d`)."),
+  Flag.optional,
+);
+
+const mcpClientIssueCommand = Command.make("issue", {
+  ...authLocationFlags,
+  access: Flag.Literals("access", AuthMcpClientAccess.literals).pipe(
+    Flag.withDescription("Access level for this MCP client."),
+    Flag.withDefault("read-only"),
+  ),
+  ttl: mcpClientTtlFlag,
+  label: labelFlag,
+  tokenOnly: tokenOnlyFlag,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Issue a bearer token accepted only by the MCP endpoint."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      let ttl: Duration.Duration | undefined;
+      if (Option.isSome(flags.ttl)) {
+        const decoded = decodeDuration(flags.ttl.value);
+        if (Option.isNone(decoded)) {
+          return yield* new McpClientIssueOptionError({
+            detail: "Invalid --ttl: use values like 5m, 1h, 30d, or 90d (between 1ms and 3650d).",
+          });
+        }
+        const millis = Duration.isFinite(decoded.value)
+          ? Duration.toMillis(decoded.value)
+          : Number.NaN;
+        if (!Number.isFinite(millis) || millis < 1 || millis > MAX_MCP_CLIENT_TTL_MS) {
+          return yield* new McpClientIssueOptionError({
+            detail: "Invalid --ttl: must be a positive finite duration between 1ms and 3650d.",
+          });
+        }
+        ttl = decoded.value;
+      }
+      const trimmedLabel = Option.getOrElse(flags.label, () => "").trim();
+      if (trimmedLabel.length > MAX_MCP_CLIENT_LABEL_CHARS) {
+        return yield* new McpClientIssueOptionError({
+          detail: `Invalid --label: must be at most ${MAX_MCP_CLIENT_LABEL_CHARS} characters.`,
+        });
+      }
+      const label = trimmedLabel || "MCP client";
+      return yield* runWithEnvironmentAuth(
+        flags,
+        (environmentAuth) =>
+          Effect.gen(function* () {
+            const issued = yield* environmentAuth.issueMcpClientSession({
+              access: flags.access,
+              label,
+              peerLink: false,
+              client: { label, deviceType: "bot" },
+              ...(ttl !== undefined ? { ttl } : {}),
+            });
+            yield* Console.log(
+              formatIssuedMcpClientSession(issued, {
+                access: flags.access,
+                label,
+                json: flags.json,
+                tokenOnly: flags.tokenOnly,
+              }),
+            );
+          }),
+        { quietLogs: flags.json || flags.tokenOnly },
+      );
+    }),
+  ),
+);
+
+const mcpClientCommand = Command.make("mcp-client").pipe(
+  Command.withDescription("Issue credentials for outside MCP clients."),
+  Command.withSubcommands([mcpClientIssueCommand]),
+);
+
 export const authCommand = Command.make("auth").pipe(
   Command.withDescription("Manage the local auth control plane for headless deployments."),
-  Command.withSubcommands([pairingCommand, sessionCommand, connectDeviceCommand]),
+  Command.withSubcommands([pairingCommand, sessionCommand, connectDeviceCommand, mcpClientCommand]),
 );

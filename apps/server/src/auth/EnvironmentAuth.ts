@@ -86,6 +86,7 @@ export interface IssuedBearerSession {
 // MCP client tokens are restricted to /mcp; HTTP API and WebSocket RPC would bypass their access cap.
 const MCP_CLIENT_SUBJECT = "mcp-client";
 const MCP_CLIENT_SESSION_TTL = Duration.days(30);
+const MAX_MCP_CLIENT_SESSION_TTL_MS = Duration.toMillis(Duration.days(3650));
 // A peer link's session moves back out to its full lifetime when a call finds it this far
 // short, so a used link never expires and a busy one writes at most once per step.
 const PEER_LINK_RENEWAL_STEP = Duration.days(1);
@@ -653,6 +654,7 @@ export class EnvironmentAuth extends Context.Service<
       readonly access: AuthMcpClientAccess;
       readonly peerLink: boolean;
       readonly client: AuthClientMetadata;
+      readonly ttl?: Duration.Duration;
       /**
        * `otherSessionRevocationCount` read before the sign-in was approved. The session is
        * refused when "revoke all others" has run since.
@@ -1715,12 +1717,21 @@ export const make = Effect.gen(function* () {
   });
 
   const issueMcpClientSession: EnvironmentAuth["Service"]["issueMcpClientSession"] = (input) => {
+    const ttl = input.ttl ?? MCP_CLIENT_SESSION_TTL;
+    const ttlMillis = Duration.isFinite(ttl) ? Duration.toMillis(ttl) : Number.NaN;
+    if (!Number.isFinite(ttlMillis) || ttlMillis < 1 || ttlMillis > MAX_MCP_CLIENT_SESSION_TTL_MS) {
+      return Effect.fail(
+        new ServerAuthSessionTokenIssueError({
+          cause: new Error("MCP client session TTL must be between 1ms and 3650d."),
+        }),
+      ).pipe(Effect.withSpan("EnvironmentAuth.issueMcpClientSession"));
+    }
     const issue = sessions
       .issue({
         subject: MCP_CLIENT_SUBJECT,
         method: "bearer-access-token",
         scopes: mcpClientScopes(input.access),
-        ttl: MCP_CLIENT_SESSION_TTL,
+        ttl,
         ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
         peerLink: input.peerLink,
         client: { ...input.client, label: input.label, deviceType: "bot" },
