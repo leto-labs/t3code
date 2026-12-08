@@ -29,11 +29,11 @@ at a time, and older copies stay where they were.
 
 ### Requirement: pool policy shared with Codex Auto
 
-Claude Auto MUST apply the Codex Auto pool requirements to Claude accounts: explicit account pools,
-allowance-aware selection from cached usage, reset-aware account order with the per-account turn
-cap, sticky routing with quota failover, the 5% low-allowance move at a turn start, members that
-are reachable only through Auto (picker, direct sessions and agent paths), pooled usage reporting
-for agents, and no implicit credit purchase.
+Claude Auto MUST apply Codex Auto's pool requirements for explicit pools, cached allowance,
+reset-aware ordering, turn caps, sticky routing, quota failover, and low-allowance moves.
+It MUST also honor active routing hints, including quarantine eviction and canary probes below
+the cap. Members MUST be reachable only through Auto. Usage reporting MUST be pooled for agents,
+and Claude Auto MUST NOT purchase credits implicitly.
 
 #### Scenario: a member is reached only through Claude Auto
 

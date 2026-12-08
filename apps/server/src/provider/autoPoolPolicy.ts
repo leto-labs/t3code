@@ -371,12 +371,29 @@ export function autoPoolHintFor<K extends string, V>(
   return hints !== undefined && Object.hasOwn(hints, key) ? hints[key] : undefined;
 }
 
+function isQuarantinedProbeTarget(
+  candidate: HintedCandidate,
+  threadPreference: AutoPoolThreadPreference | undefined,
+  avoided: boolean,
+  maxRunningTurns: number,
+): boolean {
+  return (
+    !avoided &&
+    candidate.running < maxRunningTurns &&
+    threadPreference?.allowQuarantinedProbe === true &&
+    threadPreference.preferredAccountId === candidate.memberId
+  );
+}
+
 function softExcluded(
   candidate: HintedCandidate,
   hint: AutoPoolAccountHint | undefined,
   avoided: boolean,
+  probeTarget = false,
 ) {
+  if (probeTarget) return false;
   return (
+    hint?.quarantined === true ||
     hint?.drain === true ||
     avoided ||
     candidate.headroom.binding.remaining < autoPoolEffectiveFloorPercent(hint)
@@ -393,10 +410,18 @@ export function autoPoolRankWithHints<C extends HintedCandidate>(
   const evaluated = candidates.map((candidate) => {
     const hint = autoPoolHintFor(poolHints.accounts, candidate.memberId);
     const avoided = avoidedIds.has(candidate.memberId);
-    const excluded = softExcluded(candidate, hint, avoided);
+    const probeTarget = isQuarantinedProbeTarget(
+      candidate,
+      threadPreference,
+      avoided,
+      maxRunningTurns,
+    );
+    const quarantined = !probeTarget && hint?.quarantined === true;
+    const excluded = softExcluded(candidate, hint, avoided, probeTarget);
     return {
       candidate,
       full: Number(candidate.running >= maxRunningTurns),
+      quarantined,
       excluded,
       preferred: Number(!excluded && threadPreference?.preferredAccountId === candidate.memberId),
       score: autoPoolEffectiveScore(hint, threadClass),
@@ -412,12 +437,21 @@ export function autoPoolRankWithHints<C extends HintedCandidate>(
         compareNative(a.candidate, b.candidate),
     )
     .map(({ candidate }) => candidate);
-  // When every candidate is soft-excluded, fall back cleanly to native ranking.
-  const fallback = autoPoolRank(
-    evaluated.filter((entry) => entry.excluded).map(({ candidate }) => candidate),
+  // Keep non-quarantined soft-excluded seats ahead of quarantined seats so healthy-but-draining
+  // seats win fallback before degraded seats; if every seat is quarantined, pick highest score.
+  const softFallback = autoPoolRank(
+    evaluated
+      .filter((entry) => entry.excluded && !entry.quarantined)
+      .map(({ candidate }) => candidate),
     maxRunningTurns,
   );
-  return [...eligible, ...fallback];
+  const quarantinedFallback = evaluated
+    .filter((entry) => entry.quarantined)
+    .toSorted(
+      (a, b) => a.full - b.full || b.score - a.score || compareNative(a.candidate, b.candidate),
+    )
+    .map(({ candidate }) => candidate);
+  return [...eligible, ...softFallback, ...quarantinedFallback];
 }
 
 export function autoPoolChooseWithHints<C extends HintedCandidate>(
@@ -428,26 +462,50 @@ export function autoPoolChooseWithHints<C extends HintedCandidate>(
   if (poolHints === undefined) {
     return autoPoolChoose(candidates, { current, maxRunningTurns: input.maxRunningTurns });
   }
+  const avoidedIds = new Set(threadPreference?.avoidAccountIds);
+  const probeTarget = candidates.find((candidate) =>
+    isQuarantinedProbeTarget(
+      candidate,
+      threadPreference,
+      avoidedIds.has(candidate.memberId),
+      input.maxRunningTurns,
+    ),
+  );
+  if (probeTarget !== undefined) {
+    return probeTarget;
+  }
+  const currentHint =
+    current === undefined ? undefined : autoPoolHintFor(poolHints.accounts, current.memberId);
+  const currentQuarantined = currentHint?.quarantined === true;
   if (
     current !== undefined &&
-    current.headroom.binding.remaining >=
-      autoPoolEffectiveFloorPercent(autoPoolHintFor(poolHints.accounts, current.memberId))
+    !currentQuarantined &&
+    current.headroom.binding.remaining >= autoPoolEffectiveFloorPercent(currentHint)
   ) {
     return current;
   }
   const ranked = autoPoolRankWithHints(candidates, input);
   if (current === undefined) return ranked[0];
-  return (
-    ranked.find(
+  const eligibleReplacement = ranked.find((candidate) => {
+    if (candidate === current) return false;
+    const avoided = avoidedIds.has(candidate.memberId);
+    return !softExcluded(
+      candidate,
+      autoPoolHintFor(poolHints.accounts, candidate.memberId),
+      avoided,
+      isQuarantinedProbeTarget(candidate, threadPreference, avoided, input.maxRunningTurns),
+    );
+  });
+  if (eligibleReplacement !== undefined) return eligibleReplacement;
+  if (currentQuarantined) {
+    const nonQuarantinedReplacement = ranked.find(
       (candidate) =>
         candidate !== current &&
-        !softExcluded(
-          candidate,
-          autoPoolHintFor(poolHints.accounts, candidate.memberId),
-          threadPreference?.avoidAccountIds?.includes(candidate.memberId) === true,
-        ),
-    ) ?? current
-  );
+        autoPoolHintFor(poolHints.accounts, candidate.memberId)?.quarantined !== true,
+    );
+    if (nonQuarantinedReplacement !== undefined) return nonQuarantinedReplacement;
+  }
+  return current;
 }
 
 /** Why an account is or is not next in line, for agents reading the usage report. */
@@ -457,6 +515,7 @@ export function autoPoolNote(
   maxRunningTurns: number,
   hint?: {
     readonly drain?: boolean | undefined;
+    readonly quarantined?: boolean | undefined;
     readonly floorPercent?: number | undefined;
     readonly effectiveScore?: number;
     readonly hinted: boolean;
@@ -481,6 +540,7 @@ export function autoPoolNote(
     );
   const floor = hint?.floorPercent ?? AUTO_POOL_HINTS_DEFAULT_FLOOR_PERCENT;
   if (hint?.hinted) {
+    if (hint.quarantined) parts.push("quarantined (routing sidelined)");
     if (hint.drain) parts.push("draining (fallback for new threads)");
     if (hint.floorPercent !== undefined) parts.push(`hinted floor ${floor}%`);
     if (hint.effectiveScore !== undefined) parts.push(`hint score ${hint.effectiveScore}`);

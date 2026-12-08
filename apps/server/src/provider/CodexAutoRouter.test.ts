@@ -190,6 +190,83 @@ it.layer(NodeServices.layer)("Codex Auto durable admission", (it) => {
       }),
   );
 
+  it.effect(
+    "evicts sticky threads from a quarantined seat in active mode, allows canary probes, and auto-recovers on TTL expiry",
+    () =>
+      Effect.gen(function* () {
+        const { accounts, hints, make } = yield* setup;
+        const router = yield* make();
+        const now = yield* Clock.currentTimeMillis;
+        const aliceId = accounts[0]!.instance.instanceId;
+        const stickyThread = ThreadId.make("sticky-on-alice");
+        const probeThread = ThreadId.make("canary-probe-alice");
+        const freshThread = ThreadId.make("fresh-after-quarantine");
+
+        // Establish sticky assignment on alice (native first choice).
+        expect((yield* router.reserve(stickyThread, selection)).instance.instanceId).toBe("alice");
+        yield* router.release(stickyThread);
+
+        const quarantineEnvelope = (mode: "shadow" | "active", revision: number) => ({
+          schemaVersion: 1 as const,
+          mode,
+          revision,
+          emittedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+          ttlSeconds: 10,
+          pools: {
+            [poolId]: {
+              accounts: {
+                [aliceId]: {
+                  quarantined: true,
+                  drain: true,
+                  reason: "canary-detected-degradation",
+                },
+              },
+              threadPreferences: {
+                [probeThread]: { preferredAccountId: aliceId, allowQuarantinedProbe: true },
+              },
+            },
+          },
+        });
+
+        // In shadow mode, sticky thread stays on alice while divergence is recorded.
+        hints.replace(quarantineEnvelope("shadow", 1), now);
+        expect((yield* router.reserve(stickyThread, selection)).instance.instanceId).toBe("alice");
+        yield* router.release(stickyThread);
+        expect(hints.getEffective(now).shadow).toMatchObject({
+          totalDecisions: 1,
+          divergences: 1,
+          recentDivergences: [
+            {
+              threadId: stickyThread,
+              stickyAccountId: "alice",
+              nativeAccountId: "alice",
+              hintedAccountId: "bob",
+            },
+          ],
+        });
+
+        // In active mode, sticky and new threads route away from alice, while the explicit probe hits alice.
+        hints.replace(quarantineEnvelope("active", 2), now);
+        expect((yield* router.reserve(stickyThread, selection)).instance.instanceId).toBe("bob");
+        yield* router.release(stickyThread);
+        expect((yield* router.reserve(freshThread, selection)).instance.instanceId).toBe("bob");
+        yield* router.release(freshThread);
+        expect(
+          (yield* router.reserve(probeThread, selection, undefined, undefined, "ephemeral"))
+            .instance.instanceId,
+        ).toBe("alice");
+        yield* router.release(probeThread);
+
+        // After TTL expires, hints fail open to native ranking and re-admit alice automatically.
+        yield* TestClock.adjust("10 seconds");
+        const recoveredThread = ThreadId.make("after-ttl-expiry");
+        expect((yield* router.reserve(recoveredThread, selection)).instance.instanceId).toBe(
+          "alice",
+        );
+        yield* router.release(recoveredThread);
+      }),
+  );
+
   it("bounds divergence history, latches expiry across backward clock jumps, and resets shadow counters on expired refresh", () => {
     const store = makeAutoPoolRoutingHintsStore();
     const now = 1_760_000_000_000;

@@ -142,6 +142,7 @@ const make = Effect.gen(function* () {
                 assignedThreads: key === undefined ? 0 : (assigned.get(`${memberId}\0${key}`) ?? 0),
                 recentQuotaFailures: store.recentQuotaFailureCount(accountKey, now),
                 drain: hint?.drain ?? false,
+                quarantined: hint?.quarantined ?? false,
                 floorPercent: autoPoolEffectiveFloorPercent(hint),
                 effectiveScores: {
                   default: hint?.score ?? 0,

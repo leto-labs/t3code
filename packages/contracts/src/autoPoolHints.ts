@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
   IsoDateTime,
@@ -73,6 +74,7 @@ const Reason = TrimmedString.check(Schema.isMaxLength(240));
 export const AutoPoolAccountHint = Schema.Struct({
   score: Schema.optionalKey(Schema.Finite),
   drain: Schema.optionalKey(Schema.Boolean),
+  quarantined: Schema.optionalKey(Schema.Boolean),
   floorPercent: Schema.optionalKey(FloorPercent),
   classScores: Schema.optionalKey(
     Schema.Struct({
@@ -87,6 +89,7 @@ export type AutoPoolAccountHint = typeof AutoPoolAccountHint.Type;
 export const AutoPoolThreadPreference = Schema.Struct({
   preferredAccountId: Schema.optionalKey(ProviderInstanceId),
   avoidAccountIds: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+  allowQuarantinedProbe: Schema.optionalKey(Schema.Boolean),
 });
 export type AutoPoolThreadPreference = typeof AutoPoolThreadPreference.Type;
 
@@ -145,6 +148,7 @@ export const AutoPoolAccountStatusSnapshot = Schema.Struct({
   assignedThreads: NonNegativeInt,
   recentQuotaFailures: NonNegativeInt,
   drain: Schema.Boolean,
+  quarantined: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   floorPercent: FloorPercent,
   effectiveScores: Schema.Struct({
     default: Schema.Finite,

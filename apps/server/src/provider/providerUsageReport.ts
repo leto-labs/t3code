@@ -137,24 +137,34 @@ function poolEntry(
   const memberRows = members.map((member): ProviderUsageReportPoolMember => {
     const rank = ranked.findIndex((candidate) => candidate.member === member);
     const hint = autoPoolHintFor(poolHints?.accounts, member.instanceId);
+    const quarantinedNote =
+      poolHints !== undefined && hint?.quarantined === true
+        ? "quarantined (routing sidelined)"
+        : undefined;
+    const baseNote = !eligible.includes(member)
+      ? "Not used: disabled, signed out, or unavailable."
+      : autoPoolNote(
+          ranked[rank],
+          rank,
+          pool.maxRunningTurns,
+          poolHints === undefined
+            ? undefined
+            : {
+                hinted: true,
+                drain: hint?.drain,
+                quarantined: hint?.quarantined,
+                floorPercent: hint?.floorPercent,
+                effectiveScore: autoPoolEffectiveScore(hint, "long_lived"),
+              },
+        );
+    const note =
+      quarantinedNote !== undefined && !baseNote.includes(quarantinedNote)
+        ? `${baseNote.replace(/\.$/, "")}; ${quarantinedNote}.`
+        : baseNote;
     return {
       ...usageEntry(member, nowMs, maxAgeMs),
       runningTurns: running(member),
-      note: !eligible.includes(member)
-        ? "Not used: disabled, signed out, or unavailable."
-        : autoPoolNote(
-            ranked[rank],
-            rank,
-            pool.maxRunningTurns,
-            poolHints === undefined
-              ? undefined
-              : {
-                  hinted: true,
-                  drain: hint?.drain,
-                  floorPercent: hint?.floorPercent,
-                  effectiveScore: autoPoolEffectiveScore(hint, "long_lived"),
-                },
-          ),
+      note,
     };
   });
   const latest = (values: ReadonlyArray<string | null>) =>
