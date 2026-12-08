@@ -1,9 +1,12 @@
-import type {
-  AuthClientMetadata,
-  AuthClientSession,
-  AuthConnectDevice,
-  AuthConnectDeviceRequest,
-  AuthPairingLink,
+import {
+  type AuthClientMetadata,
+  type AuthClientSession,
+  type AuthConnectDevice,
+  type AuthConnectDeviceRequest,
+  type AuthMcpClientAccess,
+  type AuthPairingLink,
+  type AuthSessionId,
+  mcpClientScopes,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -145,6 +148,52 @@ export function formatIssuedSession(
       `Subject: ${session.subject}`,
       `Client: ${formatClientMetadata(session.client)}`,
       `Expires at: ${toIsoString(session.expiresAt)}`,
+    ].join(newline) + newline
+  );
+}
+
+export function formatIssuedMcpClientSession(
+  session: {
+    readonly sessionId: AuthSessionId;
+    readonly token: string;
+    readonly expiresAt: DateTime.DateTime;
+  },
+  options: {
+    readonly access: AuthMcpClientAccess;
+    readonly label: string;
+    readonly json: boolean;
+    readonly tokenOnly: boolean;
+  },
+): string {
+  if (options.tokenOnly) {
+    return session.token;
+  }
+
+  const { access, label } = options;
+  const issued = {
+    sessionId: session.sessionId,
+    token: session.token,
+    method: "bearer-access-token",
+    subject: "mcp-client",
+    access,
+    scopes: mcpClientScopes(access),
+    label,
+    expiresAt: toIsoString(session.expiresAt),
+  };
+  if (options.json) {
+    return `${JSON.stringify(issued, null, 2)}${newline}`;
+  }
+
+  return (
+    [
+      `Issued MCP client session ${issued.sessionId}.`,
+      `Token: ${issued.token}`,
+      `Method: ${issued.method}`,
+      `Subject: ${issued.subject}`,
+      `Access: ${issued.access}`,
+      `Scopes: ${issued.scopes.join(" ")}`,
+      `Label: ${issued.label}`,
+      `Expires at: ${issued.expiresAt}`,
     ].join(newline) + newline
   );
 }

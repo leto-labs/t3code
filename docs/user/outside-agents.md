@@ -26,11 +26,13 @@ Open the command palette (`Cmd/Ctrl+K`) and run **Use T3 Code in another app (MC
 
 ## Approve access and permissions
 
-The first time an outside agent connects, approve its sign-in page (via your T3 Connect account, an already-authorized browser, or a one-time pairing code from **Settings → Sharing & access** / `t3 auth pairing create`).
+The first time an outside agent connects with OAuth, approve its sign-in page (via your T3 Connect account, an already-authorized browser, or a one-time pairing code from **Settings → Sharing & access** / `t3 auth pairing create`).
 
 - **Read only**: Inspect projects, threads, providers, and models.
 - **Supervised → Full access**: Also launch, message, and stop threads up to the granted permission mode. Managing [workflow runs](./workflows.md) or using approval-skipping agent modes requires **Full access** (or your policy's maximum mode).
 - Sign-ins last **30 days**; revoke anytime in **Settings → Sharing & access**.
+
+For a headless client that accepts a bearer token, run `t3 auth mcp-client issue --token-only` on the server host and send the token in the `Authorization: Bearer …` header to `/mcp`. The token works only for MCP and defaults to read-only access for 30 days. Use `--access` and `--ttl` to change those defaults, and revoke it in **Settings → Sharing & access** or with `t3 auth session revoke <session-id>`.
 
 ## Available tools and limits
 
