@@ -1,6 +1,7 @@
 import { AUTO_POOL_HINTS_DEFAULT_FLOOR_PERCENT } from "@t3tools/contracts";
 import type {
   AutoPoolAccountHint,
+  AutoPoolModelScopeKey,
   AutoPoolPoolHints,
   AutoPoolThreadClass,
   AutoPoolThreadPreference,
@@ -352,6 +353,7 @@ interface HintedCandidate extends AutoPoolCandidate {
 interface HintRankingInput {
   readonly maxRunningTurns: number;
   readonly threadClass: AutoPoolThreadClass;
+  readonly model?: string | undefined;
   readonly poolHints?: AutoPoolPoolHints | undefined;
   readonly threadPreference?: AutoPoolThreadPreference | undefined;
 }
@@ -369,6 +371,77 @@ export function autoPoolHintFor<K extends string, V>(
   key: K,
 ): V | undefined {
   return hints !== undefined && Object.hasOwn(hints, key) ? hints[key] : undefined;
+}
+
+export function autoPoolMatchModelScope(
+  poolHints: AutoPoolPoolHints | undefined,
+  model: string | undefined,
+): AutoPoolModelScopeKey | undefined {
+  if (poolHints?.byModelScope === undefined || model === undefined) return undefined;
+  const normalizedModel = model.trim().toLowerCase();
+  if (normalizedModel === "") return undefined;
+
+  let best: AutoPoolModelScopeKey | undefined;
+  for (const scopeKey of Object.keys(poolHints.byModelScope)) {
+    if (normalizedModel === scopeKey) return scopeKey;
+    if (
+      best !== undefined &&
+      (scopeKey.length < best.length || (scopeKey.length === best.length && scopeKey >= best))
+    ) {
+      continue;
+    }
+    for (
+      let index = normalizedModel.indexOf(scopeKey);
+      index !== -1;
+      index = normalizedModel.indexOf(scopeKey, index + 1)
+    ) {
+      const end = index + scopeKey.length;
+      const before = normalizedModel[index - 1];
+      if (
+        (index === 0 || before === "-" || before === "/") &&
+        (end === normalizedModel.length || normalizedModel[end] === "-")
+      ) {
+        best = scopeKey;
+        break;
+      }
+    }
+  }
+  return best;
+}
+
+export function autoPoolAccountHintFor(
+  poolHints: AutoPoolPoolHints | undefined,
+  memberId: ProviderInstanceId,
+  model?: string,
+): AutoPoolAccountHint | undefined {
+  const base = autoPoolHintFor(poolHints?.accounts, memberId);
+  const scopeKey = autoPoolMatchModelScope(poolHints, model);
+  const scoped =
+    scopeKey === undefined
+      ? undefined
+      : autoPoolHintFor(autoPoolHintFor(poolHints?.byModelScope, scopeKey), memberId);
+  if (scoped === undefined) return base;
+  if (base === undefined) return scoped;
+
+  const quarantined = base.quarantined || (scoped.quarantined ?? base.quarantined);
+  const drain = base.drain || (scoped.drain ?? base.drain);
+  const floorPercent = scoped.floorPercent ?? base.floorPercent;
+  const score = scoped.score ?? base.score;
+  const classScores =
+    scoped.score !== undefined
+      ? scoped.classScores
+      : scoped.classScores !== undefined
+        ? { ...base.classScores, ...scoped.classScores }
+        : base.classScores;
+  const reason = scoped.reason ?? base.reason;
+  return {
+    ...(quarantined === undefined ? {} : { quarantined }),
+    ...(drain === undefined ? {} : { drain }),
+    ...(floorPercent === undefined ? {} : { floorPercent }),
+    ...(score === undefined ? {} : { score }),
+    ...(classScores === undefined ? {} : { classScores }),
+    ...(reason === undefined ? {} : { reason }),
+  };
 }
 
 function isQuarantinedProbeTarget(
@@ -402,13 +475,13 @@ function softExcluded(
 
 export function autoPoolRankWithHints<C extends HintedCandidate>(
   candidates: readonly C[],
-  { maxRunningTurns, threadClass, poolHints, threadPreference }: HintRankingInput,
+  { maxRunningTurns, threadClass, poolHints, threadPreference, model }: HintRankingInput,
 ): C[] {
   if (poolHints === undefined) return autoPoolRank(candidates, maxRunningTurns);
   const compareNative = autoPoolCompare(maxRunningTurns);
   const avoidedIds = new Set(threadPreference?.avoidAccountIds);
   const evaluated = candidates.map((candidate) => {
-    const hint = autoPoolHintFor(poolHints.accounts, candidate.memberId);
+    const hint = autoPoolAccountHintFor(poolHints, candidate.memberId, model);
     const avoided = avoidedIds.has(candidate.memberId);
     const probeTarget = isQuarantinedProbeTarget(
       candidate,
@@ -458,7 +531,7 @@ export function autoPoolChooseWithHints<C extends HintedCandidate>(
   candidates: readonly C[],
   input: HintRankingInput & { readonly current?: C | undefined },
 ): C | undefined {
-  const { current, poolHints, threadPreference } = input;
+  const { current, poolHints, threadPreference, model } = input;
   if (poolHints === undefined) {
     return autoPoolChoose(candidates, { current, maxRunningTurns: input.maxRunningTurns });
   }
@@ -475,7 +548,7 @@ export function autoPoolChooseWithHints<C extends HintedCandidate>(
     return probeTarget;
   }
   const currentHint =
-    current === undefined ? undefined : autoPoolHintFor(poolHints.accounts, current.memberId);
+    current === undefined ? undefined : autoPoolAccountHintFor(poolHints, current.memberId, model);
   const currentQuarantined = currentHint?.quarantined === true;
   if (
     current !== undefined &&
@@ -491,7 +564,7 @@ export function autoPoolChooseWithHints<C extends HintedCandidate>(
     const avoided = avoidedIds.has(candidate.memberId);
     return !softExcluded(
       candidate,
-      autoPoolHintFor(poolHints.accounts, candidate.memberId),
+      autoPoolAccountHintFor(poolHints, candidate.memberId, model),
       avoided,
       isQuarantinedProbeTarget(candidate, threadPreference, avoided, input.maxRunningTurns),
     );
@@ -501,7 +574,7 @@ export function autoPoolChooseWithHints<C extends HintedCandidate>(
     const nonQuarantinedReplacement = ranked.find(
       (candidate) =>
         candidate !== current &&
-        autoPoolHintFor(poolHints.accounts, candidate.memberId)?.quarantined !== true,
+        autoPoolAccountHintFor(poolHints, candidate.memberId, model)?.quarantined !== true,
     );
     if (nonQuarantinedReplacement !== undefined) return nonQuarantinedReplacement;
   }

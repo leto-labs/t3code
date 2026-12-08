@@ -32,6 +32,7 @@ import {
   autoPoolChoose,
   autoPoolChooseWithHints,
   autoPoolHintFor,
+  autoPoolMatchModelScope,
   AUTO_POOL_USAGE_REFRESH_INTERVAL_MS,
   autoPoolSubscriptionEligible,
   autoPoolUsageIsStale,
@@ -259,13 +260,16 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
         maxRunningTurns,
         threadClass,
         poolHints,
+        model: selection.model,
         threadPreference: autoPoolHintFor(poolHints.threadPreferences, threadId),
       });
       if (effective.effectiveMode === "active") {
         chosen = hinted;
       } else {
         chosen = autoPoolChoose(candidates, { current, maxRunningTurns });
+        const modelScope = autoPoolMatchModelScope(poolHints, selection.model);
         hintsStore?.recordShadowDecision({
+          ...(modelScope === undefined ? {} : { modelScope }),
           at: DateTime.formatIso(DateTime.makeUnsafe(now)),
           poolId: input.instanceId,
           threadId,

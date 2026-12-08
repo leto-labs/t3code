@@ -42,6 +42,7 @@ import {
   AUTO_POOL_HINTS_MIN_TTL_SECONDS,
   AUTO_POOL_HINTS_MAX_TTL_SECONDS,
   AUTO_POOL_HINTS_MAX_FLOOR_PERCENT,
+  AUTO_POOL_HINTS_MAX_MODEL_SCOPES_PER_POOL,
   AUTO_POOL_HINTS_MAX_THREAD_PREFERENCES_PER_POOL,
   AutoPoolRoutingHintsSnapshot,
   AuthOrchestrationOperateScope,
@@ -303,6 +304,23 @@ describe("Auto Pool routing hints", () => {
         const charlie = codexAutoFixture("charlie", emittedAt);
         const danaId = ProviderInstanceId.make("dana");
         const members = [alice, bob];
+        const bobBefore = bob.read();
+        const bobUsage = bobBefore.usageLimits!;
+        bob.set({
+          ...bobBefore,
+          usageLimits: {
+            ...bobUsage,
+            windows: [
+              ...bobUsage.windows,
+              {
+                ...bobUsage.windows[1]!,
+                id: "scoped-weekly",
+                model: CODEX_AUTO_MODEL,
+                usedPercent: 40,
+              },
+            ],
+          },
+        });
         const store = AutoPoolRoutingHintsStore.makeAutoPoolRoutingHintsStore();
         const layerState = Layer.mergeAll(
           Layer.succeed(AutoPoolRoutingHintsStore.AutoPoolRoutingHintsStore, store),
@@ -403,7 +421,12 @@ describe("Auto Pool routing hints", () => {
             revision: 1,
             emittedAt,
             pools: {
-              [poolId]: { accounts: { bob: { score: 2, floorPercent: 6, reason: " rebalance " } } },
+              [poolId]: {
+                accounts: { bob: { score: 2, floorPercent: 6, reason: " rebalance " } },
+                byModelScope: {
+                  [CODEX_AUTO_MODEL]: { bob: { score: 3 }, charlie: { score: 4 } },
+                },
+              },
             },
           };
           const written = yield* snapshot(yield* send("PUT", "operate", JSON.stringify(envelope)));
@@ -417,8 +440,39 @@ describe("Auto Pool routing hints", () => {
               pools: { [poolId]: { accounts: { bob: { reason: "rebalance" } } } },
             },
           });
+          const scoped = written.pools[poolId]?.byModelScope?.[CODEX_AUTO_MODEL];
+          expect(Object.keys(scoped ?? {})).toEqual(["alice", "bob"]);
+          expect(scoped).toMatchObject({
+            alice: { headroomRemaining: 80, nativeRank: 1, hintedRank: 2 },
+            bob: {
+              headroomRemaining: 60,
+              nativeRank: 2,
+              hintedRank: 1,
+              floorPercent: 6,
+              effectiveScores: { default: 3, ephemeral: 3, long_lived: 3 },
+              reason: "rebalance",
+            },
+          });
+          expect(written.pools[poolId]?.accounts[bob.instance.instanceId]?.headroomRemaining).toBe(
+            80,
+          );
+          const withScopes = (byModelScope: Record<string, object>) => ({
+            ...envelope,
+            pools: { [poolId]: { ...envelope.pools[poolId], byModelScope } },
+          });
           expect((yield* send("PUT", "operate", "{")).status).toBe(400);
           for (const invalid of [
+            ...["Uppercase", "two words", "a".repeat(33)].map((key) => withScopes({ [key]: {} })),
+            ...[(i: number) => `scope-${i}`, (i: number) => `${" ".repeat(i)}scope`].map((key) =>
+              withScopes(
+                Object.fromEntries(
+                  Array.from({ length: AUTO_POOL_HINTS_MAX_MODEL_SCOPES_PER_POOL + 1 }, (_, i) => [
+                    key(i),
+                    {},
+                  ]),
+                ),
+              ),
+            ),
             { ...envelope, emittedAt: "garbage" },
             { ...envelope, emittedAt: "2026-02-29T12:00:00Z" },
             { ...envelope, ttlSeconds: AUTO_POOL_HINTS_MIN_TTL_SECONDS - 1 },
@@ -529,6 +583,7 @@ describe("Auto Pool routing hints", () => {
               },
             },
           });
+          expect(cleared.pools[poolId]).not.toHaveProperty("byModelScope");
           yield* router.release(thread);
           expect(alice.refreshes() + bob.refreshes()).toBe(0);
         }).pipe(

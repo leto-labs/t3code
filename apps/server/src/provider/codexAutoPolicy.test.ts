@@ -8,10 +8,13 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import {
+  autoPoolAccountHintFor,
   autoPoolChoose,
   autoPoolChooseWithHints,
+  autoPoolEffectiveScore,
   autoPoolRankWithHints,
   autoPoolHeadroom,
+  autoPoolMatchModelScope,
   autoPoolResetAt,
   autoPoolSelectionAllowed,
 } from "./autoPoolPolicy.ts";
@@ -501,6 +504,87 @@ describe("Auto Pool hint ranking", () => {
     threadPreference,
     poolHints: { accounts: { [native]: hintA, [preferred]: hintB } },
   });
+
+  it.each([
+    ["  FABLE  ", ["fable"], "fable"],
+    ["claude-fable-5-2", ["fable"], "fable"],
+    ["anthropic/claude-opus-5-5", ["opus"], "opus"],
+    ["anthropic/opus-5-5", ["opus"], "opus"],
+    ["claude-sonnet-4.5", ["sonnet-4"], undefined],
+    ["unfabled", ["fable"], undefined],
+    ["unfabled-fable-5", ["fable"], "fable"],
+    ["claude-opus-5-5", ["opus", "opus-5"], "opus-5"],
+    ["claude-opus-fabl", ["opus", "fabl"], "fabl"],
+    ["claude-opus-fabl", ["fabl", "opus"], "fabl"],
+    [" ", ["opus"], undefined],
+    [undefined, ["opus"], undefined],
+  ] as const)("matches model %s against %j", (model, scopes, expected) => {
+    const byModelScope = Object.fromEntries(scopes.map((scope) => [scope, {}]));
+    expect(autoPoolMatchModelScope({ accounts: {}, byModelScope }, model)).toBe(expected);
+  });
+
+  it("merges scoped hints while retaining pool-wide safety flags", () => {
+    const base = {
+      quarantined: true,
+      drain: true,
+      floorPercent: 6,
+      score: 1,
+      classScores: { ephemeral: 2, long_lived: 3 },
+      reason: "pool",
+    };
+    const poolHints = {
+      accounts: { [native]: base, [preferred]: { drain: false } },
+      byModelScope: {
+        fast: {
+          [native]: {
+            quarantined: false,
+            drain: false,
+            floorPercent: 8,
+            score: 4,
+            reason: "scope",
+          },
+          [preferred]: { drain: true },
+        },
+        balanced: { [native]: { classScores: { long_lived: 5 } } },
+        mixed: { [native]: { score: 4, classScores: { ephemeral: 9 } } },
+      },
+    };
+    expect(autoPoolAccountHintFor(poolHints, native, "fast")).toEqual({
+      quarantined: true,
+      drain: true,
+      floorPercent: 8,
+      score: 4,
+      reason: "scope",
+    });
+    expect(autoPoolAccountHintFor(poolHints, native, "balanced")).toEqual({
+      ...base,
+      classScores: { ephemeral: 2, long_lived: 5 },
+    });
+    const mixed = autoPoolAccountHintFor(poolHints, native, "mixed");
+    expect(mixed).toEqual({
+      ...base,
+      score: 4,
+      classScores: { ephemeral: 9 },
+    });
+    expect(autoPoolEffectiveScore(mixed, "ephemeral")).toBe(9);
+    expect(autoPoolEffectiveScore(mixed, "long_lived")).toBe(4);
+    expect(autoPoolAccountHintFor(poolHints, native, "other")).toBe(base);
+    expect(autoPoolAccountHintFor(poolHints, preferred, "fast")).toEqual({ drain: true });
+    expect(autoPoolAccountHintFor(poolHints, preferred, "other")).toEqual({ drain: false });
+  });
+
+  it.each([{ quarantined: true }, { floorPercent: 26 }])(
+    "moves a sticky thread only when its model matches %j",
+    (hint) => {
+      const input = {
+        ...opts({}, {}),
+        current: a,
+        poolHints: { accounts: {}, byModelScope: { fast: { [native]: hint } } },
+      };
+      expect(autoPoolChooseWithHints([a, b], { ...input, model: "test-fast-v1" })).toBe(b);
+      expect(autoPoolChooseWithHints([a, b], { ...input, model: "test-standard-v1" })).toBe(a);
+    },
+  );
 
   it("uses higher scores with a neutral zero, class overrides, and native tie-breaking", () => {
     expect(autoPoolRankWithHints([a, b], opts({}, { score: 0 }))).toEqual([a, b]);

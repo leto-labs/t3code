@@ -1,7 +1,10 @@
 import {
+  AUTO_POOL_HINTS_MAX_MODEL_SCOPES_PER_POOL,
   AUTO_POOL_HINTS_MAX_THREAD_PREFERENCES_PER_POOL,
   AutoPoolRoutingHintsEnvelope,
   type AutoPoolRoutingHintsSnapshot,
+  type AutoPoolAccountStatusSnapshot,
+  type ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -15,6 +18,7 @@ import * as AutoPoolRouter from "./AutoPoolRouter.ts";
 import * as AutoPoolRoutingHintsStore from "./AutoPoolRoutingHintsStore.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import {
+  autoPoolAccountHintFor,
   autoPoolAccountKey,
   autoPoolEffectiveFloorPercent,
   autoPoolEffectiveScore,
@@ -49,24 +53,31 @@ export class AutoPoolRoutingHints extends Context.Service<
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const decodeHints = Schema.decodeUnknownEffect(AutoPoolRoutingHintsEnvelope);
 
-function hasOversizedRawThreadPreferences(rawBody: unknown): boolean {
+function hasOversizedRawPoolField(
+  rawBody: unknown,
+  field: "threadPreferences" | "byModelScope",
+  limit: number,
+): boolean {
   if (typeof rawBody !== "object" || rawBody === null || Array.isArray(rawBody)) return false;
   const pools = Reflect.get(rawBody, "pools");
   if (typeof pools !== "object" || pools === null || Array.isArray(pools)) return false;
   for (const pool of Object.values(pools)) {
     if (typeof pool !== "object" || pool === null || Array.isArray(pool)) continue;
-    const prefs = Reflect.get(pool, "threadPreferences");
+    const entries = Reflect.get(pool, field);
     if (
-      typeof prefs === "object" &&
-      prefs !== null &&
-      !Array.isArray(prefs) &&
-      Object.keys(prefs).length > AUTO_POOL_HINTS_MAX_THREAD_PREFERENCES_PER_POOL
+      typeof entries === "object" &&
+      entries !== null &&
+      !Array.isArray(entries) &&
+      Object.keys(entries).length > limit
     ) {
       return true;
     }
   }
   return false;
 }
+
+const hasOversizedRawModelScopes = (rawBody: unknown) =>
+  hasOversizedRawPoolField(rawBody, "byModelScope", AUTO_POOL_HINTS_MAX_MODEL_SCOPES_PER_POOL);
 
 const make = Effect.gen(function* () {
   const providedStore = yield* AutoPoolRoutingHintsStore.AutoPoolRoutingHintsStore;
@@ -103,62 +114,105 @@ const make = Effect.gen(function* () {
           if (provider?.enabled !== true) return [];
           const key = autoPoolAccountKey(provider);
           const accountKey = key ?? memberId;
-          const activeTurns = load.count(accountKey);
-          const headroom = autoPoolHeadroom(provider, undefined, now, true);
-          const exhausted = autoPoolExhausted(provider, undefined, now);
-          const candidate =
-            autoPoolSubscriptionEligible(provider) &&
-            key !== undefined &&
-            headroom !== undefined &&
-            !exhausted
-              ? { memberId, order, running: activeTurns, headroom }
-              : undefined;
-          return [{ memberId, key, accountKey, activeTurns, headroom, exhausted, candidate }];
-        });
-        const candidates = members.flatMap(({ candidate }) => candidate ?? []);
-        const ranks = (ranked: typeof candidates) =>
-          new Map(ranked.map(({ memberId }, index) => [memberId, index + 1]));
-        const nativeRanks = ranks(autoPoolRank(candidates, maxRunningTurns));
-        const hintedRanks =
-          effectiveMode === "native_fallback" || poolHints === undefined
-            ? undefined
-            : ranks(
-                autoPoolRankWithHints(candidates, {
-                  maxRunningTurns,
-                  threadClass: "long_lived",
-                  poolHints,
-                }),
-              );
-        const accounts = Object.fromEntries(
-          members.map(({ memberId, key, accountKey, activeTurns, headroom, exhausted }) => {
-            const hint = autoPoolHintFor(poolHints?.accounts, memberId);
-            const reset = headroom?.binding.resetsAt;
-            return [
+          return [
+            {
               memberId,
-              {
+              order,
+              provider,
+              key,
+              accountKey,
+              eligible: autoPoolSubscriptionEligible(provider),
+              activeTurns: load.count(accountKey),
+              assignedThreads: key === undefined ? 0 : (assigned.get(`${memberId}\0${key}`) ?? 0),
+              recentQuotaFailures: store.recentQuotaFailureCount(accountKey, now),
+            },
+          ];
+        });
+        const accountStatuses = (
+          model?: string,
+        ): Readonly<Record<ProviderInstanceId, AutoPoolAccountStatusSnapshot>> => {
+          const evaluated = members.map((member) => {
+            const { provider, memberId, order, key, activeTurns, eligible } = member;
+            const headroom = autoPoolHeadroom(provider, model, now, true);
+            const exhausted = autoPoolExhausted(provider, model, now);
+            const candidate =
+              eligible && key !== undefined && headroom !== undefined && !exhausted
+                ? { memberId, order, running: activeTurns, headroom }
+                : undefined;
+            return { ...member, headroom, exhausted, candidate };
+          });
+          const candidates = evaluated.flatMap(({ candidate }) => candidate ?? []);
+          const ranks = (ranked: typeof candidates) =>
+            new Map(ranked.map(({ memberId }, index) => [memberId, index + 1]));
+          const nativeRanks = ranks(autoPoolRank(candidates, maxRunningTurns));
+          const hintedRanks =
+            poolHints === undefined
+              ? undefined
+              : ranks(
+                  autoPoolRankWithHints(candidates, {
+                    maxRunningTurns,
+                    threadClass: "long_lived",
+                    poolHints,
+                    model,
+                  }),
+                );
+          return Object.fromEntries(
+            evaluated.map(
+              ({
+                memberId,
                 accountKey,
                 activeTurns,
-                assignedThreads: key === undefined ? 0 : (assigned.get(`${memberId}\0${key}`) ?? 0),
-                recentQuotaFailures: store.recentQuotaFailureCount(accountKey, now),
-                drain: hint?.drain ?? false,
-                quarantined: hint?.quarantined ?? false,
-                floorPercent: autoPoolEffectiveFloorPercent(hint),
-                effectiveScores: {
-                  default: hint?.score ?? 0,
-                  ephemeral: autoPoolEffectiveScore(hint, "ephemeral"),
-                  long_lived: autoPoolEffectiveScore(hint, "long_lived"),
-                },
-                headroomRemaining: headroom?.remaining ?? null,
-                bindingResetsAt: reset !== undefined && Number.isFinite(reset) ? iso(reset) : null,
+                assignedThreads,
+                recentQuotaFailures,
+                headroom,
                 exhausted,
-                nativeRank: nativeRanks.get(memberId) ?? null,
-                hintedRank: hintedRanks?.get(memberId) ?? null,
-                ...(hint?.reason === undefined ? {} : { reason: hint.reason }),
+              }) => {
+                const hint = autoPoolAccountHintFor(poolHints, memberId, model);
+                const reset = headroom?.binding.resetsAt;
+                return [
+                  memberId,
+                  {
+                    accountKey,
+                    activeTurns,
+                    assignedThreads,
+                    recentQuotaFailures,
+                    drain: hint?.drain ?? false,
+                    quarantined: hint?.quarantined ?? false,
+                    floorPercent: autoPoolEffectiveFloorPercent(hint),
+                    effectiveScores: {
+                      default: hint?.score ?? 0,
+                      ephemeral: autoPoolEffectiveScore(hint, "ephemeral"),
+                      long_lived: autoPoolEffectiveScore(hint, "long_lived"),
+                    },
+                    headroomRemaining: headroom?.remaining ?? null,
+                    bindingResetsAt:
+                      reset !== undefined && Number.isFinite(reset) ? iso(reset) : null,
+                    exhausted,
+                    nativeRank: nativeRanks.get(memberId) ?? null,
+                    hintedRank: hintedRanks?.get(memberId) ?? null,
+                    ...(hint?.reason === undefined ? {} : { reason: hint.reason }),
+                  },
+                ];
               },
-            ];
-          }),
-        );
-        return [instanceId, { maxRunningTurns, accounts }];
+            ),
+          );
+        };
+        const accounts = accountStatuses();
+        const scopeKeys = Object.keys(poolHints?.byModelScope ?? {});
+        return [
+          instanceId,
+          {
+            maxRunningTurns,
+            accounts,
+            ...(scopeKeys.length === 0
+              ? {}
+              : {
+                  byModelScope: Object.fromEntries(
+                    scopeKeys.map((key) => [key, accountStatuses(key)]),
+                  ),
+                }),
+          },
+        ];
       }),
     );
     return {
@@ -179,7 +233,18 @@ const make = Effect.gen(function* () {
   return AutoPoolRoutingHints.of({
     getSnapshot: snapshot(),
     replaceHints: Effect.fn("AutoPoolRoutingHints.replaceHints")(function* (rawBody) {
-      if (hasOversizedRawThreadPreferences(rawBody)) {
+      if (hasOversizedRawModelScopes(rawBody)) {
+        return yield* new AutoPoolHintsValidationError({
+          cause: `byModelScope exceeds ${AUTO_POOL_HINTS_MAX_MODEL_SCOPES_PER_POOL} entries`,
+        });
+      }
+      if (
+        hasOversizedRawPoolField(
+          rawBody,
+          "threadPreferences",
+          AUTO_POOL_HINTS_MAX_THREAD_PREFERENCES_PER_POOL,
+        )
+      ) {
         return yield* new AutoPoolHintsValidationError({
           cause: `threadPreferences exceeds ${AUTO_POOL_HINTS_MAX_THREAD_PREFERENCES_PER_POOL} entries`,
         });

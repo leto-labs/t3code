@@ -16,6 +16,7 @@ export const AUTO_POOL_HINTS_MIN_TTL_SECONDS = 10;
 export const AUTO_POOL_HINTS_MAX_TTL_SECONDS = 3600;
 export const AUTO_POOL_HINTS_DEFAULT_FLOOR_PERCENT = 5;
 export const AUTO_POOL_HINTS_MAX_FLOOR_PERCENT = 95;
+export const AUTO_POOL_HINTS_MAX_MODEL_SCOPES_PER_POOL = 16;
 export const AUTO_POOL_HINTS_MAX_THREAD_PREFERENCES_PER_POOL = 256;
 export const AUTO_POOL_HINTS_QUOTA_FAILURE_WINDOW_MS = 15 * 60_000;
 export const AUTO_POOL_HINTS_RECENT_DIVERGENCES_LIMIT = 20;
@@ -93,8 +94,19 @@ export const AutoPoolThreadPreference = Schema.Struct({
 });
 export type AutoPoolThreadPreference = typeof AutoPoolThreadPreference.Type;
 
+export const AutoPoolModelScopeKey = TrimmedNonEmptyString.check(
+  Schema.isPattern(/^[a-z0-9][a-z0-9_-]{0,31}$/),
+);
+export type AutoPoolModelScopeKey = typeof AutoPoolModelScopeKey.Type;
+
 export const AutoPoolPoolHints = Schema.Struct({
   accounts: Schema.Record(ProviderInstanceId, AutoPoolAccountHint),
+  byModelScope: Schema.optionalKey(
+    Schema.Record(
+      AutoPoolModelScopeKey,
+      Schema.Record(ProviderInstanceId, AutoPoolAccountHint),
+    ).check(Schema.isMaxProperties(AUTO_POOL_HINTS_MAX_MODEL_SCOPES_PER_POOL)),
+  ),
   threadPreferences: Schema.optionalKey(
     Schema.Record(ThreadId, AutoPoolThreadPreference).check(
       Schema.isMaxProperties(AUTO_POOL_HINTS_MAX_THREAD_PREFERENCES_PER_POOL),
@@ -126,6 +138,7 @@ export const AutoPoolShadowDivergence = Schema.Struct({
   poolId: ProviderInstanceId,
   threadId: ThreadId,
   threadClass: AutoPoolThreadClass,
+  modelScope: Schema.optionalKey(AutoPoolModelScopeKey),
   stickyAccountId: Schema.NullOr(ProviderInstanceId),
   nativeAccountId: Schema.NullOr(ProviderInstanceId),
   hintedAccountId: Schema.NullOr(ProviderInstanceId),
@@ -167,6 +180,12 @@ export type AutoPoolAccountStatusSnapshot = typeof AutoPoolAccountStatusSnapshot
 export const AutoPoolPoolStatusSnapshot = Schema.Struct({
   maxRunningTurns: PositiveInt,
   accounts: Schema.Record(ProviderInstanceId, AutoPoolAccountStatusSnapshot),
+  byModelScope: Schema.optionalKey(
+    Schema.Record(
+      AutoPoolModelScopeKey,
+      Schema.Record(ProviderInstanceId, AutoPoolAccountStatusSnapshot),
+    ),
+  ),
 });
 export type AutoPoolPoolStatusSnapshot = typeof AutoPoolPoolStatusSnapshot.Type;
 

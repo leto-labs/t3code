@@ -127,6 +127,52 @@ it.layer(NodeServices.layer)("Codex Auto durable admission", (it) => {
       }),
   );
 
+  it.effect("routes by model scope and labels matching shadow divergences", () =>
+    Effect.gen(function* () {
+      const { accounts, hints, make } = yield* setup;
+      const otherModel = "gpt-other";
+      for (const account of accounts) {
+        const provider = account.read();
+        account.set({
+          ...provider,
+          models: [...provider.models, { ...provider.models[0]!, slug: otherModel }],
+        });
+      }
+      const router = yield* make();
+      const now = yield* Clock.currentTimeMillis;
+      const envelope = {
+        schemaVersion: 1 as const,
+        emittedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+        pools: {
+          [poolId]: {
+            accounts: { [accounts[1]!.instance.instanceId]: { score: 1 } },
+            byModelScope: {
+              test: { [accounts[2]!.instance.instanceId]: { score: 2 } },
+            },
+          },
+        },
+      };
+      const route = Effect.fnUntraced(function* (id: string, model: string) {
+        const thread = ThreadId.make(id);
+        const choice = yield* router.reserve(thread, { instanceId: poolId, model });
+        yield* router.release(thread);
+        return choice.instance.instanceId;
+      });
+
+      hints.replace({ ...envelope, mode: "shadow", revision: 1 }, now);
+      expect(yield* route("scoped-shadow", CODEX_AUTO_MODEL)).toBe("alice");
+      expect(yield* route("unscoped-shadow", otherModel)).toBe("alice");
+      const [scoped, unscoped] = hints.getEffective(now).shadow.recentDivergences;
+      expect(scoped).toMatchObject({ modelScope: "test", hintedAccountId: "carol" });
+      expect(unscoped).toMatchObject({ hintedAccountId: "bob" });
+      expect(unscoped).not.toHaveProperty("modelScope");
+
+      hints.replace({ ...envelope, mode: "active", revision: 2 }, now);
+      expect(yield* route("scoped-active", CODEX_AUTO_MODEL)).toBe("carol");
+      expect(yield* route("unscoped-active", otherModel)).toBe("bob");
+    }),
+  );
+
   it.effect(
     "compares choices in shadow, applies class-specific hints in active, then expires to native",
     () =>
