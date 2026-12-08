@@ -1170,14 +1170,18 @@ function preserveRunRecordedFields(
   };
 }
 
-function preserveCompletionDelivery(
+function preserveSubagentMetadata(
   current: OrchestrationV2Subagent | undefined,
   next: OrchestrationV2Subagent,
 ): OrchestrationV2Subagent {
-  if (next.completionDelivery !== undefined || current?.completionDelivery === undefined) {
-    return next;
-  }
-  return { ...next, completionDelivery: current.completionDelivery };
+  if (current === undefined) return next;
+  return {
+    ...next,
+    completionDelivery: next.completionDelivery ?? current.completionDelivery,
+    executedModel: next.executedModel ?? current.executedModel,
+    executionInstanceId: next.executionInstanceId ?? current.executionInstanceId,
+    tokenUsage: next.tokenUsage ?? current.tokenUsage,
+  };
 }
 
 export function emptyProjection<
@@ -1318,7 +1322,7 @@ export function applyToProjection(
         ...base,
         subagents: upsertById(
           base.subagents,
-          preserveCompletionDelivery(
+          preserveSubagentMetadata(
             base.subagents.find((task) => task.id === event.payload.id),
             event.payload,
           ),
@@ -3183,19 +3187,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   excluded.completion_delivery_state,
                   orchestration_v2_projection_subagents.completion_delivery_state
                 ),
-                payload_json = CASE
-                  WHEN json_type(excluded.payload_json, '$.completionDelivery') IS NULL
-                    AND json_type(orchestration_v2_projection_subagents.payload_json, '$.completionDelivery') IS NOT NULL
-                  THEN json_set(
-                    excluded.payload_json,
-                    '$.completionDelivery',
-                    json_extract(
-                      orchestration_v2_projection_subagents.payload_json,
-                      '$.completionDelivery'
+                payload_json = json_patch(
+                  CASE
+                    WHEN json_type(excluded.payload_json, '$.completionDelivery') IS NULL
+                      AND json_type(orchestration_v2_projection_subagents.payload_json, '$.completionDelivery') IS NOT NULL
+                    THEN json_set(
+                      excluded.payload_json,
+                      '$.completionDelivery',
+                      json_extract(
+                        orchestration_v2_projection_subagents.payload_json,
+                        '$.completionDelivery'
+                      )
+                    )
+                    ELSE excluded.payload_json
+                  END,
+                  json_object(
+                    'executedModel', COALESCE(
+                      json_extract(excluded.payload_json, '$.executedModel'),
+                      json_extract(orchestration_v2_projection_subagents.payload_json, '$.executedModel')
+                    ),
+                    'executionInstanceId', COALESCE(
+                      json_extract(excluded.payload_json, '$.executionInstanceId'),
+                      json_extract(orchestration_v2_projection_subagents.payload_json, '$.executionInstanceId')
+                    ),
+                    'tokenUsage', COALESCE(
+                      json_extract(excluded.payload_json, '$.tokenUsage'),
+                      json_extract(orchestration_v2_projection_subagents.payload_json, '$.tokenUsage')
                     )
                   )
-                  ELSE excluded.payload_json
-                END
+                )
             `;
               break;
             }

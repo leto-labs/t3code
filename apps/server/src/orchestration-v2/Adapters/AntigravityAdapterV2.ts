@@ -386,22 +386,11 @@ export function makeAntigravityAcpAdapterFlavor(
           toolMayChangeOutlivingSubagents: antigravityToolMayChangeOutlivingSubagents,
           outlivingSubagentsAtWork: ({ sessionId }) =>
             readAntigravityDetachedChildrenAtWork({ profileDirectory, rootSessionId: sessionId }),
-          readSubagentTranscript: ({
-            sessionId,
-            nativeTaskId,
-            childSessionId,
-            launch,
-            siblings,
-            finalize,
-          }) =>
+          readSubagentTranscript: ({ sessionId, ...transcriptInput }) =>
             readAntigravitySubagentTranscript({
+              ...transcriptInput,
               profileDirectory,
               rootSessionId: sessionId,
-              nativeTaskId,
-              childSessionId,
-              launch,
-              siblings,
-              finalize,
             }),
           hasPendingReply: (sessionId: string) =>
             readAntigravityPendingReply({

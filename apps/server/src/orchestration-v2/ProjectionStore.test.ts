@@ -7969,6 +7969,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         prompt: "Inspect the stop barrier.",
         title: null,
         model: null,
+        executedModel: "executed-model",
+        executionInstanceId: ProviderInstanceId.make("executing-seat"),
+        tokenUsage: {
+          inputTokens: 10,
+          outputTokens: 4,
+          cachedInputTokens: 7,
+          includedInParentTurnUsage: false,
+        },
         completionWake: "always" as const,
         completionDelivery: {
           state: "disposed" as const,
@@ -8024,7 +8032,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       // Lifecycle writers hold the run as it was when the turn started.
       const { delegatedCompletion: _delegatedCompletion, ...staleRun } = run;
-      const { completionDelivery: _completionDelivery, ...staleTask } = task;
+      const {
+        completionDelivery: _completionDelivery,
+        executedModel: _executedModel,
+        executionInstanceId: _executionInstanceId,
+        tokenUsage: _tokenUsage,
+        ...staleTask
+      } = task;
       yield* projectionStore.apply({
         id: EventId.make("event:projection-delegated-completion:stale-run"),
         type: "run.updated",
@@ -8062,6 +8076,31 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual(projection.runs[0]?.delegatedCompletion, run.delegatedCompletion);
       assert.deepEqual(projection.runs[0]?.output, output);
       assert.deepEqual(projection.subagents[0]?.completionDelivery, task.completionDelivery);
+      assert.equal(projection.subagents[0]?.executedModel, task.executedModel);
+      assert.equal(projection.subagents[0]?.executionInstanceId, task.executionInstanceId);
+      assert.deepEqual(projection.subagents[0]?.tokenUsage, task.tokenUsage);
+      const latestUsage = { inputTokens: 24, outputTokens: 10 };
+      yield* projectionStore.apply({
+        id: EventId.make("event:projection-delegated-completion:usage"),
+        type: "subagent.updated",
+        threadId,
+        runId,
+        nodeId: taskId,
+        driver,
+        providerInstanceId,
+        occurredAt: later,
+        payload: {
+          ...staleTask,
+          status: "interrupted",
+          completedAt: later,
+          updatedAt: later,
+          tokenUsage: latestUsage,
+        },
+      });
+      assert.deepEqual(
+        (yield* projectionStore.getThreadProjection(threadId)).subagents[0]?.tokenUsage,
+        latestUsage,
+      );
       assert.deepEqual(
         (yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
           omitSettledSubagents: true,

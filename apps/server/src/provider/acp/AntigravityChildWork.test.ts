@@ -400,6 +400,55 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
     }),
   );
 
+  it.effect("caps regular detached records and still checks known child sessions", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-detached-cap-" });
+      const brain = path.join(profile, "antigravity-acp", "brain");
+      const detached = path.join(brain, ROOT, ".system_generated", "subagents");
+      const knownFile = path.join(detached, "known.json");
+      const recentFile = path.join(detached, "recent.json");
+      yield* fs.makeDirectory(detached, { recursive: true });
+      yield* fs.writeFileString(knownFile, '{"conversationId":"known"}');
+      yield* fs.utimes(knownFile, 0, 0);
+      yield* fs.writeFileString(recentFile, '{"conversationId":"recent"}');
+      yield* Effect.forEach(
+        Array.from({ length: 1022 }, (_, index) => path.join(detached, `worker-${index}.json`)),
+        (file) => fs.writeFileString(file, "{}"),
+        { concurrency: 16, discard: true },
+      );
+      yield* fs.makeDirectory(path.join(detached, "directory.json"));
+      yield* fs.symlink(recentFile, path.join(detached, "symlink.json"));
+      const recentInbox = path.join(brain, "recent", ".system_generated", "messages");
+      yield* fs.makeDirectory(recentInbox, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(recentInbox, "launch.json"),
+        JSON.stringify({
+          sender: ROOT,
+          content: "Check the logs",
+          sourceMetadata: { tool: { toolCall: { id: "call_recent", name: "invoke_subagent" } } },
+        }),
+      );
+      expect(yield* read(profile, "call_recent")).toMatchObject([{ conversationId: "recent" }]);
+
+      yield* fs.writeFileString(path.join(detached, "extra.json"), "{}");
+      expect(yield* read(profile, "call_recent")).toEqual([]);
+      const input = {
+        profileDirectory: profile,
+        rootSessionId: ROOT,
+        toolCallIds: ["call_known", "swarm:symlink", "swarm:directory"],
+      };
+      expect(yield* readAntigravityChildrenAtWork(input)).toEqual([]);
+      expect(
+        yield* readAntigravityChildrenAtWork({
+          ...input,
+          childSessionIds: new Map([["call_known", "known"]]),
+        }),
+      ).toEqual(["call_known"]);
+    }),
+  );
+
   it.effect("counts a detached child the runtime reported idle as no longer at work", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -822,6 +871,11 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
             .pipe(Effect.andThen(fs.writeFileString(file, body)));
         };
 
+        yield* Effect.forEach(
+          Array.from({ length: 69 }, (_, index) => `older-child-${index}`),
+          (id) => write([ROOT, ".system_generated", "subagents", `${id}.json`], "{}"),
+          { concurrency: 8, discard: true },
+        );
         yield* write(
           [ROOT, ".system_generated", "subagents", `${CHILD}.json`],
           JSON.stringify({ conversationId: CHILD, subagentDescriptor: { role: "Researcher" } }),
@@ -867,13 +921,21 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
               type: "PLANNER_RESPONSE",
               status: "DONE",
               content: "Package name is demo.",
+              model: "gemini-4-neon-high",
+              input_tokens: 7,
+              cache_read_tokens: 21,
+              output_tokens: 5,
             },
           ]
             .map((line) => JSON.stringify(line))
             .join("\n") + "\n",
         );
 
-        const { entries: detached } = yield* readAntigravitySubagentTranscript({
+        const {
+          entries: detached,
+          model,
+          childUsages,
+        } = yield* readAntigravitySubagentTranscript({
           profileDirectory: profile,
           rootSessionId: ROOT,
           nativeTaskId: "call_sub_1",
@@ -889,6 +951,25 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         // A lone child's ids and key already name it, so a sibling appearing later renames nothing.
         expect(detached.every((entry) => entry.childKey === CHILD)).toBe(true);
         expect(detached.every((entry) => entry.itemId.startsWith(`${CHILD}:`))).toBe(true);
+        expect(model).toBe("gemini-4-neon-high");
+        expect(childUsages).toMatchObject([
+          {
+            conversationId: CHILD,
+            latestModel: model,
+            segments: [
+              {
+                ordinal: 1,
+                firstStepIndex: 1,
+                lastStepIndex: 3,
+                closed: true,
+                inputTokens: 28,
+                cachedInputTokens: 21,
+                outputTokens: 5,
+                toolCallCount: 1,
+              },
+            ],
+          },
+        ]);
 
         // Direct childSessionId fallback works even when no subagents/ inbox record exists (e.g. swarm worker).
         const { entries: direct } = yield* readAntigravitySubagentTranscript({
@@ -906,5 +987,272 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           "assistant_message",
         ]);
       }),
+  );
+
+  it.effect("advances usage beyond 64 MiB and retains partial lines for the next scan", () =>
+    Effect.gen(function* () {
+      const { profile, transcriptPath } = yield* makeProfile({ steps: autoApproved });
+      const fs = yield* FileSystem.FileSystem;
+      const steps = [
+        {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          model: "gemini-4-neon-high",
+          created_at: "2026-12-01T10:00:00.000Z",
+          input_tokens: 20,
+          cache_read_tokens: 80,
+          output_tokens: 10,
+          tool_calls: [{}],
+        },
+        {
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          model: " gemini-4-neon-low ",
+          created_at: "2026-12-01T10:00:04.000Z",
+          input_tokens: 5,
+          cache_read_tokens: 100,
+          output_tokens: 8,
+          tool_calls: [{}, {}],
+        },
+        { step_index: 3, type: "GENERIC", status: "DONE", content: "x".repeat(300 * 1024) },
+      ];
+      yield* fs.writeFileString(
+        transcriptPath,
+        steps.map((step) => JSON.stringify(step)).join("\n") + "\n",
+      );
+      const input = {
+        profileDirectory: profile,
+        rootSessionId: ROOT,
+        nativeTaskId: `${ROOT}:1`,
+        launch: describeAntigravitySubagentLaunches([LAUNCH]),
+        siblings: [],
+      };
+      const padding = " ".repeat(1024 * 1024 - 1) + "\n";
+      for (let index = 0; index < 64; index += 1) {
+        yield* fs.writeFileString(transcriptPath, padding, { flag: "a" });
+      }
+      yield* fs.writeFileString(
+        transcriptPath,
+        JSON.stringify({ step_index: 4, type: "PLANNER_RESPONSE", input_tokens: 17 }),
+        { flag: "a" },
+      );
+      const firstScan = yield* readAntigravitySubagentTranscript(input);
+      expect(firstScan.model).toBe("gemini-4-neon-low");
+      expect(firstScan.childUsages).toMatchObject([
+        {
+          conversationId: CHILD,
+          scanComplete: false,
+          segments: [
+            {
+              firstStepIndex: 1,
+              lastStepIndex: 2,
+              closed: false,
+              inputTokens: 205,
+              cachedInputTokens: 180,
+              outputTokens: 18,
+              toolCallCount: 3,
+            },
+          ],
+        },
+      ]);
+      const secondScan = yield* readAntigravitySubagentTranscript(input);
+      expect(secondScan.childUsages?.[0]?.scanComplete).toBe(true);
+      expect(secondScan.childUsages?.[0]?.segments).toEqual(firstScan.childUsages?.[0]?.segments);
+
+      yield* fs.writeFileString(transcriptPath, "\n", { flag: "a" });
+      expect(
+        (yield* readAntigravitySubagentTranscript(input)).childUsages?.[0]?.segments,
+      ).toMatchObject([{ firstStepIndex: 1, lastStepIndex: 4, closed: true, inputTokens: 222 }]);
+    }),
+  );
+
+  it.effect("deduplicates planner rows and splits wakes independently in a batch", () =>
+    Effect.gen(function* () {
+      const sibling = "worker-2";
+      const { profile, transcriptPath } = yield* makeProfile({
+        steps: (logUri) => [
+          autoApproved(logUri)[0],
+          [
+            2,
+            127,
+            invokeStep({
+              callId: "call-a",
+              launches: [LAUNCH, { role: "Sibling", prompt: "Keep working" }],
+              children: [
+                { id: CHILD, logUri },
+                {
+                  id: sibling,
+                  logUri: new URL(
+                    `../../../${sibling}/.system_generated/logs/transcript.jsonl`,
+                    logUri,
+                  ).href,
+                },
+              ],
+            }),
+          ],
+        ],
+      });
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const siblingLogs = path.join(
+        profile,
+        "antigravity-acp",
+        "brain",
+        sibling,
+        ".system_generated",
+        "logs",
+      );
+      const input = {
+        profileDirectory: profile,
+        rootSessionId: ROOT,
+        nativeTaskId: `${ROOT}:1`,
+        launch: describeAntigravitySubagentLaunches([LAUNCH]),
+        siblings: [],
+      };
+      const jsonl = (steps: ReadonlyArray<unknown>) =>
+        steps.map((step) => JSON.stringify(step) + "\n").join("");
+      const planner = { type: "PLANNER_RESPONSE", status: "DONE" };
+      const wake = { type: "SYSTEM_MESSAGE", content: "[Message] sender=parent content=Continue" };
+      yield* fs.makeDirectory(siblingLogs, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(siblingLogs, "transcript.jsonl"),
+        jsonl([
+          { ...planner, step_index: 1, input_tokens: 100, tool_calls: [{ name: "read_file" }] },
+        ]),
+      );
+      yield* fs.writeFileString(
+        transcriptPath,
+        jsonl([
+          { ...planner, step_index: 1, status: "rUnNiNg", input_tokens: 99, content: "Streaming" },
+          { ...planner, step_index: 1, input_tokens: 89, tool_calls: [{ name: "read_file" }] },
+          { ...wake, step_index: 2 }, // A delivered message during tool execution stays in the wake.
+          {
+            ...planner,
+            step_index: 1,
+            input_tokens: 5,
+            cache_read_tokens: 3,
+            model: "model-a",
+            tool_calls: [{ name: "read_file" }],
+          },
+          {
+            ...planner,
+            step_index: 3,
+            input_tokens: 7,
+            output_tokens: 2,
+            model: "model-b",
+            tool_calls: [{ name: "send_message" }],
+          },
+          { ...wake, step_index: 4 },
+          {
+            ...planner,
+            step_index: 5,
+            status: "QUEUED",
+            content: "Pending reply",
+            input_tokens: 99,
+          },
+        ]),
+      );
+      const pending = yield* readAntigravitySubagentTranscript(input);
+      expect(pending.repliesSettled).toBe(false);
+      expect(pending.entries.filter((entry) => entry.kind === "assistant_message")).toEqual([]);
+      expect(pending.childUsages?.[0]?.segments).toMatchObject([
+        {
+          ordinal: 1,
+          firstStepIndex: 1,
+          lastStepIndex: 3,
+          closed: false,
+          sentMessage: true,
+          inputTokens: 15,
+        },
+      ]);
+      yield* fs.writeFileString(
+        transcriptPath,
+        jsonl([
+          { ...planner, step_index: 5, input_tokens: 11, content: "Wake two" },
+          { ...planner, step_index: 6, input_tokens: 13, tool_calls: [{ name: "read_file" }] },
+          { step_index: 7, type: "USER_INPUT", content: "Start another turn" },
+          { ...planner, step_index: 8, input_tokens: 17, content: "Wake four" },
+        ]),
+        { flag: "a" },
+      );
+      const next = yield* readAntigravitySubagentTranscript(input);
+      expect(next.childUsages).toMatchObject([
+        {
+          conversationId: CHILD,
+          segments: [
+            {
+              ordinal: 1,
+              firstStepIndex: 1,
+              lastStepIndex: 3,
+              closed: true,
+              toolCallCount: 2,
+              inputTokens: 15,
+              cachedInputTokens: 3,
+              outputTokens: 2,
+              models: ["model-b", "model-a"],
+            },
+            { ordinal: 2, firstStepIndex: 5, lastStepIndex: 5, closed: true, inputTokens: 11 },
+            { ordinal: 3, firstStepIndex: 6, lastStepIndex: 6, closed: true, inputTokens: 13 },
+            { ordinal: 4, firstStepIndex: 8, lastStepIndex: 8, closed: true, inputTokens: 17 },
+          ],
+        },
+        {
+          conversationId: sibling,
+          segments: [
+            { ordinal: 1, firstStepIndex: 1, lastStepIndex: 1, closed: false, inputTokens: 100 },
+          ],
+        },
+      ]);
+    }),
+  );
+
+  it.effect("advances past an oversized single JSONL row to read subsequent planner steps", () =>
+    Effect.gen(function* () {
+      const { profile, transcriptPath } = yield* makeProfile({ steps: autoApproved });
+      const fs = yield* FileSystem.FileSystem;
+      const oversizedLine = `${JSON.stringify({
+        step_index: 1,
+        type: "GENERIC",
+        content: "x".repeat(4 * 1024 * 1024 + 1024),
+      })}\n`;
+      const plannerLine = `${JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        model: "gemini-4-neon-high",
+        input_tokens: 15,
+        cache_read_tokens: 85,
+        output_tokens: 12,
+        content: "After oversized output.",
+      })}\n`;
+      yield* fs.writeFileString(transcriptPath, oversizedLine + plannerLine);
+
+      const scanned = yield* readAntigravitySubagentTranscript({
+        profileDirectory: profile,
+        rootSessionId: ROOT,
+        nativeTaskId: `${ROOT}:1`,
+        launch: describeAntigravitySubagentLaunches([LAUNCH]),
+        siblings: [],
+        finalize: true,
+      });
+      expect(scanned.childUsages?.[0]).toMatchObject({
+        conversationId: CHILD,
+        scanComplete: true,
+        latestModel: "gemini-4-neon-high",
+        segments: [
+          {
+            ordinal: 1,
+            firstStepIndex: 2,
+            lastStepIndex: 2,
+            closed: true,
+            inputTokens: 100,
+            cachedInputTokens: 85,
+            outputTokens: 12,
+          },
+        ],
+      });
+    }),
   );
 });

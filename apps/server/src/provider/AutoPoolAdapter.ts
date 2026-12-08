@@ -216,6 +216,19 @@ export const makeAutoPoolAdapter = (input: {
                 });
                 return;
               }
+              case "subagent.updated":
+                yield* Queue.offer(output, {
+                  ...event,
+                  subagent: {
+                    ...event.subagent,
+                    executionInstanceId:
+                      event.subagent.executionInstanceId === undefined ||
+                      event.subagent.executionInstanceId === input.instanceId
+                        ? current.member.instance.instanceId
+                        : event.subagent.executionInstanceId,
+                  },
+                });
+                return;
               case "runtime_request.updated":
                 if (
                   event.runtimeRequest.status === "pending" &&

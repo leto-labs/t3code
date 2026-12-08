@@ -767,11 +767,22 @@ it("restores deduped bodies from the records it already holds, also in a partial
     expect(withReply?.turnItems).toEqual([reply]);
     expect(withReply?.visibleTurnItems.map((row) => row.item)).toEqual([reply]);
   }
+  const telemetry = {
+    executedModel: "executed-model",
+    executionInstanceId: ProviderInstanceId.make("executing-seat"),
+    tokenUsage: { inputTokens: 10, outputTokens: 4, cachedInputTokens: 7 },
+  };
   const progressed = applyOrchestrationV2ProjectionEvent(
-    projection,
+    { ...projection, subagents: [{ ...subagent, ...telemetry }] },
     event("subagent.updated", { ...subagent, prompt: "", promptOmitted: true, progress: "step 2" }),
   );
-  expect(progressed?.subagents).toEqual([{ ...subagent, progress: "step 2" }]);
+  expect(progressed?.subagents).toEqual([{ ...subagent, ...telemetry, progress: "step 2" }]);
+  const tokenUsage = { inputTokens: 24, outputTokens: 10 };
+  const settled = applyOrchestrationV2ProjectionEvent(
+    progressed!,
+    event("subagent.updated", { ...subagent, status: "idle", tokenUsage }),
+  );
+  expect(settled?.subagents).toEqual([{ ...subagent, ...telemetry, status: "idle", tokenUsage }]);
 });
 
 describe("provider-thread.updated", () => {

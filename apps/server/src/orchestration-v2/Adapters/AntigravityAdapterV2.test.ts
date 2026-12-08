@@ -2205,6 +2205,50 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   };
 });
 
+const childUsageTranscriptFixture = Effect.fn("childUsageTranscriptFixture")(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const profile = yield* fileSystem.makeTempDirectoryScoped({
+    prefix: "t3-antigravity-subagent-trailing-",
+  });
+  const records = (conversationId: string, kind: string) =>
+    path.join(profile, "antigravity-acp", "brain", conversationId, ".system_generated", kind);
+  const writeJson = (directory: string, name: string, value: unknown) =>
+    fileSystem
+      .makeDirectory(directory, { recursive: true })
+      .pipe(
+        Effect.andThen(
+          fileSystem.writeFileString(path.join(directory, name), JSON.stringify(value)),
+        ),
+      );
+  const writeTranscript = (lines: ReadonlyArray<unknown>) => {
+    const directory = records("child-1", "logs");
+    return fileSystem
+      .makeDirectory(directory, { recursive: true })
+      .pipe(
+        Effect.andThen(
+          fileSystem.writeFileString(
+            path.join(directory, "transcript.jsonl"),
+            `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
+          ),
+        ),
+      );
+  };
+
+  yield* writeJson(records("mock-session-1", "subagents"), "child-1.json", {
+    conversationId: "child-1",
+    subagentDescriptor: { role: "Rich Format Tester" },
+  });
+  yield* writeJson(records("child-1", "messages"), "launch.json", {
+    sender: "mock-session-1",
+    content: "Format a markdown summary",
+    sourceMetadata: {
+      tool: { toolCall: { id: "call_research", name: "invoke_subagent" } },
+    },
+  });
+  return { profile, records, writeJson, writeTranscript };
+});
+
 describe("AntigravityAdapterV2 work after the prompt ends", () => {
   // agy sets `IsDaemon` on a command it does not wait for. When it exits, the agent replies
   // with no prompt open.
@@ -4554,49 +4598,11 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
   );
 
   it.effect(
-    "captures a subagent's closing assistant reply written shortly after send_message marks it Idle",
+    "publishes one child usage turn per wake after send_message and its closing reply settle",
     () =>
       Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const profile = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-antigravity-subagent-trailing-",
-        });
-        const records = (conversationId: string, kind: string) =>
-          path.join(profile, "antigravity-acp", "brain", conversationId, ".system_generated", kind);
-        const writeJson = (directory: string, name: string, value: unknown) =>
-          fileSystem
-            .makeDirectory(directory, { recursive: true })
-            .pipe(
-              Effect.andThen(
-                fileSystem.writeFileString(path.join(directory, name), JSON.stringify(value)),
-              ),
-            );
-        const writeTranscript = (lines: ReadonlyArray<unknown>) => {
-          const directory = records("child-1", "logs");
-          return fileSystem
-            .makeDirectory(directory, { recursive: true })
-            .pipe(
-              Effect.andThen(
-                fileSystem.writeFileString(
-                  path.join(directory, "transcript.jsonl"),
-                  `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
-                ),
-              ),
-            );
-        };
-
-        yield* writeJson(records("mock-session-1", "subagents"), "child-1.json", {
-          conversationId: "child-1",
-          subagentDescriptor: { role: "Rich Format Tester" },
-        });
-        yield* writeJson(records("child-1", "messages"), "launch.json", {
-          sender: "mock-session-1",
-          content: "Format a markdown summary",
-          sourceMetadata: {
-            tool: { toolCall: { id: "call_research", name: "invoke_subagent" } },
-          },
-        });
+        const { profile, records, writeJson, writeTranscript } =
+          yield* childUsageTranscriptFixture();
         const preReplySteps = [
           {
             step_index: 0,
@@ -4608,17 +4614,37 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
             step_index: 1,
             type: "PLANNER_RESPONSE",
             status: "DONE",
+            created_at: "2026-12-01T10:00:00.000Z",
+            model: "gemini-4-neon-low",
+            input_tokens: 20,
+            cache_read_tokens: 80,
+            output_tokens: 10,
             tool_calls: [{ name: "send_message", args: { Message: '"Done!"' } }],
           },
           { step_index: 2, type: "GENERIC", status: "DONE", content: "Message sent." },
         ];
-        yield* writeTranscript(preReplySteps);
+        const preReplyWithDraft = [
+          ...preReplySteps,
+          { step_index: 3, type: "PLANNER_RESPONSE", status: "RUNNING", content: "Draft reply" },
+        ];
+        yield* writeTranscript(preReplyWithDraft);
         yield* writeJson(records("mock-session-1", "messages"), "report.json", {
           sender: "child-1",
+          timestamp: "2026-12-01T10:00:01.000Z",
         });
 
-        const { startTurn, until, throughPromptSettled, session, providerThread } =
-          yield* openSessionWithRunningCommand({}, profile);
+        const {
+          startTurn,
+          until,
+          throughPromptSettled,
+          session,
+          providerThread,
+          events,
+          send,
+          usage,
+          releaseSteer,
+          modelSelection,
+        } = yield* openSessionWithRunningCommand({}, profile);
         const runKeepsIngesting = session.hasPendingBackgroundWorkForThread!(providerThread);
         yield* startTurn(1, false);
         const promptEvents = yield* throughPromptSettled;
@@ -4626,6 +4652,13 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         const childThreadId =
           childThread?.type === "app_thread.created" ? childThread.appThread.id : undefined;
         assert.isDefined(childThreadId);
+        const childTurns = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+          events.flatMap((event) =>
+            event.type === "provider_turn.updated" && event.threadId === childThreadId
+              ? [event]
+              : [],
+          );
+        assert.lengthOf(childTurns(promptEvents), 0);
 
         // Child became Idle as soon as report.json landed, before its closing PLANNER_RESPONSE flushed.
         const idleSubagent = promptEvents.findLast((event) => event.type === "subagent.updated");
@@ -4637,15 +4670,21 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         assert.isTrue(yield* runKeepsIngesting);
 
         // Closing reply lands in transcript.jsonl after Idle.
-        yield* writeTranscript([
-          ...preReplySteps,
+        const firstWake = [
+          ...preReplyWithDraft,
           {
             step_index: 3,
             type: "PLANNER_RESPONSE",
             status: "DONE",
+            created_at: "2026-12-01T10:00:03.000Z",
+            model: "gemini-4-neon-high",
+            input_tokens: 5,
+            cache_read_tokens: 100,
+            output_tokens: 8,
             content: "## Summary\n\n| Check | Status |\n| --- | --- |\n| Diff | Passed |",
           },
-        ]);
+        ];
+        yield* writeTranscript(firstWake);
         yield* TestClock.adjust("2 seconds");
         const trailingEvents = yield* until(
           (event) =>
@@ -4667,12 +4706,331 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           "## Summary\n\n| Check | Status |\n| --- | --- |\n| Diff | Passed |",
         );
         // The drain ends with a subagent event, so the run re-checks and stops ingesting.
-        let pending = true;
-        for (let attempt = 0; attempt < 2 && pending; attempt += 1) {
-          yield* until((event) => event.type === "subagent.updated");
-          pending = yield* runKeepsIngesting;
+        const drained = yield* until(
+          (event) =>
+            event.type === "subagent.updated" &&
+            event.subagent.result?.startsWith("## Summary") === true,
+        );
+        const allFirstWakeEvents = [...promptEvents, ...trailingEvents, ...drained];
+        if (!allFirstWakeEvents.some((event) => event.type === "turn.terminal")) {
+          yield* TestClock.adjust("3 seconds");
+          allFirstWakeEvents.push(...(yield* until((event) => event.type === "turn.terminal")));
         }
-        assert.isFalse(pending);
+        allFirstWakeEvents.push(...(yield* Queue.takeAll(events)));
+        assert.isFalse(yield* runKeepsIngesting);
+        const firstTurns = childTurns(allFirstWakeEvents);
+        assert.lengthOf(firstTurns, 1);
+        const first = firstTurns[0]!;
+        assert.isUndefined(first.sessionScoped);
+        assert.equal(first.providerTurn.nativeTurnRef?.nativeId, "child-1:ordinal:1");
+        const bgPendingIdx = allFirstWakeEvents.findIndex(
+          (event) => event.type === "background_work.updated" && event.pending === true,
+        );
+        const bgClearedIdx = allFirstWakeEvents.findLastIndex(
+          (event) => event.type === "background_work.updated" && event.pending === false,
+        );
+        assert.isAtLeast(bgPendingIdx, 0);
+        assert.isBelow(bgPendingIdx, allFirstWakeEvents.indexOf(first));
+        assert.isBelow(allFirstWakeEvents.indexOf(first), bgClearedIdx);
+        assert.isBelow(
+          allFirstWakeEvents.findIndex((event) => event.type === "subagent.updated"),
+          allFirstWakeEvents.indexOf(first),
+        );
+        assert.include(first.providerTurn, {
+          runAttemptId: null,
+          status: "completed",
+          model: "gemini-4-neon-high",
+          executionInstanceId: modelSelection.instanceId,
+          ordinal: 1,
+          toolCallCount: 1,
+        });
+        assert.equal(DateTime.formatIso(first.providerTurn.startedAt!), "2026-12-01T10:00:00.000Z");
+        assert.equal(
+          DateTime.formatIso(first.providerTurn.completedAt!),
+          "2026-12-01T10:00:03.000Z",
+        );
+        assert.deepEqual(first.providerTurn.turnTokenUsage, {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          inputTokens: 205,
+          cachedInputTokens: 180,
+          outputTokens: 18,
+          hasSubagents: false,
+          models: ["gemini-4-neon-high", "gemini-4-neon-low"],
+        });
+        const lastUpdate = allFirstWakeEvents.findLast(
+          (event) => event.type === "subagent.updated",
+        );
+        assert.include(lastUpdate?.subagent, {
+          status: "idle",
+          model: "gemini-4-neon-high",
+          executedModel: "gemini-4-neon-high",
+          executionInstanceId: modelSelection.instanceId,
+        });
+        assert.deepEqual(lastUpdate?.subagent.tokenUsage, {
+          inputTokens: 205,
+          cachedInputTokens: 180,
+          outputTokens: 18,
+          includedInParentTurnUsage: false,
+        });
+
+        yield* startTurn(2, false);
+        yield* writeJson(records("child-1", "messages"), "follow-up.json", {
+          sender: "mock-session-1",
+          timestamp: "2026-12-01T10:01:00.000Z",
+          content: "Verify round two.",
+          sourceMetadata: {
+            tool: { toolCall: { id: "call_follow_up", name: "send_message" } },
+          },
+        });
+        yield* writeTranscript([
+          ...firstWake,
+          {
+            step_index: 4,
+            type: "SYSTEM_MESSAGE",
+            content: "[Message] sender=parent content=Verify round two.",
+          },
+          {
+            step_index: 5,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            model: "gemini-4-neon-high",
+            input_tokens: 11,
+            cache_read_tokens: 200,
+            output_tokens: 6,
+            content: "Round two verified.",
+          },
+        ]);
+        yield* send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_follow_up",
+          kind: "other",
+          title: "Run send_message",
+          status: "completed",
+        });
+        const runningEvents = yield* until(
+          (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+        );
+        assert.lengthOf(childTurns(runningEvents), 0);
+        yield* writeJson(records("mock-session-1", "messages"), "report-2.json", {
+          sender: "child-1",
+          timestamp: "2026-12-01T10:01:03.000Z",
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Round two is done." },
+        });
+        yield* send(usage);
+        yield* releaseSteer;
+        yield* TestClock.adjust("3 seconds");
+        const secondWake = yield* until((event) => event.type === "turn.terminal");
+        const secondTurns = childTurns(secondWake);
+        assert.lengthOf(secondTurns, 1);
+        assert.isUndefined(secondTurns[0]?.sessionScoped);
+        const second = secondTurns[0]!.providerTurn;
+        assert.equal(second.nativeTurnRef?.nativeId, "child-1:ordinal:2");
+        assert.notEqual(second.id, first.providerTurn.id);
+        assert.equal(second.providerThreadId, first.providerTurn.providerThreadId);
+        assert.equal(second.ordinal, 2);
+        assert.equal(second.toolCallCount, 0);
+        assert.deepEqual(second.turnTokenUsage, {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          inputTokens: 211,
+          cachedInputTokens: 200,
+          outputTokens: 6,
+          hasSubagents: false,
+          models: ["gemini-4-neon-high"],
+        });
+        const settled = secondWake.findLast((event) => event.type === "subagent.updated");
+        assert.equal(settled?.subagent.status, "idle");
+        assert.deepEqual(settled?.subagent.tokenUsage, {
+          inputTokens: 416,
+          cachedInputTokens: 380,
+          outputTokens: 24,
+          includedInParentTurnUsage: false,
+        });
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps both usage turns when a re-wake cancels a trailing transcript read", () =>
+    Effect.gen(function* () {
+      const { profile, records, writeJson, writeTranscript } = yield* childUsageTranscriptFixture();
+      const firstWake = [
+        {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          input_tokens: 8,
+          tool_calls: [{ name: "send_message" }],
+        },
+      ];
+      yield* writeTranscript(firstWake);
+      yield* writeJson(records("mock-session-1", "messages"), "report.json", {
+        sender: "child-1",
+        timestamp: "2026-12-01T10:00:00Z",
+      });
+      const gate = {
+        armed: yield* Ref.make(false),
+        reached: yield* Deferred.make<void>(),
+        release: yield* Deferred.make<void>(),
+        reconcileChecked: yield* Deferred.make<void>(),
+      };
+      const {
+        session,
+        providerThread,
+        startTurn,
+        throughPromptSettled,
+        throughTerminal,
+        send,
+        until,
+      } = yield* openSessionWithRunningCommand({}, profile, undefined, {
+        trailingTranscriptGate: gate,
+      });
+      const pending = session.hasPendingBackgroundWorkForThread!(providerThread);
+      yield* startTurn(1, false);
+      const initial = yield* throughPromptSettled;
+      const childThreadId = initial.find((event) => event.type === "app_thread.created")!.appThread
+        .id;
+      assert.isTrue(yield* pending);
+      yield* Ref.set(gate.armed, true);
+      yield* TestClock.adjust("3 seconds");
+      yield* Deferred.await(gate.reached);
+      const terminal = yield* throughTerminal;
+      assert.isFalse(
+        [...initial, ...terminal].some(
+          (event) => event.type === "provider_turn.updated" && event.threadId === childThreadId,
+        ),
+      );
+
+      yield* startTurn(2, false);
+      yield* writeJson(records("child-1", "messages"), "follow-up.json", {
+        sender: "mock-session-1",
+        timestamp: "2026-12-01T10:01:00Z",
+      });
+      yield* writeTranscript([
+        ...firstWake,
+        {
+          step_index: 2,
+          type: "SYSTEM_MESSAGE",
+          content: "[Message] sender=parent content=Continue",
+        },
+        {
+          step_index: 3,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          input_tokens: 13,
+          content: "Continued.",
+        },
+      ]);
+      const wake = yield* send({
+        sessionUpdate: "tool_call",
+        toolCallId: "call_follow_up",
+        kind: "other",
+        title: "Run send_message",
+        status: "completed",
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(gate.reconcileChecked);
+      yield* Deferred.succeed(gate.release, undefined);
+      yield* Fiber.join(wake);
+      const resumed = yield* until(
+        (event) =>
+          event.type === "provider_turn.updated" &&
+          event.providerTurn.nativeTurnRef?.nativeId === "child-1:ordinal:2",
+      );
+      const childTurns = resumed.flatMap((event) =>
+        event.type === "provider_turn.updated" && event.threadId === childThreadId ? [event] : [],
+      );
+      assert.deepEqual(
+        childTurns.map((event) => [
+          event.providerTurn.nativeTurnRef?.nativeId,
+          event.providerTurn.turnTokenUsage?.inputTokens,
+          event.sessionScoped,
+        ]),
+        [
+          ["child-1:ordinal:1", 8, undefined],
+          ["child-1:ordinal:2", 13, undefined],
+        ],
+      );
+      assert.isTrue(
+        resumed.some(
+          (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+        ),
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "reconstructs the first usage turn and issues a new ID after restart and adoption",
+    () =>
+      Effect.gen(function* () {
+        const { profile, records, writeJson, writeTranscript } =
+          yield* childUsageTranscriptFixture();
+        const firstWake = [
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            input_tokens: 8,
+            content: "First wake finished.",
+          },
+        ];
+        yield* writeTranscript(firstWake);
+        yield* writeJson(records("mock-session-1", "messages"), "report.json", {
+          sender: "child-1",
+          timestamp: "2026-12-01T10:00:00Z",
+        });
+        const firstTurn = yield* Effect.gen(function* () {
+          const { startTurn, until } = yield* openSessionWithRunningCommand({}, profile);
+          yield* startTurn(1, false);
+          const seen = yield* until(
+            (event) =>
+              event.type === "provider_turn.updated" &&
+              event.providerTurn.nativeTurnRef?.nativeId === "child-1:ordinal:1",
+          );
+          return seen.findLast((event) => event.type === "provider_turn.updated")!.providerTurn;
+        }).pipe(Effect.scoped);
+
+        yield* writeJson(records("child-1", "messages"), "follow-up.json", {
+          sender: "mock-session-1",
+          timestamp: "2026-12-01T10:01:00Z",
+        });
+        yield* writeTranscript([
+          ...firstWake,
+          {
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            content: "[Message] sender=parent content=Continue",
+          },
+          {
+            step_index: 3,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            input_tokens: 13,
+            content: "Second wake finished.",
+          },
+        ]);
+        const fresh = yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          profileDirectory: profile,
+          initialToolCalls: [],
+        });
+        yield* fresh.startTurn(2, false);
+        const resumed = yield* fresh.until(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.nativeTurnRef?.nativeId === "child-1:ordinal:2",
+        );
+        const childTurns = resumed.flatMap((event) =>
+          event.type === "provider_turn.updated" &&
+          event.providerTurn.providerThreadId === firstTurn.providerThreadId
+            ? [event.providerTurn]
+            : [],
+        );
+        assert.deepEqual(childTurns[0], firstTurn);
+        assert.equal(childTurns[1]?.nativeTurnRef?.nativeId, "child-1:ordinal:2");
+        assert.notEqual(childTurns[1]?.id, firstTurn.id);
+        assert.equal(childTurns[1]?.ordinal, 2);
+        assert.equal(childTurns[1]?.turnTokenUsage?.inputTokens, 13);
       }).pipe(Effect.provide(layerSession)),
   );
 
