@@ -5,6 +5,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ClaudeSettings,
+  DEFAULT_SERVER_SETTINGS,
   defaultInstanceIdForDriver,
   MessageId,
   NodeId,
@@ -14,23 +15,31 @@ import {
   ProviderSessionId,
   RunAttemptId,
   RunId,
+  SecretProviderId,
   ThreadId,
   type OrchestrationV2ProviderThread,
+  type ProviderInstanceConfigMap,
   type ServerProvider,
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { noCompatibilityPolicy } from "@t3tools/provider-core/server/compatibility";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -39,6 +48,8 @@ import { ChildProcessSpawner } from "effect/process";
 import { vi } from "vite-plus/test";
 import * as ServerConfig from "../../config.ts";
 import * as ClaudeAdapterV2 from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { ProviderInstanceLookup } from "../ProviderInstanceLookup.ts";
+import * as ProviderInstallationGate from "../ProviderInstallationGate.ts";
 import {
   autoPoolAccountKey,
   autoPoolAuthStatus,
@@ -52,9 +63,11 @@ import {
 import { providerUsageReport } from "../providerUsageReport.ts";
 import { codexAutoFixture } from "../testUtils/codexAuto.ts";
 import {
+  claudeAutoHasUnresolvedSecretHome,
   claudeAutoHeadroom,
   claudeAutoSessionSources,
   makeClaudeAutoAdapter,
+  makeClaudeAutoProvider,
   makeClaudeAutoRouter,
 } from "./ClaudeAutoProvider.ts";
 
@@ -121,6 +134,25 @@ it.layer(NodeServices.layer)("Claude Auto routing policy", (it) => {
     const { sourceIds, requireTranscript } = claudeAutoSessionSources([current], {}, previous);
     expect([...sourceIds]).toEqual([current, previous]);
     expect(requireTranscript).toBe(false);
+  });
+
+  it("treats a secret-backed CLAUDE_CONFIG_DIR as unresolved only when homePath is empty", () => {
+    const secretEnv = [
+      {
+        name: "CLAUDE_CONFIG_DIR",
+        value: { provider: SecretProviderId.make("vault"), reference: "claude/home" },
+        sensitive: true,
+      },
+    ] as const;
+    expect(claudeAutoHasUnresolvedSecretHome({ homePath: "" }, secretEnv, [])).toBe(true);
+    expect(claudeAutoHasUnresolvedSecretHome({ homePath: "/custom/claude" }, secretEnv, [])).toBe(
+      false,
+    );
+    expect(
+      claudeAutoHasUnresolvedSecretHome({ homePath: "" }, secretEnv, [
+        { name: "CLAUDE_CONFIG_DIR" },
+      ]),
+    ).toBe(false);
   });
 
   it("binds a Fable request to its own weekly window and an Opus request to the account window", () => {
@@ -687,5 +719,178 @@ it.layer(layer)("Claude Auto account switching", (it) => {
         "alice answered",
       ]);
     }),
+  );
+
+  it.effect(
+    "skips disabled members while keeping remaining enabled members ready, and reports error when all members are disabled",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auto-provider-" });
+        const alice = claudeMember("alice", [window("seven_day", "weekly", 20, 24)]);
+        const sam = claudeMember("sam", [window("seven_day", "weekly", 20, 72)]);
+        const accounts = [alice, sam];
+        const registryChanges = yield* PubSub.unbounded<void>();
+        const config = decodeClaudeSettings({
+          autoPoolMemberIds: accounts.map((account) => account.instance.instanceId),
+        });
+        let settings = {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: {
+            [alice.instance.instanceId]: {
+              driver: DRIVER,
+              config: { homePath: path.join(baseDir, "alice") },
+            },
+            [sam.instance.instanceId]: {
+              driver: DRIVER,
+              config: { homePath: path.join(baseDir, "sam") },
+            },
+            [poolId]: { driver: DRIVER, config },
+          } as ProviderInstanceConfigMap,
+        };
+        const instances = accounts.map((account) => ({
+          ...account.instance,
+          driverKind: DRIVER,
+        }));
+        const savedSnapshots = new Map(
+          accounts.map((account) => [account.instance.instanceId, account.read()]),
+        );
+        const setMemberEnabled = (id: ProviderInstanceId, enabled: boolean) => {
+          const existing = settings.providerInstances[id];
+          if (existing !== undefined) {
+            settings = {
+              ...settings,
+              providerInstances: {
+                ...settings.providerInstances,
+                [id]: { ...existing, enabled },
+              },
+            };
+          }
+          const account = accounts.find((candidate) => candidate.instance.instanceId === id);
+          const instance = instances.find((candidate) => candidate.instanceId === id);
+          if (account !== undefined) {
+            account.set(
+              enabled
+                ? savedSnapshots.get(id)!
+                : {
+                    ...savedSnapshots.get(id)!,
+                    enabled: false,
+                    installed: false,
+                    status: "disabled",
+                    auth: { status: "unknown" },
+                    models: [],
+                  },
+            );
+          }
+          if (instance !== undefined) {
+            (instance as { enabled: boolean }).enabled = enabled;
+          }
+        };
+
+        const provider = yield* makeClaudeAutoProvider({
+          instanceId: poolId,
+          displayName: undefined,
+          enabled: true,
+          environment: [],
+          config,
+        }).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, baseDir),
+          Effect.provideService(HostProcess.Environment, {}),
+          Effect.provideService(ModelCatalog.ModelCatalog, {
+            current: () => Effect.undefined,
+            bundled: () => undefined,
+            refreshInBackground: Effect.void,
+          }),
+          Effect.provideService(ProviderInstanceLookup, {
+            get: (id) => Effect.succeed(instances.find((instance) => instance.instanceId === id)),
+            environment: () => Effect.succeed([]),
+            changes: Stream.fromPubSub(registryChanges),
+            subscribe: PubSub.subscribe(registryChanges).pipe(Effect.map(Stream.fromSubscription)),
+          }),
+          Effect.provideService(ProviderHost.ProviderHost, {
+            paths: {
+              baseDir,
+              stateDir: baseDir,
+              cwd: baseDir,
+              attachmentsDir: baseDir,
+              providerStatusCacheDir: baseDir,
+            },
+            settings: {
+              get: Effect.sync(() => settings),
+              changes: Stream.empty,
+              subscribe: Effect.succeed(Stream.empty),
+              withSnapshot: (use) => use(settings),
+            },
+            shouldRunBackgroundWork: () => Effect.succeed(false),
+            resolveAttachmentPath: () => null,
+            credentials: () => Effect.die("Unused fixture credentials"),
+            compatibility: noCompatibilityPolicy,
+          }),
+          Effect.provide(
+            Layer.mergeAll(
+              ServerConfig.layerTest(baseDir, baseDir),
+              ProviderInstallationGate.layer,
+              Layer.mock(ClaudeAdapterV2.ClaudeAgentSdkQueryRunner)({
+                open: () => Effect.die("This test must never start a Claude process."),
+              }),
+            ),
+          ),
+        );
+
+        const projectId = ProjectId.make("claude-disabled-member");
+        expect(yield* provider.snapshot.refresh).toMatchObject({
+          status: "ready",
+          installed: true,
+        });
+
+        // Disable one member while keeping it listed in autoPoolMemberIds.
+        const partialChanged = yield* provider.snapshot.streamChanges.pipe(
+          Stream.filter(
+            (snapshot) => snapshot.message === "Using 1 selected Claude subscription account.",
+          ),
+          Stream.take(1),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        setMemberEnabled(sam.instance.instanceId, false);
+        yield* PubSub.publish(registryChanges, undefined);
+        const partial = yield* Fiber.join(partialChanged);
+        expect(partial._tag).toBe("Some");
+        if (partial._tag === "Some") {
+          expect(partial.value).toMatchObject({
+            status: "ready",
+            installed: true,
+            auth: { status: "authenticated" },
+          });
+          expect(partial.value.models.length).toBeGreaterThan(0);
+        }
+        expect(yield* provider.orchestrationAdapter.hasUsageAllowance!(selection, projectId)).toBe(
+          true,
+        );
+
+        // Disable the remaining member: must not falsely report installed/ready.
+        const allDisabled = yield* provider.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.status === "error" && snapshot.models.length === 0),
+          Stream.take(1),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        setMemberEnabled(alice.instance.instanceId, false);
+        yield* PubSub.publish(registryChanges, undefined);
+        const empty = yield* Fiber.join(allDisabled);
+        expect(empty._tag).toBe("Some");
+        if (empty._tag === "Some") {
+          expect(empty.value).toMatchObject({
+            status: "error",
+            installed: false,
+            models: [],
+            message: "All selected Claude Auto subscription accounts are disabled.",
+          });
+        }
+        expect(yield* provider.orchestrationAdapter.hasUsageAllowance!(selection, projectId)).toBe(
+          false,
+        );
+      }),
   );
 });

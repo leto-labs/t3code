@@ -91,7 +91,7 @@ const makeFixture = Effect.fn("CodexAutoProvider.test.fixture")(function* (
     settings = {
       ...settings,
       providerInstances: {
-        ...configs,
+        ...settings.providerInstances,
         [poolId]: {
           driver: ProviderDriverKind.make("codex"),
           enabled,
@@ -111,6 +111,64 @@ const makeFixture = Effect.fn("CodexAutoProvider.test.fixture")(function* (
       streamChanges: Stream.fromPubSub(physicalChanges).pipe(Stream.map(() => account.read())),
     },
   }));
+  const savedSnapshots = new Map(
+    accounts.map((account) => [account.instance.instanceId, account.read()]),
+  );
+  const setProjectMemberEnabled = (
+    projectId: ProjectId,
+    id: ProviderInstanceId,
+    enabled: boolean | undefined,
+  ) => {
+    const existing = settings.projectSettingsOverrides[projectId];
+    const nextOverrides = { ...existing?.providerInstances };
+    if (enabled === undefined) {
+      delete nextOverrides[id];
+    } else {
+      nextOverrides[id] = { enabled };
+    }
+    settings = {
+      ...settings,
+      projectSettingsOverrides: {
+        ...settings.projectSettingsOverrides,
+        [projectId]: { ...existing, providerInstances: nextOverrides },
+      },
+    };
+  };
+  const setMemberEnabled = (
+    id: ProviderInstanceId,
+    enabled: boolean,
+    registryEnabled = enabled,
+  ) => {
+    const existing = settings.providerInstances[id];
+    if (existing !== undefined) {
+      settings = {
+        ...settings,
+        providerInstances: {
+          ...settings.providerInstances,
+          [id]: { ...existing, enabled },
+        },
+      };
+    }
+    const account = accounts.find((candidate) => candidate.instance.instanceId === id);
+    const instance = instances.find((candidate) => candidate.instanceId === id);
+    if (account !== undefined) {
+      account.set(
+        registryEnabled
+          ? savedSnapshots.get(id)!
+          : {
+              ...savedSnapshots.get(id)!,
+              enabled: false,
+              installed: false,
+              status: "disabled",
+              auth: { status: "unknown" },
+              models: [],
+            },
+      );
+    }
+    if (instance !== undefined) {
+      (instance as { enabled: boolean }).enabled = registryEnabled;
+    }
+  };
   const provider = yield* makeCodexAutoProvider({
     instanceId: poolId,
     displayName: undefined,
@@ -157,7 +215,15 @@ const makeFixture = Effect.fn("CodexAutoProvider.test.fixture")(function* (
       ),
     ),
   );
-  return { provider, accounts, registryChanges, physicalChanges, setMembers };
+  return {
+    provider,
+    accounts,
+    registryChanges,
+    physicalChanges,
+    setMembers,
+    setMemberEnabled,
+    setProjectMemberEnabled,
+  };
 });
 
 it.layer(NodeServices.layer)("Codex Auto instance", (it) => {
@@ -291,5 +357,124 @@ it.layer(NodeServices.layer)("Codex Auto instance", (it) => {
       yield* PubSub.publish(registryChanges, undefined);
       yield* Fiber.join(changed);
     }),
+  );
+
+  it.effect(
+    "skips disabled members while keeping remaining enabled members ready, and reports error when all members are disabled",
+    () =>
+      Effect.gen(function* () {
+        const { provider, accounts, registryChanges, setMemberEnabled } = yield* makeFixture();
+        const projectId = ProjectId.make("disabled-member-project");
+        const selection = { instanceId: poolId, model: "gpt-test" };
+
+        const initial = yield* provider.snapshot.refresh;
+        expect(initial).toMatchObject({ status: "ready", installed: true });
+
+        // Disable one member while keeping it listed in autoPoolMemberIds.
+        const widened = yield* provider.snapshot.streamChanges.pipe(
+          Stream.filter(
+            (snapshot) =>
+              snapshot.status === "ready" &&
+              snapshot.installed === true &&
+              snapshot.models[0]?.capabilities?.optionDescriptors?.some(
+                (option) =>
+                  option.id === "serviceTier" &&
+                  option.type === "select" &&
+                  option.options.some((choice) => choice.id === "ultrafast"),
+              ) === true,
+          ),
+          Stream.take(1),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        setMemberEnabled(accounts[1]!.instance.instanceId, false);
+        yield* PubSub.publish(registryChanges, undefined);
+        const partial = yield* Fiber.join(widened);
+        expect(partial._tag).toBe("Some");
+        if (partial._tag === "Some") {
+          expect(partial.value).toMatchObject({
+            status: "ready",
+            installed: true,
+            auth: { status: "authenticated", type: "chatgpt" },
+            message: "Using 1 selected Codex subscription account.",
+          });
+        }
+        expect(yield* provider.orchestrationAdapter.hasUsageAllowance!(selection, projectId)).toBe(
+          true,
+        );
+
+        // Disable the last remaining member: must not falsely report installed/ready.
+        const allDisabled = yield* provider.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.status === "error" && snapshot.models.length === 0),
+          Stream.take(1),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        setMemberEnabled(accounts[0]!.instance.instanceId, false);
+        yield* PubSub.publish(registryChanges, undefined);
+        const empty = yield* Fiber.join(allDisabled);
+        expect(empty._tag).toBe("Some");
+        if (empty._tag === "Some") {
+          expect(empty.value).toMatchObject({
+            status: "error",
+            installed: false,
+            models: [],
+            message: "All selected Codex Auto subscription accounts are disabled.",
+          });
+        }
+        expect(yield* provider.orchestrationAdapter.hasUsageAllowance!(selection, projectId)).toBe(
+          false,
+        );
+
+        // Re-enable one member and verify live recovery without restart.
+        const recovered = yield* provider.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.status === "ready" && snapshot.installed === true),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        setMemberEnabled(accounts[0]!.instance.instanceId, true);
+        yield* PubSub.publish(registryChanges, undefined);
+        yield* Fiber.join(recovered);
+      }),
+  );
+
+  it.effect(
+    "keeps a globally disabled seat routable for projects that explicitly enable it, while denying other projects",
+    () =>
+      Effect.gen(function* () {
+        const { provider, accounts, setMemberEnabled, setProjectMemberEnabled } =
+          yield* makeFixture();
+        const enabledProject = ProjectId.make("project-with-override");
+        const otherProject = ProjectId.make("project-without-override");
+        const selection = { instanceId: poolId, model: "gpt-test" };
+
+        // Exhaust seat A so only seat B has allowance.
+        const [spent, projectOnly] = accounts;
+        spent!.set({
+          ...spent!.read(),
+          usageLimits: {
+            ...spent!.read().usageLimits!,
+            windows: spent!.read().usageLimits!.windows.map((window) => ({
+              ...window,
+              usedPercent: 100,
+            })),
+          },
+        });
+        // Disable seat B globally, but explicitly enable it for enabledProject (so the registry keeps it probed).
+        setProjectMemberEnabled(enabledProject, projectOnly!.instance.instanceId, true);
+        setMemberEnabled(projectOnly!.instance.instanceId, false, true);
+
+        expect(yield* provider.snapshot.refresh).toMatchObject({
+          status: "ready",
+          installed: true,
+        });
+        expect(
+          yield* provider.orchestrationAdapter.hasUsageAllowance!(selection, enabledProject),
+        ).toBe(true);
+        expect(
+          yield* provider.orchestrationAdapter.hasUsageAllowance!(selection, otherProject),
+        ).toBe(false);
+      }),
   );
 });

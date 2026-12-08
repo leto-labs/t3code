@@ -7,6 +7,7 @@ import {
   AUTO_POOL_DEFAULT_MAX_RUNNING_TURNS,
   type ModelSelection,
   type ProjectId,
+  type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ProviderSessionId,
   type ServerProvider,
@@ -53,7 +54,7 @@ import {
   autoPoolModels,
   type AutoPoolHeadroom,
 } from "../autoPoolPolicy.ts";
-import { currentAutoPool } from "../autoPoolMember.ts";
+import { currentAutoPool, isAutoPoolMemberEnabledInRegistry } from "../autoPoolMember.ts";
 import { autoPoolTextGeneration } from "../autoPoolTextGeneration.ts";
 import { transferClaudeSession } from "../claudeSessionTransfer.ts";
 import { mergeClaudeProcessEnvironment, resolveClaudeHomePath } from "./ClaudeHome.ts";
@@ -161,6 +162,20 @@ export const makeClaudeAutoAdapter = Effect.fn("makeClaudeAutoAdapter")(function
   });
 });
 
+export function claudeAutoHasUnresolvedSecretHome(
+  config: Pick<ClaudeSettings, "homePath">,
+  entryEnvironment: ProviderInstanceConfig["environment"],
+  resolvedEnvironment: ReadonlyArray<{ readonly name: string }>,
+): boolean {
+  if (config.homePath.trim().length > 0) return false;
+  return (entryEnvironment ?? []).some(
+    (variable) =>
+      variable.name === "CLAUDE_CONFIG_DIR" &&
+      typeof variable.value !== "string" &&
+      !resolvedEnvironment.some((resolved) => resolved.name === "CLAUDE_CONFIG_DIR"),
+  );
+}
+
 export function claudeAutoSessionSources(
   memberIds: readonly ProviderInstanceId[],
   instances: ServerSettings["providerInstances"],
@@ -248,18 +263,21 @@ export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(functi
         );
       const result: AutoPoolMember[] = [];
       for (const id of memberIds) {
+        if (!isAutoPoolMemberEnabledInRegistry(settings, id)) continue;
         yield* launch(id, settings);
         const instance = yield* registry.get(id);
         if (!instance || instance.driverKind !== DRIVER)
           return yield* failure("A configured Claude Auto member is unavailable.");
+        const memberSnapshot = yield* instance.snapshot.getSnapshot;
+        if (!instance.enabled || !memberSnapshot.enabled) continue;
         result.push({
           instance,
-          snapshot: yield* instance.snapshot.getSnapshot,
-          allowed:
-            projectId === undefined ||
-            resolveProjectProviderInstanceEnabled(settings, projectId, id),
+          snapshot: memberSnapshot,
+          allowed: resolveProjectProviderInstanceEnabled(settings, projectId ?? null, id),
         });
       }
+      if (result.length === 0)
+        return yield* failure("All selected Claude Auto subscription accounts are disabled.");
       return result;
     });
   });
@@ -364,16 +382,35 @@ export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(functi
           settings.providerInstances,
           previousMemberId,
         );
-        const sources = yield* Effect.forEach(sourceIds, (id) =>
+        const rawSources = yield* Effect.forEach(sourceIds, (id) =>
           launch(id, settings).pipe(
-            Effect.map(({ claudeHome }) => claudeHome),
-            Effect.orElseSucceed(() => undefined),
+            Effect.map(({ config, environment, claudeHome }) =>
+              claudeAutoHasUnresolvedSecretHome(
+                config,
+                settings.providerInstances[id]?.environment,
+                environment,
+              )
+                ? { id, claudeHome: undefined, unresolvedSecretHome: true as const }
+                : { id, claudeHome, unresolvedSecretHome: false as const },
+            ),
+            Effect.orElseSucceed(() => ({
+              id,
+              claudeHome: undefined,
+              unresolvedSecretHome: false as const,
+            })),
           ),
         );
+        const previousUnresolved =
+          previousMemberId !== undefined &&
+          rawSources.some(
+            (source) => source.id === previousMemberId && source.unresolvedSecretHome,
+          );
         return {
           target,
-          sources: sources.filter((source): source is string => source !== undefined),
-          requireTranscript,
+          sources: rawSources
+            .map((source) => source.claudeHome)
+            .filter((source): source is string => source !== undefined),
+          requireTranscript: requireTranscript || previousUnresolved,
         };
       },
     ),
