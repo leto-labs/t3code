@@ -1137,6 +1137,56 @@ export const OrchestrationV2SubagentTokenUsage = Schema.Struct({
 });
 export type OrchestrationV2SubagentTokenUsage = typeof OrchestrationV2SubagentTokenUsage.Type;
 
+function isMonotonicOptionalTokenCount(
+  candidate: number | undefined,
+  previous: number | undefined,
+): boolean {
+  return candidate === undefined || previous === undefined || candidate >= previous;
+}
+
+export function isMonotonicSubagentTokenUsage(
+  candidate: OrchestrationV2SubagentTokenUsage | undefined,
+  previous: OrchestrationV2SubagentTokenUsage | undefined,
+): candidate is OrchestrationV2SubagentTokenUsage {
+  return (
+    candidate !== undefined &&
+    (previous === undefined ||
+      (candidate.inputTokens >= previous.inputTokens &&
+        candidate.outputTokens >= previous.outputTokens &&
+        isMonotonicOptionalTokenCount(candidate.cachedInputTokens, previous.cachedInputTokens) &&
+        isMonotonicOptionalTokenCount(
+          candidate.cacheCreationTokens,
+          previous.cacheCreationTokens,
+        ) &&
+        isMonotonicOptionalTokenCount(candidate.reasoningTokens, previous.reasoningTokens)))
+  );
+}
+
+export function mergeOrchestrationV2SubagentTelemetry(
+  incoming: OrchestrationV2Subagent,
+  previous: OrchestrationV2Subagent | undefined,
+): OrchestrationV2Subagent {
+  if (previous === undefined) return incoming;
+  const executedModel = incoming.executedModel ?? previous.executedModel;
+  const executionInstanceId = incoming.executionInstanceId ?? previous.executionInstanceId;
+  const tokenUsage = isMonotonicSubagentTokenUsage(incoming.tokenUsage, previous.tokenUsage)
+    ? incoming.tokenUsage
+    : previous.tokenUsage;
+  if (
+    executedModel === incoming.executedModel &&
+    executionInstanceId === incoming.executionInstanceId &&
+    tokenUsage === incoming.tokenUsage
+  ) {
+    return incoming;
+  }
+  return {
+    ...incoming,
+    ...(executedModel === undefined ? {} : { executedModel }),
+    ...(executionInstanceId === undefined ? {} : { executionInstanceId }),
+    ...(tokenUsage === undefined ? {} : { tokenUsage }),
+  };
+}
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,

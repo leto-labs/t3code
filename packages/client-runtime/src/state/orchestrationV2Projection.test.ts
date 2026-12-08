@@ -1369,4 +1369,74 @@ describe("compacted reasoning live settle", () => {
       streaming: false,
     });
   });
+
+  it("keeps subagent tokenUsage monotonic on live subagent.updated events", () => {
+    const subagentId = NodeId.make("node-subagent-monotonic");
+    const baseSubagent = {
+      id: subagentId,
+      threadId,
+      runId,
+      parentNodeId: NodeId.make("node-root"),
+      origin: "provider_native" as const,
+      createdBy: "agent" as const,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: ProviderInstanceId.make("claude"),
+      executionInstanceId: ProviderInstanceId.make("claude"),
+      providerThreadId: null,
+      childThreadId: null,
+      nativeTaskRef: null,
+      prompt: "Audit.",
+      title: "Audit",
+      model: "claude-sonnet-4-6",
+      executedModel: "claude-sonnet-4-6-20260401",
+      status: "completed" as const,
+      result: "Done.",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    };
+    const wake1Usage = {
+      inputTokens: 120,
+      outputTokens: 100,
+      includedInParentTurnUsage: true,
+    };
+    const afterWake1 = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: EventId.make("event-subagent-wake1"),
+      type: "subagent.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...baseSubagent, tokenUsage: wake1Usage },
+    } as OrchestrationV2DomainEvent);
+    const afterRegress = applyOrchestrationV2ProjectionEvent(afterWake1, {
+      id: EventId.make("event-subagent-regress"),
+      type: "subagent.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        ...baseSubagent,
+        tokenUsage: {
+          inputTokens: 120,
+          cachedInputTokens: 20,
+          outputTokens: 85,
+          includedInParentTurnUsage: true,
+        },
+      },
+    } as OrchestrationV2DomainEvent);
+    expect(afterRegress?.subagents[0]?.tokenUsage).toEqual(wake1Usage);
+
+    const advancedUsage = {
+      inputTokens: 140,
+      cachedInputTokens: 20,
+      outputTokens: 105,
+      includedInParentTurnUsage: true,
+    };
+    const afterAdvance = applyOrchestrationV2ProjectionEvent(afterRegress, {
+      id: EventId.make("event-subagent-advance"),
+      type: "subagent.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...baseSubagent, tokenUsage: advancedUsage },
+    } as OrchestrationV2DomainEvent);
+    expect(afterAdvance?.subagents[0]?.tokenUsage).toEqual(advancedUsage);
+  });
 });

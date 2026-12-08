@@ -15723,4 +15723,100 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.isFalse(selExpandedIds.has(String(selSignoff.itemId)));
       }),
   );
+
+  it.effect(
+    "preserves higher persisted subagent tokenUsage against lower post-restart updates",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const now = DateTime.makeUnsafe("2026-12-08T15:00:00.000Z");
+        const threadId = ThreadId.make("thread:subagent-monotonic-usage");
+        const runId = RunId.make("run:subagent-monotonic-usage");
+        const parentNodeId = NodeId.make("node:subagent-monotonic-usage:root");
+        const subagentId = NodeId.make("node:subagent-monotonic-usage:child");
+        yield* store.apply(recordsThreadCreated(threadId));
+        const baseSubagent = {
+          id: subagentId,
+          threadId,
+          runId,
+          parentNodeId,
+          origin: "provider_native" as const,
+          createdBy: "agent" as const,
+          driver,
+          providerInstanceId,
+          executionInstanceId: providerInstanceId,
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Audit.",
+          title: "Audit",
+          model: "claude-sonnet-4-6",
+          executedModel: "claude-sonnet-4-6-20260401",
+          status: "completed" as const,
+          result: "Done.",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        };
+        const persistedUsage = {
+          inputTokens: 120,
+          outputTokens: 100,
+          includedInParentTurnUsage: true,
+        };
+        yield* store.apply({
+          id: EventId.make("event:subagent-monotonic-usage:wake1"),
+          type: "subagent.updated",
+          threadId,
+          runId,
+          nodeId: subagentId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: { ...baseSubagent, tokenUsage: persistedUsage },
+        });
+        // Lower post-restart reconciliation (even with extra cachedInputTokens) must not regress or mix fields.
+        yield* store.apply({
+          id: EventId.make("event:subagent-monotonic-usage:regress"),
+          type: "subagent.updated",
+          threadId,
+          runId,
+          nodeId: subagentId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...baseSubagent,
+            tokenUsage: {
+              inputTokens: 120,
+              cachedInputTokens: 20,
+              outputTokens: 85,
+              includedInParentTurnUsage: true,
+            },
+          },
+        });
+        const afterRegress = (yield* store.getThreadRecords(threadId, ["subagents"])).subagents[0];
+        assert.deepEqual(afterRegress?.tokenUsage, persistedUsage);
+
+        // Higher monotonic update advances persisted tokenUsage cleanly.
+        const advancedUsage = {
+          inputTokens: 140,
+          cachedInputTokens: 20,
+          outputTokens: 105,
+          includedInParentTurnUsage: true,
+        };
+        yield* store.apply({
+          id: EventId.make("event:subagent-monotonic-usage:advance"),
+          type: "subagent.updated",
+          threadId,
+          runId,
+          nodeId: subagentId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: { ...baseSubagent, tokenUsage: advancedUsage },
+        });
+        const afterAdvance = (yield* store.getThreadRecords(threadId, ["subagents"])).subagents[0];
+        assert.deepEqual(afterAdvance?.tokenUsage, advancedUsage);
+      }),
+  );
 });

@@ -18208,6 +18208,798 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       uuid: input.uuid,
       session_id: WAKE_NATIVE_SESSION,
     });
+
+  it.effect.each([
+    "live",
+    "transcript",
+    "partial transcript",
+    "transcript unavailable on reopen",
+  ] as const)(
+    "publishes cumulative native subagent telemetry across SendMessage using %s usage",
+    (source) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const configDir = yield* fileSystem.makeTempDirectoryScoped();
+        const taskId = "task-native-usage";
+        const launch = "toolu-native-usage";
+        const sendMessage = "toolu-send-native-usage";
+        const liveModel = "claude-native-live";
+        const diskModel = "claude-native-transcript";
+        const transcriptDir = NodePath.join(
+          configDir,
+          "projects",
+          "-workspace",
+          WAKE_NATIVE_SESSION,
+          "subagents",
+        );
+        const transcript = NodePath.join(transcriptDir, `agent-${taskId}.jsonl`);
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        const turnInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-native-usage"),
+          text: "Audit the recent commits, then follow up.",
+          attachments: [],
+        });
+        yield* harness.runtime.startTurn(turnInput);
+        let sequence = 0;
+        const uuid = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`;
+        const assistant = (
+          message: object,
+          parentToolUseId: string | null = launch,
+          request: object = {},
+        ) =>
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: parentToolUseId,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            ...request,
+            message: { role: "assistant", content: [], ...message },
+          });
+        const usage = (input: number, cache: number, creation: number, output: number) => ({
+          input_tokens: input,
+          cache_read_input_tokens: cache,
+          cache_creation_input_tokens: creation,
+          output_tokens: output,
+        });
+        const ledgerUsage = (input: number, cache: number, creation: number, output: number) => ({
+          inputTokens: input,
+          cacheReadInputTokens: cache,
+          cacheCreationInputTokens: creation,
+          outputTokens: output,
+          webSearchRequests: 0,
+          costUSD: 0,
+          contextWindow: 200_000,
+          maxOutputTokens: 32_000,
+        });
+        const firstLive = { id: "msg-one", model: liveModel };
+        yield* harness.offerAndWait(assistant({ ...firstLive, usage: usage(3, 10, 4, 2) }));
+        yield* harness.offerAndWait(
+          makeSubagentTaskStartedFrame({ taskId, toolUseId: launch, uuid: uuid() }),
+        );
+        yield* harness.offerAndWait(
+          assistant({ ...firstLive, usage: usage(2, 15, 0, 7) }, launch, { request_id: "req-1" }),
+        );
+        yield* harness.offerAndWait(
+          assistant({ ...firstLive, usage: usage(2, 14, 0, 6) }, launch, { requestId: "req-1" }),
+        );
+        yield* harness.offerAndWait(
+          assistant({
+            id: "msg-synthetic",
+            model: "<synthetic>",
+            usage: usage(100, 100, 100, 100),
+          }),
+        );
+        const expected = (
+          inputTokens: number,
+          cachedInputTokens: number,
+          cacheCreationTokens: number,
+          outputTokens: number,
+        ) => ({
+          inputTokens,
+          cachedInputTokens,
+          cacheCreationTokens,
+          outputTokens,
+          includedInParentTurnUsage: true,
+        });
+        const latestChild = () =>
+          harness.events.findLast((event) => event.type === "subagent.updated")?.subagent;
+        yield* harness.until(() => latestChild()?.tokenUsage?.outputTokens === 7);
+        assert.deepInclude(latestChild(), {
+          status: "running",
+          executedModel: liveModel,
+          executionInstanceId: turnInput.modelSelection.instanceId,
+          tokenUsage: expected(22, 15, 4, 7),
+        });
+
+        const line = (
+          id: string,
+          requestId: string,
+          model: string,
+          tokens: ReturnType<typeof usage>,
+        ) =>
+          JSON.stringify({
+            type: "assistant",
+            uuid: uuid(),
+            requestId,
+            message: { id, model, content: [{ type: "text", text: "Audit" }], usage: tokens },
+          }) + "\n";
+        const initialDisk =
+          line("msg-one", "req-1", diskModel, usage(5, 20, 6, 3)) +
+          line("msg-one", "req-1", diskModel, usage(4, 21, 0, 8)) +
+          line("msg-one", "req-2", diskModel, usage(2, 3, 1, 4)) +
+          line("msg-placeholder", "req-3", "<synthetic>", usage(500, 500, 500, 500));
+        if (source !== "live") {
+          yield* fileSystem.makeDirectory(transcriptDir, { recursive: true });
+          yield* fileSystem.writeFileString(transcript, initialDisk);
+        }
+        const settle = (toolUseId: string, summary: string) =>
+          makeSubagentNotificationFrame({ taskId, toolUseId, summary, uuid: uuid() });
+        yield* harness.offerAndWait(settle(launch, "Initial audit."));
+        yield* harness.until(() => latestChild()?.status === "completed");
+        const first = latestChild();
+        const firstTokenUsage =
+          source === "live" ? expected(22, 15, 4, 7) : expected(38, 24, 7, 12);
+        assert.deepInclude(first, {
+          executedModel: source === "live" ? liveModel : diskModel,
+          tokenUsage: firstTokenUsage,
+        });
+
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: uuid(),
+            result: "Initial audit.",
+            modelUsage: { [turnInput.modelSelection.model]: ledgerUsage(1, 0, 0, 1) },
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        const followUpTurn = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: { ...harness.providerThread, status: "active" },
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-native-usage-follow-up"),
+          text: "Check one more commit.",
+          attachments: [],
+          providerTurnOrdinal: 2,
+          nativeThreadHasTurns: true,
+        });
+        if (source === "transcript unavailable on reopen") yield* fileSystem.remove(transcript);
+        const firstTurnEventCount = harness.events.length;
+        yield* harness.runtime.startTurn(followUpTurn);
+        yield* harness.offerAndWait(
+          assistant(
+            {
+              id: "msg-root-send",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendMessage,
+                  name: "SendMessage",
+                  input: { to: taskId, message: "Check one more commit." },
+                },
+              ],
+            },
+            null,
+          ),
+        );
+        yield* harness.offerAndWait(
+          makeSubagentTaskStartedFrame({ taskId, toolUseId: sendMessage, uuid: uuid() }),
+        );
+        yield* harness.until(() => latestChild()?.status === "running");
+        assert.equal(latestChild()?.id, first?.id);
+        assert.equal(latestChild()?.runId, followUpTurn.runId);
+        assert.deepEqual(latestChild()?.tokenUsage, firstTokenUsage);
+        yield* harness.offerAndWait(
+          assistant({ id: "msg-two", model: liveModel, usage: usage(8, 2, 0, 5) }),
+        );
+        const followUpLiveUsage = expected(
+          firstTokenUsage.inputTokens + 10,
+          firstTokenUsage.cachedInputTokens + 2,
+          firstTokenUsage.cacheCreationTokens,
+          firstTokenUsage.outputTokens + 5,
+        );
+        yield* harness.until(
+          () =>
+            latestChild()?.executedModel === liveModel &&
+            latestChild()?.tokenUsage?.inputTokens === followUpLiveUsage.inputTokens,
+        );
+        assert.deepEqual(latestChild()?.tokenUsage, followUpLiveUsage);
+        const followUpDisk = line("msg-two", "req-4", diskModel, usage(11, 5, 0, 6));
+        if (source === "partial transcript") {
+          const filler = `${JSON.stringify({ type: "progress", padding: "x".repeat(3_500_000) })}\n`;
+          yield* fileSystem.writeFileString(transcript, filler.repeat(5) + followUpDisk, {
+            flag: "a",
+          });
+        }
+        yield* harness.offerAndWait(settle(sendMessage, "Follow-up audit."));
+        yield* harness.until(() => latestChild()?.result === "Follow-up audit.");
+        assert.equal(latestChild()?.id, first?.id);
+        assert.deepInclude(latestChild(), {
+          status: "completed",
+          executedModel: liveModel,
+          executionInstanceId: followUpTurn.modelSelection.instanceId,
+          tokenUsage: followUpLiveUsage,
+        });
+        if (source === "transcript") {
+          yield* fileSystem.writeFileString(transcript, followUpDisk, { flag: "a" });
+        }
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: uuid(),
+            result: "Audit complete.",
+            usage: usage(2, 3, 4, 5),
+            modelUsage: {
+              [turnInput.modelSelection.model]: ledgerUsage(3, 3, 4, 6),
+              [liveModel]: ledgerUsage(1, 6, 2, 8),
+            },
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        const refreshedFromDisk = source === "transcript" || source === "partial transcript";
+        assert.deepInclude(latestChild(), {
+          executedModel: refreshedFromDisk ? diskModel : liveModel,
+          tokenUsage: refreshedFromDisk ? expected(54, 29, 7, 18) : followUpLiveUsage,
+        });
+        const providerTurns = harness.events
+          .slice(firstTurnEventCount)
+          .flatMap((event) => (event.type === "provider_turn.updated" ? [event.providerTurn] : []));
+        assert.lengthOf(new Set(providerTurns.map((turn) => turn.id)), 1);
+        assert.isTrue(providerTurns.every((turn) => turn.nodeId === followUpTurn.rootNodeId));
+        assert.deepEqual(providerTurns.at(-1)?.turnTokenUsage?.otherUsage, {
+          inputTokens: 9,
+          cachedInputTokens: 6,
+          cacheCreationTokens: 2,
+          outputTokens: 8,
+        });
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "omits partial tokenUsage on a post-restart SendMessage reopen when the transcript is unavailable",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const configDir = yield* fileSystem.makeTempDirectoryScoped();
+        const taskId = "task-restart-missing-transcript";
+        const sendMessage = "toolu-send-after-restart";
+        const liveModel = "claude-native-live";
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        const turnInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: { ...harness.providerThread, status: "active" },
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-restart-missing-transcript"),
+          text: "Follow up on the prior subagent after restart.",
+          attachments: [],
+          providerTurnOrdinal: 2,
+          nativeThreadHasTurns: true,
+        });
+        yield* harness.runtime.startTurn(turnInput);
+        let sequence = 0;
+        const uuid = () => `00000000-0000-4000-8001-${String(++sequence).padStart(12, "0")}`;
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-root-send-restart",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendMessage,
+                  name: "SendMessage",
+                  input: { to: taskId, message: "Continue." },
+                },
+              ],
+            },
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeSubagentTaskStartedFrame({ taskId, toolUseId: sendMessage, uuid: uuid() }),
+        );
+        const latestChild = () =>
+          harness.events.findLast((event) => event.type === "subagent.updated")?.subagent;
+        yield* harness.until(() => latestChild()?.status === "running");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: sendMessage,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-wake-two",
+              model: liveModel,
+              content: [],
+              usage: {
+                input_tokens: 8,
+                cache_read_input_tokens: 2,
+                cache_creation_input_tokens: 0,
+                output_tokens: 5,
+              },
+            },
+          }),
+        );
+        yield* harness.until(() => latestChild()?.executedModel === liveModel);
+        assert.isUndefined(latestChild()?.tokenUsage);
+        yield* harness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId,
+            toolUseId: sendMessage,
+            summary: "Follow-up complete.",
+            uuid: uuid(),
+          }),
+        );
+        yield* harness.until(() => latestChild()?.status === "completed");
+        assert.deepInclude(latestChild(), {
+          status: "completed",
+          executedModel: liveModel,
+          executionInstanceId: turnInput.modelSelection.instanceId,
+        });
+        assert.isUndefined(latestChild()?.tokenUsage);
+        const subagentUpdates = harness.events.flatMap((event) =>
+          event.type === "subagent.updated" ? [event.subagent] : [],
+        );
+        assert.isTrue(subagentUpdates.every((subagent) => subagent.tokenUsage === undefined));
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "reconciles post-restart SendMessage usage without double counting Wake 2 or promoting stale Wake 1 transcripts",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const configDir = yield* fileSystem.makeTempDirectoryScoped();
+        const transcriptDir = NodePath.join(
+          configDir,
+          "projects",
+          "-workspace",
+          WAKE_NATIVE_SESSION,
+          "subagents",
+        );
+        yield* fileSystem.makeDirectory(transcriptDir, { recursive: true });
+        const line = (id: string, requestId: string, model: string, output: number) =>
+          JSON.stringify({
+            type: "assistant",
+            uuid: `uuid-${id}-${requestId}`,
+            requestId,
+            message: {
+              id,
+              model,
+              content: [{ type: "text", text: "Audit" }],
+              usage: { input_tokens: 1, output_tokens: output },
+            },
+          }) + "\n";
+
+        // Case 1: transcript already contains Wake 1 (100) + Wake 2 (5) when recovery runs.
+        const taskAlreadyFlushed = "task-restart-already-flushed";
+        const launchFlushed = "toolu-launch-flushed";
+        const sendFlushed = "toolu-send-flushed";
+        const wake1Model = "claude-wake1-disk";
+        const wake2LiveModel = "claude-wake2-live";
+        const wake2DiskModel = "claude-wake2-disk";
+        yield* fileSystem.writeFileString(
+          NodePath.join(transcriptDir, `agent-${taskAlreadyFlushed}.jsonl`),
+          line("msg-w1", "req-w1", wake1Model, 100) + line("msg-w2", "req-w2", wake2DiskModel, 5),
+        );
+        const flushedHarness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+          subagentLaunchToolUseId: launchFlushed,
+        });
+        yield* flushedHarness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: flushedHarness.threadId,
+            providerThread: { ...flushedHarness.providerThread, status: "active" },
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-restart-already-flushed"),
+            text: "Continue subagent after restart.",
+            attachments: [],
+            providerTurnOrdinal: 2,
+            nativeThreadHasTurns: true,
+          }),
+        );
+        let sequence = 0;
+        const uuid = () => `00000000-0000-4000-8002-${String(++sequence).padStart(12, "0")}`;
+        const latestIn = (harness: Effect.Success<typeof makeWakeHarness>, taskId: string) => {
+          const event = harness.events.findLast(
+            (
+              entry,
+            ): entry is Extract<
+              ProviderAdapter.ProviderAdapterV2Event,
+              { readonly type: "subagent.updated" }
+            > =>
+              entry.type === "subagent.updated" &&
+              entry.subagent.nativeTaskRef?.nativeId === taskId,
+          );
+          return event?.subagent;
+        };
+
+        yield* flushedHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-root-restart-flushed",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendFlushed,
+                  name: "SendMessage",
+                  input: { to: taskAlreadyFlushed, message: "Continue." },
+                },
+              ],
+            },
+          }),
+        );
+        yield* flushedHarness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId: taskAlreadyFlushed,
+            toolUseId: sendFlushed,
+            uuid: uuid(),
+          }),
+        );
+        yield* flushedHarness.until(
+          () => latestIn(flushedHarness, taskAlreadyFlushed)?.status === "running",
+        );
+        yield* flushedHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: launchFlushed,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-w2",
+              model: wake2LiveModel,
+              content: [],
+              usage: { input_tokens: 1, output_tokens: 5 },
+            },
+          }),
+        );
+        yield* flushedHarness.until(
+          () => latestIn(flushedHarness, taskAlreadyFlushed)?.executedModel === wake2LiveModel,
+        );
+        assert.isUndefined(latestIn(flushedHarness, taskAlreadyFlushed)?.tokenUsage);
+        yield* flushedHarness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId: taskAlreadyFlushed,
+            toolUseId: sendFlushed,
+            summary: "Done flushed.",
+            uuid: uuid(),
+          }),
+        );
+        yield* flushedHarness.until(
+          () => latestIn(flushedHarness, taskAlreadyFlushed)?.status === "completed",
+        );
+        // Reconciles to exact 105 (not double-counted 110).
+        assert.deepInclude(latestIn(flushedHarness, taskAlreadyFlushed), {
+          executedModel: wake2DiskModel,
+          tokenUsage: { inputTokens: 2, outputTokens: 105, includedInParentTurnUsage: true },
+        });
+
+        // Case 2: Wake-1-only transcript is restored before Wake 2 settles; must not override Wake 2 live model.
+        const taskStaleDisk = "task-restart-stale-disk";
+        const sendStale = "toolu-send-stale";
+        const staleTranscript = NodePath.join(transcriptDir, `agent-${taskStaleDisk}.jsonl`);
+        const staleHarness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        yield* staleHarness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: staleHarness.threadId,
+            providerThread: { ...staleHarness.providerThread, status: "active" },
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-restart-stale-disk"),
+            text: "Continue subagent after restart with stale disk.",
+            attachments: [],
+            providerTurnOrdinal: 2,
+            nativeThreadHasTurns: true,
+          }),
+        );
+        yield* staleHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-root-restart-stale",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendStale,
+                  name: "SendMessage",
+                  input: { to: taskStaleDisk, message: "Continue." },
+                },
+              ],
+            },
+          }),
+        );
+        yield* staleHarness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId: taskStaleDisk,
+            toolUseId: sendStale,
+            uuid: uuid(),
+          }),
+        );
+        yield* staleHarness.until(
+          () => latestIn(staleHarness, taskStaleDisk)?.status === "running",
+        );
+        yield* staleHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: sendStale,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-stale-w2",
+              model: wake2LiveModel,
+              content: [],
+              usage: { input_tokens: 1, output_tokens: 5 },
+            },
+          }),
+        );
+        yield* staleHarness.until(
+          () => latestIn(staleHarness, taskStaleDisk)?.executedModel === wake2LiveModel,
+        );
+        assert.isUndefined(latestIn(staleHarness, taskStaleDisk)?.tokenUsage);
+        yield* fileSystem.writeFileString(
+          staleTranscript,
+          line("msg-stale-w1", "req-sw1", wake1Model, 100) +
+            line("msg-stale-w2", "req-sw2", wake1Model, 2),
+        );
+        yield* staleHarness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId: taskStaleDisk,
+            toolUseId: sendStale,
+            summary: "Done stale.",
+            uuid: uuid(),
+          }),
+        );
+        yield* staleHarness.until(
+          () => latestIn(staleHarness, taskStaleDisk)?.status === "completed",
+        );
+        // Early 2-token disk copy for msg-stale-w2 does not cover the 5-token live copy.
+        assert.equal(latestIn(staleHarness, taskStaleDisk)?.executedModel, wake2LiveModel);
+        assert.isUndefined(latestIn(staleHarness, taskStaleDisk)?.tokenUsage);
+        // Once the full 5-token copy flushes, root result reconciles to exact 105.
+        yield* fileSystem.writeFileString(
+          staleTranscript,
+          line("msg-stale-w2", "req-sw2", wake2DiskModel, 5),
+          { flag: "a" },
+        );
+        yield* staleHarness.offerAndWait(makeResultFrame({ uuid: uuid(), result: "Done." }));
+        yield* Queue.take(staleHarness.terminalReceipts);
+        assert.deepInclude(latestIn(staleHarness, taskStaleDisk), {
+          executedModel: wake2DiskModel,
+          tokenUsage: { inputTokens: 2, outputTokens: 105, includedInParentTurnUsage: true },
+        });
+
+        // Case 3: in-process resume when Wake 1 settled without tokenUsage must omit Wake 2 partial totals.
+        const taskNoBaseline = "task-inprocess-no-baseline";
+        const launchNoBaseline = "toolu-launch-no-baseline";
+        const sendNoBaseline = "toolu-send-no-baseline";
+        const noBaselineHarness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        yield* noBaselineHarness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: noBaselineHarness.threadId,
+            providerThread: noBaselineHarness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-inprocess-no-baseline-1"),
+            text: "Start subagent.",
+            attachments: [],
+          }),
+        );
+        yield* noBaselineHarness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId: taskNoBaseline,
+            toolUseId: launchNoBaseline,
+            uuid: uuid(),
+          }),
+        );
+        yield* noBaselineHarness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId: taskNoBaseline,
+            toolUseId: launchNoBaseline,
+            summary: "Wake 1 settled without usage.",
+            uuid: uuid(),
+          }),
+        );
+        yield* noBaselineHarness.until(
+          () => latestIn(noBaselineHarness, taskNoBaseline)?.status === "completed",
+        );
+        assert.isUndefined(latestIn(noBaselineHarness, taskNoBaseline)?.tokenUsage);
+        yield* noBaselineHarness.offerAndWait(makeResultFrame({ uuid: uuid(), result: "Turn 1." }));
+        yield* Queue.take(noBaselineHarness.terminalReceipts);
+        yield* noBaselineHarness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: noBaselineHarness.threadId,
+            providerThread: { ...noBaselineHarness.providerThread, status: "active" },
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-inprocess-no-baseline-2"),
+            text: "Follow up.",
+            attachments: [],
+            providerTurnOrdinal: 2,
+            nativeThreadHasTurns: true,
+          }),
+        );
+        yield* noBaselineHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-root-send-no-baseline",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendNoBaseline,
+                  name: "SendMessage",
+                  input: { to: taskNoBaseline, message: "Continue." },
+                },
+              ],
+            },
+          }),
+        );
+        yield* noBaselineHarness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId: taskNoBaseline,
+            toolUseId: sendNoBaseline,
+            uuid: uuid(),
+          }),
+        );
+        yield* noBaselineHarness.until(
+          () => latestIn(noBaselineHarness, taskNoBaseline)?.status === "running",
+        );
+        yield* noBaselineHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: launchNoBaseline,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-nb-w2",
+              model: wake2LiveModel,
+              content: [],
+              usage: { input_tokens: 1, output_tokens: 5 },
+            },
+          }),
+        );
+        yield* noBaselineHarness.until(
+          () => latestIn(noBaselineHarness, taskNoBaseline)?.executedModel === wake2LiveModel,
+        );
+        assert.isUndefined(latestIn(noBaselineHarness, taskNoBaseline)?.tokenUsage);
+        yield* noBaselineHarness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId: taskNoBaseline,
+            toolUseId: sendNoBaseline,
+            summary: "Wake 2 done without transcript.",
+            uuid: uuid(),
+          }),
+        );
+        yield* noBaselineHarness.until(
+          () => latestIn(noBaselineHarness, taskNoBaseline)?.status === "completed",
+        );
+        assert.equal(latestIn(noBaselineHarness, taskNoBaseline)?.executedModel, wake2LiveModel);
+        assert.isUndefined(latestIn(noBaselineHarness, taskNoBaseline)?.tokenUsage);
+
+        // Case 4: post-restart reopen settling before any live frame must not overwrite SQLite with older disk totals.
+        const taskNoLive = "task-restart-no-live";
+        const sendNoLive = "toolu-send-no-live";
+        yield* fileSystem.writeFileString(
+          NodePath.join(transcriptDir, `agent-${taskNoLive}.jsonl`),
+          line("msg-nl-w1", "req-nl1", wake1Model, 100),
+        );
+        const noLiveHarness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        yield* noLiveHarness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: noLiveHarness.threadId,
+            providerThread: { ...noLiveHarness.providerThread, status: "active" },
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-restart-no-live"),
+            text: "Follow up after restart without live frames.",
+            attachments: [],
+            providerTurnOrdinal: 2,
+            nativeThreadHasTurns: true,
+          }),
+        );
+        yield* noLiveHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-root-send-no-live",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendNoLive,
+                  name: "SendMessage",
+                  input: { to: taskNoLive, message: "Continue." },
+                },
+              ],
+            },
+          }),
+        );
+        yield* noLiveHarness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId: taskNoLive,
+            toolUseId: sendNoLive,
+            uuid: uuid(),
+          }),
+        );
+        yield* noLiveHarness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId: taskNoLive,
+            toolUseId: sendNoLive,
+            summary: "Settled before any live assistant frame.",
+            uuid: uuid(),
+          }),
+        );
+        yield* noLiveHarness.until(
+          () => latestIn(noLiveHarness, taskNoLive)?.status === "completed",
+        );
+        assert.isUndefined(latestIn(noLiveHarness, taskNoLive)?.tokenUsage);
+        assert.isUndefined(latestIn(noLiveHarness, taskNoLive)?.executedModel);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   const subagentRouting = (
     events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
     nativeToolIds: ReadonlyArray<string>,
@@ -21146,6 +21938,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     Effect.gen(function* () {
       const harness = yield* makeWorkflowHarness;
       const now = yield* DateTime.now;
+      const executionInstanceId = ProviderInstanceId.make("claude-workflow-seat");
       const coordinatorTurnItems = () =>
         harness.events.filter(
           (event) =>
@@ -21162,6 +21955,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           attemptId: RunAttemptId.make("attempt-claude-workflow-members"),
           text: "Run the alpha workflow.",
           attachments: [],
+          modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, instanceId: executionInstanceId },
         }),
       );
       yield* launchWorkflow({
@@ -21188,6 +21982,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.equal(first?.title, "alpha:one");
       assert.equal(first?.prompt, "Reply with exactly: A1");
       assert.equal(first?.model, "claude-opus-5[1m]");
+      assert.equal(first?.executionInstanceId, executionInstanceId);
+      assert.equal(second?.executionInstanceId, executionInstanceId);
       assert.equal(first?.threadId, coordinator?.childThreadId);
       assert.equal(second?.threadId, coordinator?.childThreadId);
       assert.notEqual(first?.childThreadId, second?.childThreadId);

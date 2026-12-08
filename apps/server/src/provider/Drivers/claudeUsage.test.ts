@@ -57,6 +57,12 @@ describe("parseClaudeLine", () => {
     expect(text?.dedupeKey).toBe(toolUse?.dedupeKey);
     expect(text?.totals).toEqual(toolUse?.totals);
   });
+
+  it("preserves whitespace in usage model buckets", () => {
+    const model = " claude-fable-5 ";
+    const line = claudeLine({ messageId: "msg_1", contentType: "text", model });
+    expect(parseClaudeLine(line)[0]?.model).toBe(model);
+  });
 });
 
 describe("Claude advisor iterations", () => {

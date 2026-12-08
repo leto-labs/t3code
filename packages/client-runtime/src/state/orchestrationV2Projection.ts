@@ -2,6 +2,7 @@ import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import {
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
+  mergeOrchestrationV2SubagentTelemetry,
 } from "@t3tools/contracts";
 import type {
   MessageId,
@@ -413,12 +414,10 @@ export function applyOrchestrationV2ProjectionEvent(
       const next = restoreSubagentBodies(event.payload, current);
       return {
         ...base,
-        subagents: upsertEntity(base.subagents, {
-          ...next,
-          executedModel: next.executedModel ?? current?.executedModel,
-          executionInstanceId: next.executionInstanceId ?? current?.executionInstanceId,
-          tokenUsage: next.tokenUsage ?? current?.tokenUsage,
-        }),
+        subagents: upsertEntity(
+          base.subagents,
+          mergeOrchestrationV2SubagentTelemetry(next, current),
+        ),
       };
     }
     case "provider-session.attached":
