@@ -3430,7 +3430,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 event.payload.tokenUsage === undefined ||
                 event.payload.turnTokenUsage === undefined ||
                 event.payload.serviceTier === undefined ||
-                event.payload.turnTiming === undefined
+                event.payload.turnTiming === undefined ||
+                event.payload.baseInstructionsHash === undefined ||
+                event.payload.toolCallCount === undefined
                   ? yield* sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_turns

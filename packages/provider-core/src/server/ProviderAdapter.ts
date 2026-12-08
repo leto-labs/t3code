@@ -141,6 +141,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     providerTurn: OrchestrationV2ProviderTurn,
     /** Questions the adapter keeps open after this turn ends; the rest of the turn's are dismissed. */
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+    /** Persist late metadata updates even after the active run has settled. */
+    sessionScoped: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("node.updated"),

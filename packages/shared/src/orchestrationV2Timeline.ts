@@ -21,12 +21,16 @@ export function withPreviousProviderTurnUsage(
   const turnTokenUsage = next.turnTokenUsage ?? current.turnTokenUsage;
   const serviceTier = next.serviceTier ?? current.serviceTier;
   const turnTiming = next.turnTiming ?? current.turnTiming;
+  const baseInstructionsHash = next.baseInstructionsHash ?? current.baseInstructionsHash;
+  const toolCallCount = next.toolCallCount ?? current.toolCallCount;
   return {
     ...next,
     ...(tokenUsage === undefined ? {} : { tokenUsage }),
     ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
     ...(serviceTier === undefined ? {} : { serviceTier }),
     ...(turnTiming === undefined ? {} : { turnTiming }),
+    ...(baseInstructionsHash === undefined ? {} : { baseInstructionsHash }),
+    ...(toolCallCount === undefined ? {} : { toolCallCount }),
   };
 }
 

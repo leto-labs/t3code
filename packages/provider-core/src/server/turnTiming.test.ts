@@ -43,6 +43,21 @@ describe("resolveProviderTurnServiceTier", () => {
 });
 
 describe("TurnTimingTracker", () => {
+  it("counts distinct tools observed across start, end, and detached calls", () => {
+    const tracker = new TurnTimingTracker({ turnStartedAt: at(0) });
+    assert.strictEqual(tracker.toolCallCount, 0);
+
+    tracker.onToolStart("command-1", at(10));
+    tracker.onToolStart("command-1", at(20));
+    tracker.onToolEnd("command-1", at(30));
+    tracker.onToolStart("command-1", at(40));
+    tracker.onToolEnd("completed-only-1", at(45));
+    tracker.recordToolCall("detached-1");
+    tracker.recordToolCall("detached-1");
+
+    assert.strictEqual(tracker.toolCallCount, 3);
+  });
+
   it("computes queue, multi-call inference, foreground tool, median TTFT, and outputTokPerS", () => {
     const tracker = new TurnTimingTracker({
       runRequestedAt: at(0),

@@ -6859,6 +6859,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const now = yield* DateTime.now;
           const completedAt = completedAtForStatus(status, now);
           const isDetachedTool = flavor.toolContinuesDetached?.(toolCall) === true;
+          context.timing.recordToolCall(toolCall.toolCallId);
           if (completedAt !== null) {
             context.startedTimingTools.delete(toolCall.toolCallId);
             context.openYieldableToolIds.delete(toolCall.toolCallId);
@@ -11214,6 +11215,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ...(tokenUsage === undefined ? {} : { tokenUsage }),
             turnTokenUsage,
             turnTiming,
+            toolCallCount: context.timing.toolCallCount,
           };
         };
 
