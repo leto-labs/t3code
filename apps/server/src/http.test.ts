@@ -300,6 +300,8 @@ describe("Auto Pool routing hints", () => {
         const poolId = ProviderInstanceId.make("codex_auto");
         const alice = codexAutoFixture("alice", emittedAt);
         const bob = codexAutoFixture("bob", emittedAt);
+        const charlie = codexAutoFixture("charlie", emittedAt);
+        const danaId = ProviderInstanceId.make("dana");
         const members = [alice, bob];
         const store = AutoPoolRoutingHintsStore.makeAutoPoolRoutingHintsStore();
         const layerState = Layer.mergeAll(
@@ -318,10 +320,17 @@ describe("Auto Pool routing hints", () => {
                   driver: "codex",
                   enabled: true,
                   config: {
-                    autoPoolMemberIds: members.map((member) => member.instance.instanceId),
+                    autoPoolMemberIds: [
+                      alice.instance.instanceId,
+                      charlie.instance.instanceId,
+                      bob.instance.instanceId,
+                      danaId,
+                    ],
                     autoPoolMaxRunningTurns: 2,
                   },
                 },
+                [charlie.instance.instanceId]: { driver: "codex", enabled: false },
+                [danaId]: { driver: "codex", enabled: false },
                 [ProviderInstanceId.make("malformed_disabled_pool")]: {
                   driver: "codex",
                   enabled: false,
@@ -334,7 +343,10 @@ describe("Auto Pool routing hints", () => {
           ),
           Layer.provide(
             Layer.mock(ProviderRegistry.ProviderRegistry, {
-              getProviders: Effect.sync(() => members.map((member) => member.read())),
+              getProviders: Effect.sync(() => [
+                ...members.map((member) => member.read()),
+                { ...charlie.read(), enabled: false, status: "disabled" as const },
+              ]),
             }),
           ),
         );
@@ -374,7 +386,11 @@ describe("Auto Pool routing hints", () => {
           const snapshot = Effect.fnUntraced(function* (response: Response) {
             expect(response.status).toBe(200);
             expect(response.headers.get("cache-control")).toBe("no-store");
-            return yield* decodeAutoPoolHintsSnapshot(yield* Effect.promise(() => response.json()));
+            const result = yield* decodeAutoPoolHintsSnapshot(
+              yield* Effect.promise(() => response.json()),
+            );
+            expect(Object.keys(result.pools[poolId]?.accounts ?? {})).toEqual(["alice", "bob"]);
+            return result;
           });
           expect((yield* send("GET")).status).toBe(401);
           expect((yield* send("GET", "unscoped")).status).toBe(403);
@@ -502,8 +518,13 @@ describe("Auto Pool routing hints", () => {
             pools: {
               [poolId]: {
                 accounts: {
-                  alice: { assignedThreads: 1, recentQuotaFailures: 1 },
-                  bob: { floorPercent: 5, hintedRank: null },
+                  alice: {
+                    assignedThreads: 1,
+                    recentQuotaFailures: 1,
+                    nativeRank: 2,
+                    hintedRank: null,
+                  },
+                  bob: { floorPercent: 5, nativeRank: 1, hintedRank: null },
                 },
               },
             },

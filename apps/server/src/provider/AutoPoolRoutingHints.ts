@@ -98,23 +98,22 @@ const make = Effect.gen(function* () {
           const assignmentId = `${assignment.memberId}\0${assignment.accountKey}`;
           assigned.set(assignmentId, (assigned.get(assignmentId) ?? 0) + 1);
         }
-        const members = memberIds.map((memberId, order) => {
+        const members = memberIds.flatMap((memberId, order) => {
           const provider = providers.get(memberId);
-          const key = provider === undefined ? undefined : autoPoolAccountKey(provider);
+          if (provider?.enabled !== true) return [];
+          const key = autoPoolAccountKey(provider);
           const accountKey = key ?? memberId;
           const activeTurns = load.count(accountKey);
-          const headroom =
-            provider === undefined ? undefined : autoPoolHeadroom(provider, undefined, now, true);
-          const exhausted = provider !== undefined && autoPoolExhausted(provider, undefined, now);
+          const headroom = autoPoolHeadroom(provider, undefined, now, true);
+          const exhausted = autoPoolExhausted(provider, undefined, now);
           const candidate =
-            provider !== undefined &&
             autoPoolSubscriptionEligible(provider) &&
             key !== undefined &&
             headroom !== undefined &&
             !exhausted
               ? { memberId, order, running: activeTurns, headroom }
               : undefined;
-          return { memberId, key, accountKey, activeTurns, headroom, exhausted, candidate };
+          return [{ memberId, key, accountKey, activeTurns, headroom, exhausted, candidate }];
         });
         const candidates = members.flatMap(({ candidate }) => candidate ?? []);
         const ranks = (ranked: typeof candidates) =>
