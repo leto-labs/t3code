@@ -951,6 +951,7 @@ function metadataUpdateContinuation(
     ? undefined
     : {
         type: "message.dispatch",
+        origin: "mcp_send",
         commandId: command.commandId,
         threadId: command.threadId,
         messageId: command.continuation.messageId,
@@ -962,6 +963,35 @@ function metadataUpdateContinuation(
       };
 }
 
+function deriveOrchestrationV2MessageOrigin(
+  command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+): NonNullable<OrchestrationV2ConversationMessage["origin"]> {
+  if (command.scheduledTaskId !== undefined) return "scheduled_task";
+  if (command.origin !== undefined) return command.origin;
+  if (command.delegatedCompletion !== undefined || command.notification !== undefined)
+    return "wake";
+  if (
+    command.idleCompaction !== undefined ||
+    command.restartContinuationOfRunId !== undefined ||
+    command.usageLimitContinuationOfRunId !== undefined ||
+    command.safeguardsContinuationOfRunId !== undefined
+  )
+    return "recovery";
+  if (command.creationSource === "mcp") return "mcp_send";
+  if (command.createdBy === "user" && command.creationSource === "mobile") return "human_mobile";
+  if (command.createdBy === "user" && command.creationSource === "web") return "human_web";
+  return "system";
+}
+
+function messageProvenance(
+  message: Pick<OrchestrationV2ConversationMessage, "origin" | "clientTag">,
+) {
+  return {
+    ...(message.origin === undefined ? {} : { origin: message.origin }),
+    ...(message.clientTag === undefined ? {} : { clientTag: message.clientTag }),
+  };
+}
+
 // A later command for the first message would leave the new thread committed with no run,
 // and every client would show it idle until that command landed.
 function threadCreateInitialMessage(
@@ -971,6 +1001,7 @@ function threadCreateInitialMessage(
   const { workspaceStrategy, ...message } = command.initialMessage;
   return {
     ...message,
+    ...(command.workflowRun === undefined ? {} : { origin: "workflow" as const }),
     type: "message.dispatch",
     commandId: command.commandId,
     threadId: command.threadId,
@@ -3488,6 +3519,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? {}
             : { idleCompaction: queuedMessage.idleCompaction }),
         }),
+        ...messageProvenance(queuedMessage),
         ...(freshContext ? { freshContext: true } : {}),
         providerThreadId: queuedProviderThread.id,
         inputIntent: "queued_turn",
@@ -4109,6 +4141,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode: { type: "queue_after_active" },
         createdBy: message.createdBy,
         creationSource: message.creationSource,
+        ...messageProvenance(message),
         ...(message.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: message.scheduledTaskId }),
@@ -4786,6 +4819,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           threadId: command.threadId,
           messageId: wakeMessage.messageId,
+          origin: "wake",
           text: wakeMessage.text,
           notification: {
             ...wakeMessage.notification,
@@ -7271,6 +7305,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
     readonly createdBy: OrchestrationV2ConversationMessage["createdBy"];
     readonly creationSource: OrchestrationV2ConversationMessage["creationSource"];
+    readonly origin?: OrchestrationV2ConversationMessage["origin"];
+    readonly clientTag?: OrchestrationV2ConversationMessage["clientTag"];
     readonly scheduledTaskId?: OrchestrationV2ConversationMessage["scheduledTaskId"];
     readonly senderThreadId?: OrchestrationV2ConversationMessage["senderThreadId"];
     readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
@@ -7420,6 +7456,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const message: OrchestrationV2ConversationMessage = {
           createdBy: input.createdBy,
           creationSource: input.creationSource,
+          ...messageProvenance(input),
           ...(input.delegatedCompletion === undefined
             ? {}
             : { delegatedCompletion: input.delegatedCompletion }),
@@ -7445,6 +7482,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const turnItem: OrchestrationV2TurnItem = {
           createdBy: input.createdBy,
           creationSource: input.creationSource,
+          ...messageProvenance(input),
           ...(input.scheduledTaskId === undefined
             ? {}
             : { scheduledTaskId: input.scheduledTaskId }),
@@ -7844,6 +7882,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       rootNodeId: nextRootNodeId,
       activeAttemptId: nextAttemptId,
       userMessageId: input.messageId,
+      ...(input.origin === undefined ? {} : { triggerOrigin: input.origin }),
+      ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
       status: "starting",
       contextHandoffId: restartHandoff?.id ?? targetRun.contextHandoffId,
     };
@@ -8128,6 +8168,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: { readonly skipMessageQuestionSupersession?: boolean },
   ) {
+    const origin = deriveOrchestrationV2MessageOrigin(command);
+    const clientTag = command.clientTag === undefined ? {} : { clientTag: command.clientTag };
+    const provenance = { origin, ...clientTag };
+    const runProvenance = { triggerOrigin: origin, ...clientTag };
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -9101,6 +9145,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         attachments: command.attachments,
         createdBy: command.createdBy,
         creationSource: command.creationSource,
+        ...provenance,
         ...(command.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: command.scheduledTaskId }),
@@ -9389,6 +9434,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection,
         providerThreadId: queuedProviderThread.id,
         userMessageId: command.messageId,
+        ...runProvenance,
         rootNodeId,
         activeAttemptId: attemptId,
         status: "queued",
@@ -9468,6 +9514,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const message: OrchestrationV2ConversationMessage = {
         createdBy: command.createdBy,
         creationSource: command.creationSource,
+        ...provenance,
         ...(command.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: command.scheduledTaskId }),
@@ -9843,6 +9890,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection,
         providerThreadId,
         userMessageId: command.messageId,
+        ...runProvenance,
         rootNodeId,
         activeAttemptId: attemptId,
         status: dispatchMode.type === "defer_start" ? "preparing" : "starting",
@@ -9906,6 +9954,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const message: OrchestrationV2ConversationMessage = {
         createdBy: command.createdBy,
         creationSource: command.creationSource,
+        ...provenance,
         ...(command.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: command.scheduledTaskId }),
@@ -9930,6 +9979,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const turnItem: OrchestrationV2TurnItem = {
         createdBy: command.createdBy,
         creationSource: command.creationSource,
+        ...provenance,
         ...(command.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: command.scheduledTaskId }),
@@ -10696,6 +10746,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection,
       providerThreadId: providerThread.id,
       userMessageId: command.messageId,
+      ...runProvenance,
       rootNodeId,
       activeAttemptId: attemptId,
       status: "starting",
@@ -10760,6 +10811,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const message: OrchestrationV2ConversationMessage = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
+      ...provenance,
       ...(command.scheduledTaskId === undefined
         ? {}
         : { scheduledTaskId: command.scheduledTaskId }),
@@ -10783,6 +10835,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const turnItem: OrchestrationV2TurnItem = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
+      ...provenance,
       ...(command.scheduledTaskId === undefined
         ? {}
         : { scheduledTaskId: command.scheduledTaskId }),
@@ -11428,6 +11481,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const childMessageCommand = {
         type: "message.dispatch",
+        origin: "delegated_task",
+        ...(command.clientTag === undefined ? {} : { clientTag: command.clientTag }),
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         commandId: command.commandId,
@@ -13182,6 +13237,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           threadId: command.threadId,
           messageId: wake.messageId,
+          origin: "wake",
           text: wake.text,
           notification: { ...wake.notification, sourceRunId: run.id },
           attachments: [],
@@ -13243,6 +13299,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
+      const responderActor = command.createdBy ?? "user";
+      const responderSource = command.creationSource ?? "server";
+      const answerOrigin =
+        responderActor === "agent" || responderSource === "mcp"
+          ? "mcp_async_answer"
+          : responderActor === "system"
+            ? "system"
+            : "human_async_answer";
+      const answerProvenance = {
+        createdBy: responderActor,
+        creationSource: responderSource,
+        origin: answerOrigin,
+        ...(command.clientTag === undefined ? {} : { clientTag: command.clientTag }),
+      } as const;
       const context = yield* projectionStore
         .getRuntimeResponseContext(command.threadId, command.requestId)
         .pipe(
@@ -13459,8 +13529,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {
               messageId: MessageId.make(`approval-feedback:${command.requestId}`),
               text: command.feedback,
-              createdBy: "user" as const,
-              creationSource: "server" as const,
             }
           : runtimeRequest.responseCapability.type === "live" &&
               replies.length > 0 &&
@@ -13468,8 +13536,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? {
                 messageId: MessageId.make(`async-answer:${command.requestId}`),
                 text: replies.join("\n\n"),
-                createdBy: command.createdBy,
-                creationSource: command.creationSource ?? "server",
               }
             : undefined;
       if (userReply !== undefined) {
@@ -13490,8 +13556,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             text: userReply.text,
             attachments: [],
             streaming: false,
-            createdBy: userReply.createdBy,
-            creationSource: userReply.creationSource,
+            ...answerProvenance,
             createdAt: now,
             updatedAt: now,
           },
@@ -13529,8 +13594,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             inputIntent: "steer",
             text: userReply.text,
             attachments: [],
-            createdBy: userReply.createdBy,
-            creationSource: userReply.creationSource,
+            ...answerProvenance,
           },
         });
       }
@@ -13647,8 +13711,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: MessageId.make(`async-answer:${command.requestId}`),
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
-          createdBy: "user" as const,
-          creationSource: "server" as const,
+          ...answerProvenance,
           dispatchMode,
         };
         yield* dispatchMessage(answer, events, effects, {
@@ -14082,6 +14145,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.context ? { context: queuedMessage.context } : {}),
       createdBy: queuedMessage.createdBy,
       creationSource: queuedMessage.creationSource,
+      ...messageProvenance(queuedMessage),
       ...(queuedMessage.scheduledTaskId === undefined
         ? {}
         : { scheduledTaskId: queuedMessage.scheduledTaskId }),
@@ -17663,7 +17727,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const parentNode = parentTask.nodes.find((candidate) => candidate.id === task.id);
       const parentTurnItem = parentTask.turnItems.find(
-        (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
+        (candidate): candidate is Extract<OrchestrationV2TurnItem, { type: "subagent" }> =>
+          candidate.type === "subagent" && candidate.subagentId === task.id,
       );
       const updatedTask: OrchestrationV2Subagent = {
         ...task,

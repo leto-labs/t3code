@@ -143,7 +143,7 @@ layer("064_CanonicalizeThreadPullRequestLinks", (it) => {
       `;
 
       assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 64 }), [
-        [64, "CanonicalizeThreadPullRequestLinks"],
+        ["upstream", 64, "CanonicalizeThreadPullRequestLinks"],
       ]);
       const [damagedThread] = yield* sql<{ readonly payload_json: string }>`
         SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = 'damaged'
@@ -185,6 +185,7 @@ layer("064_CanonicalizeThreadPullRequestLinks", (it) => {
       `;
       assert.equal(v1?.payload_json, v1Payload);
 
+      yield* runMigrations();
       const maintenance = yield* ProjectionReplay.ProjectionReplay;
       assert.isTrue((yield* maintenance.rebuild).valid);
       for (const [host, repository, id] of [

@@ -7,6 +7,7 @@ import {
   RunId,
   ThreadId,
   OrchestrationV2RunStatus,
+  OrchestrationV2ClientTag,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -55,6 +56,7 @@ const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
   parameters: Schema.Struct({
     threadId: Schema.optional(ThreadId),
     message: Schema.optional(Schema.String.check(Schema.isMaxLength(120000))),
+    clientTag: Schema.optional(OrchestrationV2ClientTag),
     attachments: Schema.Array(McpAttachmentInput).check(
       Schema.isMinLength(1),
       Schema.isMaxLength(8),

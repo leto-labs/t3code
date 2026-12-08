@@ -76,6 +76,7 @@ export function limitRecoveryCommand(
   const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}`;
   return {
     type: "message.dispatch",
+    origin: "recovery",
     commandId: CommandId.make(`limit-resume:${deliveryIdentity}`),
     messageId: MessageId.make(`limit-resume:${deliveryIdentity}`),
     threadId: thread.id,

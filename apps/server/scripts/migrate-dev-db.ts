@@ -766,7 +766,7 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
     sizeBytes: Number(size),
     projects: pruned.projects,
     eventCount: pruned.eventCount,
-    executedMigrations: executedMigrations.map(([id, name]) => `${id}_${name}`),
+    executedMigrations: executedMigrations.map(([ledger, id, name]) => `${ledger}:${id}_${name}`),
   };
 }, Effect.scoped);
 

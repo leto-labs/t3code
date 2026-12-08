@@ -2,48 +2,69 @@
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 
-import { migrationManifest } from "./Migrations.ts";
+import { BUILD_DATABASE_MIGRATION, migrationCompatibility } from "./migrationBuild.ts";
+import {
+  FORK_MIGRATION_TABLE,
+  type MigrationLedgers,
+  migrationHead,
+  UPSTREAM_MIGRATION_TABLE,
+} from "./migrationLedgers.ts";
 
-export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
-
-/** Migrations the database records, read-only. A missing or new database records none; one that
- * exists but cannot be read is null, since its history is unknown. */
-export function recordedMigrations(
-  databasePath: string,
-): ReadonlyArray<{ readonly id: number; readonly name: string }> | null {
+/** Reads both migration ledgers in one read-only snapshot. An unreadable database returns null. */
+export function recordedMigrations(databasePath: string): MigrationLedgers | null {
   let db: NodeSqlite.DatabaseSync;
   try {
     db = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
   } catch {
-    return NodeFS.existsSync(databasePath) ? null : [];
+    try {
+      return NodeFS.statSync(databasePath, { throwIfNoEntry: false }) === undefined
+        ? { upstream: [], fork: [], hasManagedLaunchTables: false }
+        : null;
+    } catch {
+      return null;
+    }
   }
   try {
-    const hasTable = db
+    db.exec("BEGIN");
+    const tables = db
       .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
+        `SELECT name FROM sqlite_schema WHERE type = 'table'
+         AND (name IN (?, ?) OR name GLOB 'managed_launch_*')`,
       )
-      .get();
-    if (hasTable === undefined) return [];
-    return db
-      .prepare("SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id")
-      .all()
-      .map((row) => ({ id: Number(row.migration_id), name: String(row.name) }));
+      .all(UPSTREAM_MIGRATION_TABLE, FORK_MIGRATION_TABLE);
+    const names = new Set(tables.map(({ name }) => String(name)));
+    const readLedger = (table: typeof UPSTREAM_MIGRATION_TABLE | typeof FORK_MIGRATION_TABLE) =>
+      names.has(table)
+        ? db
+            .prepare(`SELECT migration_id, name FROM "${table}" ORDER BY migration_id`)
+            .all()
+            .map(({ migration_id, name }) => ({ id: Number(migration_id), name: String(name) }))
+        : [];
+    const result = {
+      upstream: readLedger(UPSTREAM_MIGRATION_TABLE),
+      fork: readLedger(FORK_MIGRATION_TABLE),
+      hasManagedLaunchTables: [...names].some((name) => name.startsWith("managed_launch_")),
+    };
+    db.exec("COMMIT");
+    return result;
   } catch {
     return null;
   } finally {
     try {
       db.close();
     } catch {
-      // A read-only handle has nothing to flush; the result above already stands.
+      // A read-only handle has nothing to flush.
     }
   }
 }
 
-/** Highest migration the database holds once this build's startup migrations have run. A newer
- * build may have recorded more than this build knows. Undefined when the database is unreadable. */
+/** Compatibility scalar advertised after startup, including schema recorded by a newer build. */
 export function databaseMigrationHead(databasePath: string): number | undefined {
   const recorded = recordedMigrations(databasePath);
   return recorded === null
     ? undefined
-    : Math.max(BUILD_MIGRATION_HEAD, ...recorded.map(({ id }) => id));
+    : Math.max(
+        BUILD_DATABASE_MIGRATION,
+        migrationCompatibility(migrationHead(recorded.upstream), migrationHead(recorded.fork)),
+      );
 }

@@ -310,6 +310,8 @@ function messageFromHistoryTurnItem(
       streaming: false,
       createdBy: item.createdBy,
       creationSource: item.creationSource,
+      ...(item.origin === undefined ? {} : { origin: item.origin }),
+      ...(item.clientTag === undefined ? {} : { clientTag: item.clientTag }),
       createdAt: item.startedAt ?? item.updatedAt,
       updatedAt: item.updatedAt,
       ...(item.context === undefined ? {} : { context: item.context }),
