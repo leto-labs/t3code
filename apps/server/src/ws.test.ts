@@ -22,6 +22,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   NodeId,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
@@ -42,6 +43,9 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+  type OrchestrationV2ServerCommand,
   WS_METHODS,
   WsRpcGroup,
   WsServerRefreshProvidersRpc,
@@ -185,6 +189,7 @@ import * as GuestShareService from "./guest/GuestShareService.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import * as McpToolAccessTestkit from "./mcp/McpToolAccess.testkit.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
@@ -3155,6 +3160,129 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect("stamps WebSocket launch, send, and response provenance at intake", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:provenance");
+    const seen: OrchestrationV2ServerCommand[] = [];
+    const launches: ThreadLaunchService.ThreadLaunchInput[] = [];
+    const scopes = [AuthOrchestrationOperateScope];
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({ enqueueCommand: (effect) => effect }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        dispatch: (command) =>
+          Effect.sync(() => seen.push(command)).pipe(
+            Effect.as({ sequence: 1, storedEvents: [], replayed: true }),
+          ),
+      }),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        resolveClientWorkspaceStrategy: (input) => Effect.succeed(input.workspaceStrategy),
+        checkWorktreeBase: () => Effect.void,
+        launch: (input) =>
+          Effect.sync(() => {
+            launches.push(input);
+            return {
+              threadId,
+              resumed: true,
+              projection: McpToolAccessTestkit.idleThreadProjection(
+                McpToolAccessTestkit.liveThreadShell(threadId),
+              ),
+            };
+          }),
+      }),
+    );
+    const client = yield* RpcTest.makeClient(WsRpcGroup).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("provenance-test"),
+            subject: "provenance-test",
+            method: "browser-session-cookie",
+            scopes,
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+      ),
+    );
+    const message = {
+      messageId: MessageId.make("message:provenance"),
+      text: "Start work.",
+      attachments: [],
+      clientTag: "client-tag",
+    };
+    for (const creationSource of ["mobile", "mcp"] as const) {
+      yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread]({
+        commandId: CommandId.make(`command:launch:${creationSource}`),
+        threadId,
+        projectId: ProjectId.make("project:provenance"),
+        title: "Work",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "example" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "root" },
+        creationSource,
+        initialMessage: message,
+      });
+    }
+    yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+      type: "message.dispatch",
+      commandId: CommandId.make("command:send"),
+      threadId,
+      createdBy: "agent",
+      creationSource: "mcp",
+      scheduledTaskId: ScheduledTaskId.make("scheduled-task:spoofed"),
+      origin: "mcp_send",
+      dispatchMode: { type: "start_immediately" },
+      ...message,
+    });
+    yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("command:answer"),
+      threadId,
+      requestId: RuntimeRequestId.make("request:provenance"),
+      createdBy: "agent",
+      creationSource: "mcp",
+      answers: { choice: "Continue" },
+    });
+
+    assert.include(launches[0], { createdBy: "user", creationSource: "mobile" });
+    assert.include(launches[0]?.initialMessage, {
+      origin: "human_mobile",
+      clientTag: "client-tag",
+    });
+    assert.include(launches[1], { createdBy: "user", creationSource: "web" });
+    assert.include(launches[1]?.initialMessage, { origin: "human_web" });
+    assert.include(seen[0], {
+      createdBy: "user",
+      creationSource: "web",
+      origin: "human_web",
+      clientTag: "client-tag",
+    });
+    assert.notProperty(seen[0], "scheduledTaskId");
+    assert.include(seen[1], { createdBy: "user", creationSource: "web" });
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+  ),
 );
 
 it.effect(

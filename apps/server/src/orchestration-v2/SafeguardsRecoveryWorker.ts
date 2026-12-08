@@ -27,6 +27,7 @@ function safeguardsRotationCommand(input: {
   const commandId = safeguardsRotationCommandId(input.threadId, input.failedRun.id);
   return {
     type: "message.dispatch",
+    origin: "recovery",
     commandId,
     messageId: MessageId.make(commandId),
     threadId: input.threadId,

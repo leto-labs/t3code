@@ -8,6 +8,7 @@ import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2CreationSource,
   OrchestrationV2DomainEvent,
+  OrchestrationV2MessageOrigin,
   OrchestrationV2ProviderRef,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
@@ -117,12 +118,14 @@ export function makeSubagentConversationArtifacts(input: {
   readonly role: "user" | "assistant";
   readonly text: string;
   readonly workflowScript?: boolean;
+  readonly origin?: OrchestrationV2MessageOrigin;
   readonly ordinal: number;
   readonly now: DateTime.Utc;
 }): {
   readonly message: OrchestrationV2ConversationMessage;
   readonly turnItem: OrchestrationV2TurnItem;
 } {
+  const origin = input.origin ?? (input.workflowScript === true ? "workflow" : "system");
   const message: OrchestrationV2ConversationMessage = {
     createdBy: "agent",
     creationSource: "provider",
@@ -131,6 +134,7 @@ export function makeSubagentConversationArtifacts(input: {
     runId: null,
     nodeId: input.rootNodeId,
     role: input.role,
+    ...(input.role === "user" ? { origin } : {}),
     ...(input.role === "user" && input.senderThreadId !== undefined
       ? { senderThreadId: input.senderThreadId }
       : {}),
@@ -168,6 +172,7 @@ export function makeSubagentConversationArtifacts(input: {
           createdBy: "agent",
           creationSource: "provider",
           type: "user_message",
+          origin,
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.workflowScript === undefined ? {} : { workflowScript: input.workflowScript }),
           inputIntent: "turn_start",

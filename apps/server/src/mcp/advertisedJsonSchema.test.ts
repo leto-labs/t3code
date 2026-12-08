@@ -1,3 +1,4 @@
+import { OrchestrationV2Command, OrchestrationV2ThreadLaunchInput } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
@@ -112,4 +113,83 @@ it("advertises null for t3_queue beforeRunId, which moves a queued message to th
   expect(schema.properties.beforeRunId).toEqual({
     anyOf: [{ type: "string" }, { type: "null" }],
   });
+});
+
+const decodeThreadSend = Schema.decodeUnknownSync(
+  OrchestratorToolkit.tools.t3_thread_send.parametersSchema,
+);
+const decodeThreadLaunch = Schema.decodeUnknownSync(
+  ProjectToolkit.tools.t3_thread_launch.parametersSchema,
+);
+const decodeCreateThreads = Schema.decodeUnknownSync(
+  OrchestratorToolkit.tools.create_threads.parametersSchema,
+);
+const decodeDelegateTask = Schema.decodeUnknownSync(
+  OrchestratorToolkit.tools.delegate_task.parametersSchema,
+);
+const decodeWsLaunch = Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchInput);
+const decodeWsCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
+
+it("accepts trimmed client tags and rejects invalid tags at MCP and WS boundaries", () => {
+  const threadId = "thread:example";
+  const modelSelection = { instanceId: "codex", model: "example" };
+  const draft = { text: "Start work.", attachments: [] };
+  const launch = {
+    commandId: "command:launch",
+    projectId: "project:example",
+    title: "Work",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    workspaceStrategy: { type: "root" },
+  };
+  const checks = [
+    (clientTag: string) =>
+      decodeThreadSend({
+        threadId,
+        message: draft.text,
+        clientTag,
+      }).clientTag,
+    (clientTag: string) =>
+      decodeThreadLaunch({
+        title: launch.title,
+        message: draft.text,
+        clientTag,
+      }).clientTag,
+    (clientTag: string) =>
+      decodeCreateThreads({
+        threads: [{ prompt: draft.text, clientTag }],
+      }).threads[0]?.clientTag,
+    (clientTag: string) =>
+      decodeDelegateTask({
+        task: draft.text,
+        clientTag,
+      }).clientTag,
+    (clientTag: string) =>
+      decodeWsLaunch({
+        ...launch,
+        initialMessage: { ...draft, clientTag },
+      }).initialMessage?.clientTag,
+    (clientTag: string) => {
+      const command = decodeWsCommand({
+        type: "message.dispatch",
+        commandId: "command:send",
+        threadId,
+        messageId: "message:example",
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "start_immediately" },
+        ...draft,
+        clientTag,
+      });
+      return command.type === "message.dispatch" ? command.clientTag : undefined;
+    },
+  ];
+  for (const decode of checks) {
+    const longest = "a".repeat(128);
+    expect(decode(`  ${longest}  `)).toBe(longest);
+    expect(() => decode("")).toThrow();
+    expect(() => decode("  ")).toThrow();
+    expect(() => decode("a".repeat(129))).toThrow();
+  }
 });

@@ -2689,7 +2689,9 @@ export const layerWsRpc = (
                         ThreadManagementService.withCreationProvenance(command, {
                           createdBy: "user",
                           creationSource:
-                            "creationSource" in command ? command.creationSource : "web",
+                            "creationSource" in command && command.creationSource === "mobile"
+                              ? "mobile"
+                              : "web",
                         }),
                         {
                           managesProviders:
@@ -2994,6 +2996,11 @@ export const layerWsRpc = (
                                   ? {}
                                   : { messageId: input.initialMessage.messageId }),
                                 text: input.initialMessage.text,
+                                origin:
+                                  input.creationSource === "mobile" ? "human_mobile" : "human_web",
+                                ...(input.initialMessage.clientTag === undefined
+                                  ? {}
+                                  : { clientTag: input.initialMessage.clientTag }),
                                 attachments: input.initialMessage.attachments,
                                 ...(input.initialMessage.context === undefined
                                   ? {}
@@ -3001,7 +3008,7 @@ export const layerWsRpc = (
                               },
                             }),
                         createdBy: "user",
-                        creationSource: input.creationSource ?? "web",
+                        creationSource: input.creationSource === "mobile" ? "mobile" : "web",
                       }),
                     ),
                     Effect.provide(intakeContext),

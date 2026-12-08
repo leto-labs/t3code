@@ -232,7 +232,13 @@ it.effect.each(["approval-required", "auto-accept-edits", "auto", "full-access"]
       const declined = yield* target.call({ action: "respond", decision: "decline" });
       expect(declined.isError).not.toBe(true);
       expect(target.dispatched).toMatchObject([
-        { type: "runtime-request.respond", requestId: target.requestId, decision: "decline" },
+        {
+          type: "runtime-request.respond",
+          requestId: target.requestId,
+          decision: "decline",
+          createdBy: "agent",
+          creationSource: "mcp",
+        },
       ]);
     }).pipe(Effect.provide(target.layer));
   },

@@ -466,12 +466,15 @@ it.effect.each(
       assert.equal(wire.messages[0]?.text, task.prompt);
       assert.equal(wire.messages[0]?.scheduledTaskId, task.id);
       assert.equal(wire.messages[0]?.createdBy, createdBy);
+      assert.equal(wire.messages[0]?.origin, "scheduled_task");
+      assert.equal(wire.runs[0]?.triggerOrigin, "scheduled_task");
       const turnItem = wire.turnItems.find(
         (item): item is Extract<typeof item, { type: "user_message" }> =>
           item.type === "user_message",
       );
       assert.equal(turnItem?.text, task.prompt);
       assert.equal(turnItem?.scheduledTaskId, task.id);
+      assert.equal(turnItem?.origin, "scheduled_task");
     }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerScheduledTasks)));
   },
 );
@@ -641,8 +644,28 @@ it.effect("a run asked for a result stores what its agent submits once it fits t
     });
     const launched = yield* launches.launch({
       ...input,
-      initialMessage: { ...input.initialMessage!, outputSchema },
+      initialMessage: {
+        ...input.initialMessage!,
+        origin: "human_web",
+        clientTag: "launch-tag",
+        outputSchema,
+      },
     });
+    assert.include(launched.projection.messages[0], {
+      origin: "human_web",
+      clientTag: "launch-tag",
+    });
+    assert.include(launched.projection.runs[0], {
+      triggerOrigin: "human_web",
+      clientTag: "launch-tag",
+    });
+    assert.include(
+      launched.projection.turnItems.find((item) => item.type === "user_message"),
+      {
+        origin: "human_web",
+        clientTag: "launch-tag",
+      },
+    );
     const submit = (command: string, json: string) =>
       threads.submitRunOutput({
         threadId: launched.threadId,

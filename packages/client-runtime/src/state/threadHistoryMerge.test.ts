@@ -877,6 +877,8 @@ describe("threadHistoryMerge", () => {
                 type: "user_message",
                 createdBy: "user",
                 creationSource: "web",
+                origin: "human_web",
+                clientTag: "history-tag",
                 inputIntent: "turn_start",
                 messageId: messageId as never,
                 text,
@@ -1022,6 +1024,7 @@ describe("threadHistoryMerge", () => {
       "msg-queued",
     ]);
     expect(merged.messages[1]).toBe(u1Msg);
+    expect(merged.messages[2]).toMatchObject({ origin: "human_web", clientTag: "history-tag" });
     expect(merged.messages.findLast((message) => message.role === "user")?.id).toBe(queuedMsg.id);
 
     // Even when runs[] omits the queued run and timestamps tie, older restored prompts stay ahead.

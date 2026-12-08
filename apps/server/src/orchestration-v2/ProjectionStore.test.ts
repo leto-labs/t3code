@@ -3786,7 +3786,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     "worktree path and title lookups skip deleted threads, and can include archived ones",
     () => threadWorktreePathsIncludeArchivedOnRequest,
   );
-  it.effect("keeps a run's explicit queue marker through a run.updated that omits it", () =>
+  it.effect("preserves recorded queue and provenance fields through lifecycle writes", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const threadId = yield* addRolledBackRecoveryCandidate("explicit-queue-stale-update");
@@ -3802,11 +3802,67 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           occurredAt: now,
           payload,
         });
-      yield* update("marked", { ...run, explicitQueue: true });
+      yield* update("marked", {
+        ...run,
+        explicitQueue: true,
+        triggerOrigin: "human_mobile",
+        clientTag: "mobile-tag",
+      });
       yield* update("completed", { ...run, status: "completed", completedAt: now });
       const updated = (yield* store.getThreadProjection(threadId)).runs[0];
       assert.equal(updated?.status, "completed");
       assert.equal(updated?.explicitQueue, true);
+      assert.equal(updated?.triggerOrigin, "human_mobile");
+      assert.equal(updated?.clientTag, "mobile-tag");
+      const message = {
+        id: run.userMessageId,
+        threadId,
+        runId: run.id,
+        nodeId: run.rootNodeId,
+        role: "user" as const,
+        text: "Send work",
+        attachments: [],
+        streaming: false,
+        createdBy: "user" as const,
+        creationSource: "mobile" as const,
+        createdAt: now,
+        updatedAt: now,
+      };
+      for (const payload of [
+        { ...message, origin: "human_mobile" as const, clientTag: "mobile-tag" },
+        { ...message, text: "Updated work" },
+      ]) {
+        yield* store.apply({
+          id: EventId.make(`event:message-updated:${payload.text}`),
+          type: "message.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload,
+        });
+      }
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepStrictEqual(
+        yield* sql`
+        SELECT trigger_origin, client_tag FROM orchestration_v2_projection_runs WHERE run_id = ${run.id}
+      `,
+        [{ trigger_origin: "human_mobile", client_tag: "mobile-tag" }],
+      );
+      assert.deepStrictEqual(
+        yield* sql`
+          SELECT origin, client_tag, json_extract(payload_json, '$.origin') AS json_origin,
+            json_extract(payload_json, '$.clientTag') AS json_tag
+          FROM orchestration_v2_projection_messages WHERE message_id = ${message.id}
+        `,
+        [
+          {
+            origin: "human_mobile",
+            client_tag: "mobile-tag",
+            json_origin: "human_mobile",
+            json_tag: "mobile-tag",
+          },
+        ],
+      );
     }),
   );
   it.effect("records restart-cancelled work without regressing a run that completed since", () =>

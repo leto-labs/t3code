@@ -2598,14 +2598,17 @@ describe("OrchestratorMcpService provider resolution", () => {
           target: { driverKind: ProviderDriverKind.make("codex") },
           mode: "async",
           clientRequestId: "delegate-driver-skip-disabled-1",
+          clientTag: "delegate-tag",
         });
         assert.equal(result.status, "running");
         const commands = yield* Ref.get(dispatched);
         assert.equal(commands.length, 1);
         const request = commands[0] as {
           modelSelection: { instanceId: string; model: string };
+          clientTag?: string;
         };
         assert.equal(request.modelSelection.instanceId, altInstanceId);
+        assert.equal(request.clientTag, "delegate-tag");
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );
@@ -2832,13 +2835,35 @@ describe("OrchestratorMcpService provider resolution", () => {
           // The creation receipt exists, but this prompt has not been accepted yet.
           const withPrompt = {
             ...request,
-            threads: [{ ...request.threads[0]!, prompt: "Start work." }],
+            threads: [{ ...request.threads[0]!, prompt: "Start work.", clientTag: "create-tag" }],
           };
           const started = yield* service.createThreads(scope, withPrompt);
           assert.equal(started.threads[0]?.threadId, child.threadId);
           const before = yield* orchestrator.getThreadProjection(child.threadId);
           assert.deepEqual(before.runs[0]?.modelSelection, selection);
+          assert.equal(before.runs[0]?.triggerOrigin, "mcp_launch");
+          assert.equal(before.runs[0]?.clientTag, "create-tag");
+          assert.equal(before.messages[0]?.origin, "mcp_launch");
+          assert.equal(before.messages[0]?.clientTag, "create-tag");
           assert.equal(before.messages.length, 1);
+          const sendTarget = yield* service.createThreads(scope, {
+            ...request,
+            clientRequestId: "send-target",
+          });
+          const sent = yield* service.sendToThread(scope, {
+            threadId: sendTarget.threads[0]!.threadId,
+            message: "Start a tagged run.",
+            clientTag: "send-tag",
+          });
+          const sentProjection = yield* orchestrator.getThreadProjection(sent.threadId);
+          assert.equal(sentProjection.messages[0]?.origin, "mcp_send");
+          assert.equal(sentProjection.messages[0]?.clientTag, "send-tag");
+          assert.equal(sentProjection.runs[0]?.triggerOrigin, "mcp_send");
+          assert.equal(sentProjection.runs[0]?.clientTag, "send-tag");
+          const sentItem = sentProjection.turnItems.find((item) => item.type === "user_message");
+          assert.equal(sentItem?.origin, "mcp_send");
+          assert.equal(sentItem?.clientTag, "send-tag");
+
           const empty = yield* service.createThreads(scope, {
             ...request,
             clientRequestId: "empty",

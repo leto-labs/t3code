@@ -3369,6 +3369,7 @@ const make = Effect.gen(function* () {
           const result = yield* threadManagement
             .dispatch({
               type: "delegated_task.request",
+              ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
               createdBy: "agent",
               creationSource: "mcp",
               commandId,
@@ -3734,6 +3735,8 @@ const make = Effect.gen(function* () {
                         index,
                       }),
                       text: request.prompt,
+                      origin: "mcp_launch" as const,
+                      ...(request.clientTag === undefined ? {} : { clientTag: request.clientTag }),
                       attachments: [],
                     };
               const created = yield* threadManagement
@@ -4141,6 +4144,8 @@ const make = Effect.gen(function* () {
             : {}),
           messageId,
           text: input.message,
+          origin: "mcp_send",
+          ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
           attachments: [],
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),

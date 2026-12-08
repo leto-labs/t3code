@@ -105,6 +105,8 @@ export const layer = McpToolAccess.toLayer(
               messageId,
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
               text: input.message ?? "",
+              origin: "mcp_send",
+              ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
               attachments,
               mode: "auto",
               createdBy: "agent",

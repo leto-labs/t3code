@@ -242,6 +242,7 @@ const make = Effect.gen(function* () {
       : threads
           .dispatch({
             type: "message.dispatch",
+            origin: "mcp_send",
             commandId: CommandId.make(`command:thread-import:${threadId}:continue`),
             threadId,
             messageId: threadMoveMessageId(threadId),

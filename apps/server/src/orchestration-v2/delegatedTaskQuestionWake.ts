@@ -53,6 +53,7 @@ export function delegatedTaskQuestionWake(
       : `environmentId ${task.remoteChild.environmentId}, threadId ${task.remoteChild.threadId}`;
   return {
     type: "message.dispatch",
+    origin: "wake",
     commandId: CommandId.make(`server:${messageId.slice("message:".length)}`),
     threadId: task.threadId,
     messageId,

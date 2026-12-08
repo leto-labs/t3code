@@ -1156,6 +1156,12 @@ function preserveRunRecordedFields(
   if (current === undefined) return next;
   return {
     ...next,
+    ...(next.triggerOrigin === undefined && current.triggerOrigin !== undefined
+      ? { triggerOrigin: current.triggerOrigin }
+      : {}),
+    ...(next.clientTag === undefined && current.clientTag !== undefined
+      ? { clientTag: current.clientTag }
+      : {}),
     ...(next.delegatedCompletion === undefined && current.delegatedCompletion !== undefined
       ? { delegatedCompletion: current.delegatedCompletion }
       : {}),
@@ -1372,11 +1378,22 @@ export function applyToProjection(
         ...base,
         runtimeRequests: upsertById(base.runtimeRequests, event.payload),
       };
-    case "message.updated":
+    case "message.updated": {
+      const current =
+        event.payload.role === "user"
+          ? base.messages.find((message) => message.id === event.payload.id)
+          : undefined;
+      const origin = event.payload.origin ?? current?.origin;
+      const clientTag = event.payload.clientTag ?? current?.clientTag;
       return {
         ...base,
-        messages: upsertById(base.messages, event.payload),
+        messages: upsertById(base.messages, {
+          ...event.payload,
+          ...(origin === undefined ? {} : { origin }),
+          ...(clientTag === undefined ? {} : { clientTag }),
+        }),
       };
+    }
     case "turn-item.updated":
       return withLocalVisibleTurnItems({
         ...base,
@@ -2672,18 +2689,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
     `;
 
-    const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
-      CASE
-        WHEN json_type(excluded.payload_json, ${path}) IS NULL
-          AND json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
-        THEN json_set(
-          ${payload},
-          ${path},
-          orchestration_v2_projection_runs.payload_json -> ${path}
-        )
-        ELSE ${payload}
-      END
-    `;
+    const keepRecordedRunField = (
+      payload: Statement.Fragment,
+      field: string,
+      column?: Statement.Fragment,
+    ) => {
+      const path = `$.${field}`;
+      const recordedValue =
+        column === undefined
+          ? sql`orchestration_v2_projection_runs.payload_json -> ${path}`
+          : sql`CASE WHEN ${column} IS NOT NULL THEN json_quote(${column}) END`;
+      return sql`
+        CASE
+          WHEN json_type(excluded.payload_json, ${path}) IS NULL AND (${recordedValue}) IS NOT NULL
+          THEN json_set(${payload}, ${path}, json(${recordedValue}))
+          ELSE ${payload}
+        END
+      `;
+    };
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     const keepRecordedRunOutput = (payload: Statement.Fragment) => sql`
       CASE
@@ -2973,6 +2996,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status,
                 requested_at,
                 completed_at,
+                trigger_origin,
+                client_tag,
                 payload_json
               )
               VALUES (
@@ -2985,6 +3010,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.status},
                 ${stringField(payload, "requestedAt")},
                 ${nullableStringField(payload, "completedAt")},
+                ${event.payload.triggerOrigin ?? null},
+                ${event.payload.clientTag ?? null},
                 ${payloadJson}
               )
               ON CONFLICT(run_id)
@@ -2997,13 +3024,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status = excluded.status,
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
+                trigger_origin = COALESCE(excluded.trigger_origin, orchestration_v2_projection_runs.trigger_origin),
+                client_tag = COALESCE(excluded.client_tag, orchestration_v2_projection_runs.client_tag),
                 payload_json = ${keepRecordedRunOutput(
                   keepRecordedRunField(
                     keepRecordedRunField(
-                      keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                      "$.restartCancelledBackgroundWork",
+                      keepRecordedRunField(
+                        keepRecordedRunField(
+                          keepRecordedRunField(sql`excluded.payload_json`, "delegatedCompletion"),
+                          "restartCancelledBackgroundWork",
+                        ),
+                        "explicitQueue",
+                      ),
+                      "triggerOrigin",
+                      sql`orchestration_v2_projection_runs.trigger_origin`,
                     ),
-                    "$.explicitQueue",
+                    "clientTag",
+                    sql`orchestration_v2_projection_runs.client_tag`,
                   ),
                 )}
             `;
@@ -3475,6 +3512,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 streaming,
                 created_at,
                 updated_at,
+                origin,
+                client_tag,
                 payload_json,
                 search_text
               )
@@ -3487,6 +3526,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${booleanInt(event.payload.streaming)},
                 ${createdAt},
                 ${updatedAt},
+                ${event.payload.role === "user" ? (event.payload.origin ?? null) : null},
+                ${event.payload.clientTag ?? null},
                 ${payloadJson},
                 ${event.payload.streaming ? null : readableSearchText(event.payload.text)}
               )
@@ -3499,7 +3540,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 streaming = excluded.streaming,
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at,
-                payload_json = excluded.payload_json,
+                origin = CASE WHEN excluded.role = 'user' THEN
+                  COALESCE(excluded.origin, orchestration_v2_projection_messages.origin)
+                END,
+                client_tag = COALESCE(excluded.client_tag, orchestration_v2_projection_messages.client_tag),
+                payload_json = CASE
+                  WHEN excluded.role <> 'user' THEN excluded.payload_json
+                  ELSE json_patch(excluded.payload_json, json_object(
+                    'origin', COALESCE(excluded.origin, orchestration_v2_projection_messages.origin),
+                    'clientTag', COALESCE(excluded.client_tag, orchestration_v2_projection_messages.client_tag)
+                  ))
+                END,
                 search_text = excluded.search_text
             `;
               break;

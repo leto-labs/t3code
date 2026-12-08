@@ -22021,6 +22021,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         threadMessages(harness.events, first?.childThreadId).map((event) => event.message.text),
         ["Reply with exactly: A1"],
       );
+      assert.equal(
+        threadMessages(harness.events, first?.childThreadId)[0]?.message.origin,
+        "workflow",
+      );
       assert.deepEqual(
         threadMessages(harness.events, second?.childThreadId).map((event) => event.message.text),
         ["Reply with exactly: A2"],

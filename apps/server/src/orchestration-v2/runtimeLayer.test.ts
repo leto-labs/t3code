@@ -2199,6 +2199,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId!,
           task: "Research the sources.",
+          clientTag: "delegation-tag",
           modelSelection,
           runtimeMode: "full-access",
           interactionMode: "default",
@@ -2206,7 +2207,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         });
         const childThreadId = (yield* orchestrator.getThreadProjection(parentThreadId))
           .subagents[0]!.childThreadId!;
-        const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+        const child = yield* orchestrator.getThreadProjection(childThreadId);
+        const childRun = child.runs[0]!;
+        assert.equal(childRun.triggerOrigin, "delegated_task");
+        assert.equal(childRun.clientTag, "delegation-tag");
+        assert.equal(child.messages[0]?.origin, "delegated_task");
+        assert.equal(child.messages[0]?.clientTag, "delegation-tag");
+        const item = child.turnItems.find((item) => item.type === "user_message");
+        assert.equal(item?.origin, "delegated_task");
+        assert.equal(item?.clientTag, "delegation-tag");
         const requestId = RuntimeRequestId.make(`${childThreadId}:question`);
         return {
           wakeMessageId: MessageId.make(
@@ -2757,45 +2766,65 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
-  it.effect("sends an async answer's files as attachments on the answer message", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("runtime-async-question-files");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("runtime-async-question-files-create"),
-        createdBy: "user",
-        creationSource: "web",
-        threadId,
-        projectId: ProjectId.make("runtime-async-question-files-project"),
-        title: "Async question with files",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
-      const screenshot = {
-        type: "image" as const,
-        id: createAttachmentId(threadId)!,
-        name: "screen.png",
-        mimeType: "image/png",
-        sizeBytes: 3,
-      };
-      yield* orchestrator.dispatch({
-        type: "runtime-request.respond",
-        commandId: CommandId.make("runtime-async-question-files-answer"),
-        threadId,
-        requestId,
-        answers: { color: "", sizes: ["Small"], note: "" },
-        attachmentsByQuestionId: { color: [screenshot] },
-      });
-      const answered = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(answered.messages.length, 1);
-      assert.equal(answered.messages[0]?.text, "Which color?\n\nWhich sizes?\nSmall");
-      assert.deepEqual(answered.messages[0]?.attachments, [screenshot]);
-    }),
+  it.effect.each([
+    { createdBy: "user", creationSource: "web", origin: "human_async_answer" },
+    { createdBy: "user", creationSource: "mobile", origin: "human_async_answer" },
+    { createdBy: "agent", creationSource: "mcp", origin: "mcp_async_answer" },
+  ] as const)(
+    "records async answer provenance from $creationSource",
+    ({ createdBy, creationSource, origin }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make(`runtime-async-question-files:${creationSource}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${threadId}:create`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make("runtime-async-question-files-project"),
+          title: "Async question with files",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+        const screenshot = {
+          type: "image" as const,
+          id: createAttachmentId(threadId)!,
+          name: "screen.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+        };
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`${threadId}:answer`),
+          threadId,
+          requestId,
+          answers: { color: "", sizes: ["Small"], note: "" },
+          attachmentsByQuestionId: { color: [screenshot] },
+          createdBy,
+          creationSource,
+          clientTag: "answer-tag",
+        });
+        const answered = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(answered.messages.length, 1);
+        assert.equal(answered.messages[0]?.text, "Which color?\n\nWhich sizes?\nSmall");
+        assert.deepEqual(answered.messages[0]?.attachments, [screenshot]);
+        const message = answered.messages[0]!;
+        assert.equal(message.id, `async-answer:${requestId}`);
+        assert.equal(message.createdBy, createdBy);
+        assert.equal(message.creationSource, creationSource);
+        assert.equal(message.origin, origin);
+        assert.equal(message.clientTag, "answer-tag");
+        assert.equal(answered.runs[0]?.triggerOrigin, origin);
+        assert.equal(answered.runs[0]?.clientTag, "answer-tag");
+        const item = answered.turnItems.find((item) => item.type === "user_message");
+        assert.equal(item?.origin, origin);
+        assert.equal(item?.clientTag, "answer-tag");
+      }),
   );
 
   it.effect("dismisses message-capable questions directly and while settling", () =>

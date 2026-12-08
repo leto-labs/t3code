@@ -1377,6 +1377,8 @@ it.effect("enforces issued MCP client access on stateless thread calls", () =>
       const args = {
         projectId,
         title: "Stateless launch",
+        message: "Start work.",
+        clientTag: "  launch-tag  ",
         modelSelection,
         workspaceStrategy,
         runtimeMode: "full-access",
@@ -1390,6 +1392,15 @@ it.effect("enforces issued MCP client access on stateless thread calls", () =>
       expect(launches).toHaveLength(1);
       expect(launches[0]?.workspaceStrategy).toEqual(workspaceStrategy);
       expect(launches[0]?.runtimeMode).toBe("full-access");
+      expect(launches[0]?.initialMessage).toMatchObject({
+        origin: "mcp_launch",
+        clientTag: "launch-tag",
+      });
+      for (const clientTag of ["   ", "a".repeat(129)]) {
+        const rejected = yield* call(full.token, "t3_thread_launch", { ...args, clientTag });
+        expect(rejected).toMatchObject({ result: { isError: true } });
+      }
+      expect(launches).toHaveLength(1);
     }),
   ).pipe(Effect.provide(layerClientSessions.pipe(Layer.provideMerge(NodeHttpServer.layerTest)))),
 );

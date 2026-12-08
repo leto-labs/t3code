@@ -372,10 +372,16 @@ export function applyOrchestrationV2ProjectionEvent(
       // Lifecycle updates carry the run as it was when the turn started. What the run returned
       // is written by its own event, and an update without it must not take it away.
       const known = base.runs.find((run) => run.id === event.payload.id);
-      const run =
-        event.payload.output === undefined && known?.output !== undefined
-          ? { ...event.payload, output: known.output }
-          : event.payload;
+      const triggerOrigin = event.payload.triggerOrigin ?? known?.triggerOrigin;
+      const clientTag = event.payload.clientTag ?? known?.clientTag;
+      const run = {
+        ...event.payload,
+        ...(event.payload.output === undefined && known?.output !== undefined
+          ? { output: known.output }
+          : {}),
+        ...(triggerOrigin === undefined ? {} : { triggerOrigin }),
+        ...(clientTag === undefined ? {} : { clientTag }),
+      };
       const next = { ...base, runs: upsertEntity(base.runs, run) };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";
@@ -467,8 +473,22 @@ export function applyOrchestrationV2ProjectionEvent(
     }
     case "runtime-request.updated":
       return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };
-    case "message.updated":
-      return { ...base, messages: upsertEntity(base.messages, event.payload) };
+    case "message.updated": {
+      const current =
+        event.payload.role === "user"
+          ? base.messages.find((message) => message.id === event.payload.id)
+          : undefined;
+      const origin = event.payload.origin ?? current?.origin;
+      const clientTag = event.payload.clientTag ?? current?.clientTag;
+      return {
+        ...base,
+        messages: upsertEntity(base.messages, {
+          ...event.payload,
+          ...(origin === undefined ? {} : { origin }),
+          ...(clientTag === undefined ? {} : { clientTag }),
+        }),
+      };
+    }
     case "plan.updated":
       return { ...base, plans: upsertEntity(base.plans, event.payload) };
     case "turn-item.updated": {

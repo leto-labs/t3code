@@ -447,6 +447,10 @@ export const layerExecutor: Layer.Layer<
                         },
                         createdBy: message.createdBy,
                         creationSource: message.creationSource,
+                        ...(message.origin === undefined ? {} : { origin: message.origin }),
+                        ...(message.clientTag === undefined
+                          ? {}
+                          : { clientTag: message.clientTag }),
                         ...(message.delegatedCompletion === undefined
                           ? {}
                           : { delegatedCompletion: message.delegatedCompletion }),
