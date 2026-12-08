@@ -112,16 +112,20 @@ Most code changes do not need an internal documentation change. Agents can read 
 - Do not commit implementation plans, research notes, or agent scratch files (keep temporary material outside the worktree).
 - Track active maintainer work in its GitHub issue or project item; external proposals belong in Ideas discussions. A merged PR is the implementation record.
 
-## Fork: models and delegation
+## Fork: models, delegation, and overrides
 
-This fork runs agents through pooled provider instances. Pick by the job:
+This fork runs agents through pooled provider instances (`codex_auto`, `claude_auto`, `antigravity` — never single account instances, so pools can balance quota). Pick by the job using the approved 5-model matrix only:
 
-- **Main thread, hard problems:** Gemini 4 Neon at high effort through `antigravity`.
-- **Second opinion, or fallback when Neon is unavailable:** Claude Opus through `claude_auto`.
-- **Implementation lanes and independent reviews:** GPT Sol through `codex_auto`. Codex work in this fork may use the `ultrafast` service tier.
-- **Deep, open-ended problems:** Fable.
+- **Human-read `main`/`meta` coordinator threads:** Gemini 4 Neon through `antigravity` (reserve Neon for human-read orchestration rather than hard-code implementation lanes).
+- **Implementation lanes, deep debugging, and independent reviews:** GPT Sol through `codex_auto`, or Claude Opus through `claude_auto` at `medium` or `xhigh` effort (never Opus `high`, and never Haiku or other unapproved models).
+- **Deep, open-ended research and design:** Fable.
+- **Service tier and effort selection:** Do not apply blanket Codex `ultrafast`. Defer `serviceTier` and effort tiers to `t3-fleet plan`, defaulting to `standard` when fleet headroom (`f_inf`) is below `0.75`.
 
-Route Codex through `codex_auto`, Claude through `claude_auto` and Gemini through `antigravity`, never a single account instance, so the pools can balance quota.
+The following fork rules override conflicting upstream guidance in this file:
+
+- **Worktrees:** Use T3-managed worktrees (`workspaceStrategy` / `t3_worktree_handoff` / `isolation: "worktree"`) rather than manual `git worktree add` (except where a fork maintenance skill explicitly manages sibling release worktrees).
+- **Verification & CI:** Local-first validation (`vp run check:changed`, targeted tests, `vp run typecheck`, `openspec validate --specs --strict`, and local release smoke tests) is authoritative; do not defer full verification to GitHub Actions CI, which is backup/artifact storage only.
+- **Model selection for verification:** Never use Haiku (or other unapproved budget models); use the free `Replay (dev)` provider or an approved model from the 5-model matrix above.
 
 ## Where code lives
 
