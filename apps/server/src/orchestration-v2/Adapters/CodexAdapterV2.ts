@@ -1,6 +1,7 @@
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
+import { readCodexBaseInstructionsHash } from "../../provider/codexBaseInstructionsHash.ts";
 import {
   revertCodexThread,
   revertCodexThreadAfterTurn,
@@ -1899,15 +1900,24 @@ function codexUserMcpServers(
   );
 }
 
+const CodexThreadRollout = Schema.Struct({
+  id: Schema.String,
+  path: Schema.optional(Schema.NullOr(Schema.String)),
+});
+const isCodexThreadRolloutResponse = Schema.is(Schema.Struct({ thread: CodexThreadRollout }));
+
 const decodeCodexResumeMetadata = Schema.decodeUnknownEffect(
   Schema.Struct({
-    thread: Schema.Struct({ id: Schema.String, updatedAt: Schema.Number }),
+    thread: Schema.Struct({
+      ...CodexThreadRollout.fields,
+      updatedAt: Schema.Number,
+    }),
     serviceTier: Schema.optional(Schema.NullOr(Schema.String)),
   }),
 );
 
 const CodexChildSelection = Schema.Struct({
-  thread: Schema.Struct({ id: Schema.String }),
+  thread: CodexThreadRollout,
   model: Schema.NullOr(Schema.String),
   reasoningEffort: Schema.optional(Schema.NullOr(Schema.String)),
   serviceTier: Schema.optional(Schema.NullOr(Schema.String)),
@@ -1917,7 +1927,7 @@ const decodeCodexChildModel = Schema.decodeUnknownEffect(CodexChildSelection);
 const decodeCodexChildThread = Schema.decodeUnknownEffect(
   Schema.Struct({
     thread: Schema.Struct({
-      id: Schema.String,
+      ...CodexThreadRollout.fields,
       model: Schema.optional(Schema.NullOr(Schema.String)),
       reasoningEffort: Schema.optional(Schema.NullOr(Schema.String)),
     }),
@@ -2612,6 +2622,60 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         );
         /** Completed by thread/closed after this connection unsubscribes from the native thread. */
         const threadClosings = new Map<string, Deferred.Deferred<void>>();
+        const MAX_ROLLOUT_CACHE_ENTRIES = 256;
+        const rolloutPathByNativeThread = new Map<string, string>();
+        const baseInstructionsHashByRolloutPath = new Map<string, string | null>();
+        const subagentRolloutLookups = new Map<string, Fiber.Fiber<void, never>>();
+        const rememberBounded = <V>(map: Map<string, V>, key: string, value: V) => {
+          map.delete(key);
+          map.set(key, value);
+          while (map.size > MAX_ROLLOUT_CACHE_ENTRIES) {
+            const oldest = map.keys().next().value;
+            if (oldest === undefined) break;
+            map.delete(oldest);
+          }
+        };
+        const readBounded = <V>(map: Map<string, V>, key: string) => {
+          const value = map.get(key);
+          if (value !== undefined) rememberBounded(map, key, value);
+          return value;
+        };
+        const rememberRolloutPath = (thread: typeof CodexThreadRollout.Type) => {
+          if (thread.path) rememberBounded(rolloutPathByNativeThread, thread.id, thread.path);
+        };
+        const rememberBaseInstructionsHash = (rolloutPath: string, hash: string) => {
+          rememberBounded(baseInstructionsHashByRolloutPath, rolloutPath, hash);
+        };
+        const cachedBaseInstructionsHashForThread = (nativeThreadId: string | null | undefined) => {
+          const rolloutPath =
+            nativeThreadId == null
+              ? undefined
+              : readBounded(rolloutPathByNativeThread, nativeThreadId);
+          return rolloutPath === undefined
+            ? undefined
+            : (readBounded(baseInstructionsHashByRolloutPath, rolloutPath) ?? undefined);
+        };
+        const baseInstructionsHashForThread = Effect.fnUntraced(function* (
+          nativeThreadId: string | null | undefined,
+        ) {
+          if (nativeThreadId == null) return undefined;
+          const rolloutPath = readBounded(rolloutPathByNativeThread, nativeThreadId);
+          if (rolloutPath === undefined) return undefined;
+          const cached = readBounded(baseInstructionsHashByRolloutPath, rolloutPath);
+          if (cached !== undefined) return cached ?? undefined;
+          let timedOut = false;
+          const hash = yield* readCodexBaseInstructionsHash(rolloutPath, {
+            onTimeout: () => {
+              timedOut = true;
+            },
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Digest.Digest, digest),
+          );
+          if (hash !== undefined) rememberBaseInstructionsHash(rolloutPath, hash);
+          else if (timedOut) rememberBounded(baseInstructionsHashByRolloutPath, rolloutPath, null);
+          return hash;
+        });
         // Codex keeps a loaded thread's config overrides across an in-place thread/resume, and
         // fails every turn once one names a stdio MCP server the config no longer defines.
         const pinnedStdioMcpServers = new Map<string, ReadonlySet<string>>();
@@ -3148,6 +3212,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ? undefined
                 : reportedServiceTierByThread.get(nativeThreadId)),
           );
+          const baseInstructionsHash = cachedBaseInstructionsHashForThread(nativeThreadId);
           yield* emitProviderEvent({
             type: "provider_turn.updated",
             driver: CODEX_PROVIDER,
@@ -3167,6 +3232,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               startedAt: input.startedAt,
               completedAt: null,
               ...(initialServiceTier === undefined ? {} : { serviceTier: initialServiceTier }),
+              ...(baseInstructionsHash === undefined ? {} : { baseInstructionsHash }),
             },
           });
           yield* rememberRootProviderThread(input.turnInput.providerThread);
@@ -3858,6 +3924,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ...(providerTurnOrdinal > 1 ? { reopen: true, result: null } : {}),
             });
             const now = yield* DateTime.now;
+            const baseInstructionsHash = cachedBaseInstructionsHashForThread(
+              subagent.providerThread.nativeThreadRef?.nativeId,
+            );
             yield* emitProviderEvent({
               type: "provider_thread.updated",
               driver: CODEX_PROVIDER,
@@ -3885,6 +3954,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 status: "running",
                 startedAt: turn.startedAt,
                 completedAt: null,
+                ...(baseInstructionsHash === undefined ? {} : { baseInstructionsHash }),
               },
             });
             yield* emitProviderEvent({
@@ -4224,13 +4294,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             for (const pendingTurn of pendingTurns) {
               yield* emitSubagentProviderTurnStarted(subagent, pendingTurn);
             }
-            if (task.model === null) {
-              yield* client.raw
+            const needModel = task.model === null;
+            const needRollout = !rolloutPathByNativeThread.has(input.nativeThreadId);
+            if ((needModel || needRollout) && !subagentRolloutLookups.has(input.nativeThreadId)) {
+              const lookup = yield* client.raw
                 .request("thread/read", { threadId: input.nativeThreadId, includeTurns: false })
                 .pipe(
                   Effect.flatMap(decodeCodexChildThread),
+                  Effect.tap((response) =>
+                    Effect.sync(() => {
+                      if (response.thread.id === input.nativeThreadId) {
+                        rememberRolloutPath(response.thread);
+                      }
+                    }),
+                  ),
                   Effect.map((response): typeof CodexChildSelection.Type | null =>
-                    response.thread.id === input.nativeThreadId && response.thread.model?.trim()
+                    needModel &&
+                    response.thread.id === input.nativeThreadId &&
+                    response.thread.model?.trim()
                       ? {
                           thread: response.thread,
                           model: response.thread.model,
@@ -4239,18 +4320,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       : null,
                   ),
                   Effect.orElseSucceed(() => null),
-                  Effect.filterOrElse(
-                    (response) => !(response === null),
-                    (_response) =>
-                      client.raw
-                        .request("thread/resume", {
-                          threadId: input.nativeThreadId,
-                          excludeTurns: true,
-                        })
-                        .pipe(Effect.flatMap(decodeCodexChildModel)),
-                  ),
+                  Effect.flatMap((response) => {
+                    if (!needModel) return Effect.succeed(null);
+                    if (response !== null) return Effect.succeed(response);
+                    return client.raw
+                      .request("thread/resume", {
+                        threadId: input.nativeThreadId,
+                        excludeTurns: true,
+                      })
+                      .pipe(Effect.flatMap(decodeCodexChildModel));
+                  }),
                   Effect.timeout("5 seconds"),
                   Effect.flatMap((response) => {
+                    if (response === null) return Effect.void;
+                    if (response.thread.id === input.nativeThreadId) {
+                      rememberRolloutPath(response.thread);
+                    }
                     if (
                       response.thread.id === input.nativeThreadId &&
                       response.serviceTier !== undefined
@@ -4268,8 +4353,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       : Effect.void;
                   }),
                   Effect.ignore,
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      subagentRolloutLookups.delete(input.nativeThreadId);
+                    }),
+                  ),
                   Effect.forkIn(scope),
                 );
+              if (lookup.pollUnsafe() === undefined) {
+                subagentRolloutLookups.set(input.nativeThreadId, lookup);
+              }
             }
           });
 
@@ -8124,6 +8217,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   : { outputTokens: turnTokenUsage.outputTokens }),
                 ...(turnTokenUsage.usageStatus !== "unavailable" ? { hasModelActivity: true } : {}),
               });
+              const toolCallCount = input.context.timing.toolCallCount;
+              const baseInstructionsHash = yield* baseInstructionsHashForThread(nativeThreadId);
               const completedTurn: OrchestrationV2ProviderTurn = {
                 id: input.context.providerTurnId,
                 providerThreadId: input.context.providerThread.id,
@@ -8144,6 +8239,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...(executedModel === undefined ? {} : { model: executedModel }),
                 ...(resolvedServiceTier === undefined ? {} : { serviceTier: resolvedServiceTier }),
                 turnTiming,
+                ...(baseInstructionsHash === undefined ? {} : { baseInstructionsHash }),
+                toolCallCount,
               };
               if (!holdsForGoal) {
                 yield* emitProviderEvent({
@@ -8152,6 +8249,30 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId: input.context.projectionThreadId,
                   providerTurn: completedTurn,
                 });
+                const pendingLookup =
+                  baseInstructionsHash === undefined && nativeThreadId != null
+                    ? subagentRolloutLookups.get(nativeThreadId)
+                    : undefined;
+                if (pendingLookup !== undefined) {
+                  // Wait off the notification reader so a `thread/read` reply queued behind
+                  // `turn/completed` can be dispatched before hashing the child rollout.
+                  yield* Fiber.await(pendingLookup).pipe(
+                    Effect.andThen(baseInstructionsHashForThread(nativeThreadId)),
+                    Effect.flatMap((deferredHash) =>
+                      deferredHash === undefined
+                        ? Effect.void
+                        : emitProviderEvent({
+                            type: "provider_turn.updated",
+                            driver: CODEX_PROVIDER,
+                            threadId: input.context.projectionThreadId,
+                            providerTurn: { ...completedTurn, baseInstructionsHash: deferredHash },
+                            sessionScoped: true,
+                          }),
+                    ),
+                    Effect.ignore,
+                    Effect.forkIn(scope),
+                  );
+                }
               }
               if (input.context.subagent !== null) {
                 yield* emitProviderEvent({
@@ -8845,7 +8966,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 return Effect.fail(cause);
               },
             }),
-            Effect.tap(() => Effect.sync(() => pinStdioMcpServers(threadId, stdioMcpServers))),
+            Effect.tap((response) => {
+              if (isCodexThreadRolloutResponse(response)) rememberRolloutPath(response.thread);
+              pinStdioMcpServers(threadId, stdioMcpServers);
+              return baseInstructionsHashForThread(threadId);
+            }),
           );
         });
 
@@ -9380,6 +9505,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ),
               ),
               Effect.tap((response) => {
+                rememberRolloutPath(response.thread);
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
                 if (
                   "serviceTier" in response &&
@@ -9387,7 +9513,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ) {
                   reportedServiceTierByThread.set(response.thread.id, response.serviceTier);
                 }
-                return reportStartupPhase();
+                return reportStartupPhase().pipe(
+                  Effect.andThen(baseInstructionsHashForThread(response.thread.id)),
+                );
               }),
               Effect.map((response): OrchestrationV2ProviderThread =>
                 providerThreadFromCodexThread({
@@ -10715,7 +10843,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
+              rememberRolloutPath(response.thread);
               pinStdioMcpServers(response.thread.id, stdioMcpServers);
+              yield* baseInstructionsHashForThread(response.thread.id);
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {
                 const { historyMode } = yield* ensureInitialized.pipe(

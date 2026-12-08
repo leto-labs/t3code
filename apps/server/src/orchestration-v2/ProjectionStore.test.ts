@@ -3956,7 +3956,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
   );
 
   it.effect(
-    "preserves serviceTier, turnTiming, and turnTokenUsage across provider turn updates and round-trips command yieldedAt",
+    "preserves optional provider turn metadata across updates and round-trips command yieldedAt",
     () =>
       Effect.gen(function* () {
         const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -3967,6 +3967,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const providerTurnId = ProviderTurnId.make("provider-turn:turn-timing-and-yielded");
         const nodeId = NodeId.make("node:turn-timing-and-yielded");
         const turnItemId = TurnItemId.make("turn-item:command-yielded");
+        const baseInstructionsHash = "a".repeat(64);
+        const tokenUsage = { usedTokens: 1_500, updatedAt: DateTime.formatIso(now) };
         const turnTokenUsage = {
           usageScope: "main_agent" as const,
           usageStatus: "complete" as const,
@@ -4044,8 +4046,28 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             ...baseTurn,
             status: "completed" as const,
             completedAt: yieldedAt,
+            tokenUsage,
             turnTokenUsage,
             turnTiming,
+            baseInstructionsHash,
+            toolCallCount: 0,
+          },
+        });
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:complete-legacy-fields"),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: yieldedAt,
+          payload: {
+            ...baseTurn,
+            status: "completed" as const,
+            completedAt: yieldedAt,
+            tokenUsage,
+            turnTokenUsage,
+            turnTiming,
+            serviceTier: "ultrafast" as const,
           },
         });
         yield* projectionStore.apply({
@@ -4095,6 +4117,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.strictEqual(projection.providerTurns[0]?.serviceTier, "ultrafast");
         assert.deepEqual(projection.providerTurns[0]?.turnTokenUsage, turnTokenUsage);
         assert.deepEqual(projection.providerTurns[0]?.turnTiming, turnTiming);
+        assert.strictEqual(projection.providerTurns[0]?.baseInstructionsHash, baseInstructionsHash);
+        assert.strictEqual(projection.providerTurns[0]?.toolCallCount, 0);
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{ baseInstructionsHash: string; toolCallCount: number }>`
+          SELECT json_extract(payload_json, '$.baseInstructionsHash') AS baseInstructionsHash,
+            json_extract(payload_json, '$.toolCallCount') AS toolCallCount
+          FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id = ${providerTurnId}
+        `;
+        assert.deepEqual(rows, [{ baseInstructionsHash, toolCallCount: 0 }]);
         const cmd = projection.turnItems.find((item) => item.id === turnItemId);
         assert.strictEqual(cmd?.type, "command_execution");
         if (cmd?.type === "command_execution") {

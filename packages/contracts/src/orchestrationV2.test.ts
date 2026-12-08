@@ -20,6 +20,7 @@ import {
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
+  OrchestrationV2ProviderTurn,
   OrchestrationV2RpcSchemas,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2SubscribeThreadInput,
@@ -700,5 +701,30 @@ describe("thread stream text-delta contract", () => {
       threadId: ThreadId.make("thread-1"),
       acceptTextDeltas: true,
     });
+  });
+
+  it("validates baseInstructionsHash as 64 lowercase hex chars and toolCallCount as NonNegativeInt", () => {
+    const decodeTurn = Schema.decodeUnknownSync(OrchestrationV2ProviderTurn);
+    const validHash = "3c8589a2db0ffee7a9fef66324d398bfab74cfd8568055dbbaa08578d5316a0d";
+    const baseTurn = {
+      id: "turn-1",
+      providerThreadId: "provider-thread-1",
+      nodeId: "node-1",
+      runAttemptId: null,
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "completed" as const,
+      startedAt: now,
+      completedAt: now,
+    };
+
+    expect(
+      decodeTurn({ ...baseTurn, baseInstructionsHash: validHash, toolCallCount: 0 }),
+    ).toMatchObject({ baseInstructionsHash: validHash, toolCallCount: 0 });
+
+    for (const invalidHash of ["not-a-hash", validHash.toUpperCase(), validHash.slice(0, 63)]) {
+      expect(() => decodeTurn({ ...baseTurn, baseInstructionsHash: invalidHash })).toThrow();
+    }
+    expect(() => decodeTurn({ ...baseTurn, toolCallCount: -1 })).toThrow();
   });
 });

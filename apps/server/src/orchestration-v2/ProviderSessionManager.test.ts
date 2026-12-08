@@ -5984,3 +5984,134 @@ it.effect(
       );
     }),
 );
+
+it.effect(
+  "ProviderSessionManagerV2 persists sessionScoped provider_turn.updated without a subscriber or extending idle timeout",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "provider-session-manager-session-scoped-turn",
+        });
+        const parentThreadId = yield* idAllocator.allocate.thread({
+          fixtureName: "provider-session-manager-session-scoped-turn-parent",
+          projectId,
+        });
+        const childThreadId = yield* idAllocator.allocate.thread({
+          fixtureName: "provider-session-manager-session-scoped-turn-child",
+          projectId,
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId: parentThreadId,
+        });
+        const childProviderThread = makeProviderThread({
+          idAllocator,
+          threadId: childThreadId,
+          providerSessionId,
+          nativeThreadId: "native-child-session-scoped",
+          now,
+        });
+        const providerTurnId = idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "native-child-turn-1",
+        });
+        const nodeId = idAllocator.derive.nodeFromProviderItem({
+          driver: CODEX_DRIVER,
+          nativeItemId: "native-child-turn-1:thread-root",
+        });
+        const baseTurn = {
+          id: providerTurnId,
+          providerThreadId: childProviderThread.id,
+          nodeId,
+          runAttemptId: null,
+          nativeTurnRef: {
+            driver: CODEX_DRIVER,
+            nativeId: "native-child-turn-1",
+            strength: "strong" as const,
+          },
+          ordinal: 1,
+          status: "completed" as const,
+          startedAt: now,
+          completedAt: now,
+          toolCallCount: 2,
+        };
+
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: parentThreadId, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: childThreadId, now }),
+            {
+              id: yield* idAllocator.allocate.event({
+                threadId: childThreadId,
+                providerSessionId,
+              }),
+              type: "provider-turn.updated",
+              threadId: childThreadId,
+              nodeId,
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: baseTurn,
+            },
+          ],
+        });
+        yield* manager.open({
+          threadId: parentThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+
+        const afterSequence = yield* eventSink.latestSequence({ threadId: childThreadId });
+        const persisted = yield* eventSink
+          .stream({
+            threadId: childThreadId,
+            afterSequence,
+            eventType: "provider-turn.updated",
+          })
+          .pipe(Stream.runHead, Effect.forkScoped);
+
+        yield* TestClock.adjust("30 seconds");
+        const deferredHash = "3c8589a2db0ffee7a9fef66324d398bfab74cfd8568055dbbaa08578d5316a0d";
+        yield* Queue.offer((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!, {
+          type: "provider_turn.updated",
+          driver: CODEX_DRIVER,
+          threadId: childThreadId,
+          sessionScoped: true,
+          providerTurn: {
+            ...baseTurn,
+            baseInstructionsHash: deferredHash,
+          },
+        });
+        yield* Fiber.join(persisted);
+
+        const projection = yield* projectionStore.getThreadProjection(childThreadId);
+        const storedTurn = projection.providerTurns.find((turn) => turn.id === providerTurnId);
+        assert.equal(storedTurn?.baseInstructionsHash, deferredHash);
+        assert.equal(storedTurn?.toolCallCount, 2);
+
+        // The metadata-only sessionScoped turn update must not have reset the 60s idle deadline.
+        yield* TestClock.adjust("30 seconds");
+        assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            eventStreamsEnded,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);

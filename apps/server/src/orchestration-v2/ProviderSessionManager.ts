@@ -434,6 +434,8 @@ function sessionScopedArtifactThreadId(
       return event.sessionScoped === true
         ? (event.providerThread.appThreadId ?? undefined)
         : undefined;
+    case "provider_turn.updated":
+      return event.sessionScoped === true ? event.threadId : undefined;
     case "runtime_request.updated":
       return event.runtimeRequest.providerTurnId === null ? event.threadId : undefined;
     case "node.updated":
@@ -3496,8 +3498,9 @@ export const layerWithOptions = (
                 : Effect.void;
             // Metadata can change while idle without extending the runtime's lifetime.
             const metadataOnly =
-              event.type === "provider_session.updated" &&
-              event.providerSession.status === lastSessionStatus;
+              (event.type === "provider_session.updated" &&
+                event.providerSession.status === lastSessionStatus) ||
+              (event.type === "provider_turn.updated" && event.sessionScoped === true);
             if (event.type === "provider_session.updated") {
               lastSessionStatus = event.providerSession.status;
               if (lastSessionStatus === "stopped") stoppedByProvider = true;

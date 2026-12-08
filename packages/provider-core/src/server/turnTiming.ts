@@ -98,6 +98,7 @@ export class TurnTimingTracker {
   private inferredApiCalls = 0;
   private reportedApiCalls = 0;
   private readonly activeForegroundTools = new Set<string>();
+  private readonly seenToolIds = new Set<string>();
   private readonly activeSubagentWaits = new Set<string>();
   private readonly activeUserWaits = new Set<string>();
   private retryActive = false;
@@ -478,11 +479,20 @@ export class TurnTimingTracker {
     }
   }
 
+  get toolCallCount(): number {
+    return this.seenToolIds.size;
+  }
+
+  recordToolCall(toolId: string): void {
+    this.seenToolIds.add(toolId);
+  }
+
   onToolStart(
     toolId: string,
     now: DateTime.Utc,
     options?: { readonly countApiCall?: boolean },
   ): void {
+    this.seenToolIds.add(toolId);
     const t = this.clamp(now);
     this.resumeIfPaused(t);
     const clearedHold = this.backgroundHoldActive;
@@ -546,6 +556,7 @@ export class TurnTimingTracker {
   }
 
   onToolEnd(toolId: string, now: DateTime.Utc): void {
+    this.seenToolIds.add(toolId);
     if (!this.activeForegroundTools.has(toolId)) return;
     const t = this.clamp(now);
     this.activeForegroundTools.delete(toolId);

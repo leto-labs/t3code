@@ -448,6 +448,9 @@ export function applyOrchestrationV2ProjectionEvent(
       const turnTokenUsage = event.payload.turnTokenUsage ?? existing?.turnTokenUsage;
       const serviceTier = event.payload.serviceTier ?? existing?.serviceTier;
       const turnTiming = event.payload.turnTiming ?? existing?.turnTiming;
+      const baseInstructionsHash =
+        event.payload.baseInstructionsHash ?? existing?.baseInstructionsHash;
+      const toolCallCount = event.payload.toolCallCount ?? existing?.toolCallCount;
       return {
         ...base,
         providerTurns: upsertEntity(base.providerTurns, {
@@ -456,6 +459,8 @@ export function applyOrchestrationV2ProjectionEvent(
           ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
           ...(serviceTier === undefined ? {} : { serviceTier }),
           ...(turnTiming === undefined ? {} : { turnTiming }),
+          ...(baseInstructionsHash === undefined ? {} : { baseInstructionsHash }),
+          ...(toolCallCount === undefined ? {} : { toolCallCount }),
         }),
       };
     }

@@ -11417,6 +11417,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ...(promptDropped ? { promptDropped: true as const } : {}),
                   turnTokenUsage,
                   turnTiming,
+                  toolCallCount: input.context.timing.toolCallCount,
                 },
               }),
               // Emit the roster before root settlement so writeFinalRunEvents preserves it.

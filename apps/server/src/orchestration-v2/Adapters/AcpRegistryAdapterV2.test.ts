@@ -2019,6 +2019,16 @@ describe("AcpRegistryAdapterV2", () => {
       const terminal = foreground.find((event) => event.type === "turn.terminal");
       assert.isDefined(terminal, "the run settles once Copilot's foreground work is idle");
       assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
+      const completedTurn = foreground.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.equal(
+        completedTurn?.type === "provider_turn.updated"
+          ? completedTurn.providerTurn.toolCallCount
+          : undefined,
+        1,
+      );
       yield* session.runtime.startTurn(session.turnInput(2));
       const second = yield* session.throughMarker("after second idle");
       const secondTerminal = second.find((event) => event.type === "turn.terminal");

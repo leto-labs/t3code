@@ -16,6 +16,7 @@ import {
   ProviderInstanceId,
   NodeId,
   ProviderThreadId,
+  ProviderTurnId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -115,6 +116,41 @@ const emptyProjection = {
 } as OrchestrationV2ThreadProjection;
 
 describe("applyOrchestrationV2ProjectionEvent", () => {
+  it("preserves the base instructions hash and zero tool count on partial updates", () => {
+    const event = {
+      id: EventId.make("event:provider-turn:running"),
+      type: "provider-turn.updated",
+      threadId,
+      nodeId: NodeId.make("node:provider-turn"),
+      driver: ProviderDriverKind.make("codex"),
+      occurredAt: now,
+      payload: {
+        id: ProviderTurnId.make("provider-turn:reducer"),
+        providerThreadId: ProviderThreadId.make("provider-thread:reducer"),
+        nodeId: NodeId.make("node:provider-turn"),
+        runAttemptId: null,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      },
+    } satisfies OrchestrationV2DomainEvent;
+    const metrics = { baseInstructionsHash: "a".repeat(64), toolCallCount: 0 };
+    const running = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      ...event,
+      payload: { ...event.payload, ...metrics },
+    });
+    const completed = applyOrchestrationV2ProjectionEvent(running, {
+      ...event,
+      id: EventId.make("event:provider-turn:completed"),
+      payload: { ...event.payload, status: "completed", completedAt: now },
+    });
+    expect(completed?.providerTurns).toEqual([
+      { ...event.payload, ...metrics, status: "completed", completedAt: now },
+    ]);
+  });
+
   it("applies a compact PR sync without replacing other links or thread metadata", () => {
     const link = (number: number): ThreadPullRequestLink => ({
       host: "github.com",

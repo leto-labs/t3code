@@ -43,6 +43,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import { resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as Fiber from "effect/Fiber";
@@ -689,6 +690,7 @@ function codexReplayPreamble(input: {
   readonly sentPrompt?: string;
   readonly effort?: string;
   readonly interactionMode?: "plan" | "default";
+  readonly rolloutPath?: string;
   readonly turnPolicy?: Pick<
     typeof CodexClient.V2TurnStartParams.Type,
     "approvalPolicy" | "sandboxPolicy"
@@ -753,7 +755,7 @@ function codexReplayPreamble(input: {
             createdAt: 1782622440,
             updatedAt: 1782622440,
             status: { type: "idle" },
-            path: `/tmp/${input.nativeThreadId}.jsonl`,
+            path: input.rolloutPath ?? `/tmp/${input.nativeThreadId}.jsonl`,
             cwd: "/workspace",
             cliVersion: "0.144.0",
             source: "vscode",
@@ -1659,7 +1661,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     onEvent: (event: ProviderAdapter.ProviderAdapterV2Event) => Effect.Effect<unknown> = () =>
       Effect.void,
     onRequest: (method: string, params: unknown) => Effect.Effect<void> = () => Effect.void,
-    readChildMetadata?: Parameters<typeof withCodexReplayChildMetadata>[2],
+    readChildMetadata?: Parameters<typeof withCodexReplayChildMetadata>[2] | "transport",
     beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
     onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"],
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
@@ -1694,7 +1696,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             Effect.flatMap((context) =>
               Effect.service(CodexClient.CodexAppServerClient).pipe(
                 Effect.map((client) =>
-                  withCodexReplayChildMetadata(client, transcript, readChildMetadata),
+                  readChildMetadata === "transport"
+                    ? client
+                    : withCodexReplayChildMetadata(client, transcript, readChildMetadata),
                 ),
                 Effect.map(
                   (client) =>
@@ -10671,8 +10675,17 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         yield* Deferred.await(retrying);
         yield* TestClock.adjust("2 seconds");
-        if (parentStatus === "interrupted") assert.isEmpty(harness.terminalEvents());
-        else {
+        if (parentStatus === "interrupted") {
+          yield* harness.until(() =>
+            harness.events.some(
+              (event) =>
+                event.type === "provider_turn.updated" &&
+                event.providerTurn.nativeTurnRef?.nativeId === retriedTurnId &&
+                event.providerTurn.status === "interrupted",
+            ),
+          );
+          assert.isEmpty(harness.terminalEvents());
+        } else {
           yield* harness.awaitTerminal(1);
           const terminal = harness.terminalEvents()[0];
           if (terminal?.status === "failed") assert.isTrue(terminal.childTurnsContinue);
@@ -10781,18 +10794,72 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect(
-    "marks yieldedAt on async PTY commands and records serviceTier and turnTiming on Codex turns",
-    () =>
+  it.effect.each(["thread/start", "thread/resume"] as const)(
+    "projects rollout hash from %s alongside PTY tool count, timing, and service tier",
+    (method) =>
       Effect.gen(function* () {
         const nativeThreadId = "codex-yield-timing-thread";
         const nativeTurnId = "codex-yield-timing-turn";
         const prompt = "Start background command";
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped();
+        const initialRollout = path.join(directory, "initial.jsonl");
+        const resumedRollout = path.join(directory, "resumed.jsonl");
+        const rolloutContents = JSON.stringify({
+          type: "session_meta",
+          payload: { base_instructions: { text: "  Keep\tinstructions\nconsistent. " } },
+        });
+        const expectedHash = "3c8589a2db0ffee7a9fef66324d398bfab74cfd8568055dbbaa08578d5316a0d";
+        yield* fs.writeFileString(initialRollout, rolloutContents);
+        const rolloutChanged = yield* Deferred.make<void>();
         const completedSignal = yield* Deferred.make<void>();
+        const preamble = codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId,
+          prompt,
+          rolloutPath: initialRollout,
+        });
         const transcript = makeCodexReplayTranscript({
           scenario: "codex-yield-timing",
           entries: [
-            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            ...preamble.slice(0, 5),
+            ...(method === "thread/start"
+              ? preamble.slice(5)
+              : ([
+                  {
+                    type: "expect_outbound",
+                    label: "thread/resume",
+                    frame: {
+                      id: 3,
+                      method: "thread/resume",
+                      params: {
+                        threadId: nativeThreadId,
+                        excludeTurns: true,
+                        config: {
+                          ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                          [T3_THREAD_ENV_KEY]: "thread-codex-yield-timing",
+                        },
+                      },
+                    },
+                  },
+                  {
+                    type: "emit_inbound",
+                    label: "thread/resume",
+                    frame: {
+                      id: 3,
+                      result: {
+                        thread: {
+                          id: nativeThreadId,
+                          updatedAt: 1782622450,
+                          path: resumedRollout,
+                        },
+                      },
+                    },
+                  },
+                  ...preamble.slice(5, 7).map((entry) => withReplayRequestId(entry, 4)),
+                  ...preamble.slice(7),
+                ] satisfies Array<CodexReplay.CodexAppServerReplayEntry>)),
             {
               type: "emit_inbound",
               label: "thread/settings/updated",
@@ -10934,17 +11001,35 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             },
           ],
         });
-        const harness = yield* makeCodexReplayHarness(transcript, (event) =>
-          event.type === "turn.terminal"
-            ? Deferred.succeed(completedSignal, undefined)
-            : Effect.void,
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          (event) => {
+            if (event.type === "turn.terminal") return Deferred.succeed(completedSignal, undefined);
+            if (event.type !== "provider_turn.updated" || event.providerTurn.status !== "running")
+              return Effect.void;
+            return Effect.gen(function* () {
+              if (yield* Deferred.isDone(rolloutChanged)) return;
+              yield* method === "thread/start"
+                ? fs.remove(initialRollout)
+                : fs.writeFileString(resumedRollout, rolloutContents);
+              yield* Deferred.succeed(rolloutChanged, undefined);
+            }).pipe(Effect.orDie);
+          },
+          undefined,
+          undefined,
+          (entry) =>
+            entry.label === "turn/completed" ? Deferred.await(rolloutChanged) : Effect.void,
         );
+        const providerThread =
+          method === "thread/start"
+            ? harness.providerThread
+            : yield* harness.runtime.resumeThread({ providerThread: harness.providerThread });
         const requestedAt = yield* DateTime.now;
         yield* TestClock.adjust("300 millis");
         yield* harness.runtime.startTurn({
           ...makeCodexTestTurnInput({
             threadId: harness.threadId,
-            providerThread: harness.providerThread,
+            providerThread,
             now: yield* DateTime.now,
             attemptId: RunAttemptId.make("attempt-yield-timing"),
             text: prompt,
@@ -10960,6 +11045,17 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             event.turnItem.yieldedAt !== undefined,
         );
         assert.isDefined(yieldedCmd);
+        const runningTurn = harness.events.find(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+        );
+        assert.equal(runningTurn?.type, "provider_turn.updated");
+        if (runningTurn?.type === "provider_turn.updated") {
+          assert.equal(
+            runningTurn.providerTurn.baseInstructionsHash,
+            method === "thread/start" ? expectedHash : undefined,
+          );
+        }
         const completedTurn = harness.events.findLast(
           (event) =>
             event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
@@ -10970,6 +11066,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           assert.isDefined(completedTurn.providerTurn.turnTiming);
           assert.equal(completedTurn.providerTurn.turnTiming?.queueMs, 300);
           assert.isAtLeast(completedTurn.providerTurn.turnTiming?.apiCallCount ?? 0, 1);
+          assert.equal(completedTurn.providerTurn.baseInstructionsHash, expectedHash);
+          assert.equal(completedTurn.providerTurn.toolCallCount, 1);
         }
       }).pipe(
         Effect.provide(
@@ -14751,6 +14849,117 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             1,
           );
         }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect.each(["known model", "pending model lookup"] as const)(
+    "publishes child completion before handling the queued thread/read reply with a %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped();
+        const rollout = path.join(directory, "child.jsonl");
+        yield* fs.writeFileString(
+          rollout,
+          JSON.stringify({
+            type: "session_meta",
+            payload: { base_instructions: { text: "Keep instructions consistent." } },
+          }),
+        );
+        const completed = yield* Queue.unbounded<OrchestrationV2ProviderTurn>();
+        const modelKnown = scenario === "known model";
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: modelKnown ? "spawn-known-model-rollout" : "spawn-pending-model-rollout",
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId: RESUME_NATIVE_THREAD,
+                nativeTurnId: RESUME_NATIVE_TURN,
+                prompt: RESUME_PROMPT,
+              }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "item/completed",
+                  params: {
+                    threadId: RESUME_NATIVE_THREAD,
+                    turnId: RESUME_NATIVE_TURN,
+                    item: {
+                      type: "collabAgentToolCall",
+                      id: "spawn-with-rollout",
+                      tool: "spawnAgent",
+                      status: "completed",
+                      senderThreadId: RESUME_NATIVE_THREAD,
+                      receiverThreadIds: [RESUME_CHILD_THREAD],
+                      ...(modelKnown ? { model: "gpt-5.4" } : {}),
+                      agentsStates: {
+                        [RESUME_CHILD_THREAD]: { status: "running", message: null },
+                      },
+                    },
+                  },
+                },
+              },
+              childTurnStarted(RESUME_CHILD_TURN_1),
+              {
+                type: "expect_outbound",
+                label: "thread/read",
+                frame: {
+                  id: 4,
+                  method: "thread/read",
+                  params: { threadId: RESUME_CHILD_THREAD, includeTurns: false },
+                },
+              },
+              childTurnCompleted(RESUME_CHILD_TURN_1),
+              {
+                type: "emit_inbound",
+                label: "thread/read",
+                frame: {
+                  id: 4,
+                  result: {
+                    thread: {
+                      id: RESUME_CHILD_THREAD,
+                      path: rollout,
+                      ...(modelKnown ? {} : { model: "gpt-5.4" }),
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.nativeTurnRef?.nativeId === RESUME_CHILD_TURN_1 &&
+            event.providerTurn.status === "completed"
+              ? Queue.offer(completed, event.providerTurn)
+              : Effect.void,
+          undefined,
+          "transport",
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-child-rollout"),
+            text: RESUME_PROMPT,
+          }),
+        );
+        const childTurn = yield* Queue.take(completed);
+        assert.isUndefined(childTurn.baseInstructionsHash);
+        assert.deepStrictEqual(yield* Queue.take(completed), {
+          ...childTurn,
+          baseInstructionsHash: "3c8589a2db0ffee7a9fef66324d398bfab74cfd8568055dbbaa08578d5316a0d",
+        });
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

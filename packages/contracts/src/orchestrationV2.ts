@@ -1528,6 +1528,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   serviceTier: Schema.optional(ProviderTurnServiceTier),
   /** Per-turn queue, inference, foreground tool, and throughput timing breakdown. */
   turnTiming: Schema.optional(OrchestrationV2ProviderTurnTiming),
+  baseInstructionsHash: Schema.optional(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+  toolCallCount: Schema.optional(NonNegativeInt),
   /** True when the provider dropped this turn's request before persisting it to native history. */
   promptDropped: Schema.optional(Schema.Literal(true)),
 });

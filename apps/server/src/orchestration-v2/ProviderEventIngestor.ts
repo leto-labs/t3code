@@ -556,7 +556,8 @@ export const layer: Layer.Layer<
             }
             case "provider_turn.updated":
               return [
-                ...(["completed", "interrupted", "failed", "cancelled"].includes(
+                ...(input.event.sessionScoped !== true &&
+                ["completed", "interrupted", "failed", "cancelled"].includes(
                   input.event.providerTurn.status,
                 )
                   ? yield* dismissNativeUserInputs(
@@ -901,7 +902,11 @@ export const layer: Layer.Layer<
               ),
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {
-                  if (storedEvents.length === 0 || input.event.type !== "provider_turn.updated")
+                  if (
+                    storedEvents.length === 0 ||
+                    input.event.type !== "provider_turn.updated" ||
+                    input.event.sessionScoped === true
+                  )
                     return;
                   const providerTurn = input.event.providerTurn;
                   if (

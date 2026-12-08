@@ -1135,12 +1135,16 @@ function upsertProviderTurn(
   const turnTokenUsage = next.turnTokenUsage ?? current?.turnTokenUsage;
   const serviceTier = next.serviceTier ?? current?.serviceTier;
   const turnTiming = next.turnTiming ?? current?.turnTiming;
+  const baseInstructionsHash = next.baseInstructionsHash ?? current?.baseInstructionsHash;
+  const toolCallCount = next.toolCallCount ?? current?.toolCallCount;
   return upsertById(turns, {
     ...next,
     ...(tokenUsage === undefined ? {} : { tokenUsage }),
     ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
     ...(serviceTier === undefined ? {} : { serviceTier }),
     ...(turnTiming === undefined ? {} : { turnTiming }),
+    ...(baseInstructionsHash === undefined ? {} : { baseInstructionsHash }),
+    ...(toolCallCount === undefined ? {} : { toolCallCount }),
   });
 }
 
@@ -3350,7 +3354,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 event.payload.tokenUsage === undefined ||
                 event.payload.turnTokenUsage === undefined ||
                 event.payload.serviceTier === undefined ||
-                event.payload.turnTiming === undefined
+                event.payload.turnTiming === undefined ||
+                event.payload.baseInstructionsHash === undefined ||
+                event.payload.toolCallCount === undefined
                   ? yield* sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_turns
