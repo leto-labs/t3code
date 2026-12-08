@@ -1147,6 +1147,66 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+export const OrchestrationV2SubagentTokenUsage = Schema.Struct({
+  inputTokens: NonNegativeInt,
+  outputTokens: NonNegativeInt,
+  cachedInputTokens: Schema.optional(NonNegativeInt),
+  cacheCreationTokens: Schema.optional(NonNegativeInt),
+  reasoningTokens: Schema.optional(NonNegativeInt),
+  includedInParentTurnUsage: Schema.optional(Schema.Boolean),
+});
+export type OrchestrationV2SubagentTokenUsage = typeof OrchestrationV2SubagentTokenUsage.Type;
+
+function isMonotonicOptionalTokenCount(
+  candidate: number | undefined,
+  previous: number | undefined,
+): boolean {
+  return candidate === undefined || previous === undefined || candidate >= previous;
+}
+
+export function isMonotonicSubagentTokenUsage(
+  candidate: OrchestrationV2SubagentTokenUsage | undefined,
+  previous: OrchestrationV2SubagentTokenUsage | undefined,
+): candidate is OrchestrationV2SubagentTokenUsage {
+  return (
+    candidate !== undefined &&
+    (previous === undefined ||
+      (candidate.inputTokens >= previous.inputTokens &&
+        candidate.outputTokens >= previous.outputTokens &&
+        isMonotonicOptionalTokenCount(candidate.cachedInputTokens, previous.cachedInputTokens) &&
+        isMonotonicOptionalTokenCount(
+          candidate.cacheCreationTokens,
+          previous.cacheCreationTokens,
+        ) &&
+        isMonotonicOptionalTokenCount(candidate.reasoningTokens, previous.reasoningTokens)))
+  );
+}
+
+export function mergeOrchestrationV2SubagentTelemetry(
+  incoming: OrchestrationV2Subagent,
+  previous: OrchestrationV2Subagent | undefined,
+): OrchestrationV2Subagent {
+  if (previous === undefined) return incoming;
+  const executedModel = incoming.executedModel ?? previous.executedModel;
+  const executionInstanceId = incoming.executionInstanceId ?? previous.executionInstanceId;
+  const tokenUsage = isMonotonicSubagentTokenUsage(incoming.tokenUsage, previous.tokenUsage)
+    ? incoming.tokenUsage
+    : previous.tokenUsage;
+  if (
+    executedModel === incoming.executedModel &&
+    executionInstanceId === incoming.executionInstanceId &&
+    tokenUsage === incoming.tokenUsage
+  ) {
+    return incoming;
+  }
+  return {
+    ...incoming,
+    ...(executedModel === undefined ? {} : { executedModel }),
+    ...(executionInstanceId === undefined ? {} : { executionInstanceId }),
+    ...(tokenUsage === undefined ? {} : { tokenUsage }),
+  };
+}
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1165,6 +1225,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   modelSelection: Schema.optional(ModelSelection),
   executedModel: Schema.optional(Schema.String),
+  executionInstanceId: Schema.optional(ProviderInstanceId),
+  tokenUsage: Schema.optional(OrchestrationV2SubagentTokenUsage),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.

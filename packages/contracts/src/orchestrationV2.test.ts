@@ -23,6 +23,8 @@ import {
   OrchestrationV2ProviderTurn,
   OrchestrationV2RpcSchemas,
   OrchestrationV2ShellStreamItem,
+  OrchestrationV2Subagent,
+  OrchestrationV2SubagentJson,
   OrchestrationV2SubscribeThreadInput,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
@@ -44,8 +46,48 @@ const decodeOrchestrationV2ProviderThread = Schema.decodeUnknownSync(Orchestrati
 const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
   OrchestrationV2ProviderCapabilities,
 );
+const decodeSubagentJson = Schema.decodeUnknownSync(OrchestrationV2SubagentJson);
+const encodeSubagentJson = Schema.encodeSync(OrchestrationV2SubagentJson);
+const isSubagent = Schema.is(OrchestrationV2Subagent);
 
 describe("orchestration V2 contracts", () => {
+  it("round-trips native subagent execution metadata through the JSON contract", () => {
+    const stored = {
+      id: "native-task",
+      threadId: "parent",
+      runId: null,
+      parentNodeId: "parent-node",
+      origin: "provider_native",
+      createdBy: "agent",
+      driver: "antigravity",
+      providerInstanceId: "antigravity_auto",
+      providerThreadId: null,
+      childThreadId: "child",
+      nativeTaskRef: null,
+      prompt: "Check the output",
+      title: null,
+      model: "gemini-4-neon-high",
+      executedModel: "gemini-4-neon-high",
+      executionInstanceId: "antigravity-seat",
+      tokenUsage: {
+        inputTokens: 32,
+        outputTokens: 12,
+        cachedInputTokens: 20,
+        cacheCreationTokens: 3,
+        reasoningTokens: 4,
+        includedInParentTurnUsage: false,
+      },
+      status: "idle",
+      result: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: DateTime.formatIso(now),
+    };
+    const subagent = decodeSubagentJson(stored);
+    expect(isSubagent(subagent)).toBe(true);
+    expect(encodeSubagentJson(subagent)).toEqual(stored);
+  });
+
   it("decodes thread event types from a newer server as skippable items", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),

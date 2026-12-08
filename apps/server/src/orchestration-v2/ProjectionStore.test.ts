@@ -8294,6 +8294,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         prompt: "Inspect the stop barrier.",
         title: null,
         model: null,
+        executedModel: "executed-model",
+        executionInstanceId: ProviderInstanceId.make("executing-seat"),
+        tokenUsage: {
+          inputTokens: 10,
+          outputTokens: 4,
+          cachedInputTokens: 7,
+          includedInParentTurnUsage: false,
+        },
         completionWake: "always" as const,
         completionDelivery: {
           state: "disposed" as const,
@@ -8349,7 +8357,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       // Lifecycle writers hold the run as it was when the turn started.
       const { delegatedCompletion: _delegatedCompletion, ...staleRun } = run;
-      const { completionDelivery: _completionDelivery, ...staleTask } = task;
+      const {
+        completionDelivery: _completionDelivery,
+        executedModel: _executedModel,
+        executionInstanceId: _executionInstanceId,
+        tokenUsage: _tokenUsage,
+        ...staleTask
+      } = task;
       yield* projectionStore.apply({
         id: EventId.make("event:projection-delegated-completion:stale-run"),
         type: "run.updated",
@@ -8387,6 +8401,31 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual(projection.runs[0]?.delegatedCompletion, run.delegatedCompletion);
       assert.deepEqual(projection.runs[0]?.output, output);
       assert.deepEqual(projection.subagents[0]?.completionDelivery, task.completionDelivery);
+      assert.equal(projection.subagents[0]?.executedModel, task.executedModel);
+      assert.equal(projection.subagents[0]?.executionInstanceId, task.executionInstanceId);
+      assert.deepEqual(projection.subagents[0]?.tokenUsage, task.tokenUsage);
+      const latestUsage = { inputTokens: 24, outputTokens: 10 };
+      yield* projectionStore.apply({
+        id: EventId.make("event:projection-delegated-completion:usage"),
+        type: "subagent.updated",
+        threadId,
+        runId,
+        nodeId: taskId,
+        driver,
+        providerInstanceId,
+        occurredAt: later,
+        payload: {
+          ...staleTask,
+          status: "interrupted",
+          completedAt: later,
+          updatedAt: later,
+          tokenUsage: latestUsage,
+        },
+      });
+      assert.deepEqual(
+        (yield* projectionStore.getThreadProjection(threadId)).subagents[0]?.tokenUsage,
+        latestUsage,
+      );
       assert.deepEqual(
         (yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
           omitSettledSubagents: true,
@@ -16007,6 +16046,102 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.isTrue(selExpandedIds.has(String(selIntermediate.itemId)));
         assert.isFalse(selExpandedIds.has(String(selSubstantive.itemId)));
         assert.isFalse(selExpandedIds.has(String(selSignoff.itemId)));
+      }),
+  );
+
+  it.effect(
+    "preserves higher persisted subagent tokenUsage against lower post-restart updates",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const now = DateTime.makeUnsafe("2026-12-08T15:00:00.000Z");
+        const threadId = ThreadId.make("thread:subagent-monotonic-usage");
+        const runId = RunId.make("run:subagent-monotonic-usage");
+        const parentNodeId = NodeId.make("node:subagent-monotonic-usage:root");
+        const subagentId = NodeId.make("node:subagent-monotonic-usage:child");
+        yield* store.apply(recordsThreadCreated(threadId));
+        const baseSubagent = {
+          id: subagentId,
+          threadId,
+          runId,
+          parentNodeId,
+          origin: "provider_native" as const,
+          createdBy: "agent" as const,
+          driver,
+          providerInstanceId,
+          executionInstanceId: providerInstanceId,
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Audit.",
+          title: "Audit",
+          model: "claude-sonnet-4-6",
+          executedModel: "claude-sonnet-4-6-20260401",
+          status: "completed" as const,
+          result: "Done.",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        };
+        const persistedUsage = {
+          inputTokens: 120,
+          outputTokens: 100,
+          includedInParentTurnUsage: true,
+        };
+        yield* store.apply({
+          id: EventId.make("event:subagent-monotonic-usage:wake1"),
+          type: "subagent.updated",
+          threadId,
+          runId,
+          nodeId: subagentId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: { ...baseSubagent, tokenUsage: persistedUsage },
+        });
+        // Lower post-restart reconciliation (even with extra cachedInputTokens) must not regress or mix fields.
+        yield* store.apply({
+          id: EventId.make("event:subagent-monotonic-usage:regress"),
+          type: "subagent.updated",
+          threadId,
+          runId,
+          nodeId: subagentId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...baseSubagent,
+            tokenUsage: {
+              inputTokens: 120,
+              cachedInputTokens: 20,
+              outputTokens: 85,
+              includedInParentTurnUsage: true,
+            },
+          },
+        });
+        const afterRegress = (yield* store.getThreadRecords(threadId, ["subagents"])).subagents[0];
+        assert.deepEqual(afterRegress?.tokenUsage, persistedUsage);
+
+        // Higher monotonic update advances persisted tokenUsage cleanly.
+        const advancedUsage = {
+          inputTokens: 140,
+          cachedInputTokens: 20,
+          outputTokens: 105,
+          includedInParentTurnUsage: true,
+        };
+        yield* store.apply({
+          id: EventId.make("event:subagent-monotonic-usage:advance"),
+          type: "subagent.updated",
+          threadId,
+          runId,
+          nodeId: subagentId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: { ...baseSubagent, tokenUsage: advancedUsage },
+        });
+        const afterAdvance = (yield* store.getThreadRecords(threadId, ["subagents"])).subagents[0];
+        assert.deepEqual(afterAdvance?.tokenUsage, advancedUsage);
       }),
   );
 });
