@@ -144,7 +144,7 @@ describe("fork migration ledger", () => {
       }).pipe(Effect.provide(database)),
   );
 
-  it.effect.each([1])("transfers a combined v0.1.16 prefix of %s without replay", (forkHead) =>
+  it.effect.each([2])("transfers a combined v0.1.16 prefix of %s without replay", (forkHead) =>
     Effect.gen(function* () {
       yield* seedCombinedLedger(135, forkHead);
       if (forkHead === 2) {
@@ -174,7 +174,7 @@ describe("fork migration ledger", () => {
   it.effect("resumes upstream and fork work after a failure following transfer", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* seedCombinedLedger(133, 1);
+      yield* seedCombinedLedger(133, 2);
       yield* sql`
         CREATE TRIGGER interrupt_upstream BEFORE INSERT ON effect_sql_migrations
         WHEN NEW.migration_id = 134 BEGIN SELECT RAISE(FAIL, 'interrupted'); END
@@ -188,15 +188,15 @@ describe("fork migration ledger", () => {
       assert.strictEqual(upstream.at(-1)?.id, 133);
       assert.deepStrictEqual(
         fork.map(({ id, name }) => [id, name] as const),
-        forkMigrationManifest.slice(0, 1),
+        forkMigrationManifest.slice(0, 2),
       );
-      yield* assertTransferTimestamps(1);
+      yield* assertTransferTimestamps(2);
       assert.isTrue(yield* hasPendingMigrations());
 
       yield* sql`DROP TRIGGER interrupt_upstream`;
       assert.deepStrictEqual(yield* runMigrations(), [
         ...upstreamMigrations.slice(133),
-        ...forkMigrations.slice(1),
+        ...forkMigrations.slice(2),
       ]);
       yield* assertCurrent();
     }).pipe(Effect.provide(database)),
@@ -205,11 +205,11 @@ describe("fork migration ledger", () => {
   it.effect("rolls back the entire transfer on a ledger write failure", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* seedCombinedLedger(133, 1);
+      yield* seedCombinedLedger(133, 2);
       const before = yield* readMigrationLedgers();
       yield* sql`
         CREATE TRIGGER interrupt_transfer BEFORE DELETE ON effect_sql_migrations
-        WHEN OLD.migration_id = 134 BEGIN SELECT RAISE(FAIL, 'interrupted'); END
+        WHEN OLD.migration_id = 135 BEGIN SELECT RAISE(FAIL, 'interrupted'); END
       `;
       const result = yield* Effect.result(runMigrations());
       assert.strictEqual(result._tag, "Failure");
@@ -224,7 +224,7 @@ describe("fork migration ledger", () => {
   it.effect("rejects conflicting old and split fork records", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* seedCombinedLedger(133, 1);
+      yield* seedCombinedLedger(133, 2);
       yield* run({ table: FORK_MIGRATION_TABLE, loader: makeForkMigrationLoader(0) });
       yield* sql`INSERT INTO fork_sql_migrations (migration_id, name) VALUES (1, 'MessageAndRunOrigins')`;
       const before = yield* readMigrationLedgers();
