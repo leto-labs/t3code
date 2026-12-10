@@ -550,7 +550,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const launch = buildPiRpcLaunch({
             launchArgs: resolvedLaunchArgs.args,
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
-            environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
+            environment: {
+              ...ProviderAdapter.withoutDelegatedProcessEnvironment(options.environment),
+              T3CODE_THREAD_ID: input.threadId,
+              ...ProviderAdapter.delegatedProcessEnvironment(input.runtimePolicy),
+            },
             mcpSession,
             extensionPath,
             sessionPath,
@@ -2979,7 +2983,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       ) {
         const forkLaunch = buildPiRpcLaunch({
           launchArgs: resolvedLaunchArgs.args,
-          environment: options.environment,
+          environment: ProviderAdapter.withoutDelegatedProcessEnvironment(options.environment),
           mcpSession: undefined,
           extensionPath: undefined,
           shortLived: true,

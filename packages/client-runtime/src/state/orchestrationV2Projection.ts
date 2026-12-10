@@ -3,6 +3,7 @@ import {
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
   mergeOrchestrationV2SubagentTelemetry,
+  preserveDelegationMetadata,
 } from "@t3tools/contracts";
 import type {
   MessageId,
@@ -63,11 +64,12 @@ function replaceProjectionArrayItem<T>(
 function upsertEntity<T extends { readonly id: unknown }>(
   items: ReadonlyArray<T>,
   item: T,
+  merge?: (next: T, previous: T) => T,
 ): ReadonlyArray<T> {
   const index = items.findIndex((candidate) => candidate.id === item.id);
   if (index === -1) return [...items, item];
   const next = [...items];
-  next[index] = item;
+  next[index] = merge === undefined ? item : merge(item, items[index]!);
   return next;
 }
 
@@ -414,7 +416,10 @@ export function applyOrchestrationV2ProjectionEvent(
       return { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
     }
     case "node.updated":
-      return { ...base, nodes: upsertEntity(base.nodes, event.payload) };
+      return {
+        ...base,
+        nodes: upsertEntity(base.nodes, event.payload, preserveDelegationMetadata),
+      };
     case "subagent.updated": {
       const current = base.subagents.find((subagent) => subagent.id === event.payload.id);
       const next = restoreSubagentBodies(event.payload, current);

@@ -251,7 +251,9 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
             Object.entries(options.environment ?? (yield* HostProcess.Environment)).filter(
               ([name]) =>
                 !name.toUpperCase().startsWith("T3_ACP_MCP_") &&
-                name.toUpperCase() !== "T3CODE_THREAD_ID",
+                !["T3CODE_THREAD_ID", "T3CODE_BEAD_ID", "T3CODE_DISPATCH_REQUEST_ID"].includes(
+                  name.toUpperCase(),
+                ),
             ),
           );
           const sessionEnvironment = options.environmentForSession?.(request.sessionId);

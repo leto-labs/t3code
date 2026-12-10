@@ -1,5 +1,7 @@
 import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
 import {
+  OrchestrationV2BeadId,
+  OrchestrationV2DispatchRequestId,
   type AgentFeedbackMode,
   type AutoPoolThreadClass,
   ChatAttachment,
@@ -65,7 +67,33 @@ export const ProviderAdapterV2RuntimeWorkspace = Schema.Struct({
 });
 export type ProviderAdapterV2RuntimeWorkspace = typeof ProviderAdapterV2RuntimeWorkspace.Type;
 
+export function delegatedProcessEnvironment(
+  metadata?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId">,
+) {
+  return metadata?.beadId === undefined
+    ? {}
+    : {
+        T3CODE_BEAD_ID: metadata.beadId,
+        ...(metadata.dispatchRequestId === undefined
+          ? {}
+          : { T3CODE_DISPATCH_REQUEST_ID: metadata.dispatchRequestId }),
+      };
+}
+
+export function withoutDelegatedProcessEnvironment(
+  environment: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const {
+    T3CODE_BEAD_ID: _beadId,
+    T3CODE_DISPATCH_REQUEST_ID: _dispatchRequestId,
+    ...rest
+  } = environment;
+  return rest;
+}
+
 export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   cwd: Schema.NullOr(Schema.String),

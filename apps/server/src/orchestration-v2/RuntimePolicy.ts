@@ -194,6 +194,10 @@ export const layerFromProjectStore: Layer.Layer<
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
+          ...(input.thread.beadId === undefined ? {} : { beadId: input.thread.beadId }),
+          ...(input.thread.dispatchRequestId === undefined
+            ? {}
+            : { dispatchRequestId: input.thread.dispatchRequestId }),
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
         });

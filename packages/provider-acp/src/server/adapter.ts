@@ -2809,7 +2809,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         }),
     ).pipe(Effect.map((pairs) => new Map(pairs)));
-  const readMcpContext = (threadId: ThreadId | null) =>
+  const readBaseMcpContext = (threadId: ThreadId | null) =>
     threadId === null
       ? Effect.succeed(
           acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
@@ -2852,6 +2852,23 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     }),
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
+        const delegationEnvironment = ProviderAdapter.delegatedProcessEnvironment(
+          input.runtimePolicy,
+        );
+        const readMcpContext = (threadId: ThreadId | null) =>
+          readBaseMcpContext(threadId).pipe(
+            Effect.map((context) => ({
+              ...context,
+              processEnvironment: {
+                ...context.processEnvironment,
+                T3CODE_BEAD_ID: undefined,
+                T3CODE_DISPATCH_REQUEST_ID: undefined,
+                ...(threadId === input.threadId
+                  ? { T3CODE_THREAD_ID: threadId, ...delegationEnvironment }
+                  : {}),
+              },
+            })),
+          );
         const sessionScope = yield* Effect.scope;
         let itemIdentityVersion: 2 | undefined =
           input.initialProviderItemIdentityVersion ??

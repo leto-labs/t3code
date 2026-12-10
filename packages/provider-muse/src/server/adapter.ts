@@ -1796,9 +1796,10 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         const mcpSession = yield* mcpSessions.read(input.threadId);
         const environment = McpProviderSession.withAgentDeviceEnvironment(
           {
-            ...options.environment,
+            ...ProviderAdapter.withoutDelegatedProcessEnvironment(options.environment),
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
             T3CODE_THREAD_ID: input.threadId,
+            ...ProviderAdapter.delegatedProcessEnvironment(input.runtimePolicy),
           },
           mcpSession,
         );

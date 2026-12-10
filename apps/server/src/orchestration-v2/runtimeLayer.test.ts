@@ -8,9 +8,11 @@ import { WorkflowForge, unavailable as unavailableForge } from "../workflows/Wor
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { PullRequestUnavailableError, SourceControlProviderKind } from "@t3tools/contracts";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -382,6 +384,7 @@ const layerTest = Layer.mergeAll(
   ProjectionStore.layer,
   EffectOutbox.layer,
   ThreadCommandExecutor.layer,
+  ProviderContinuationRequests.layer,
 ).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
@@ -7565,6 +7568,183 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         ["settle-automatic-user-queued", "settle-automatic-agent-queued-2"],
       );
     }),
+  );
+
+  it.effect.each(["completed", "failed", "worktree preparation failure", "cancelled"] as const)(
+    "records a delegated bead outcome in both threads on %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make(`bead-parent-${scenario.replaceAll(" ", "-")}`);
+        const projectId = ProjectId.make(`bead-project-${scenario.replaceAll(" ", "-")}`);
+        yield* seedProject({
+          projectId,
+          title: "Delegated archive",
+          workspaceRoot: process.cwd(),
+          defaultModelSelection: null,
+          createdAt: "2026-09-07T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId,
+          title: "Delegated archive",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:message`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message`),
+          text: "Delegate the work, then finish your turn.",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const parentRun = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make(`${threadId}:request`),
+          parentThreadId: threadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Keep working after the parent finishes.",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          completionWake: "always",
+          beadId: "bead-1",
+          dispatchRequestId: "dispatch-1",
+          ...(scenario === "worktree preparation failure"
+            ? { workspaceStrategy: { type: "worktree" as const, baseRef: "HEAD" } }
+            : {}),
+        });
+        const delegatedParentRun = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:parent-completed`),
+              type: "run.updated",
+              threadId,
+              runId: parentRun.id,
+              occurredAt: now,
+              payload: { ...delegatedParentRun, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        const task = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!;
+        const childThreadId = task.childThreadId!;
+        const run = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+        const expectedStatus =
+          scenario === "worktree preparation failure"
+            ? "failed"
+            : scenario === "cancelled"
+              ? "interrupted"
+              : scenario;
+        const settled = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "node.updated" &&
+              event.threadId === threadId &&
+              event.nodeId === task.id &&
+              event.payload.completionOutcome !== undefined,
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        if (scenario === "worktree preparation failure") {
+          yield* orchestrator.dispatch({
+            type: "prepared-run.fail",
+            commandId: CommandId.make(`${threadId}:prepare-failed`),
+            threadId: childThreadId,
+            runId: run.id,
+            failure: makeProviderFailure({
+              cause: "missing worktree",
+              message: "missing worktree",
+              class: "validation_error",
+              retryable: false,
+            }),
+          });
+        } else {
+          if (scenario === "cancelled") {
+            yield* orchestrator.cancelDelegatedTask({
+              parentThreadId: threadId,
+              taskId: task.id,
+              command: {
+                type: "thread.stop",
+                commandId: CommandId.make(`${threadId}:cancel`),
+                threadId: childThreadId,
+                stopDelegatedTasks: false,
+              },
+              stopDescendants: () => Effect.void,
+            });
+          }
+          const current = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+          if (current.completedAt === null) {
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make(`${threadId}:child-terminal`),
+                  type: "run.updated",
+                  threadId: childThreadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: { ...current, status: expectedStatus, completedAt: now },
+                },
+              ],
+            });
+          }
+        }
+        yield* Fiber.join(settled);
+        const parent = yield* orchestrator.getThreadProjection(threadId);
+        const child = yield* orchestrator.getThreadProjection(childThreadId);
+        const outcome = child.nodes.find((node) => node.id === run.rootNodeId)?.completionOutcome;
+        assert.equal(outcome?.status, expectedStatus);
+        assert.equal(outcome?.beadId, "bead-1");
+        assert.deepEqual(parent.subagents[0]?.completionOutcome, outcome);
+        assert.deepEqual(
+          parent.nodes.find((node) => node.id === task.id)?.completionOutcome,
+          outcome,
+        );
+        if (scenario === "worktree preparation failure") {
+          assert.include(outcome, {
+            worktreePath: null,
+            branch: null,
+            baseRef: null,
+            headCommitSha: null,
+            commitsProduced: null,
+            changedFilesCount: null,
+            dirtyWorktree: null,
+          });
+        }
+        if (scenario === "completed") {
+          assert.isNull(outcome?.errorCode);
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          const wake = yield* requests.take.pipe(
+            Effect.repeat({ until: (request) => request.threadId === threadId }),
+          );
+          assert.equal(wake.delegatedCompletion?.parentRunId, parentRun.id);
+          assert.deepEqual(
+            parent.runs.find((run) => run.id === parentRun.id)?.delegatedCompletion?.delivery
+              ?.taskIds,
+            [task.id],
+          );
+        }
+      }),
   );
 
   it.effect("rejects archiving an idle parent until its delegated child completes", () =>

@@ -1,4 +1,5 @@
 import {
+  type OrchestrationV2DelegatedCompletionOutcome,
   CommandId,
   type EnvironmentId,
   NodeId,
@@ -19,6 +20,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -30,6 +32,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import { delegateDispatchMetadata } from "../mcp/delegateDispatchMetadata.ts";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 
@@ -269,6 +272,27 @@ const make = Effect.gen(function* () {
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
+      const dispatchScope =
+        input.dispatchRequestId === undefined
+          ? scope
+          : { ...scope, requestNamespace: `delegate-dispatch:${scope.thread.threadId}` };
+      const commandIdForKey = (key: string) =>
+        CommandId.make(
+          `command:mcp:${encodeURIComponent(dispatchScope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+        );
+      if (input.dispatchRequestId !== undefined) {
+        const taskId = derive.delegatedTaskNode({
+          commandId: commandIdForKey(input.dispatchRequestId),
+        });
+        const recorded = yield* readTask(scope.thread.threadId, taskId).pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (recorded?.task?.remoteChild !== undefined) {
+          yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
+          return { taskId };
+        }
+      }
+      const metadata = delegateDispatchMetadata(input);
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
         Effect.mapError(
           () =>
@@ -365,14 +389,14 @@ const make = Effect.gen(function* () {
         parent.thread.projectId,
         target.projectId,
       );
-      // One key for the launch there and the record here, so a retry finds both.
-      // Both are scoped to the provider session, as every key a caller passes is:
-      // the forwarder scopes the launch's, and the record's names it.
-      const key = input.clientRequestId ?? (yield* random.uuidV4());
+      // The peer launch and local record share the request scope so a retry can find both.
+      // Dispatch IDs use the parent thread scope, which survives provider session restarts.
+      const key = input.dispatchRequestId ?? input.clientRequestId ?? (yield* random.uuidV4());
+      const commandId = commandIdForKey(key);
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
       const launched = yield* forwarding
-        .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
+        .call(dispatchScope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
           projectId,
           title,
           modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
@@ -392,6 +416,8 @@ const make = Effect.gen(function* () {
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
           // The thread there shows it is this thread's subagent, with a way back.
           delegatedFrom: {
+            ...metadata,
+            ...(metadata.beadId === undefined || baseRef === undefined ? {} : { baseRef }),
             environmentId: hereId,
             threadId: parent.thread.id,
             title: parent.thread.title,
@@ -419,9 +445,6 @@ const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
         threadId: launched.threadId,
@@ -432,6 +455,8 @@ const make = Effect.gen(function* () {
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",
+          ...metadata,
+          ...(metadata.beadId === undefined || baseRef === undefined ? {} : { baseRef }),
           commandId,
           parentThreadId: scope.thread.threadId,
           parentRunId: parentRun.id,
@@ -592,6 +617,7 @@ const make = Effect.gen(function* () {
     stoppedThere: "ran-out" | "stopped" | undefined,
     stopCount?: number,
     executedModel?: string,
+    completionOutcome?: OrchestrationV2DelegatedCompletionOutcome,
   ) {
     const attempt = yield* random.uuidV4();
     yield* threads
@@ -605,6 +631,7 @@ const make = Effect.gen(function* () {
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
+        ...(completionOutcome === undefined ? {} : { completionOutcome }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -859,6 +886,24 @@ const make = Effect.gen(function* () {
       );
     });
 
+  const outcomeAfterStop = (
+    scope: ThreadScope,
+    remote: OrchestrationV2RemoteTaskChild,
+    task: OrchestrationV2Subagent,
+  ) =>
+    task.beadId === undefined || task.completionOutcome !== undefined
+      ? Effect.undefined
+      : forwarding
+          .waitForThread(scope, remote.environmentId, {
+            threadId: remote.threadId,
+            ...(remote.runId === undefined ? {} : { runId: remote.runId }),
+            timeoutMs: 5_000,
+          })
+          .pipe(
+            Effect.map((waited) => waited.completionOutcome ?? undefined),
+            Effect.orElseSucceed(() => undefined),
+          );
+
   /**
    * One wait on the task's thread there; true once the task here is done.
    * A task completed here first (cancelled, or its parent stopped) is
@@ -905,6 +950,8 @@ const make = Effect.gen(function* () {
           task.result,
           "stopped",
           remote.stopCount,
+          undefined,
+          yield* outcomeAfterStop(scope, remote, task),
         );
         return yield* settled(parentThreadId, taskId);
       }
@@ -1032,6 +1079,7 @@ const make = Effect.gen(function* () {
       "ran-out",
       undefined,
       result.executedModel,
+      waited.completionOutcome ?? undefined,
     );
     return yield* settled(parentThreadId, taskId);
   });
@@ -1137,6 +1185,8 @@ const make = Effect.gen(function* () {
           : `${cancelled} It could not be stopped in ${remote.label} and may still run there: ${unstopped}`,
         unstopped === undefined ? "stopped" : undefined,
         remote.stopCount,
+        undefined,
+        unstopped === undefined ? yield* outcomeAfterStop(there, remote, task) : undefined,
       ).pipe(
         Effect.tapError((cause) =>
           Effect.logWarning("remote-delegation.cancel-record-failed", { taskId: task.id, cause }),

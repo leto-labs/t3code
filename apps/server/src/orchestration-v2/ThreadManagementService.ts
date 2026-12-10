@@ -104,6 +104,9 @@ export function withCreationProvenance(
       const {
         linkOrigin: _linkOrigin,
         delegatedFrom: _delegatedFrom,
+        beadId: _beadId,
+        dispatchRequestId: _dispatchRequestId,
+        delegatedBaseRef: _delegatedBaseRef,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
         ...rest
@@ -121,8 +124,16 @@ export function withCreationProvenance(
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":
-    case "delegated_task.request":
       return { ...command, ...provenance };
+    case "delegated_task.request": {
+      const {
+        beadId: _beadId,
+        dispatchRequestId: _dispatchRequestId,
+        delegatedBaseRef: _delegatedBaseRef,
+        ...rest
+      } = command;
+      return { ...rest, ...provenance };
+    }
     default:
       return command;
   }
@@ -461,6 +472,7 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly itemId: TurnItemId;
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
+  readonly delegatedCompletionOutcome: Orchestrator.OrchestratorV2["Service"]["delegatedCompletionOutcome"];
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
@@ -2206,6 +2218,7 @@ const make = Effect.gen(function* () {
   });
 
   return ThreadManagementService.of({
+    delegatedCompletionOutcome: orchestrator.delegatedCompletionOutcome,
     ensureLegacyTranscript,
     searchThreadStream: (input) =>
       Stream.unwrap(

@@ -265,9 +265,11 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Effect.gen(function* () {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
+      const delegatedFrom = yield* Ref.get(thread.delegatedFrom);
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
         projectId: boxProject,
+        ...(delegatedFrom?.beadId === undefined ? {} : { beadId: delegatedFrom.beadId }),
         ...(linkOrigin === null ? {} : { linkOrigin }),
       };
     });
@@ -343,6 +345,28 @@ const boxToolkitLayer = (thread: BoxThread) => {
     getThreadRecords: (threadId) => projectionOf(threadId),
     getRunCount: (threadId) =>
       projectionOf(threadId).pipe(Effect.map((projection) => projection.runs.length)),
+    delegatedCompletionOutcome: (childThreadId, run) =>
+      Ref.get(thread.delegatedFrom).pipe(
+        Effect.map((metadata) =>
+          metadata?.beadId === undefined || run.status !== "completed"
+            ? undefined
+            : {
+                status: "completed" as const,
+                completedAt: "2026-01-01T00:00:00.000Z",
+                childThreadId,
+                beadId: metadata.beadId,
+                dispatchRequestId: metadata.dispatchRequestId ?? null,
+                worktreePath: "/workspace/child",
+                branch: "task-branch",
+                baseRef: metadata.baseRef ?? null,
+                headCommitSha: "0123456789abcdef0123456789abcdef01234567",
+                commitsProduced: 0,
+                changedFilesCount: 0,
+                dirtyWorktree: false,
+                errorCode: null,
+              },
+        ),
+      ),
     waitForThread: (input) => {
       const wait = Effect.gen(function* () {
         yield* Deferred.succeed(thread.questionWatch, input);
@@ -626,6 +650,10 @@ const boxToolkitLayer = (thread: BoxThread) => {
       there(mocked.getThreadRecords(args[0]), (real) => real.getThreadRecords(...args))) as never,
     getRunCount: (threadId) =>
       there(mocked.getRunCount(threadId), (real) => real.getRunCount(threadId)),
+    delegatedCompletionOutcome: (threadId, run) =>
+      there(mocked.delegatedCompletionOutcome(threadId, run), (real) =>
+        real.delegatedCompletionOutcome(threadId, run),
+      ),
     waitForThread: (input) =>
       there(mocked.waitForThread(input), (real) => real.waitForThread(input)),
     getTimelinePage: (threadId, options) =>
@@ -2046,6 +2074,247 @@ it.effect("a task whose thread there waits on its own task ends with the answer 
       });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a bead-backed linked delegation replays by dispatch ID and projects the peer's outcome",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const peer = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const host = yield* makeLaptop(database, offers);
+        yield* linkTo(host.links, peer, "full-access");
+        yield* seedParent(host);
+
+        const request = {
+          task: "Review the change.",
+          isolation: "worktree",
+          baseRef: "main",
+          target: { environmentId: box.environmentId },
+          beadId: "bead-123",
+          dispatchRequestId: "dispatch-1",
+        };
+        const first = yield* host.call("delegate_task", { ...request, clientRequestId: "first" });
+        expect(first.isError, JSON.stringify(first.content)).toBe(false);
+        const identity = first.structuredContent as {
+          taskId: NodeId;
+          remoteChild: { threadId: ThreadId };
+        };
+        expect(first.structuredContent).toMatchObject({
+          beadId: "bead-123",
+          dispatchRequestId: "dispatch-1",
+        });
+        const second = yield* host.call(
+          "delegate_task",
+          { ...request, clientRequestId: "second" },
+          { ...parentScope, requestNamespace: "provider-session:after-restart" },
+        );
+        expect(second.structuredContent).toMatchObject(identity);
+        expect(yield* Ref.get(thread.delegatedFrom)).toMatchObject({
+          beadId: "bead-123",
+          dispatchRequestId: "dispatch-1",
+          baseRef: "main",
+        });
+
+        yield* Ref.set(thread.reply, "Reviewed.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const task = yield* taskResult(host, identity.taskId);
+        expect(task?.completionOutcome).toMatchObject({
+          status: "completed",
+          childThreadId: identity.remoteChild.threadId,
+          headCommitSha: "0123456789abcdef0123456789abcdef01234567",
+          commitsProduced: 0,
+        });
+        const projection = yield* host.orchestrator.getThreadProjection(parentThreadId);
+        expect(projection.subagents).toHaveLength(1);
+        expect(projection.nodes.find((node) => node.id === identity.taskId)).toMatchObject({
+          beadId: "bead-123",
+          dispatchRequestId: "dispatch-1",
+          completionOutcome: task?.completionOutcome,
+        });
+        const status = yield* host.call("task_status", { taskId: identity.taskId });
+        expect(status.structuredContent).toMatchObject({
+          completionOutcome: task?.completionOutcome,
+        });
+        expect(projection.runs).toHaveLength(1);
+        expect(yield* SubscriptionRef.get(offers)).toMatchObject([
+          { threadId: parentThreadId, delegatedCompletion: { parentRunId } },
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["completed", "failed", "cancelled"] as const)(
+  "a local bead-backed delegate persists the %s outcome on both nodes",
+  (status) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const dispatched = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const host = yield* makeLaptop(database, offers);
+            yield* seedParent(host);
+            return yield* host.orchestrator.dispatch({
+              type: "delegated_task.request",
+              commandId: CommandId.make(
+                "command:mcp:delegate-dispatch%3Athread%3Alaptop-parent:delegate-task:dispatch-1",
+              ),
+              parentThreadId,
+              parentRunId,
+              parentNodeId: parentRootNode,
+              task: "Review the change.",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              createdBy: "agent",
+              creationSource: "mcp",
+              beadId: "bead-123",
+              dispatchRequestId: "dispatch-1",
+            });
+          }),
+        );
+        const host = yield* makeLaptop(database, offers);
+        const restartedScope = {
+          ...parentScope,
+          requestNamespace: "provider-session:after-restart",
+        };
+        const taskEvent = dispatched.storedEvents.find(
+          ({ event }) => event.type === "subagent.updated",
+        )?.event;
+        if (taskEvent?.type !== "subagent.updated" || taskEvent.payload.childThreadId === null) {
+          throw new Error("Missing delegated task");
+        }
+        const { id: taskId, childThreadId } = taskEvent.payload;
+        for (const clientRequestId of [undefined, "different-key"]) {
+          const replay = yield* host.call(
+            "delegate_task",
+            {
+              task: "Review the change.",
+              beadId: "bead-123",
+              dispatchRequestId: "dispatch-1",
+              ...(clientRequestId === undefined ? {} : { clientRequestId }),
+            },
+            restartedScope,
+          );
+          expect(replay.isError, JSON.stringify(replay.content)).toBe(false);
+          expect(replay.structuredContent).toMatchObject({
+            taskId,
+            childThreadId,
+            beadId: "bead-123",
+            dispatchRequestId: "dispatch-1",
+          });
+        }
+        const child = yield* host.orchestrator.getThreadProjection(childThreadId);
+        const run = child.runs[0]!;
+        const root = child.nodes.find((node) => node.id === run.rootNodeId)!;
+        expect(root).toMatchObject({ beadId: "bead-123", dispatchRequestId: "dispatch-1" });
+        const now = yield* DateTime.now;
+        const { beadId: _bead, dispatchRequestId: _request, ...lifecycleNode } = root;
+        yield* host.sink.write({
+          events: [
+            {
+              id: EventId.make("event:delegated-root:end"),
+              type: "node.updated",
+              threadId: childThreadId,
+              runId: run.id,
+              nodeId: root.id,
+              occurredAt: now,
+              payload: { ...lifecycleNode, status, completedAt: now },
+            },
+            {
+              id: EventId.make("event:delegated-run:end"),
+              type: "run.updated",
+              threadId: childThreadId,
+              runId: run.id,
+              nodeId: root.id,
+              occurredAt: now,
+              payload: { ...run, status, completedAt: now },
+            },
+          ],
+        });
+        const settled = yield* taskResult(host, taskId);
+        expect(settled?.completionOutcome).toMatchObject({
+          status,
+          childThreadId,
+          beadId: "bead-123",
+          dispatchRequestId: "dispatch-1",
+          baseRef: null,
+          commitsProduced: null,
+          changedFilesCount: null,
+        });
+        yield* host.sink.write({
+          events: [
+            {
+              id: EventId.make("event:delegated-root:late"),
+              type: "node.updated",
+              threadId: childThreadId,
+              runId: run.id,
+              nodeId: root.id,
+              occurredAt: now,
+              payload: { ...lifecycleNode, status, completedAt: now },
+            },
+          ],
+        });
+        const sql = Context.get(database, SqlClient.SqlClient);
+        const rows = yield* sql<{
+          bead_id: string;
+          dispatch_request_id: string;
+          payload_json: string;
+        }>`
+        SELECT bead_id, dispatch_request_id, payload_json
+        FROM orchestration_v2_projection_nodes WHERE bead_id = ${"bead-123"}
+      `;
+        expect(rows).toHaveLength(2);
+        for (const row of rows) {
+          expect(row.dispatch_request_id).toBe("dispatch-1");
+          expect(JSON.parse(row.payload_json).completionOutcome).toEqual(
+            settled?.completionOutcome,
+          );
+        }
+        const result = yield* host.call("task_status", { taskId });
+        expect(result.structuredContent).toMatchObject({
+          status,
+          completionOutcome: settled?.completionOutcome,
+        });
+        const parent = yield* host.orchestrator.getThreadProjection(parentThreadId);
+        expect(parent.subagents).toHaveLength(1);
+        const reopened = parent.subagents[0]!;
+        yield* host.sink.write({
+          events: [
+            {
+              id: EventId.make("event:delegated-task:reopened"),
+              type: "subagent.updated",
+              threadId: parentThreadId,
+              nodeId: taskId,
+              occurredAt: now,
+              payload: { ...reopened, status: "running", result: null, completedAt: null },
+            },
+            {
+              id: EventId.make("event:delegated-run:reopened"),
+              type: "run.updated",
+              threadId: childThreadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "running", completedAt: null },
+            },
+          ],
+        });
+        const running = yield* host.call("task_status", { taskId });
+        expect(running.structuredContent).toMatchObject({ status: "running", beadId: "bead-123" });
+        expect(running.structuredContent).not.toHaveProperty("completionOutcome");
+        expect((yield* host.orchestrator.getThreadProjection(parentThreadId)).runs).toHaveLength(1);
+        expect(yield* SubscriptionRef.get(offers)).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("the same key from another provider session is another task", () =>

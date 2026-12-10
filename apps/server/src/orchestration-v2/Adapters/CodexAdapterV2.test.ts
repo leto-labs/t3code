@@ -300,6 +300,50 @@ describe("CodexAdapterV2 runtime policy", () => {
 });
 
 describe("CodexAdapterV2 process spawning", () => {
+  it("sets delegated identifiers alongside the thread ID for shells and stdio MCP servers", () => {
+    const input = {
+      threadId: ThreadId.make("thread:child"),
+      mcpSession: undefined,
+      stdioMcpServers: ["tools"],
+    };
+    const { config } = CodexAdapterV2.codexThreadRuntimeParams({
+      ...input,
+      delegation: { beadId: "bead-123", dispatchRequestId: "dispatch-1" },
+    });
+    for (const prefix of ["shell_environment_policy.set", "mcp_servers.tools.env"]) {
+      assert.equal(config[`${prefix}.T3CODE_THREAD_ID`], input.threadId);
+      assert.equal(config[`${prefix}.T3CODE_BEAD_ID`], "bead-123");
+      assert.equal(config[`${prefix}.T3CODE_DISPATCH_REQUEST_ID`], "dispatch-1");
+    }
+    const plain = CodexAdapterV2.codexThreadRuntimeParams(input).config;
+    assert.isFalse(Object.keys(plain).some((key) => /BEAD_ID|DISPATCH_REQUEST_ID/.test(key)));
+  });
+
+  it.effect("removes inherited delegation identifiers from a non-bead child", () =>
+    Effect.gen(function* () {
+      const inherited = {
+        ...process.env,
+        T3CODE_BEAD_ID: "parent-bead",
+        T3CODE_DISPATCH_REQUEST_ID: "parent-dispatch",
+      };
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const stdout = yield* spawner.string(
+        ChildProcess.make(
+          process.execPath,
+          [
+            "-p",
+            "JSON.stringify([process.env.T3CODE_BEAD_ID, process.env.T3CODE_DISPATCH_REQUEST_ID])",
+          ],
+          {
+            env: ProviderAdapter.withoutDelegatedProcessEnvironment(inherited),
+            extendEnv: false,
+          },
+        ),
+      );
+      assert.deepEqual(JSON.parse(stdout), [null, null]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it("overrides inherited native service tier on thread resume", () => {
     const params = CodexAdapterV2.codexThreadRuntimeParams({
       threadId: null,

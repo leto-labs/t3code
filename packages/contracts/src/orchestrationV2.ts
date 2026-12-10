@@ -170,11 +170,45 @@ export const linkOriginIsFenced = (origin: OrchestrationV2LinkOrigin) =>
 /** Whether a thread arrived here through a move from a linked environment. */
 export const isMovedThreadId = (threadId: string) => threadId.startsWith("thread:import:");
 
+export const OrchestrationV2BeadId = TrimmedNonEmptyString.check(
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+);
+export const OrchestrationV2DispatchRequestId = TrimmedNonEmptyString.check(
+  Schema.isPattern(/^[A-Za-z0-9._:/-]{1,128}$/),
+);
+export const OrchestrationV2DelegatedCompletionOutcomeStatus = Schema.Literals([
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "superseded",
+]);
+export const OrchestrationV2DelegatedCompletionOutcome = Schema.Struct({
+  status: OrchestrationV2DelegatedCompletionOutcomeStatus,
+  completedAt: IsoDateTime,
+  childThreadId: ThreadId,
+  beadId: OrchestrationV2BeadId,
+  dispatchRequestId: Schema.NullOr(OrchestrationV2DispatchRequestId),
+  worktreePath: Schema.NullOr(Schema.String),
+  branch: Schema.NullOr(Schema.String),
+  baseRef: Schema.NullOr(Schema.String),
+  headCommitSha: Schema.NullOr(Schema.String),
+  commitsProduced: Schema.NullOr(NonNegativeInt),
+  changedFilesCount: Schema.NullOr(NonNegativeInt),
+  dirtyWorktree: Schema.NullOr(Schema.Boolean),
+  errorCode: Schema.NullOr(Schema.String),
+});
+export type OrchestrationV2DelegatedCompletionOutcome =
+  typeof OrchestrationV2DelegatedCompletionOutcome.Type;
+
 /**
  * The thread in a linked environment that delegated this one, when it did:
  * this thread is that parent's subagent, run here instead of there.
  */
 export const OrchestrationV2DelegatedFrom = Schema.Struct({
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+  baseRef: Schema.optional(TrimmedNonEmptyString),
   environmentId: EnvironmentId,
   threadId: ThreadId,
   title: Schema.String,
@@ -590,6 +624,9 @@ export function missingWorkspacePath(message: string | null | undefined): string
 }
 
 export const OrchestrationV2AppThread = Schema.Struct({
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+  delegatedBaseRef: Schema.optional(TrimmedNonEmptyString),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -1015,6 +1052,9 @@ export const OrchestrationV2RunAttempt = Schema.Struct({
 export type OrchestrationV2RunAttempt = typeof OrchestrationV2RunAttempt.Type;
 
 export const OrchestrationV2ExecutionNode = Schema.Struct({
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+  completionOutcome: Schema.optional(OrchestrationV2DelegatedCompletionOutcome),
   id: NodeId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
@@ -1191,11 +1231,38 @@ export function isMonotonicSubagentTokenUsage(
   );
 }
 
+export function preserveDelegationMetadata<
+  T extends Pick<
+    OrchestrationV2ExecutionNode,
+    "beadId" | "dispatchRequestId" | "completionOutcome"
+  >,
+>(next: T, previous: T | undefined): T {
+  if (previous === undefined) return next;
+  const { beadId, dispatchRequestId, completionOutcome } = previous;
+  if (
+    (beadId === undefined || next.beadId !== undefined) &&
+    (dispatchRequestId === undefined || next.dispatchRequestId !== undefined) &&
+    (completionOutcome === undefined || next.completionOutcome !== undefined)
+  )
+    return next;
+  return {
+    ...next,
+    ...(next.beadId === undefined && beadId !== undefined ? { beadId } : {}),
+    ...(next.dispatchRequestId === undefined && dispatchRequestId !== undefined
+      ? { dispatchRequestId }
+      : {}),
+    ...(next.completionOutcome === undefined && completionOutcome !== undefined
+      ? { completionOutcome }
+      : {}),
+  };
+}
+
 export function mergeOrchestrationV2SubagentTelemetry(
-  incoming: OrchestrationV2Subagent,
+  next: OrchestrationV2Subagent,
   previous: OrchestrationV2Subagent | undefined,
 ): OrchestrationV2Subagent {
-  if (previous === undefined) return incoming;
+  if (previous === undefined) return next;
+  const incoming = preserveDelegationMetadata(next, previous);
   const executedModel = incoming.executedModel ?? previous.executedModel;
   const executionInstanceId = incoming.executionInstanceId ?? previous.executionInstanceId;
   const tokenUsage = isMonotonicSubagentTokenUsage(incoming.tokenUsage, previous.tokenUsage)
@@ -1217,6 +1284,9 @@ export function mergeOrchestrationV2SubagentTelemetry(
 }
 
 export const OrchestrationV2Subagent = Schema.Struct({
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+  completionOutcome: Schema.optional(OrchestrationV2DelegatedCompletionOutcome),
   id: NodeId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
@@ -3813,6 +3883,9 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.create"),
+    beadId: Schema.optional(OrchestrationV2BeadId),
+    dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+    delegatedBaseRef: Schema.optional(TrimmedNonEmptyString),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     threadId: ThreadId,
@@ -4302,6 +4375,9 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    beadId: Schema.optional(OrchestrationV2BeadId),
+    dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+    delegatedBaseRef: Schema.optional(TrimmedNonEmptyString),
     clientTag: Schema.optional(OrchestrationV2ClientTag),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
@@ -4487,6 +4563,9 @@ const OrchestrationV2InternalCommand = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("delegated_task.remote.request"),
+    beadId: Schema.optional(OrchestrationV2BeadId),
+    dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+    baseRef: Schema.optional(TrimmedNonEmptyString),
     commandId: CommandId,
     parentThreadId: ThreadId,
     parentRunId: RunId,
@@ -4515,6 +4594,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("delegated_task.remote.complete"),
+    completionOutcome: Schema.optional(OrchestrationV2DelegatedCompletionOutcome),
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
@@ -4684,9 +4764,13 @@ type ThreadMetadataUpdate = Extract<
 
 export type OrchestrationV2ServerCommand =
   | Exclude<OrchestrationV2Command, ThreadMetadataUpdate>
-  | (ThreadMetadataUpdate & { readonly exclusiveWorktree?: undefined })
+  | (ThreadMetadataUpdate & {
+      readonly exclusiveWorktree?: undefined;
+      readonly delegatedBaseRef?: string;
+    })
   | (ThreadMetadataUpdate & {
       readonly worktreePath: string;
+      readonly delegatedBaseRef?: string;
       readonly exclusiveWorktree: { readonly projectId: ProjectId };
     })
   | OrchestrationV2InternalCommand;

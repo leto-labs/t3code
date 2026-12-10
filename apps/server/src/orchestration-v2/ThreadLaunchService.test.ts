@@ -488,7 +488,11 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
       launchInput({ command: "command:top-level", thread: "thread:top-level" }),
     );
     const delegated = yield* launches.launch({
-      ...launchInput({ command: "command:delegated", thread: "thread:delegated" }),
+      ...launchInput({
+        command: "command:delegated",
+        thread: "thread:delegated",
+        message: "Review the change.",
+      }),
       createdBy: "agent",
       creationSource: "mcp",
       linkOrigin: { sessionId: "mcp-session:linked", label: "Linked laptop" },
@@ -496,8 +500,18 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
         environmentId: EnvironmentId.make("environment:linked"),
         threadId: ThreadId.make("thread:remote-parent"),
         title: "Remote parent",
+        beadId: "bead-123",
+        dispatchRequestId: "dispatch-1",
+        baseRef: "main",
       },
     });
+    const child = yield* threads.getThreadProjection(delegated.threadId);
+    assert.equal(child.thread.beadId, "bead-123");
+    assert.equal(child.thread.dispatchRequestId, "dispatch-1");
+    assert.equal(child.thread.delegatedBaseRef, "main");
+    const root = child.nodes.find((node) => node.kind === "root_turn");
+    assert.equal(root?.beadId, "bead-123");
+    assert.equal(root?.dispatchRequestId, "dispatch-1");
     const workflowStep = yield* launches.launch({
       ...launchInput({ command: "command:workflow-step", thread: "thread:workflow-step" }),
       createdBy: "system",
@@ -1378,16 +1392,31 @@ it.effect.each(["stable", "upstream/release"])(
           startFromOrigin: true,
         };
         yield* launches.checkWorktreeBase({ projectId, workspaceStrategy: workspace });
-        const launched = yield* launches.launch(
-          launchInput({
+        const launched = yield* launches.launch({
+          ...launchInput({
             command: "command:launch:remote-base",
             thread: "thread:launch:remote-base",
             workspace,
           }),
-        );
+          createdBy: "agent",
+          creationSource: "mcp",
+          linkOrigin: {
+            sessionId: "mcp-session:linked",
+            label: "Linked laptop",
+            access: "full-access",
+          },
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("environment:linked"),
+            threadId: ThreadId.make("thread:linked"),
+            title: "Linked parent",
+            beadId: "bead-1",
+            baseRef,
+          },
+        });
         yield* Deferred.await(setupStarted);
         const projection = yield* threads.getThreadProjection(launched.threadId);
         assert.equal(projection.thread.worktreePath, worktreePath);
+        assert.equal(projection.thread.delegatedBaseRef, remoteHead);
         assert.equal(
           (yield* command(worktreePath, ["rev-parse", "HEAD"])).stdout.trim(),
           remoteHead,
