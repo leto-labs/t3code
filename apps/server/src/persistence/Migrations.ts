@@ -170,6 +170,7 @@ import Migration0134 from "./Migrations/134_RefreshLinkLabelSearchText.ts";
 import Migration0135 from "./Migrations/135_ScheduledTaskGateScript.ts";
 import MessageAndRunOrigins from "./ForkMigrations/001_MessageAndRunOrigins.ts";
 import TurnItemsUpdatedAtIndex from "./ForkMigrations/002_TurnItemsUpdatedAtIndex.ts";
+import DelegatedBeadProjection from "./ForkMigrations/003_DelegatedBeadProjection.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -313,6 +314,7 @@ const migrationEntries = [
 const forkMigrations = {
   MessageAndRunOrigins,
   TurnItemsUpdatedAtIndex,
+  DelegatedBeadProjection,
 };
 const forkMigrationEntries = forkMigrationManifest.map(
   ([id, name]) => [id, name, forkMigrations[name]] as const,

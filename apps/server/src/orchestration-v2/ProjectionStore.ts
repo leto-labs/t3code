@@ -69,6 +69,7 @@ import {
   isProviderNativeSubagentThread,
   isQueuedProviderThreadPlaceholder,
   mergeOrchestrationV2SubagentTelemetry,
+  preserveDelegationMetadata,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
   OrchestrationV2CheckpointJson as OrchestrationV2CheckpointJsonSchema,
   OrchestrationV2CheckpointScopeJson as OrchestrationV2CheckpointScopeJsonSchema,
@@ -1140,14 +1141,18 @@ export const writeThreadTouches = Effect.fnUntraced(function* (
 
 export const ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION = 2;
 
-function upsertById<T extends { readonly id: string }>(items: ReadonlyArray<T>, next: T): Array<T> {
+function upsertById<T extends { readonly id: string }>(
+  items: ReadonlyArray<T>,
+  next: T,
+  merge?: (next: T, previous: T) => T,
+): Array<T> {
   const index = items.findIndex((item) => item.id === next.id);
   if (index === -1) {
     return [...items, next];
   }
 
   const updated = [...items];
-  updated[index] = next;
+  updated[index] = merge === undefined ? next : merge(next, items[index]!);
   return updated;
 }
 
@@ -1229,7 +1234,7 @@ function preserveSubagentMetadata(
 ): OrchestrationV2Subagent {
   if (current === undefined) return next;
   return {
-    ...next,
+    ...preserveDelegationMetadata(next, current),
     completionDelivery: next.completionDelivery ?? current.completionDelivery,
     executedModel: next.executedModel ?? current.executedModel,
     executionInstanceId: next.executionInstanceId ?? current.executionInstanceId,
@@ -1371,7 +1376,7 @@ export function applyToProjection(
     case "node.updated":
       return {
         ...base,
-        nodes: upsertById(base.nodes, event.payload),
+        nodes: upsertById(base.nodes, event.payload, preserveDelegationMetadata),
       };
     case "subagent.updated":
       return {
@@ -2783,6 +2788,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         END
       `;
     };
+    const keepRecordedNodeField = (payload: Statement.Fragment, field: string) => {
+      const path = `$.${field}`;
+      const recorded = sql`orchestration_v2_projection_nodes.payload_json -> ${path}`;
+      return sql`
+        CASE
+          WHEN json_type(excluded.payload_json, ${path}) IS NULL AND (${recorded}) IS NOT NULL
+          THEN json_set(${payload}, ${path}, json(${recorded}))
+          ELSE ${payload}
+        END
+      `;
+    };
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     const keepRecordedRunOutput = (payload: Statement.Fragment) => sql`
       CASE
@@ -3196,7 +3212,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "node.updated": {
               const payloadJson = yield* encodeNodePayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
-              yield* sql`
+              const rows = yield* sql<{ readonly payload_json: string }>`
               INSERT INTO orchestration_v2_projection_nodes (
                 node_id,
                 thread_id,
@@ -3209,6 +3225,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 provider_turn_id,
                 started_at,
                 completed_at,
+                bead_id,
+                dispatch_request_id,
                 payload_json
               )
               VALUES (
@@ -3223,6 +3241,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.providerTurnId},
                 ${nullableStringField(payload, "startedAt")},
                 ${nullableStringField(payload, "completedAt")},
+                ${event.payload.beadId ?? null},
+                ${event.payload.dispatchRequestId ?? null},
                 ${payloadJson}
               )
               ON CONFLICT(node_id)
@@ -3237,9 +3257,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 provider_turn_id = excluded.provider_turn_id,
                 started_at = excluded.started_at,
                 completed_at = excluded.completed_at,
-                payload_json = excluded.payload_json
+                bead_id = COALESCE(excluded.bead_id, bead_id),
+                dispatch_request_id = COALESCE(excluded.dispatch_request_id, dispatch_request_id),
+                payload_json = CASE
+                  WHEN bead_id IS NULL AND dispatch_request_id IS NULL THEN excluded.payload_json
+                  ELSE ${keepRecordedNodeField(
+                    keepRecordedNodeField(
+                      keepRecordedNodeField(sql`excluded.payload_json`, "beadId"),
+                      "dispatchRequestId",
+                    ),
+                    "completionOutcome",
+                  )}
+                END
+              RETURNING payload_json
             `;
-              batch?.nodeReads.set(event.payload.id, payloadJson);
+              batch?.nodeReads.set(event.payload.id, rows[0]?.payload_json);
               break;
             }
             case "subagent.updated": {

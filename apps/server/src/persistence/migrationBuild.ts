@@ -4,6 +4,7 @@ export const MANAGED_LAUNCH_MIGRATION_ID = 5;
 export const forkMigrationManifest = [
   [1, "MessageAndRunOrigins"],
   [2, "TurnItemsUpdatedAtIndex"],
+  [3, "DelegatedBeadProjection"],
 ] as const;
 
 export const BUILD_FORK_MIGRATION_HEAD = Math.max(...forkMigrationManifest.map(([id]) => id));

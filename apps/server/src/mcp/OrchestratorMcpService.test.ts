@@ -24,6 +24,7 @@ import {
   ProviderTurnId,
   RunId,
   ThreadId,
+  OrchestratorMcpDelegateTaskInput,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -42,6 +43,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import { delegateDispatchMetadata } from "./delegateDispatchMetadata.ts";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -88,6 +90,35 @@ const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
 );
 
 describe("OrchestratorMcpService", () => {
+  it("validates and pairs delegated dispatch identifiers", () => {
+    const decode = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskInput);
+    const isInput = Schema.is(OrchestratorMcpDelegateTaskInput);
+    const input = { task: "Review the change." };
+    assert.deepEqual(delegateDispatchMetadata(decode({ ...input, clientRequestId: "legacy" })), {});
+    for (const value of ["!invalid", "x".repeat(129)]) {
+      assert.isFalse(isInput({ ...input, beadId: value }));
+      assert.isFalse(isInput({ ...input, beadId: "bead-123", dispatchRequestId: value }));
+    }
+    const bead = { ...input, beadId: "bead-123" };
+    assert.deepEqual(delegateDispatchMetadata(decode({ ...bead, clientRequestId: "dispatch-1" })), {
+      beadId: "bead-123",
+      dispatchRequestId: "dispatch-1",
+    });
+    assert.deepEqual(delegateDispatchMetadata(decode({ ...bead, clientRequestId: "legacy key" })), {
+      beadId: "bead-123",
+    });
+    assert.deepEqual(
+      delegateDispatchMetadata(
+        decode({
+          ...bead,
+          clientRequestId: "legacy",
+          dispatchRequestId: "dispatch-1",
+        }),
+      ),
+      { beadId: "bead-123", dispatchRequestId: "dispatch-1" },
+    );
+  });
+
   it.effect("retries terminal acknowledgement with a fresh command id", () =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-ack-parent");
