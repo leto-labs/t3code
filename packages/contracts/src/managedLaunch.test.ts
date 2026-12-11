@@ -39,6 +39,8 @@ describe("managed launch v1 contracts", () => {
       base_sha_unavailable: [409, true],
       launch_cap: [429, false],
       route_unavailable: [503, true],
+      internal_error: [500, false],
+      delegation_sealed: [409, false],
     } as const;
     for (const code of ManagedLaunchErrorCode.literals) {
       expect([

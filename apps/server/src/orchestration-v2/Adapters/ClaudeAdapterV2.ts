@@ -1,3 +1,4 @@
+import { ManagedLaunchProcessEnvironment } from "../../managedLaunch/claimProcessEnvironment.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
   compactDynamicToolOutput,
@@ -876,6 +877,7 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 
 export interface ClaudeAgentSdkQueryOpenInput {
   readonly delegation?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId">;
+  readonly claimEnvironment?: { readonly T3CODE_CLAIM_CREDENTIAL?: string };
   readonly resume?: true;
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
@@ -2013,6 +2015,7 @@ export const layerQueryRunner: Layer.Layer<
             : {}),
           [PortScanner.AGENT_THREAD_ENV]: input.threadId,
           ...ProviderAdapter.delegatedProcessEnvironment(input.delegation),
+          ...input.claimEnvironment,
           // Claude keys task lists by session, so /clear would start an empty one.
           CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(
             sdkOptions.env ?? hostEnvironment,
@@ -15808,6 +15811,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // After MCP setup, restore the launch or resume label until Claude's first message.
           const openPhase = shouldResume ? "resume" : "launch";
           // Read right before opening so an update during startup counts too.
+          const claimEnvironment = yield* ManagedLaunchProcessEnvironment;
           const openQueryRuntime = reportStartupPhase(openPhase).pipe(
             Effect.andThen(readProgram),
             Effect.flatMap((program) =>
@@ -15819,6 +15823,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     : { delegation: turnInput.appThread }),
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
+                  claimEnvironment,
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: (phase) => reportStartupPhase(phase ?? openPhase),
                 })

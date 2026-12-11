@@ -1,3 +1,7 @@
+import {
+  issueClaimProcessEnvironment,
+  ManagedLaunchProcessEnvironment,
+} from "../managedLaunch/claimProcessEnvironment.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -2382,7 +2386,12 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
+        const startWithClaim = issueClaimProcessEnvironment(input.appThread).pipe(
+          Effect.flatMap((environment) =>
+            startTurn.pipe(Effect.provideService(ManagedLaunchProcessEnvironment, environment)),
+          ),
+        );
+        yield* Effect.andThen(shouldStart, startWithClaim).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>

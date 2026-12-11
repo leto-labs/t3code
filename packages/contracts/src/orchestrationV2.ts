@@ -623,7 +623,16 @@ export function missingWorkspacePath(message: string | null | undefined): string
     : cwd;
 }
 
+const ManagedLaunchThreadStamp = Schema.Struct({
+  launchPath: Schema.Literals(["daemon", "manual"]),
+  beadId: OrchestrationV2BeadId,
+  dispatchRequestId: OrchestrationV2DispatchRequestId,
+  projectId: ProjectId,
+  notifyParentOnComplete: Schema.optional(Schema.Literals(["never", "on_failure", "always"])),
+});
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  managedLaunch: Schema.optional(ManagedLaunchThreadStamp),
   beadId: Schema.optional(OrchestrationV2BeadId),
   dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
   delegatedBaseRef: Schema.optional(TrimmedNonEmptyString),
@@ -1055,6 +1064,7 @@ export type OrchestrationV2RunAttempt = typeof OrchestrationV2RunAttempt.Type;
 export const OrchestrationV2ExecutionNode = Schema.Struct({
   beadId: Schema.optional(OrchestrationV2BeadId),
   dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+  baseRef: Schema.optional(TrimmedNonEmptyString),
   completionOutcome: Schema.optional(OrchestrationV2DelegatedCompletionOutcome),
   id: NodeId,
   threadId: ThreadId,

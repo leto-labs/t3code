@@ -1,3 +1,5 @@
+import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
+import { isGrantBackedManagedThread, ManagedLaunchCreation } from "../managedLaunch/threadStamp.ts";
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -26,6 +28,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  OrchestratorMcpThreadSendResult,
   type ChatAttachment,
   CommandId,
   type GuestMessageId,
@@ -1190,6 +1193,15 @@ function delegationIds(input: Pick<OrchestrationV2AppThread, "beadId" | "dispatc
   };
 }
 
+function rootNodeDelegationFields(thread: OrchestrationV2AppThread) {
+  return {
+    ...delegationIds(thread),
+    ...(thread.managedLaunch === undefined || thread.delegatedBaseRef === undefined
+      ? {}
+      : { baseRef: thread.delegatedBaseRef }),
+  };
+}
+
 function isTerminalDelegatedTaskStatus(status: OrchestrationV2Subagent["status"]): boolean {
   return (
     status === "completed" ||
@@ -1912,6 +1924,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const safeguardsRecoveryActive = yield* SafeguardsRecoveryActive;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const managedLaunchPeer = yield* Effect.serviceOption(PeerMcpClient);
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
@@ -4552,6 +4565,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
+    const managedContext = yield* ManagedLaunchCreation;
+    const managed = managedContext?.threadId === command.threadId ? managedContext : undefined;
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -4578,7 +4593,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { delegatedBaseRef: command.delegatedBaseRef }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
-      lineage: {
+      ...(managed === undefined
+        ? {}
+        : {
+            managedLaunch: managed.stamp,
+            beadId: managed.stamp.beadId,
+            dispatchRequestId: managed.stamp.dispatchRequestId,
+            ...(managed.baseRef === undefined ? {} : { delegatedBaseRef: managed.baseRef }),
+            ...(managed.delegatedFrom === undefined
+              ? {}
+              : { delegatedFrom: managed.delegatedFrom }),
+          }),
+      lineage: managed?.lineage ?? {
         parentThreadId: null,
         relationshipToParent: null,
         rootThreadId: command.threadId,
@@ -9371,7 +9397,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
       };
       const rootNode: OrchestrationV2ExecutionNode = {
-        ...delegationIds(projection.thread),
+        ...rootNodeDelegationFields(projection.thread),
         id: rootNodeId,
         threadId: command.threadId,
         runId,
@@ -9808,7 +9834,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
       };
       const rootNode: OrchestrationV2ExecutionNode = {
-        ...delegationIds(projection.thread),
+        ...rootNodeDelegationFields(projection.thread),
         id: rootNodeId,
         threadId: command.threadId,
         runId,
@@ -10668,7 +10694,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completedAt: null,
     };
     const rootNode: OrchestrationV2ExecutionNode = {
-      ...delegationIds(projection.thread),
+      ...rootNodeDelegationFields(projection.thread),
       id: rootNodeId,
       threadId: command.threadId,
       runId,
@@ -11233,7 +11259,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: (yield* subagentCount(command.parentThreadId)) + 1,
       });
+      const managed = yield* ManagedLaunchCreation;
       const childThread: OrchestrationV2AppThread = {
+        ...(managed?.threadId === childThreadId ? { managedLaunch: managed.stamp } : {}),
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
           childThreadId,
@@ -17363,20 +17391,89 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  const delegatedCompletionOutcome: OrchestratorV2Shape["delegatedCompletionOutcome"] = Effect.fn(
-    "Orchestrator.delegatedCompletionOutcome",
-  )(
-    function* (threadId, run) {
+  const notifyManagedLaunchParent = Effect.fn("Orchestrator.notifyManagedLaunchParent")(function* (
+    thread: OrchestrationV2AppThread,
+    run: OrchestrationV2Run,
+    outcome: OrchestrationV2DelegatedCompletionOutcome,
+  ) {
+    const stamp = thread.managedLaunch;
+    if (
+      stamp?.launchPath !== "daemon" ||
+      !(
+        stamp.notifyParentOnComplete === "always" ||
+        (stamp.notifyParentOnComplete === "on_failure" && outcome.status === "failed")
+      )
+    )
+      return;
+
+    const id = `managed-launch-completion:${run.id}`;
+    const summary = `Managed launch ${stamp.beadId} ${outcome.status}.`;
+    const remoteParent = thread.delegatedFrom;
+    if (remoteParent != null) {
+      if (Option.isNone(managedLaunchPeer)) return;
+      yield* managedLaunchPeer.value.call({
+        environmentId: remoteParent.environmentId,
+        tool: "t3_thread_send",
+        arguments: {
+          threadId: remoteParent.threadId,
+          message: summary,
+          mode: "queue",
+          clientRequestId: id,
+        },
+        limits: { runtimeMode: thread.runtimeMode, interactionMode: thread.interactionMode },
+        success: OrchestratorMcpThreadSendResult,
+      });
+      return;
+    }
+    const parentId = thread.lineage.parentThreadId;
+    if (parentId === null) return;
+    yield* dispatchWithReceipt({
+      type: "message.dispatch",
+      commandId: CommandId.make(id),
+      messageId: MessageId.make(id),
+      threadId: parentId,
+      senderThreadId: thread.id,
+      origin: "wake",
+      text: summary,
+      attachments: [],
+      notification: {
+        source: { kind: "system" },
+        outcome:
+          outcome.status === "completed"
+            ? "completed"
+            : outcome.status === "failed"
+              ? "failed"
+              : "cancelled",
+        summary,
+      },
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  });
+
+  const delegatedCompletionOutcome = Effect.fn("Orchestrator.delegatedCompletionOutcome")(
+    function* (threadId: ThreadId, run: OrchestrationV2Run, notifyParent = false) {
       const status = delegatedTaskTerminalStatus(run.status);
       if (run.rootNodeId === null || status === null) return;
       const thread = yield* projectionStore.getThread(threadId);
-      return yield* recordDelegatedRootOutcome(
+      const outcome = yield* recordDelegatedRootOutcome(
         thread,
         run.rootNodeId,
         status,
         run.completedAt,
         run.workspacePreparation?.type === "worktree",
       );
+      if (notifyParent && outcome !== undefined) {
+        yield* notifyManagedLaunchParent(thread, run, outcome).pipe(
+          Effect.catch(() =>
+            Effect.logWarning("Managed launch completion could not reach its parent.", {
+              threadId,
+            }),
+          ),
+        );
+      }
+      return outcome;
     },
     (effect, threadId) =>
       effect.pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
@@ -18093,7 +18190,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     ) {
       const { thread } = yield* loadProjectionForCommand(command, []);
-      if (!isDelegatedAppThread(thread) || isProviderNativeSubagentThread(thread)) {
+      if (
+        (!isDelegatedAppThread(thread) && !isGrantBackedManagedThread(thread)) ||
+        isProviderNativeSubagentThread(thread)
+      ) {
         return yield* new OrchestratorDelegationFenceError({
           threadId: thread.id,
           code: "not_delegated",
@@ -19363,7 +19463,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const awaitingCapture = terminal && (yield* awaitsCheckpointCapture(run));
       if (awaitingCapture) yield* reactAfterFailedCapture(stored);
       if (terminal && !awaitingCapture) {
-        yield* delegatedCompletionOutcome(threadId, run).pipe(
+        yield* delegatedCompletionOutcome(threadId, run, true).pipe(
           Effect.catch((cause) =>
             Effect.logWarning("Failed to record a delegated run outcome", {
               threadId,
@@ -19503,7 +19603,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               stored.event.payload.status === "queued" &&
               stored.event.payload.queueHeld === true
             )
-            ? delegatedCompletionOutcome(stored.event.threadId, stored.event.payload).pipe(
+            ? delegatedCompletionOutcome(stored.event.threadId, stored.event.payload, true).pipe(
                 Effect.catch((cause) =>
                   Effect.logWarning("Failed to record a reconciled delegated run outcome", {
                     cause,

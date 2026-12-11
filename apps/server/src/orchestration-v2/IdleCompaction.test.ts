@@ -199,6 +199,8 @@ describe("IdleCompactionService", () => {
     { mode: "beforeCacheExpires", override: "off", reads: 0 },
     { mode: "beforeCacheExpires", projectDisabled: true, reads: 0 },
     { mode: "beforeCacheExpires", driver: "codex", instance: "codex", reads: 0 },
+    { mode: "beforeCacheExpires", managed: "daemon", reads: 0 },
+    { mode: "beforeCacheExpires", managed: "manual", reads: 0 },
     { mode: "beforeCacheExpires", unconfigured: true, reads: 1 },
   ] as const)(
     "loads history only for eligible idle compaction: $mode/$override/$enabled/$projectDisabled/$instance/$unconfigured",
@@ -220,6 +222,16 @@ describe("IdleCompactionService", () => {
           ...base,
           thread: {
             ...base.thread,
+            ...("managed" in test
+              ? {
+                  managedLaunch: {
+                    launchPath: test.managed,
+                    beadId: "example-bead",
+                    dispatchRequestId: "example-dispatch",
+                    projectId: base.thread.projectId,
+                  },
+                }
+              : {}),
             providerInstanceId: selectedInstance,
             modelSelection: { ...base.thread.modelSelection, instanceId: selectedInstance },
           },

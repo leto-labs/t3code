@@ -1,0 +1,795 @@
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
+// @effect-diagnostics nodeBuiltinImport:off -- The fixture writes temporary signing keys and policy files.
+import { assert, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
+import {
+  AuthOrchestrationLaunchScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  EnvironmentId,
+  ManagedLaunchClaimCredentialKind,
+  ManagedLaunchIdentityAssertionKind,
+  ManagedLaunchStartGrantKind,
+  type ManagedLaunchManualDigestRequest,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type ManagedLaunchDaemonDigestRequest,
+  type OrchestrationV2AppThread,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import { HttpRouter } from "effect/http";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { EnvironmentAuth, ServerAuthInvalidCredentialError } from "../auth/EnvironmentAuth.ts";
+import { ServerConfig } from "../config.ts";
+import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import { McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
+import {
+  emptyProjection,
+  ProjectionStoreThreadNotFoundError,
+  ProjectionStoreV2,
+} from "../orchestration-v2/ProjectionStore.ts";
+import { OrchestratorDelegationFenceError } from "../orchestration-v2/Orchestrator.ts";
+import { ThreadLaunchError, ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
+import {
+  ThreadManagementProviderInstanceDisabledError,
+  ThreadManagementService,
+} from "../orchestration-v2/ThreadManagementService.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import { ProjectService } from "../project/ProjectService.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
+import vectors from "../../../../packages/contracts/src/__fixtures__/managedLaunchV1Vectors.json" with { type: "json" };
+import { issueClaimProcessEnvironment } from "./claimProcessEnvironment.ts";
+import * as ManagedLaunchHttp from "./http.ts";
+import {
+  BaseShaResolver,
+  ManagedLaunchService,
+  RouteResolver,
+  layer,
+} from "./ManagedLaunchService.ts";
+import * as Signing from "./Signing.ts";
+import * as StoreEpoch from "./StoreEpoch.ts";
+import { ManagedLaunchCreation } from "./threadStamp.ts";
+
+const { ledger, host } = vectors.testKeys;
+const projectId = ProjectId.make("example-project");
+const environmentId = EnvironmentId.make("example-environment");
+const providerInstanceId = ProviderInstanceId.make("example-provider");
+const prefix = "/api/managed-launches";
+const parseJson = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+const scopes = {
+  launch: [AuthOrchestrationLaunchScope],
+  read: [AuthOrchestrationReadScope],
+  operate: [AuthOrchestrationOperateScope],
+} as const;
+
+const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurrentLaunches = 1) {
+  const directory = yield* Effect.acquireRelease(
+    Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "managed-launch-http-"))),
+    (path) => Effect.promise(() => NodeFSP.rm(path, { force: true, recursive: true })),
+  );
+  const policyFile = NodePath.join(directory, "policy.json");
+  const keyFile = NodePath.join(directory, "key.json");
+  const sidecar = NodePath.join(directory, "epoch.json");
+  const setupWaiting = yield* Deferred.make<void>();
+  const releaseSetup = yield* Deferred.make<void>();
+  yield* Effect.promise(() =>
+    Promise.all([
+      NodeFSP.writeFile(
+        policyFile,
+        JSON.stringify({
+          keys: { [ledger.kid]: ledger.publicKeyBase64Url },
+          projects: {
+            [projectId]: {
+              activeKeyIds: [ledger.kid],
+              maxConcurrentLaunches,
+              requireStartGrantForBeads: true,
+            },
+          },
+        }),
+      ),
+      NodeFSP.writeFile(
+        keyFile,
+        JSON.stringify({
+          kid: host.kid,
+          privateKeySeed: Buffer.from(host.seedHex, "hex").toString("base64url"),
+        }),
+        { mode: 0o600 },
+      ),
+    ]),
+  );
+  const appThreads = new Map<ThreadId, OrchestrationV2AppThread>();
+  const nowMs = yield* Clock.currentTimeMillis;
+  const now = DateTime.makeUnsafe(nowMs);
+  const ledgers = Layer.mergeAll(
+    Sqlite.layerMemory,
+    Layer.succeed(ServerEnvironmentIdentity, { getEnvironmentId: Effect.succeed(environmentId) }),
+    Layer.effect(
+      ServerConfig,
+      Effect.map(ServerConfig, (config) => ({
+        ...config,
+        managedLaunchPolicyFile: policyFile,
+        managedLaunchStoreEpochFile: sidecar,
+        managedLaunchClaimKeyFile: keyFile,
+      })),
+    ).pipe(
+      Layer.provide(ServerConfig.layerTest(directory, directory)),
+      Layer.provide(NodeServices.layer),
+    ),
+  );
+  const ledgerContext = yield* Layer.build(ledgers);
+  const sql = Context.get(ledgerContext, SqlClient.SqlClient);
+  const busyThreads = new Set<ThreadId>();
+  const boundary = Layer.mergeAll(
+    Layer.mock(ProjectionStoreV2)({
+      getThread: (threadId) => {
+        const thread = appThreads.get(threadId);
+        return thread === undefined
+          ? Effect.fail(new ProjectionStoreThreadNotFoundError({ threadId }))
+          : Effect.succeed(thread);
+      },
+    }),
+    Layer.mock(ThreadLaunchService)({
+      launch: Effect.fn("ManagedLaunchHttpTest.launch")(function* (input) {
+        if (input.title === "bead-transient") {
+          return yield* new ThreadLaunchError({
+            operation: "create-thread",
+            cause: "private diagnostic",
+            commandId: input.commandId,
+            projectId,
+          });
+        }
+        if (input.title === "bead-provider-disabled") {
+          return yield* new ThreadManagementProviderInstanceDisabledError({
+            projectId,
+            instanceId: providerInstanceId,
+          });
+        }
+        const creation = yield* ManagedLaunchCreation;
+        assert.isDefined(creation);
+        const thread = {
+          id: creation.threadId,
+          title: input.title,
+          projectId,
+          providerInstanceId,
+          modelSelection: input.modelSelection,
+          runtimeMode: input.runtimeMode,
+          interactionMode: input.interactionMode,
+          branch: "example-branch",
+          worktreePath: directory,
+          lineage: creation.lineage ?? {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: creation.threadId,
+          },
+          activeProviderThreadId: null,
+          archivedAt: null,
+          deletedAt: null,
+          createdBy: input.createdBy,
+          creationSource: input.creationSource,
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          settledAt: null,
+          lastVisitedAt: null,
+          settledOverride: null,
+          managedLaunch: creation.stamp,
+          ...(creation.delegatedFrom === undefined
+            ? {}
+            : { delegatedFrom: creation.delegatedFrom }),
+        } satisfies OrchestrationV2AppThread;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, provider_instance_id,
+            runtime_mode, interaction_mode, created_at, updated_at, payload_json, managed_launch_json
+          ) VALUES (
+            ${thread.id}, ${projectId}, ${thread.title}, ${providerInstanceId}, ${providerInstanceId},
+            ${thread.runtimeMode}, ${thread.interactionMode}, ${DateTime.formatIso(now)}, ${DateTime.formatIso(now)},
+            json_object('beadId', ${creation.stamp.beadId}, 'dispatchRequestId', ${creation.stamp.dispatchRequestId}), '{}'
+          )
+        `.pipe(Effect.orDie);
+        appThreads.set(thread.id, thread);
+        return {
+          threadId: thread.id,
+          projection: emptyProjection({ payload: thread, occurredAt: now }),
+          resumed: false,
+        };
+      }),
+    }),
+    Layer.mock(ThreadManagementService)({
+      sealDelegation: Effect.fn("ManagedLaunchHttpTest.sealDelegation")(function* ({ threadId }) {
+        if (busyThreads.has(threadId)) {
+          return yield* new OrchestratorDelegationFenceError({ threadId, code: "thread_busy" });
+        }
+        const thread = appThreads.get(threadId);
+        assert.isDefined(thread);
+        const sealedAt = thread.delegationSealedAt ?? now;
+        appThreads.set(threadId, { ...thread, delegationSealedAt: sealedAt });
+        const iso = DateTime.formatIso(sealedAt);
+        yield* sql`UPDATE orchestration_v2_projection_threads SET delegation_sealed_at = ${iso} WHERE thread_id = ${threadId}`.pipe(
+          Effect.orDie,
+        );
+        return { threadId, sealedAt: iso };
+      }),
+    }),
+    Layer.mock(ProjectService)({
+      getById: (id) =>
+        Effect.succeed(
+          id === projectId
+            ? Option.some({
+                id,
+                title: "Example",
+                workspaceRoot: directory,
+                scripts: [],
+                defaultModelSelection: null,
+                createdAt: DateTime.formatIso(now),
+                updatedAt: DateTime.formatIso(now),
+                deletedAt: null,
+              })
+            : Option.none(),
+        ),
+    }),
+    Layer.mock(ProviderRegistry)({
+      getProviders: Effect.succeed([
+        {
+          instanceId: providerInstanceId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          installed: true,
+          version: "test",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: DateTime.formatIso(now),
+          models: [{ slug: "example-model", name: "Example", isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+        },
+      ]),
+    }),
+    Layer.succeed(BaseShaResolver, (_cwd, input) =>
+      Effect.succeed(input.baseSha !== "0".repeat(40)),
+    ),
+    Layer.succeed(RouteResolver, (policy) =>
+      Effect.succeed(
+        policy.preferred.find((route) => route.providerInstanceId === providerInstanceId),
+      ),
+    ),
+  );
+  const services = layer.pipe(
+    Layer.provide(
+      Layer.merge(
+        boundary,
+        Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({
+          awaitWorkspaceRelease: (threadId) =>
+            appThreads.get(threadId)?.title === "bead-slow"
+              ? Deferred.succeed(setupWaiting, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseSetup)),
+                )
+              : Effect.void,
+        }),
+      ),
+    ),
+    Layer.provideMerge(StoreEpoch.layer),
+    Layer.provideMerge(Layer.succeedContext(ledgerContext)),
+  );
+  const auth = Layer.mock(EnvironmentAuth)({
+    authenticateHttpRequest: (request) => {
+      const token = request.headers.authorization?.slice(7) ?? "";
+      const granted =
+        token === "launch" || token === "read" || token === "operate" ? scopes[token] : undefined;
+      return granted === undefined
+        ? Effect.fail(new ServerAuthInvalidCredentialError({}))
+        : Effect.succeed({
+            sessionId: AuthSessionId.make("test-session"),
+            subject: "test",
+            method: "bearer-access-token",
+            scopes: granted,
+          });
+    },
+  });
+  const session = Layer.mock(McpSessionRegistry)({
+    resolve: (token) =>
+      Effect.succeed(
+        token !== "thread"
+          ? undefined
+          : {
+              environmentId,
+              requestNamespace: "test-mcp",
+              thread: {
+                threadId: [...appThreads.keys()][0]!,
+                providerInstanceId,
+                providerSessionId: "test-provider-session",
+                subagent: false,
+              },
+              client: undefined,
+              capabilities: new Set(),
+              issuedAt: nowMs,
+            },
+      ),
+  });
+  const runtime = yield* Layer.build(services);
+  const initial = yield* StoreEpoch.StoreEpochService.pipe(
+    Effect.flatMap((epochs) => epochs.reconcileOnStartup()),
+    Effect.provide(runtime),
+  );
+  const app = ManagedLaunchHttp.layer.pipe(
+    Layer.provideMerge(Layer.mergeAll(Layer.succeedContext(runtime), auth, session)),
+    Layer.provideMerge(Layer.merge(NodeServices.layer, NodeHttpPlatform.layer)),
+  );
+  const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
+  yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+  const send = (
+    method: string,
+    suffix: string,
+    token?: keyof typeof scopes | "thread",
+    body?: unknown,
+    rawBody?: string,
+  ) =>
+    Effect.promise(async () => {
+      const response = await handler(
+        new Request(`http://localhost${prefix}${suffix}`, {
+          method,
+          ...(token === undefined ? {} : { headers: { authorization: `Bearer ${token}` } }),
+          ...(rawBody !== undefined
+            ? { body: rawBody }
+            : body === undefined
+              ? {}
+              : { body: JSON.stringify(body) }),
+        }),
+      );
+      return { status: response.status, body: parseJson(await response.text()) };
+    });
+  const request = (
+    id: string,
+    changes: Partial<ManagedLaunchDaemonDigestRequest> = {},
+    epoch = initial.storeEpoch,
+    brief = "Implement the example change.",
+  ) => {
+    const payload = {
+      schemaVersion: 1,
+      launchKind: "implement",
+      projectId,
+      dispatchRequestId: id,
+      beadId: `bead-${id}`,
+      briefSha256: Signing.sha256Prefixed(brief),
+      baseSha: "1".repeat(40),
+      routePolicy: { preferred: [{ providerInstanceId, model: "example-model" }] },
+      startDeadline: "2099-01-01T00:00:00Z",
+      ...changes,
+    } satisfies ManagedLaunchDaemonDigestRequest;
+    return {
+      ...payload,
+      brief,
+      startGrant: Signing.signManagedLaunchEnvelope({
+        kind: ManagedLaunchStartGrantKind,
+        kid: ledger.kid,
+        privateKeySeed: Buffer.from(ledger.seedHex, "hex"),
+        payload: {
+          ledgerId: "example-ledger",
+          projectId,
+          environmentId,
+          storeEpoch: epoch,
+          launchPath: "daemon",
+          beadId: payload.beadId,
+          dispatchRequestId: payload.dispatchRequestId,
+          startDeadline: payload.startDeadline,
+          issuedAt: DateTime.formatIso(now),
+          payloadDigest: Signing.computeDaemonPayloadDigest(payload),
+        },
+      }),
+    };
+  };
+  const watermark = Effect.promise(async () => parseJson(await NodeFSP.readFile(sidecar, "utf8")));
+  return {
+    send,
+    request,
+    initial,
+    appThreads,
+    runtime,
+    busyThreads,
+    setupWaiting,
+    releaseSetup,
+    watermark,
+  };
+});
+
+it.effect("authenticates, resolves without writing, creates, replays, and seals", () =>
+  Effect.gen(function* () {
+    const { send, request, initial, appThreads, busyThreads } = yield* fixture();
+    const first = request("first");
+    assert.equal((yield* send("POST", "", undefined, first)).status, 401);
+    assert.equal((yield* send("POST", "", "operate", first)).status, 403);
+    assert.equal((yield* send("GET", "/capabilities", "launch")).status, 403);
+    const capabilities = yield* send("GET", "/capabilities", "read");
+    assert.equal(capabilities.status, 200);
+    assert.equal(capabilities.body.restartSuppression, "grant_backed");
+    const resolution = yield* send("POST", "/resolve", "read", {
+      projectId,
+      routePolicy: first.routePolicy,
+      storeEpoch: initial.storeEpoch,
+    });
+    assert.equal(resolution.status, 200);
+    assert.deepEqual((yield* send("GET", "/first", "read")).body, {
+      dispatchRequestId: "first",
+      result: "unknown",
+      storeEpoch: initial.storeEpoch,
+      maxEventSequence: 0,
+    });
+    assert.equal((yield* send("GET", "/capabilities", "read")).body.highWaterLaunchSeq, 0);
+    const launched = yield* send("POST", "", "launch", first);
+    assert.equal(launched.status, 201);
+    assert.equal(appThreads.size, 1);
+    assert.deepEqual(yield* send("POST", "", "launch", first), {
+      status: 200,
+      body: launched.body,
+    });
+    assert.equal(
+      (yield* send("POST", "", "launch", request("first", {}, initial.storeEpoch, "Changed brief")))
+        .body.code,
+      "request_mismatch",
+    );
+    assert.equal((yield* send("POST", "", "launch", request("second"))).body.code, "launch_cap");
+    assert.equal((yield* send("GET", "/second", "read")).body.result, "unknown");
+    const threadId = ThreadId.make(String(launched.body.threadId));
+    busyThreads.add(threadId);
+    const busy = yield* send("POST", "/first/fence", "launch");
+    assert.equal(busy.status, 409);
+    assert.equal(busy.body.code, "thread_busy");
+    assert.isUndefined(appThreads.get(threadId)?.delegationSealedAt);
+    busyThreads.delete(threadId);
+    const conflicting = yield* send(
+      "POST",
+      "",
+      "launch",
+      request("conflict", { beadId: first.beadId }),
+    );
+    assert.equal(conflicting.body.code, "bead_already_active");
+    assert.equal(conflicting.body.conflictingDispatchRequestId, "first");
+    assert.equal(conflicting.body.conflictingThreadId, threadId);
+    assert.equal((yield* send("GET", "/conflict", "read")).body.result, "never_started");
+    const sealed = yield* send("POST", "/first/fence", "launch");
+    assert.equal(sealed.status, 200);
+    assert.equal(sealed.body.threadState, "sealed");
+    assert.deepEqual(yield* send("POST", "/first/fence", "launch"), sealed);
+  }),
+);
+
+it.effect(
+  "fences unseen IDs, tombstones signed refusals, and rotates without deleting receipts",
+  () =>
+    Effect.gen(function* () {
+      const { send, request, initial } = yield* fixture();
+      assert.equal((yield* send("POST", "/fenced/fence", "launch")).body.fenced, true);
+      assert.equal(
+        (yield* send("POST", "", "launch", request("fenced"))).body.code,
+        "dispatch_request_fenced",
+      );
+      const expired = request("late", { startDeadline: "1969-12-31T23:59:59Z" });
+      assert.equal(
+        (yield* send("POST", "", "launch", expired)).body.code,
+        "launch_deadline_expired",
+      );
+      assert.equal((yield* send("GET", "/late", "read")).body.result, "never_started");
+      for (const [field, code] of [
+        ["runtimeMode", "invalid_runtime_mode"],
+        ["interactionMode", "invalid_interaction_mode"],
+      ] as const) {
+        const refused = yield* send("POST", "", "launch", request(field, { [field]: "invalid" }));
+        assert.equal(refused.status, 400);
+        assert.equal(refused.body.code, code);
+        assert.equal((yield* send("GET", "/" + field, "read")).body.result, "never_started");
+      }
+      const missing = request("missing", { baseSha: "0".repeat(40) });
+      assert.equal((yield* send("POST", "", "launch", missing)).body.code, "base_sha_unavailable");
+      const route = request("missing-route", {
+        routePolicy: { preferred: [{ providerInstanceId: "missing", model: "missing" }] },
+      });
+      assert.equal((yield* send("POST", "", "launch", route)).body.code, "route_unavailable");
+      assert.equal(
+        (yield* send("POST", "", "launch", { ...request("forbidden"), cwd: "/tmp" })).body.code,
+        "forbidden_caller_field",
+      );
+      assert.equal((yield* send("GET", "/forbidden", "read")).body.result, "unknown");
+      const accepted = request("accepted-before-rotation");
+      assert.equal((yield* send("POST", "", "launch", accepted)).status, 201);
+      const rotated = yield* send("POST", "/rotate-epoch", "launch");
+      assert.equal(rotated.status, 200);
+      assert.equal(rotated.body.previousStoreEpoch, initial.storeEpoch);
+      assert.notEqual(rotated.body.storeEpoch, initial.storeEpoch);
+      assert.equal((yield* send("POST", "", "launch", accepted)).status, 200);
+      assert.equal(
+        (yield* send("POST", "", "launch", request("old"))).body.code,
+        "store_epoch_mismatch",
+      );
+      assert.equal((yield* send("GET", "/old", "read")).body.result, "unknown");
+      assert.equal((yield* send("GET", "/fenced", "read")).body.refusalCode, "fenced");
+    }),
+);
+
+it.effect("signs a challenge only for a live MCP thread and uses its stamp", () =>
+  Effect.gen(function* () {
+    const { send, request, runtime, appThreads } = yield* fixture();
+    const launched = yield* send("POST", "", "launch", request("identity"));
+    assert.equal(launched.status, 201);
+    for (const token of ["launch", "read", "operate"] as const) {
+      assert.equal((yield* send("POST", "/identity-assertion", token)).status, 401);
+    }
+    assert.equal(
+      (yield* send("POST", "/identity-assertion", "thread", { challenge: "\ud800" })).status,
+      400,
+    );
+    const assertion = yield* send("POST", "/identity-assertion", "thread", {
+      challenge: "example",
+    });
+    assert.equal(assertion.status, 200);
+    assert.isTrue(
+      Signing.verifyManagedLaunchEnvelope({
+        envelope: assertion.body,
+        expectedKind: ManagedLaunchIdentityAssertionKind,
+        publicKeyBase64Url: host.publicKeyBase64Url,
+      }),
+    );
+    assert.include(assertion.body.payload, {
+      threadId: launched.body.threadId,
+      beadId: "bead-identity",
+      dispatchRequestId: "identity",
+      threadOrigin: "managed_daemon",
+      challenge: "example",
+    });
+    const thread = appThreads.get(ThreadId.make(String(launched.body.threadId)));
+    assert.isDefined(thread);
+    const processEnv = yield* issueClaimProcessEnvironment(thread).pipe(Effect.provide(runtime));
+    assert.isDefined(processEnv.T3CODE_CLAIM_CREDENTIAL);
+    const claim = Signing.decodeClaimCredentialEnv(processEnv.T3CODE_CLAIM_CREDENTIAL);
+    assert.isTrue(
+      Signing.verifyManagedLaunchEnvelope({
+        envelope: claim,
+        expectedKind: ManagedLaunchClaimCredentialKind,
+        publicKeyBase64Url: host.publicKeyBase64Url,
+      }),
+    );
+    assert.include(claim.payload, { threadId: thread.id, threadOrigin: "managed_daemon" });
+    assert.equal((yield* send("POST", "/identity/fence", "launch")).status, 200);
+    const sealed = yield* send("POST", "/identity-assertion", "thread");
+    assert.equal(sealed.status, 409);
+    assert.equal(sealed.body.code, "delegation_sealed");
+  }),
+);
+
+it.effect(
+  "uses the same receipt namespace for manual grants and strips credentials from durable records",
+  () =>
+    Effect.gen(function* () {
+      const { initial, runtime } = yield* fixture();
+      const run = Effect.gen(function* () {
+        const service = yield* ManagedLaunchService;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make("manual-child");
+        const dispatchRequestId = "manual-dispatch";
+        const beadId = "example-bead";
+        const task = "Implement the example change.";
+        const startDeadline = "2099-01-01T00:00:00Z";
+        const raw = { dispatchRequestId, beadId, task, startDeadline };
+        const rejected = yield* Effect.flip(
+          service.withManualAdmission(raw, projectId, threadId, Effect.void),
+        );
+        assert.deepInclude(rejected, { message: "grant_invalid" });
+        const review = { ...raw, role: "review" as const };
+        assert.deepInclude(
+          yield* Effect.flip(service.withManualAdmission(review, projectId, threadId, Effect.void)),
+          {
+            message: "grant_invalid",
+          },
+        );
+        assert.equal(
+          yield* service.withManualAdmission(
+            { task },
+            projectId,
+            threadId,
+            Effect.succeed("exempt"),
+          ),
+          "exempt",
+        );
+        const payload = {
+          dispatchRequestId,
+          beadId,
+          projectId,
+          environmentId,
+          isolation: "shared",
+          taskSha256: Signing.sha256Prefixed(task),
+          startDeadline,
+        } satisfies ManagedLaunchManualDigestRequest;
+        const startGrant = Signing.signManagedLaunchEnvelope({
+          kind: ManagedLaunchStartGrantKind,
+          kid: ledger.kid,
+          privateKeySeed: Buffer.from(ledger.seedHex, "hex"),
+          payload: {
+            ledgerId: "example-ledger",
+            projectId,
+            environmentId,
+            storeEpoch: initial.storeEpoch,
+            launchPath: "manual",
+            dispatchRequestId,
+            beadId,
+            startDeadline,
+            issuedAt: "2000-01-01T00:00:00Z",
+            payloadDigest: Signing.computeManualPayloadDigest(payload),
+          },
+        });
+        assert.equal(
+          yield* service.withManualAdmission(
+            { ...raw, startGrant },
+            projectId,
+            threadId,
+            Effect.succeed("replayed"),
+            true,
+          ),
+          "replayed",
+        );
+        const stamp = yield* service.withManualAdmission(
+          { ...raw, startGrant },
+          projectId,
+          threadId,
+          ManagedLaunchCreation,
+        );
+        assert.deepEqual(stamp?.stamp, {
+          launchPath: "manual",
+          dispatchRequestId,
+          beadId,
+          projectId,
+        });
+        const receipts = yield* sql<{
+          payload_json: string;
+        }>`SELECT payload_json FROM managed_launch_requests`;
+        assert.deepEqual(receipts, []);
+      });
+      yield* run.pipe(Effect.provide(runtime));
+    }),
+);
+
+it.effect("stamps local and linked parents without altering the parent when sealing a child", () =>
+  Effect.gen(function* () {
+    const { send, request, appThreads } = yield* fixture();
+    const parentLaunch = yield* send("POST", "", "launch", request("parent"));
+    const parentId = ThreadId.make(String(parentLaunch.body.threadId));
+    assert.equal((yield* send("POST", "/parent/fence", "launch")).status, 200);
+    const parent = appThreads.get(parentId);
+    const localLaunch = yield* send(
+      "POST",
+      "",
+      "launch",
+      request("local-child", { parentThreadId: parentId }),
+    );
+    assert.equal(localLaunch.status, 201);
+    const local = appThreads.get(ThreadId.make(String(localLaunch.body.threadId)));
+    assert.deepEqual(local?.lineage, {
+      parentThreadId: parentId,
+      relationshipToParent: "subagent",
+      rootThreadId: parentId,
+    });
+    assert.equal(local?.managedLaunch?.notifyParentOnComplete, "never");
+    assert.equal((yield* send("POST", "/local-child/fence", "launch")).status, 200);
+    assert.deepEqual(appThreads.get(parentId), parent);
+    const peer = EnvironmentId.make("example-peer");
+    const remoteLaunch = yield* send(
+      "POST",
+      "",
+      "launch",
+      request("remote-child", {
+        parentThreadId: parentId,
+        parentEnvironmentId: peer,
+      }),
+    );
+    assert.equal(remoteLaunch.status, 201);
+    const remote = appThreads.get(ThreadId.make(String(remoteLaunch.body.threadId)));
+    assert.equal(remote?.delegatedFrom?.environmentId, peer);
+    assert.equal(remote?.delegatedFrom?.threadId, parentId);
+    assert.equal(remote?.managedLaunch?.notifyParentOnComplete, "never");
+  }),
+);
+
+it.effect(
+  "clears uncommitted creates and fences a pending receipt left by a previous process",
+  () =>
+    Effect.gen(function* () {
+      const { send, request, initial, runtime } = yield* fixture();
+      assert.deepEqual(yield* send("POST", "", "launch", request("transient")), {
+        status: 500,
+        body: {
+          code: "internal_error",
+          result: "unknown",
+          message: "Internal server error",
+          storeEpoch: initial.storeEpoch,
+          maxEventSequence: 0,
+        },
+      });
+      assert.equal((yield* send("GET", "/transient", "read")).body.result, "unknown");
+      const refused = yield* send("POST", "", "launch", request("provider-disabled"));
+      assert.deepInclude(refused.body, { code: "route_unavailable", result: "never_started" });
+      assert.equal(
+        (yield* send("GET", "/provider-disabled", "read")).body.refusalCode,
+        "route_unavailable",
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+        INSERT INTO managed_launch_requests (
+          dispatch_request_id, launch_path, project_id, bead_id, state, request_digest,
+          payload_json, thread_id, store_epoch, launch_seq, created_at, updated_at
+        ) VALUES (
+          'orphan', 'daemon', ${projectId}, 'orphan-bead', 'pending', 'digest', '{}',
+          'missing-thread', ${initial.storeEpoch}, 1, '2000-01-01', '2000-01-01'
+        )
+      `;
+      }).pipe(Effect.provide(runtime));
+      assert.equal((yield* send("POST", "", "launch", request("healthy"))).status, 201);
+      const fenced = yield* send("POST", "/orphan/fence", "launch");
+      assert.equal(fenced.status, 200);
+      assert.deepInclude(fenced.body, { result: "never_started", refusalCode: "fenced" });
+    }),
+);
+
+it.effect("serves reads and admits other beads while workspace setup is pending", () =>
+  Effect.gen(function* () {
+    const { send, request, setupWaiting, releaseSetup, watermark, appThreads } = yield* fixture(2);
+    const slow = yield* send(
+      "POST",
+      "",
+      "launch",
+      request("slow", {
+        routePolicy: {
+          preferred: [{ providerInstanceId, model: "example-model", effort: "high" }],
+        },
+      }),
+    ).pipe(Effect.forkScoped);
+    yield* Deferred.await(setupWaiting);
+    assert.equal((yield* send("GET", "/slow", "read")).body.result, "started");
+    assert.equal((yield* watermark).highWaterLaunchSeq, 1);
+    assert.equal((yield* send("POST", "", "launch", request("other"))).status, 201);
+    const capped = yield* send(
+      "POST",
+      "",
+      "launch",
+      request("capped", { baseSha: "0".repeat(40) }),
+    );
+    assert.equal(capped.status, 429);
+    assert.equal((yield* send("GET", "/capped", "read")).body.result, "unknown");
+    yield* Deferred.succeed(releaseSetup, undefined);
+    const launched = yield* Fiber.join(slow);
+    assert.equal(launched.status, 201);
+    assert.deepEqual(
+      appThreads.get(ThreadId.make(String(launched.body.threadId)))?.modelSelection.options,
+      [{ id: "effort", value: "high" }],
+    );
+    assert.equal((yield* watermark).highWaterLaunchSeq, 4);
+  }),
+);
+
+it.effect("rejects malformed or non-I-JSON input before admission", () =>
+  Effect.gen(function* () {
+    const { send } = yield* fixture();
+    for (const raw of ["{", '{"brief":"\ud800"}', '{"number":1e999}']) {
+      const result = yield* send("POST", "", "launch", undefined, raw);
+      assert.equal(result.status, 400);
+      assert.equal(result.body.code, "invalid_request");
+    }
+  }),
+);

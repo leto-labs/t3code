@@ -290,7 +290,7 @@ const make = Effect.gen(function* () {
         const recorded = yield* readTask(scope.thread.threadId, taskId).pipe(
           Effect.orElseSucceed(() => undefined),
         );
-        if (recorded?.task?.remoteChild !== undefined) {
+        if (recorded?.task?.remoteChild !== undefined && input.startGrant === undefined) {
           yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
           return { taskId };
         }
@@ -406,17 +406,44 @@ const make = Effect.gen(function* () {
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
           ...(baseRef === undefined
-            ? {}
+            ? input.startGrant === undefined
+              ? {}
+              : { workspaceStrategy: { type: "root" as const } }
             : {
                 workspaceStrategy: {
                   type: "worktree",
                   baseRef,
-                  ...(startFromOrigin === undefined ? {} : { startFromOrigin }),
+                  ...(input.startGrant === undefined && startFromOrigin === undefined
+                    ? {}
+                    : { startFromOrigin: startFromOrigin ?? false }),
                 },
               }),
           message: task,
           ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
+          ...(input.beadId === undefined ||
+          (input.startGrant === undefined && input.startDeadline === undefined)
+            ? {}
+            : {
+                managedDelegation: {
+                  task: input.task,
+                  ...(input.target === undefined ? {} : { target: input.target }),
+                  ...(input.isolation === undefined ? {} : { isolation: input.isolation }),
+                  ...(input.baseRef === undefined ? {} : { baseRef: input.baseRef }),
+                  ...(input.startFromOrigin === undefined
+                    ? {}
+                    : { startFromOrigin: input.startFromOrigin }),
+                  ...(input.runtimeMode === undefined ? {} : { runtimeMode: input.runtimeMode }),
+                  ...(input.interactionMode === undefined
+                    ? {}
+                    : { interactionMode: input.interactionMode }),
+                  ...(input.role === undefined ? {} : { role: input.role }),
+                  ...(input.startGrant === undefined ? {} : { startGrant: input.startGrant }),
+                  ...(input.startDeadline === undefined
+                    ? {}
+                    : { startDeadline: input.startDeadline }),
+                },
+              }),
           // The thread there shows it is this thread's subagent, with a way back.
           delegatedFrom: {
             ...metadata,

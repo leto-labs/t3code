@@ -1,3 +1,4 @@
+import { StoreEpochService } from "../managedLaunch/StoreEpoch.ts";
 import {
   CommandId,
   mergeOrchestrationV2SubagentTelemetry,
@@ -89,6 +90,25 @@ const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefi
   "t3/orchestration-v2/EventSink/CurrentProviderBatch",
   { defaultValue: () => undefined },
 );
+function scrubStartGrant(input: unknown): unknown {
+  if (Array.isArray(input)) return input.map(scrubStartGrant);
+  if (typeof input === "string" && input.includes("startGrant")) {
+    try {
+      const parsed: unknown = JSON.parse(input);
+      if (typeof parsed === "object" && parsed !== null)
+        return JSON.stringify(scrubStartGrant(parsed));
+    } catch {
+      return /"startGrant"\s*:/.test(input) ? "[redacted]" : input;
+    }
+  }
+  if (input === null || typeof input !== "object") return input;
+  return Object.fromEntries(
+    Object.entries(input)
+      .filter(([key]) => key !== "startGrant")
+      .map(([key, value]) => [key, scrubStartGrant(value)]),
+  );
+}
+
 // Projecting `provider-thread.updated` also rewrites its app thread's row.
 const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
   events.flatMap((event) =>
@@ -300,6 +320,7 @@ const layerBase: Layer.Layer<
   EventSinkV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const epochs = yield* Effect.serviceOption(StoreEpochService);
     const threadViewers = yield* ThreadViewers.ThreadViewers;
     const commandReceipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
@@ -434,7 +455,9 @@ const layerBase: Layer.Layer<
           if (event.type === "turn-item.updated") {
             return turnItemPositions
               .normalize(
-                event.payload,
+                event.payload.type === "dynamic_tool"
+                  ? { ...event.payload, input: scrubStartGrant(event.payload.input) }
+                  : event.payload,
                 event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
                 event.payload.id === moveTurnItemToEnd,
               )
@@ -503,6 +526,20 @@ const layerBase: Layer.Layer<
           const batch = yield* CurrentProviderBatch;
           if (batch !== undefined) batch.projectedSequence = sequence;
           else yield* recordProjectedSequence(sequence);
+        }
+        if (Option.isSome(epochs)) {
+          const sealed = storedEvents.filter(
+            ({ event }) =>
+              event.type === "thread.delegation-sealed" &&
+              event.payload.managedLaunch !== undefined,
+          );
+          if (sealed.length > 0) {
+            const snapshot = yield* epochs.value.getSnapshot();
+            yield* epochs.value.advanceLaunchWatermark(
+              snapshot.highWaterLaunchSeq + sealed.length,
+              sealed.at(-1)?.sequence,
+            );
+          }
         }
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.
         return yield* runOutcomes.prepare(storedEvents);

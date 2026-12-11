@@ -239,15 +239,16 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "updatedAt"
   | "limitRecovery"
   | "snoozedUntil"
-> & {
-  readonly autoPool?: {
-    readonly selection: OrchestrationV2AppThread["modelSelection"];
-    readonly projectId: ProjectId;
-    readonly failedAt: DateTime.Utc;
-    readonly canRetryEarly?: boolean;
-    readonly observedAfter?: number;
+> &
+  Pick<OrchestrationV2AppThread, "managedLaunch"> & {
+    readonly autoPool?: {
+      readonly selection: OrchestrationV2AppThread["modelSelection"];
+      readonly projectId: ProjectId;
+      readonly failedAt: DateTime.Utc;
+      readonly canRetryEarly?: boolean;
+      readonly observedAfter?: number;
+    };
   };
-};
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
@@ -1272,7 +1273,12 @@ export function applyToProjection(
     case "thread.guest-share-updated":
       return {
         ...base,
-        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
+        thread: preserveThreadDelegationSeal(projection.thread, {
+          ...event.payload,
+          ...(projection.thread.managedLaunch === undefined
+            ? {}
+            : { managedLaunch: projection.thread.managedLaunch }),
+        }),
       };
     // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
@@ -1282,14 +1288,24 @@ export function applyToProjection(
     case "thread.issue-synced":
       return {
         ...base,
-        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
+        thread: preserveThreadDelegationSeal(projection.thread, {
+          ...event.payload,
+          ...(projection.thread.managedLaunch === undefined
+            ? {}
+            : { managedLaunch: projection.thread.managedLaunch }),
+        }),
         updatedAt: event.payload.updatedAt,
       };
     case "thread.visited":
     case "thread.marked-unread":
       return {
         ...projection,
-        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
+        thread: preserveThreadDelegationSeal(projection.thread, {
+          ...event.payload,
+          ...(projection.thread.managedLaunch === undefined
+            ? {}
+            : { managedLaunch: projection.thread.managedLaunch }),
+        }),
       };
     case "thread.visit-recorded":
       return {
@@ -2962,6 +2978,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 archived_at,
                 deleted_at,
                 delegation_sealed_at,
+                managed_launch_json,
                 payload_json
               )
               VALUES (
@@ -2978,6 +2995,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${nullableStringField(payload, "archivedAt")},
                 ${nullableStringField(payload, "deletedAt")},
                 ${nullableStringField(payload, "delegationSealedAt")},
+                json_extract(${payloadJson}, '$.managedLaunch'),
                 ${payloadJson}
               )
               ON CONFLICT(thread_id)
@@ -2997,7 +3015,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   orchestration_v2_projection_threads.delegation_sealed_at,
                   excluded.delegation_sealed_at
                 ),
+                managed_launch_json = COALESCE(
+                  orchestration_v2_projection_threads.managed_launch_json,
+                  excluded.managed_launch_json
+                ),
                 payload_json = CASE
+                  WHEN orchestration_v2_projection_threads.managed_launch_json IS NOT NULL
+                  THEN json_set(
+                    CASE
+                      WHEN orchestration_v2_projection_threads.delegation_sealed_at IS NULL
+                      THEN excluded.payload_json
+                      ELSE json_set(excluded.payload_json, '$.delegationSealedAt', orchestration_v2_projection_threads.delegation_sealed_at)
+                    END,
+                    '$.managedLaunch',
+                    json(orchestration_v2_projection_threads.managed_launch_json)
+                  )
                   WHEN orchestration_v2_projection_threads.delegation_sealed_at IS NOT NULL
                   THEN json_set(
                     excluded.payload_json,
@@ -6385,6 +6417,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               : {}),
             updatedAt: thread.updatedAt,
             archivedAt: thread.archivedAt,
+            ...(thread.managedLaunch === undefined ? {} : { managedLaunch: thread.managedLaunch }),
             settledOverride: thread.settledOverride,
             pendingRuntimeRequest: null,
             limitRecovery: thread.limitRecovery ?? null,
@@ -6548,6 +6581,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.queueHeld') IS NOT 1
                     ELSE 1 END
+                UNION
+                SELECT t.thread_id FROM orchestration_v2_projection_threads AS t
+                WHERE t.managed_launch_json IS NOT NULL AND (
+                  EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs AS r
+                    WHERE r.thread_id = t.thread_id AND r.status = 'queued'
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM orchestration_v2_effect_outbox AS e
+                    WHERE e.thread_id = t.thread_id
+                      AND e.effect_type = 'provider-runtime.continue'
+                      AND e.status IN ('pending', 'running')
+                  )
+                )
                 UNION
                 SELECT thread_id FROM orchestration_v2_projection_runtime_requests
                 WHERE status = 'pending'

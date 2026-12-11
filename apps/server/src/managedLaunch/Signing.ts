@@ -140,14 +140,16 @@ export function encodeClaimCredentialEnv(envelope: ManagedLaunchClaimCredential)
 }
 
 export function decodeClaimCredentialEnv(token: string): ManagedLaunchClaimCredential {
-  const value: unknown = JSON.parse(
-    new NodeUtil.TextDecoder("utf-8", { fatal: true }).decode(decodeBase64Url(token)),
-  );
-  const envelope = decodeClaimCredential(value);
-  if (canonicalizeJcs(envelope) !== canonicalizeJcs(value)) {
-    throw new TypeError("Claim credential fields must use their wire representation.");
+  try {
+    const value: unknown = JSON.parse(
+      new NodeUtil.TextDecoder("utf-8", { fatal: true }).decode(decodeBase64Url(token)),
+    );
+    const envelope = decodeClaimCredential(value);
+    if (canonicalizeJcs(envelope) === canonicalizeJcs(value)) return envelope;
+  } catch {
+    // Parse and schema errors can contain the credential itself.
   }
-  return envelope;
+  throw new TypeError("Invalid claim credential.");
 }
 
 const isManagedLaunchUtcTimestamp = Schema.is(ManagedLaunchUtcTimestamp);
@@ -208,9 +210,8 @@ export async function loadManagedLaunchTrustStore(
   return { keys, projects: store.projects };
 }
 
-export async function verifyManagedLaunchStartGrant(input: {
-  readonly policyFilePath: string;
-  readonly pubkeysFilePath?: string | undefined;
+export function verifyManagedLaunchStartGrant(input: {
+  readonly trust: Awaited<ReturnType<typeof loadManagedLaunchTrustStore>>;
   readonly envelope: unknown;
   readonly projectId: string;
 }) {
@@ -219,13 +220,9 @@ export async function verifyManagedLaunchStartGrant(input: {
     if (
       envelope.kind !== ManagedLaunchStartGrantKind ||
       envelope.payload.projectId !== input.projectId
-    ) {
+    )
       return false;
-    }
-    const { keys, projects } = await loadManagedLaunchTrustStore(
-      input.policyFilePath,
-      input.pubkeysFilePath,
-    );
+    const { keys, projects } = input.trust;
     const project = Object.hasOwn(projects, input.projectId)
       ? projects[input.projectId]
       : undefined;

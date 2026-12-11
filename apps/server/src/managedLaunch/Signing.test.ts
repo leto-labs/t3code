@@ -72,6 +72,14 @@ it("verifies and regenerates all shared signatures and the claim environment tok
   expect(() => decodeClaimCredentialEnv(claimCredentialDaemon.envToken + "=")).toThrow();
 });
 
+it("rejects malformed credentials without disclosing their contents", () => {
+  const marker = "sensitive-test-marker";
+  for (const raw of [`{"sig":"${marker}"`, JSON.stringify({ sig: marker })]) {
+    const token = Buffer.from(raw).toString("base64url");
+    expect(() => decodeClaimCredentialEnv(token)).toThrow(/^Invalid claim credential\.$/);
+  }
+});
+
 it("binds daemon request fields and manual options into the digest", () => {
   const request = decodeRequest({
     ...daemonMinimal.input,
@@ -180,7 +188,9 @@ it.each(["inline", "external"] as const)(
       const pubkeysFilePath =
         source === "external" ? NodePath.join(directory, "start-grant-pubkeys.json") : undefined;
       const verifyGrant = () =>
-        verifyManagedLaunchStartGrant({ policyFilePath, pubkeysFilePath, envelope, projectId });
+        loadManagedLaunchTrustStore(policyFilePath, pubkeysFilePath)
+          .then((trust) => verifyManagedLaunchStartGrant({ trust, envelope, projectId }))
+          .catch(() => false);
       const keys = {
         [ledger.kid]: {
           alg: "Ed25519",

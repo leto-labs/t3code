@@ -1,3 +1,4 @@
+import { isGrantBackedManagedThread } from "../managedLaunch/threadStamp.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -264,9 +265,10 @@ export const make = Effect.gen(function* () {
     ) {
       const now = yield* DateTime.now;
       const projection = yield* rewindUnacceptedRuns(stored);
+      const grantBacked = isGrantBackedManagedThread(projection.thread);
       let runs = [] as Array<OrchestrationV2ThreadProjection["runs"][number]>;
       for (const run of nonterminalRuns(projection)) {
-        if (run.status === "waiting") {
+        if (run.status === "waiting" && !grantBacked) {
           const checkpointEffects = yield* outbox
             .listByCommandId(CommandId.make(`command:effect:checkpoint.capture:${run.id}`))
             .pipe(
@@ -299,26 +301,30 @@ export const make = Effect.gen(function* () {
       );
       // The lost provider callback cannot resume; persisted questions can be
       // answered by a new user message in threads that accept messages.
-      const questions = pendingRequests.filter((request) => {
-        const item = questionItems.get(request.id);
-        return (
-          request.kind === "user_input" &&
-          request.responseCapability.type === "live" &&
-          item?.nodeId === request.nodeId &&
-          item.questions.length > 0 &&
-          item.questions.every((question) => question.question.trim().length > 0) &&
-          !isProviderNativeSubagentThread(projection.thread)
-        );
-      });
+      const questions = grantBacked
+        ? []
+        : pendingRequests.filter((request) => {
+            const item = questionItems.get(request.id);
+            return (
+              request.kind === "user_input" &&
+              request.responseCapability.type === "live" &&
+              item?.nodeId === request.nodeId &&
+              item.questions.length > 0 &&
+              item.questions.every((question) => question.question.trim().length > 0) &&
+              !isProviderNativeSubagentThread(projection.thread)
+            );
+          });
       const recoveredRequestIds = new Set(questions.map((request) => request.id));
       // An orphaned message-mode question has no card to answer or dismiss.
-      const messageRequests = pendingRequests.filter(
-        (request) =>
-          recoveredRequestIds.has(request.id) ||
-          (request.responseCapability.type === "message" &&
-            (request.kind !== "user_input" ||
-              questionItems.get(request.id)?.nodeId === request.nodeId)),
-      );
+      const messageRequests = grantBacked
+        ? []
+        : pendingRequests.filter(
+            (request) =>
+              recoveredRequestIds.has(request.id) ||
+              (request.responseCapability.type === "message" &&
+                (request.kind !== "user_input" ||
+                  questionItems.get(request.id)?.nodeId === request.nodeId)),
+          );
       const messageRequestIds = new Set(messageRequests.map((request) => request.id));
       const messageRequestNodeIds = new Set(messageRequests.map((request) => request.nodeId));
       const requests = pendingRequests.filter((request) => !messageRequestIds.has(request.id));
@@ -396,18 +402,24 @@ export const make = Effect.gen(function* () {
           cancelledBackgroundNativeIds.add(rosterTask.taskId);
         }
       };
-      const unstartedRuns = runs.filter(
-        (run) =>
-          run.status === "starting" &&
-          neverStarted(run) &&
-          !projection.providerTurns.some((turn) => turn.runAttemptId === run.activeAttemptId) &&
-          !projection.runtimeRequests.some(
-            (request) =>
-              request.status === "pending" &&
-              projection.nodes.some((node) => node.id === request.nodeId && node.runId === run.id),
-          ),
-      );
-      const queuedRuns = projection.runs.filter((run) => run.status === "queued");
+      const unstartedRuns = grantBacked
+        ? []
+        : runs.filter(
+            (run) =>
+              run.status === "starting" &&
+              neverStarted(run) &&
+              !projection.providerTurns.some((turn) => turn.runAttemptId === run.activeAttemptId) &&
+              !projection.runtimeRequests.some(
+                (request) =>
+                  request.status === "pending" &&
+                  projection.nodes.some(
+                    (node) => node.id === request.nodeId && node.runId === run.id,
+                  ),
+              ),
+          );
+      const queued = projection.runs.filter((run) => run.status === "queued");
+      if (grantBacked) runs.push(...queued);
+      const queuedRuns = grantBacked ? [] : queued;
       const pendingRuns = [...unstartedRuns, ...queuedRuns];
       const queuedMessages =
         pendingRuns.length === 0
@@ -448,18 +460,19 @@ export const make = Effect.gen(function* () {
         retryableMessageIds.has(run.userMessageId),
       );
       // Nobody reviews a delegated, agent-sent or scheduled prompt, so it is sent again instead.
-      const unattendedRuns = continueAfterRestart
-        ? unstartedRuns.filter((run) =>
-            queuedMessages.some(
-              (message) =>
-                message.id === run.userMessageId &&
-                !retryableMessageIds.has(message.id) &&
-                message.notification === undefined &&
-                message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
-            ),
-          )
-        : [];
+      const unattendedRuns =
+        continueAfterRestart && !grantBacked
+          ? unstartedRuns.filter((run) =>
+              queuedMessages.some(
+                (message) =>
+                  message.id === run.userMessageId &&
+                  !retryableMessageIds.has(message.id) &&
+                  message.notification === undefined &&
+                  message.delegatedCompletion === undefined &&
+                  (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
+              ),
+            )
+          : [];
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of unattendedRuns) {
@@ -702,7 +715,13 @@ export const make = Effect.gen(function* () {
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: { ...run, status: "cancelled", queuePosition: null, completedAt: now },
+          payload: {
+            ...run,
+            status: "cancelled",
+            queuePosition: null,
+            ...(grantBacked && run.status === "queued" ? { queueHeld: false } : {}),
+            completedAt: now,
+          },
         });
         for (const attempt of projection.attempts.filter(
           (candidate) =>
@@ -1008,8 +1027,26 @@ export const make = Effect.gen(function* () {
           },
         });
       }
+      if (
+        grantBacked &&
+        (runs.length > 0 ||
+          cancelledBackgroundWork.size > 0 ||
+          projection.providerThreads.some(providerThreadHasPendingBackgroundTasks)) &&
+        projection.thread.delegationSealedAt == null
+      ) {
+        events.push({
+          id: yield* allocateEventId(),
+          type: "thread.delegation-sealed",
+          threadId: projection.thread.id,
+          occurredAt: now,
+          payload: { ...projection.thread, delegationSealedAt: now, updatedAt: now },
+        });
+      }
+      const effectTypes = grantBacked
+        ? [...EffectOutbox.PROCESS_BOUND_EFFECT_TYPES, "provider-runtime.continue" as const]
+        : EffectOutbox.PROCESS_BOUND_EFFECT_TYPES;
       const continuationRun =
-        continueAfterRestart && trigger === "startup"
+        continueAfterRestart && !grantBacked && trigger === "startup"
           ? restartContinuationRun(
               { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
               now,
@@ -1043,7 +1080,7 @@ export const make = Effect.gen(function* () {
       const unpreparedRun = projection.runs.find((run) => run.id === unpreparedRunId);
       const continuation = continuationRun
         ? { run: continuationRun, processLossCount }
-        : continueAfterRestart && unpreparedRun
+        : continueAfterRestart && !grantBacked && unpreparedRun
           ? { run: unpreparedRun, processLossCount: 0 }
           : undefined;
       const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = continuation
@@ -1069,7 +1106,7 @@ export const make = Effect.gen(function* () {
         const retiredEffectIds = yield* outbox
           .cancelUnsettled({
             threadId: projection.thread.id,
-            effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
+            effectTypes,
             reason: detail,
           })
           .pipe(
@@ -1105,7 +1142,7 @@ export const make = Effect.gen(function* () {
             events,
             effects,
             cancelUnsettledEffects: {
-              effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
+              effectTypes,
               reason: detail,
             },
           })
@@ -1241,6 +1278,7 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const projection = yield* projections.getRuntimeRecoveryProjection(threadId);
           if (
+            isGrantBackedManagedThread(projection.thread) ||
             projection.thread.delegationSealedAt != null ||
             !resolveProjectSettings(enabled, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate

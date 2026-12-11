@@ -1,3 +1,4 @@
+import { isGrantBackedManagedThread } from "../managedLaunch/threadStamp.ts";
 import {
   MessageId,
   type OrchestrationV2Command,
@@ -77,7 +78,12 @@ export const make = Effect.gen(function* () {
             ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
           }),
         );
-      if (records === null || records.thread.delegationSealedAt != null) return false;
+      if (
+        records === null ||
+        records.thread.delegationSealedAt != null ||
+        isGrantBackedManagedThread(records.thread)
+      )
+        return false;
       const source = records.runs.find((candidate) => candidate.id === failedRun.id);
       if (
         !isSafeguardsContinuationEligible({

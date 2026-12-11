@@ -15947,14 +15947,20 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
   );
 });
 
-it.effect("keeps the first delegation seal through replayed thread updates", () =>
+it.effect("keeps the first delegation seal and managed stamp through replayed thread updates", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const sql = yield* SqlClient.SqlClient;
     const threadId = ThreadId.make("thread:delegation-fence");
     const created: Extract<OrchestrationV2DomainEvent, { type: "thread.created" }> =
       recordsThreadCreated(threadId);
-    yield* store.apply(created);
+    const managedLaunch = {
+      launchPath: "daemon",
+      beadId: "example-bead",
+      dispatchRequestId: "example-dispatch",
+      projectId: created.payload.projectId,
+    } as const;
+    yield* store.apply({ ...created, payload: { ...created.payload, managedLaunch } });
     const sealedAt = recordsAt(10);
     yield* store.apply({
       ...created,
@@ -15973,13 +15979,22 @@ it.effect("keeps the first delegation seal through replayed thread updates", () 
         payload: { ...created.payload, delegationSealedAt: nextSeal },
       });
     }
-    const rows = yield* sql<{ column_seal: string; payload_seal: string }>`
+    const rows = yield* sql<{
+      column_seal: string;
+      payload_seal: string;
+      stamp: string;
+    }>`
       SELECT delegation_sealed_at AS column_seal,
-        json_extract(payload_json, '$.delegationSealedAt') AS payload_seal
+        json_extract(payload_json, '$.delegationSealedAt') AS payload_seal,
+        managed_launch_json AS stamp
       FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
     `;
     const iso = DateTime.formatIso(sealedAt);
-    assert.deepEqual(rows, [{ column_seal: iso, payload_seal: iso }]);
-    assert.deepEqual((yield* store.getThread(threadId)).delegationSealedAt, sealedAt);
+    assert.deepEqual(rows, [
+      { column_seal: iso, payload_seal: iso, stamp: JSON.stringify(managedLaunch) },
+    ]);
+    const thread = yield* store.getThread(threadId);
+    assert.deepEqual(thread.delegationSealedAt, sealedAt);
+    assert.deepEqual(thread.managedLaunch, managedLaunch);
   }).pipe(Effect.provide(layerTest)),
 );

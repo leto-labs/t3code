@@ -1,3 +1,5 @@
+import * as StoreEpoch from "../managedLaunch/StoreEpoch.ts";
+import { ManagedLaunchCreation } from "../managedLaunch/threadStamp.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -1198,9 +1200,27 @@ const layerSharedApplicationDataPlaneTest = Layer.mergeAll(
   ),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
+  Layer.provideMerge(
+    StoreEpoch.layer.pipe(
+      Layer.provide(
+        Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("managed-launch-runtime-test")),
+        }),
+      ),
+    ),
+  ),
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
-  Layer.provide(layerServerConfig),
+  Layer.provideMerge(
+    Layer.effect(
+      ServerConfig.ServerConfig,
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const path = yield* Path.Path;
+        return { ...config, managedLaunchStoreEpochFile: path.join(config.baseDir, "epoch.json") };
+      }),
+    ).pipe(Layer.provide(layerServerConfig)),
+  ),
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerGitWorkflowTest),
@@ -13360,7 +13380,7 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
 it.layer(
   layerScheduledTasksTest.pipe(
     Layer.provideMerge(layerSharedApplicationDataPlaneTest),
-    Layer.provide(NodeCrypto.layer),
+    Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
   ),
 )("delegation exit fence", (it) => {
   it.effect("rejects top-level and busy threads, then seals the delegated child once", () =>
@@ -13369,10 +13389,17 @@ it.layer(
       const threads = yield* ThreadManagementService.ThreadManagementService;
       const tasks = yield* ScheduledTaskService.ScheduledTaskService;
       const sql = yield* SqlClient.SqlClient;
+      const epoch = yield* StoreEpoch.StoreEpochService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      assert.isDefined(config.managedLaunchStoreEpochFile);
+      const sidecar = fs.readFileString(config.managedLaunchStoreEpochFile!);
+      yield* epoch.reconcileOnStartup();
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const parentId = ThreadId.make("thread:seal-parent");
       const childId = ThreadId.make("thread:seal-child");
+      const managedId = ThreadId.make("thread:seal-managed-root");
       const projectId = ProjectId.make("project:seal");
       const create = (threadId: ThreadId) =>
         orchestrator.dispatch({
@@ -13388,7 +13415,7 @@ it.layer(
           worktreePath: null,
           createdBy: "agent",
           creationSource: "mcp",
-          ...(threadId === parentId
+          ...(threadId === parentId || threadId === managedId
             ? {}
             : {
                 delegatedFrom: {
@@ -13419,6 +13446,25 @@ it.layer(
       const refusal = (effect: ReturnType<typeof seal>) => Effect.flip(effect);
       const topRefusal = yield* refusal(seal(parentId, "parent"));
       assert.include(topRefusal, { code: "not_delegated" });
+      yield* create(managedId).pipe(
+        Effect.provideService(ManagedLaunchCreation, {
+          threadId: managedId,
+          stamp: {
+            launchPath: "daemon",
+            beadId: "example-bead",
+            dispatchRequestId: "example-dispatch",
+            projectId,
+          },
+        }),
+      );
+      const managed = yield* orchestrator.getThreadProjection(managedId);
+      assert.isNull(managed.thread.lineage.parentThreadId);
+      assert.equal(managed.thread.managedLaunch?.dispatchRequestId, "example-dispatch");
+      assert.equal((yield* seal(managedId, "managed-root")).threadId, managedId);
+      const managedSealEpoch = yield* epoch.getSnapshot();
+      assert.equal(managedSealEpoch.highWaterLaunchSeq, 1);
+      const sealedSidecar = yield* sidecar;
+      assert.include(sealedSidecar, `"highWaterEventSeq":${managedSealEpoch.maxEventSequence}`);
       const now = yield* DateTime.now;
       const nativeId = ThreadId.make("thread:seal-provider-native");
       yield* eventSink.write({
@@ -13497,6 +13543,94 @@ it.layer(
         checkpointId: null,
         contextHandoffId: null,
       };
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      for (const trigger of ["shutdown", "startup"] as const) {
+        const interruptedId = ThreadId.make(`thread:managed-interrupted:${trigger}`);
+        yield* create(interruptedId).pipe(
+          Effect.provideService(ManagedLaunchCreation, {
+            threadId: interruptedId,
+            stamp: {
+              launchPath: "daemon",
+              beadId: `bead-${trigger}`,
+              dispatchRequestId: `dispatch-${trigger}`,
+              projectId,
+            },
+          }),
+        );
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:managed-interrupted:${trigger}`),
+              type: "run.created",
+              threadId: interruptedId,
+              occurredAt: now,
+              payload: {
+                ...run,
+                id: RunId.make(`run:${trigger}`),
+                threadId: interruptedId,
+                status: "queued",
+              },
+            },
+          ],
+        });
+        const before = yield* epoch.getSnapshot();
+        yield* recovery.reconcile(trigger);
+        const after = yield* epoch.getSnapshot();
+        const recovered = yield* orchestrator.getThreadProjection(interruptedId);
+        assert.isNotNull(recovered.thread.delegationSealedAt);
+        assert.equal(recovered.runs[0]?.status, "cancelled");
+        assert.equal(after.highWaterLaunchSeq, before.highWaterLaunchSeq + 1);
+        assert.include(yield* sidecar, `"highWaterLaunchSeq":${after.highWaterLaunchSeq}`);
+        yield* recovery.reconcile("startup");
+        assert.equal((yield* epoch.getSnapshot()).highWaterLaunchSeq, after.highWaterLaunchSeq);
+      }
+
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:scrub-delegate-tool-input"),
+            type: "turn-item.updated",
+            threadId: childId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("turn-item:scrub-delegate-tool-input"),
+              type: "dynamic_tool",
+              threadId: childId,
+              toolName: "tool_call",
+              input: {
+                tool: "delegate_task",
+                arguments: JSON.stringify({ task: "Keep me", startGrant: { sig: "secret" } }),
+                managedDelegation: { startGrant: { sig: "secret" }, isolation: "shared" },
+              },
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              updatedAt: now,
+              completedAt: now,
+            },
+          },
+        ],
+      });
+      const recorded = yield* sql<{ payload: string }>`
+        SELECT payload_json AS payload FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = 'turn-item:scrub-delegate-tool-input'
+        UNION ALL
+        SELECT payload_json AS payload FROM orchestration_events
+        WHERE event_id = 'event:scrub-delegate-tool-input'
+      `;
+      assert.lengthOf(recorded, 2);
+      for (const { payload } of recorded) {
+        assert.notInclude(payload, "startGrant");
+        assert.notInclude(payload, "secret");
+        assert.include(payload, "Keep me");
+      }
       for (const status of ["queued", "running", "completed"] as const) {
         yield* eventSink.write({
           events: [

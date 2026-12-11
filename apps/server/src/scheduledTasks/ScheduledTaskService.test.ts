@@ -127,6 +127,17 @@ it.effect("loads only due tasks and skips corrupt due rows without decoding sett
     ]) {
       yield* insertRow(sql, { ...row, prompt: secret }, now);
     }
+    yield* insertRow(sql, { id: "due-managed", next: now, enabled: 1, status: "never" }, now);
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, provider_instance_id, runtime_mode,
+        interaction_mode, created_at, updated_at, payload_json, managed_launch_json
+      ) VALUES (
+        'managed-thread', 'project:test', 'Example', 'codex', 'codex', 'full-access',
+        'default', ${now}, ${now}, '{}', '{"launchPath":"daemon"}'
+      )
+    `;
+    yield* sql`UPDATE scheduled_tasks SET thread_id = 'managed-thread' WHERE task_id = 'due-managed'`;
     const warnings: unknown[] = [];
     const tasks = yield* ScheduledTaskService.listDueTasks(DateTime.makeUnsafe(now)).pipe(
       Effect.provide(

@@ -1,0 +1,19 @@
+import type { OrchestrationV2AppThread, ThreadId } from "@t3tools/contracts";
+import * as Context from "effect/Context";
+
+export function isGrantBackedManagedThread(
+  thread: Pick<OrchestrationV2AppThread, "managedLaunch">,
+): boolean {
+  return thread.managedLaunch !== undefined;
+}
+
+export const ManagedLaunchCreation = Context.Reference<
+  | {
+      readonly threadId: ThreadId;
+      readonly stamp: NonNullable<OrchestrationV2AppThread["managedLaunch"]>;
+      readonly lineage?: OrchestrationV2AppThread["lineage"];
+      readonly delegatedFrom?: NonNullable<OrchestrationV2AppThread["delegatedFrom"]>;
+      readonly baseRef?: string;
+    }
+  | undefined
+>("t3/managedLaunch/ManagedLaunchCreation", { defaultValue: () => undefined });

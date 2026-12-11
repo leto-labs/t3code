@@ -1,3 +1,5 @@
+import { manualAdmissionFixture } from "../managedLaunch/manualAdmission.testkit.ts";
+import { sha256Prefixed } from "../managedLaunch/Signing.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -2135,94 +2137,127 @@ describe("OrchestratorMcpService provider resolution", () => {
     );
   });
 
-  it.effect.each(["already advertised", "newly advertised", "still unavailable"] as const)(
-    "rechecks a delegated model that is %s",
-    (availability) =>
-      Effect.gen(function* () {
-        const museInstanceId = ProviderInstanceId.make("muse");
-        const model = "muse-wonder-1.0";
-        const provider = (advertisedModel: string) =>
-          providerSnapshot({
+  it.effect.each([
+    "already advertised",
+    "newly advertised",
+    "still unavailable",
+    "managed admission",
+  ] as const)("routes local delegate_task through the %s scenario", (availability) =>
+    Effect.gen(function* () {
+      const museInstanceId = ProviderInstanceId.make("muse");
+      const model = "muse-wonder-1.0";
+      const provider = (advertisedModel: string) =>
+        providerSnapshot({
+          instanceId: museInstanceId,
+          driver: ProviderDriverKind.make("muse"),
+          model: advertisedModel,
+        });
+      const commands: Array<unknown> = [];
+      const refreshedInstances: Array<ProviderInstanceId> = [];
+      const task = {
+        id: taskId,
+        threadId: parentThreadId,
+        origin: "app_owned",
+        childThreadId,
+        providerInstanceId: museInstanceId,
+        model,
+        status: "running",
+        result: null,
+      };
+      const managed =
+        availability === "managed admission"
+          ? yield* manualAdmissionFixture(
+              parentProjection([]).thread.projectId,
+              scope.environmentId,
+            )
+          : undefined;
+      const dependencies = Layer.mergeAll(
+        managed?.layer ?? Layer.empty,
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId
+                ? parentProjection(commands.length > 0 ? [task] : [])
+                : childProjection,
+            ),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return {
+                sequence: 1,
+                storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+              } as never;
+            }),
+        }),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            provider(
+              availability === "already advertised" || managed !== undefined
+                ? model
+                : "muse-spark-1.3",
+            ),
+          ]),
+          refreshInstance: (instanceId) =>
+            Effect.sync(() => {
+              refreshedInstances.push(instanceId);
+              return [provider(availability === "still unavailable" ? "muse-spark-1.3" : model)];
+            }),
+        }),
+        adapterRegistryLayer([museInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const task = "Review the change.";
+        const target = { providerInstanceId: museInstanceId, model } as const;
+        const beadId = "review-bead";
+        const dispatchRequestId = "review-dispatch";
+        const base = { task, target, mode: "async" as const, clientRequestId: availability };
+        const granted =
+          managed === undefined
+            ? base
+            : { ...base, beadId, dispatchRequestId, role: "review" as const };
+        if (managed !== undefined) {
+          const refused = yield* service.delegateTask(scope, granted).pipe(Effect.flip);
+          assert.equal(refused.message, "grant_invalid");
+          assert.isEmpty(commands);
+        }
+        const delegation = service.delegateTask(scope, {
+          ...granted,
+          ...managed?.sign({
+            beadId,
+            dispatchRequestId,
+            isolation: "shared",
+            taskSha256: sha256Prefixed(task),
+            target,
+          }),
+        });
+        if (availability === "still unavailable") {
+          const error = yield* delegation.pipe(Effect.flip);
+          assert.equal(error.code, "model_unavailable");
+          assert.deepEqual(commands, []);
+        } else {
+          const result = yield* delegation;
+          assert.equal(result.model, model);
+          assert.equal(commands.length, 1);
+          assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
             instanceId: museInstanceId,
-            driver: ProviderDriverKind.make("muse"),
-            model: advertisedModel,
+            model,
           });
-        const commands: Array<unknown> = [];
-        const refreshedInstances: Array<ProviderInstanceId> = [];
-        const task = {
-          id: taskId,
-          threadId: parentThreadId,
-          origin: "app_owned",
-          childThreadId,
-          providerInstanceId: museInstanceId,
-          model,
-          status: "running",
-          result: null,
-        };
-        const dependencies = Layer.mergeAll(
-          NodeServices.layer,
-          NodeCrypto.layer,
-          Layer.mock(ThreadManagementService.ThreadManagementService)({
-            hasReceipt: () => Effect.succeed(false),
-            getThreadRecords: (threadId) =>
-              Effect.succeed(
-                threadId === parentThreadId
-                  ? parentProjection(commands.length > 0 ? [task] : [])
-                  : childProjection,
-              ),
-            dispatch: (command) =>
-              Effect.sync(() => {
-                commands.push(command);
-                return {
-                  sequence: 1,
-                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
-                } as never;
-              }),
-          }),
-          ServerSettings.layerTest(),
-          Layer.mock(ProviderRegistry.ProviderRegistry)({
-            getProviders: Effect.succeed([
-              provider(availability === "already advertised" ? model : "muse-spark-1.3"),
-            ]),
-            refreshInstance: (instanceId) =>
-              Effect.sync(() => {
-                refreshedInstances.push(instanceId);
-                return [provider(availability === "still unavailable" ? "muse-spark-1.3" : model)];
-              }),
-          }),
-          adapterRegistryLayer([museInstanceId]),
-          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
-          Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        }
+        assert.deepEqual(
+          refreshedInstances,
+          availability === "already advertised" || managed !== undefined ? [] : [museInstanceId],
         );
-        yield* Effect.gen(function* () {
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          const delegation = service.delegateTask(scope, {
-            task: "Review the change.",
-            target: { providerInstanceId: museInstanceId, model },
-            mode: "async",
-            clientRequestId: availability,
-          });
-          if (availability === "still unavailable") {
-            const error = yield* delegation.pipe(Effect.flip);
-            assert.equal(error.code, "model_unavailable");
-            assert.deepEqual(commands, []);
-          } else {
-            const result = yield* delegation;
-            assert.equal(result.model, model);
-            assert.equal(commands.length, 1);
-            assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
-              instanceId: museInstanceId,
-              model,
-            });
-          }
-          assert.deepEqual(
-            refreshedInstances,
-            availability === "already advertised" ? [] : [museInstanceId],
-          );
-        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
-      }),
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
   );
 
   // docs/user/multi-repo-projects.md: each repository branches from the thread's base branch.

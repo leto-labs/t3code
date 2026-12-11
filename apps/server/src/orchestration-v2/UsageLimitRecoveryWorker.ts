@@ -1,3 +1,4 @@
+import { isGrantBackedManagedThread } from "../managedLaunch/threadStamp.ts";
 import {
   CommandId,
   MessageId,
@@ -46,6 +47,7 @@ export function limitRecoveryCommand(
     thread.status !== "failed" ||
     thread.lastErrorClass !== "usage_limit" ||
     !thread.latestRunId ||
+    isGrantBackedManagedThread(thread) ||
     thread.delegationSealedAt != null ||
     thread.archivedAt !== null ||
     thread.settledOverride === "settled" ||

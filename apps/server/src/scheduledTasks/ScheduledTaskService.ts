@@ -477,6 +477,10 @@ export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(funct
     SELECT * FROM scheduled_tasks
     WHERE enabled = 1 AND next_run_at IS NOT NULL
       AND next_run_at <= ${iso(now)} AND last_run_status <> 'running'
+      AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE thread_id = scheduled_tasks.thread_id AND managed_launch_json IS NOT NULL
+      )
     ORDER BY next_run_at ASC, task_id ASC
   `.pipe(NodeSqliteClient.readOnly);
   const tasks: ScheduledTask[] = [];
@@ -1427,6 +1431,10 @@ export const layer = Layer.effect(
         const [next] = yield* sql<{ next_run_at: string | null }>`
         SELECT MIN(next_run_at) AS next_run_at FROM scheduled_tasks
         WHERE enabled = 1 AND next_run_at IS NOT NULL AND last_run_status <> 'running'
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads
+            WHERE thread_id = scheduled_tasks.thread_id AND managed_launch_json IS NOT NULL
+          )
       `.pipe(
           NodeSqliteClient.readOnly,
           Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
@@ -1621,6 +1629,21 @@ export const layer = Layer.effect(
         }),
       );
 
+    const isManagedDestination = Effect.fn("ScheduledTaskService.isManagedDestination")(function* (
+      threadId: ThreadId,
+      taskId: ScheduledTaskId,
+    ) {
+      const rows = yield* sql`
+        SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId} AND managed_launch_json IS NOT NULL
+      `.pipe(
+        Effect.mapError((cause) =>
+          taskError("Could not read the destination thread.", { taskId, cause }),
+        ),
+      );
+      return rows.length > 0;
+    });
+
     const requireDestinationThread = Effect.fn("ScheduledTaskService.requireDestinationThread")(
       function* (threadId: ThreadId, projectId: ProjectId, taskId: ScheduledTaskId) {
         const thread = yield* threadManagement
@@ -1632,6 +1655,11 @@ export const layer = Layer.effect(
           );
         if (thread === null || thread.deletedAt !== null) {
           return yield* taskError("That thread no longer exists.", { taskId });
+        }
+        if (yield* isManagedDestination(threadId, taskId)) {
+          return yield* taskError("Managed launch threads cannot receive scheduled tasks.", {
+            taskId,
+          });
         }
         if (thread.delegationSealedAt != null) {
           return yield* taskError("This delegated thread is sealed.", { taskId });
@@ -1698,6 +1726,11 @@ export const layer = Layer.effect(
               taskError("Could not read the destination thread.", { taskId: id, cause }),
             ),
           );
+        if (yield* isManagedDestination(threadId, id)) {
+          return yield* taskError("Managed launch threads cannot receive scheduled tasks.", {
+            taskId: id,
+          });
+        }
         if (destination?.delegationSealedAt != null) {
           return yield* taskError("This delegated thread is sealed.", { taskId: id });
         }
@@ -1863,7 +1896,8 @@ export const layer = Layer.effect(
           WHERE task_id = ${input.id}
             AND (${input.enabled ? 0 : 1} = 1 OR NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_threads
-              WHERE thread_id = scheduled_tasks.thread_id AND delegation_sealed_at IS NOT NULL
+              WHERE thread_id = scheduled_tasks.thread_id
+                AND (delegation_sealed_at IS NOT NULL OR managed_launch_json IS NOT NULL)
             ))
           RETURNING task_id
         `.pipe(

@@ -459,14 +459,20 @@ it.effect.each([
   "running-delegated-snoozed",
   "running-delegated-stopped",
   "running-resume",
+  "managed-daemon",
+  "managed-manual",
 ] as const)("recovers $0 work after restart", (scenario) => {
-  const status = scenario.startsWith("starting")
-    ? "starting"
-    : scenario.startsWith("running")
-      ? "running"
-      : scenario;
+  const managed = scenario === "managed-daemon" || scenario === "managed-manual";
+  const status = managed
+    ? "queued"
+    : scenario.startsWith("starting")
+      ? "starting"
+      : scenario.startsWith("running")
+        ? "running"
+        : scenario;
   const resent = scenario === "starting-scheduled" || scenario === "running-delegated";
   const terminalized =
+    managed ||
     status === "preparing" ||
     scenario === "starting-own-request" ||
     scenario === "starting-steered" ||
@@ -492,6 +498,16 @@ it.effect.each([
   const projection = {
     thread: {
       id: threadId,
+      ...(managed
+        ? {
+            managedLaunch: {
+              launchPath: scenario === "managed-daemon" ? "daemon" : "manual",
+              beadId: "example-bead",
+              dispatchRequestId: "example-dispatch",
+              projectId: "example-project",
+            },
+          }
+        : {}),
       archivedAt: null,
       deletedAt: null,
       settledOverride: null,
@@ -543,6 +559,7 @@ it.effect.each([
         activeAttemptId: attemptId,
         userMessageId: MessageId.make("message_queued_restart"),
         queuePosition: 1,
+        ...(managed ? { queueHeld: true } : {}),
         providerInstanceId: ProviderInstanceId.make("codex"),
         ...(scenario === "running-resume"
           ? { usageLimitContinuationOfRunId: RunId.make("run_queued_restart_limited") }
@@ -693,6 +710,18 @@ it.effect.each([
       startedAt: scenario === "starting-steered" ? startedAt : null,
     });
     assert.isEmpty(command.effects);
+    const seal = command.events.find((event) => event.type === "thread.delegation-sealed");
+    if (managed) {
+      assert.isDefined(
+        seal?.type === "thread.delegation-sealed" ? seal.payload.delegationSealedAt : undefined,
+      );
+      assert.include(
+        command.cancelUnsettledEffects?.effectTypes ?? [],
+        "provider-runtime.continue",
+      );
+    } else {
+      assert.isUndefined(seal);
+    }
     assert.deepEqual(
       written.map((effect) => effect.request),
       resent ? [{ type: "provider-turn.start", runId }] : [],

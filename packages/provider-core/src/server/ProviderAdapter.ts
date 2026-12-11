@@ -84,6 +84,7 @@ export function withoutDelegatedProcessEnvironment(
   environment: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
   const {
+    T3CODE_CLAIM_CREDENTIAL: _claimCredential,
     T3CODE_BEAD_ID: _beadId,
     T3CODE_DISPATCH_REQUEST_ID: _dispatchRequestId,
     ...rest

@@ -24,6 +24,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import { manualAdmissionFixture } from "../../../managedLaunch/manualAdmission.testkit.ts";
+import { sha256Prefixed } from "../../../managedLaunch/Signing.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -648,6 +650,77 @@ it.effect("a launch retried with the same clientRequestId replays the first one"
     expect(ids[2]).not.toEqual(ids[0]);
     // Without a key every launch is new.
     expect(ids[3]).not.toEqual(ids[4]);
+  }),
+);
+
+it.effect("enforces signed fields on linked-host managed delegation", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      linked: true,
+      launched,
+      newWorktreesStartFromOrigin: true,
+      checkWorktreeBase: () => Effect.void,
+    });
+    const admission = yield* manualAdmissionFixture(projectId, EnvironmentId.make("environment"));
+    const services = Layer.merge(dependencies, admission.layer);
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(services)),
+      ),
+    );
+    const task = "Run the focused checks.";
+    const beadId = "linked-managed-bead";
+    const dispatchRequestId = "linked-managed-dispatch";
+    const baseRef = "main";
+    const options = [{ id: "effort", value: "high" }];
+    const target = { options };
+    const envelope = admission.sign({
+      beadId,
+      dispatchRequestId,
+      taskSha256: sha256Prefixed(task),
+      isolation: "worktree",
+      baseRef,
+      target,
+    });
+    const args = {
+      projectId,
+      title: "Managed worker",
+      modelSelection: { ...modelSelection, options },
+      workspaceStrategy: { type: "worktree", baseRef, startFromOrigin: false } as const,
+      message: task,
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("calling-environment"),
+        threadId: ThreadId.make("calling-thread"),
+        title: "Parent",
+        beadId,
+        dispatchRequestId,
+      },
+      managedDelegation: { task, target, isolation: "worktree", baseRef, ...envelope } as const,
+    };
+    const call = (input: typeof args) =>
+      toolkit
+        .handle("t3_thread_launch", input)
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(services));
+    for (const invalid of [
+      { ...args, managedDelegation: { task, target, isolation: "worktree" as const, baseRef } },
+      { ...args, workspaceStrategy: { ...args.workspaceStrategy, startFromOrigin: true } },
+      { ...args, managedDelegation: { ...args.managedDelegation, isolation: "shared" as const } },
+      { ...args, modelSelection: { ...modelSelection, options: [{ id: "effort", value: "low" }] } },
+    ]) {
+      const results = yield* toolkit
+        .handle("t3_thread_launch", invalid)
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(services));
+      expect(results.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: "grant_invalid",
+      });
+    }
+    expect(launched).toHaveLength(0);
+    expect((yield* call(args)).at(-1)?.result).toMatchObject({ projectId });
+    expect(launched).toHaveLength(1);
+    expect(launched[0]?.workspaceStrategy).toEqual(args.workspaceStrategy);
   }),
 );
 
