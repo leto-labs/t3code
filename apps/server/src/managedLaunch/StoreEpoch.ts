@@ -29,7 +29,7 @@ const sidecarSchema = Schema.Struct({
 });
 type Sidecar = typeof sidecarSchema.Type;
 const isCounter = Schema.is(counter);
-type Snapshot = typeof ManagedLaunchRotateEpochResponse.Type;
+type Snapshot = Omit<typeof ManagedLaunchRotateEpochResponse.Type, "previousStoreEpoch">;
 
 export class StoreEpochError extends Schema.TaggedError<StoreEpochError>()("StoreEpochError", {
   operation: Schema.String,

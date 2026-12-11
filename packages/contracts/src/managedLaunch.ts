@@ -7,7 +7,7 @@ import {
   OrchestrationV2DispatchRequestId,
   ProviderTurnServiceTier,
 } from "./orchestrationV2.ts";
-import { OrchestratorMcpInteractionMode, OrchestratorMcpRuntimeMode } from "./orchestratorMcp.ts";
+import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 
 const isWellFormed = (value: string) => !/[\uD800-\uDFFF]/u.test(value);
 const wellFormedString = Schema.String.check(
@@ -180,6 +180,16 @@ const routeArm = strict(
   }),
 );
 
+const managedLaunchRoutePolicy = strict(
+  Schema.Struct({
+    preferred: Schema.Array(routeArm).check(Schema.isMinLength(1)),
+    allowedProviders: Schema.optional(Schema.Array(id)),
+    maxServiceTier: Schema.optional(ProviderTurnServiceTier),
+    fastMode: Schema.optional(Schema.Boolean),
+    autoPoolThreadClass: Schema.optional(Schema.Literals(["ephemeral", "interactive"])),
+  }),
+);
+
 const daemonFields = {
   ...dispatchFields,
   schemaVersion: Schema.Literal(1),
@@ -191,19 +201,11 @@ const daemonFields = {
   briefSha256: ManagedLaunchSha256,
   runtimeMode: Schema.optional(Schema.Literals(["full-access", "auto"])),
   interactionMode: Schema.optional(Schema.Literal("default")),
-  routePolicy: strict(
-    Schema.Struct({
-      preferred: Schema.Array(routeArm).check(Schema.isMinLength(1)),
-      allowedProviders: Schema.optional(Schema.Array(id)),
-      maxServiceTier: Schema.optional(ProviderTurnServiceTier),
-      fastMode: Schema.optional(Schema.Boolean),
-      autoPoolThreadClass: Schema.optional(Schema.Literals(["ephemeral", "interactive"])),
-    }),
-  ),
+  routePolicy: managedLaunchRoutePolicy,
   startDeadline: ManagedLaunchUtcTimestamp,
   parentThreadId: Schema.optional(id),
   parentEnvironmentId: Schema.optional(EnvironmentId),
-  notifyParentOnComplete: Schema.optional(Schema.Literals(["always", "never"])),
+  notifyParentOnComplete: Schema.optional(Schema.Literals(["always", "never", "on_failure"])),
 };
 
 const daemonDigestRequest = Schema.Struct(daemonFields);
@@ -248,8 +250,10 @@ const manualDigestRequest = Schema.Struct({
       }),
     ),
   ),
-  runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
-  interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+  runtimeMode: Schema.optional(Schema.Union([Schema.Literal("inherit"), RuntimeMode])),
+  interactionMode: Schema.optional(
+    Schema.Union([Schema.Literal("inherit"), ProviderInteractionMode]),
+  ),
   startDeadline: ManagedLaunchUtcTimestamp,
 });
 export type ManagedLaunchManualDigestRequest = typeof manualDigestRequest.Type;
@@ -262,13 +266,21 @@ export const ManagedLaunchCreateRequest = strict(
   }),
 ).check(Schema.makeFilter(hasValidParent, { message: "Parent options require parentThreadId." }));
 export type ManagedLaunchCreateRequest = typeof ManagedLaunchCreateRequest.Type;
-
-export const ManagedLaunchResolveRequest = strict(
-  Schema.Struct({
-    dispatchRequestId: OrchestrationV2DispatchRequestId,
-    storeEpoch: id,
-  }),
-);
+export const ManagedLaunchResolveRequest = Schema.Union([
+  strict(
+    Schema.Struct({
+      dispatchRequestId: OrchestrationV2DispatchRequestId,
+      storeEpoch: id,
+    }),
+  ),
+  strict(
+    Schema.Struct({
+      projectId: id,
+      routePolicy: managedLaunchRoutePolicy,
+      storeEpoch: id,
+    }),
+  ),
+]);
 export const ManagedLaunchIdentityAssertionRequest = strict(
   Schema.Struct({
     challenge: Schema.optionalKey(challenge),
@@ -292,6 +304,8 @@ export const ManagedLaunchErrorCode = Schema.Literals([
   "base_sha_unavailable",
   "launch_cap",
   "route_unavailable",
+  "internal_error",
+  "delegation_sealed",
 ]);
 export type ManagedLaunchErrorCode = typeof ManagedLaunchErrorCode.Type;
 
@@ -312,6 +326,8 @@ const statusByCode = {
   base_sha_unavailable: 409,
   launch_cap: 429,
   route_unavailable: 503,
+  internal_error: 500,
+  delegation_sealed: 409,
 } as const satisfies Record<ManagedLaunchErrorCode, number>;
 
 export const managedLaunchErrorHttpStatus = (code: ManagedLaunchErrorCode) => statusByCode[code];
@@ -349,18 +365,47 @@ const snapshotFields = {
   maxEventSequence: sequence,
   highWaterLaunchSeq: sequence,
 };
-export const ManagedLaunchReadResponse = Schema.Struct({
-  ...snapshotFields,
-  record: Schema.NullOr(ManagedLaunchRecord),
+const responseSnapshot = {
+  storeEpoch: id,
+  maxEventSequence: sequence,
+};
+const responseDispatch = {
+  dispatchRequestId: OrchestrationV2DispatchRequestId,
+  ...responseSnapshot,
+};
+const startedResponse = Schema.Struct({
+  ...responseDispatch,
+  result: Schema.Literal("started"),
+  threadId: id,
+  nodeId: Schema.NullOr(id),
+  threadState: Schema.Literals(["busy", "quiescent", "sealed", "terminal"]),
+  sealedAt: Schema.NullOr(ManagedLaunchUtcTimestamp),
+  worktreePath: Schema.NullOr(id),
+  branch: Schema.NullOr(id),
+  realizedRoute: Schema.optionalKey(routeArm),
+  baseSha: Schema.optionalKey(baseSha),
 });
-export const ManagedLaunchFenceResponse = Schema.Struct({
-  ...snapshotFields,
-  record: ManagedLaunchRecord,
+const neverStartedResponse = Schema.Struct({
+  ...responseDispatch,
+  result: Schema.Literal("never_started"),
+  refusalCode: Schema.Union([ManagedLaunchErrorCode, Schema.Literal("fenced")]),
 });
+
+export const ManagedLaunchReadResponse = Schema.Union([
+  Schema.Struct({ ...responseDispatch, result: Schema.Literal("unknown") }),
+  neverStartedResponse,
+  startedResponse,
+]);
+export const ManagedLaunchFenceResponse = Schema.Union([
+  neverStartedResponse.mapFields((fields) => ({ ...fields, fenced: Schema.Literal(true) })),
+  startedResponse.mapFields((fields) => ({ ...fields, threadState: Schema.Literal("sealed") })),
+]);
 export const ManagedLaunchCapabilitiesResponse = Schema.Struct({
   ...snapshotFields,
+  schemaVersion: Schema.Literal(1),
+  capabilities: Schema.Array(id),
   restartSuppression: Schema.Literal("grant_backed"),
-  hostKey: Schema.Struct({ kid: id, publicKey: ManagedLaunchPublicKey }),
+  claimSigningKey: Schema.NullOr(Schema.Struct({ kid: id, publicKey: ManagedLaunchPublicKey })),
   claimSigningKeyIsolated: Schema.Boolean,
   projects: Schema.Array(
     Schema.Struct({
@@ -372,6 +417,7 @@ export const ManagedLaunchCapabilitiesResponse = Schema.Struct({
 });
 export const ManagedLaunchRotateEpochResponse = Schema.Struct({
   ...snapshotFields,
+  previousStoreEpoch: id,
   rotatedAt: ManagedLaunchUtcTimestamp,
 });
 

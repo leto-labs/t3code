@@ -109,6 +109,7 @@ export interface ThreadLaunchInput {
   readonly commandId: CommandId;
   readonly threadId?: ThreadId;
   readonly reuseExistingThread?: boolean;
+  readonly awaitWorkspace?: boolean;
   readonly projectId: ProjectId;
   readonly title: string;
   readonly generateTitle?: boolean;
@@ -1864,6 +1865,9 @@ const make = Effect.gen(function* () {
             input.commandId,
           );
         }).pipe(Effect.onError(() => releasePreparation(input.commandId)));
+      }
+      if (input.awaitWorkspace === true) {
+        yield* setupTracker.awaitWorkspaceRelease(threadId).pipe(Effect.interruptible);
       }
       const projection = yield* threads
         .getThreadProjection(threadId)

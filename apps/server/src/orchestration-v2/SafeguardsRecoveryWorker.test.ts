@@ -134,11 +134,22 @@ const makeRecords = (input: {
   readonly pendingRequest?: boolean;
   readonly alreadyRenewedHandoff?: boolean;
   readonly switchedProvider?: boolean;
+  readonly managed?: "daemon" | "manual";
 }) => ({
   thread: {
     id: input.run.threadId,
     projectId: ProjectId.make("project:1"),
     title: "Refused thread",
+    ...(input.managed === undefined
+      ? {}
+      : {
+          managedLaunch: {
+            launchPath: input.managed,
+            beadId: "example-bead",
+            dispatchRequestId: "example-dispatch",
+            projectId: ProjectId.make("project:1"),
+          },
+        }),
     archivedAt: input.archived ? NOW : null,
     deletedAt: null,
     settledOverride: input.settled ? ("settled" as const) : null,
@@ -232,6 +243,12 @@ describe("safeguards continuation eligibility", () => {
 
   it("only rotates the current failed run of an eligible thread", () => {
     const scenarios = [
+      ...(["daemon", "manual"] as const).map((managed) => ({
+        name: `managed ${managed} launch`,
+        run: makeRun(),
+        records: (run: OrchestrationV2Run) =>
+          makeRecords({ run, failureCode: "model_refusal", managed }),
+      })),
       {
         name: "already a safeguards continuation",
         run: makeRun({ safeguardsContinuationOfRunId: RunId.make("run:earlier") }),
