@@ -3,11 +3,24 @@
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as HttpServer from "effect/http/HttpServer";
 import * as Effect from "effect/Effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 
 import * as HttpResponseErrorGuard from "./httpResponseErrorGuard.ts";
+
+import { ServerConfig } from "./config.ts";
+import { layerIdentity } from "./environment/ServerEnvironment.ts";
+import * as StoreEpoch from "./managedLaunch/StoreEpoch.ts";
+import { runMigrations } from "./persistence/Migrations.ts";
+import { layerReconcileStoreEpoch, provideStartupShell } from "./serverRuntimeStartup.ts";
 
 const { guardHttpResponseWriteErrors } = HttpResponseErrorGuard;
 
@@ -261,3 +274,103 @@ describe("rejectRequestsUntilServing", () => {
       ),
   );
 });
+
+it.effect.each([false, true])(
+  "serves the startup shell until migrations and epoch reconciliation finish (sidecar fails: %s)",
+  (sidecarFails) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "startup-epoch-" });
+      const sidecar = sidecarFails
+        ? path.join(directory, "missing-parent", "epoch.json")
+        : path.join(directory, "epoch.json");
+      const config = Layer.effect(
+        ServerConfig,
+        Effect.map(ServerConfig, (config) => ({
+          ...config,
+          managedLaunchStoreEpochFile: sidecar,
+        })),
+      ).pipe(Layer.provide(ServerConfig.layerTest(directory, directory)));
+
+      let port = 0;
+      let routesOpened = false;
+      let progress: { current: number; total: number } | null = null;
+      const shell = NodeHttpServer.layer(
+        () =>
+          HttpResponseErrorGuard.rejectRequestsUntilServing(
+            HttpResponseErrorGuard.keepIdleConnections(
+              guardHttpResponseWriteErrors(NodeHttp.createServer()),
+            ),
+            () => progress,
+          ),
+        { host: "127.0.0.1", port: 0 },
+      );
+      const migrations = Layer.effectDiscard(
+        Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          if (!("port" in server.address)) throw new Error("Expected TCP listener");
+          port = server.address.port;
+          progress = { current: 1, total: 2 };
+          const early = yield* Effect.promise(() => fetchResponse(port, "/", false, "text/html"));
+          expect(early.statusCode).toBe(503);
+          expect(early.body).toContain("Upgrading database (1 of 2)");
+          yield* runMigrations();
+          progress = null;
+        }),
+      ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
+      const epoch = StoreEpoch.layer.pipe(
+        Layer.provide(layerIdentity),
+        Layer.provide(migrations),
+        Layer.provide(config),
+      );
+      const databaseReady = layerReconcileStoreEpoch.pipe(
+        Layer.provide(
+          Layer.effect(
+            StoreEpoch.StoreEpochService,
+            Effect.gen(function* () {
+              const store = yield* StoreEpoch.StoreEpochService;
+              return {
+                ...store,
+                reconcileOnStartup: () =>
+                  Effect.gen(function* () {
+                    for (const [url, upgrade] of [
+                      ["/mcp", false],
+                      ["/ws", true],
+                    ] as const) {
+                      const response = yield* Effect.promise(() =>
+                        fetchResponse(port, url, upgrade),
+                      );
+                      expect(response.statusCode).toBe(503);
+                    }
+                    return yield* store.reconcileOnStartup();
+                  }),
+              };
+            }),
+          ).pipe(Layer.provide(epoch)),
+        ),
+        Layer.provide(migrations),
+        Layer.provide(config),
+      );
+      const routes = Layer.effectDiscard(
+        Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          yield* server.serve(Effect.succeed(HttpServerResponse.empty({ status: 204 })));
+          routesOpened = true;
+        }),
+      );
+      const startup = yield* Layer.build(
+        routes.pipe(provideStartupShell(shell, databaseReady)),
+      ).pipe(Effect.result);
+      if (sidecarFails) {
+        expect(startup).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "StoreEpochError", operation: "persist the sidecar" },
+        });
+        expect(routesOpened).toBe(false);
+      } else {
+        expect(startup._tag).toBe("Success");
+        expect(yield* Effect.promise(() => fetchStatus(port, "/mcp"))).toBe(204);
+      }
+    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);

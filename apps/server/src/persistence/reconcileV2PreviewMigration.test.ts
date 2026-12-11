@@ -116,6 +116,7 @@ describe("V2 preview upgrade", () => {
         [135, "TurnItemsUpdatedAtIndex"],
         [136, "DelegatedBeadProjection"],
         [137, "DelegationExitFence"],
+        [138, "ManagedLaunch"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

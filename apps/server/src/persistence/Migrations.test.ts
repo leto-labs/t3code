@@ -132,17 +132,40 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("still starts after a newer build recorded a later V2 migration", () =>
+  it.effect("still starts after a newer build recorded a later ordinary V2 migration", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 137 });
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
         VALUES (${newerMigrationId}, 'NewerV2Migration')
       `;
-
       assert.deepStrictEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect.each(["tables", "ledger"] as const)(
+    "rejects a newer schema marked for managed launch by its %s",
+    (marker) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        if (marker === "tables") {
+          yield* sql`DELETE FROM effect_sql_migrations WHERE name = 'ManagedLaunch'`;
+        } else {
+          yield* sql`DROP TABLE managed_launch_requests`;
+          yield* sql`DROP TABLE managed_launch_store_state`;
+        }
+        yield* sql`
+        INSERT INTO effect_sql_migrations (migration_id, name)
+        VALUES (${newerMigrationId}, 'NewerV2Migration')
+      `;
+
+        const before = yield* history;
+        const error = yield* Effect.flip(runMigrations());
+        assert.match(error.message, /requires schema migration/);
+        assert.deepStrictEqual(yield* history, before);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("strips image bytes stored before #49136 from tool rows with a viewedImagePath", () =>

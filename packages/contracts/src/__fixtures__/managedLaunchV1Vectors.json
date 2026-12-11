@@ -1,0 +1,363 @@
+{
+  "testKeys": {
+    "ledger": {
+      "kid": "ledger-test-key",
+      "seedHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "publicKeyBase64Url": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ"
+    },
+    "host": {
+      "kid": "host-test-key",
+      "seedHex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+      "publicKeyBase64Url": "5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA"
+    }
+  },
+  "daemonMinimal": {
+    "input": {
+      "dispatchRequestId": "dispatch:example/1",
+      "beadId": "bead-1",
+      "projectId": "example-project",
+      "startDeadline": "2026-01-02T03:09:05Z",
+      "schemaVersion": 1,
+      "launchKind": "implement",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "briefSha256": "sha256:0769d2634c05f525ce7e872132279e189313b5c8078963b986d92a8e5d57d7d6",
+      "routePolicy": {
+        "preferred": [
+          {
+            "providerInstanceId": "example-pool",
+            "model": "example-model"
+          }
+        ]
+      }
+    },
+    "canonicalPayloadJson": "{\"baseSha\":\"0123456789abcdef0123456789abcdef01234567\",\"beadId\":\"bead-1\",\"briefSha256\":\"sha256:0769d2634c05f525ce7e872132279e189313b5c8078963b986d92a8e5d57d7d6\",\"dispatchRequestId\":\"dispatch:example/1\",\"interactionMode\":\"default\",\"launchKind\":\"implement\",\"launchPath\":\"daemon\",\"projectId\":\"example-project\",\"routePolicy\":{\"autoPoolThreadClass\":\"ephemeral\",\"fastMode\":false,\"preferred\":[{\"model\":\"example-model\",\"providerInstanceId\":\"example-pool\"}]},\"runtimeMode\":\"full-access\",\"schemaVersion\":1,\"startDeadline\":\"2026-01-02T03:09:05Z\"}",
+    "payloadDigest": "sha256:3464cf9df9fb1e70a33a616bf1b55c3588b8b3fd80b13d96ff6ab47b8cef858e",
+    "signingInputUtf8": "t3.start_grant.v1\n{\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:example/1\",\"environmentId\":\"example-environment\",\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"launchPath\":\"daemon\",\"ledgerId\":\"example-ledger\",\"payloadDigest\":\"sha256:3464cf9df9fb1e70a33a616bf1b55c3588b8b3fd80b13d96ff6ab47b8cef858e\",\"projectId\":\"example-project\",\"startDeadline\":\"2026-01-02T03:09:05Z\",\"storeEpoch\":\"00000000-0000-4000-8000-000000000001\"}",
+    "envelope": {
+      "v": 1,
+      "kind": "t3.start_grant.v1",
+      "kid": "ledger-test-key",
+      "payload": {
+        "ledgerId": "example-ledger",
+        "projectId": "example-project",
+        "dispatchRequestId": "dispatch:example/1",
+        "beadId": "bead-1",
+        "environmentId": "example-environment",
+        "storeEpoch": "00000000-0000-4000-8000-000000000001",
+        "launchPath": "daemon",
+        "startDeadline": "2026-01-02T03:09:05Z",
+        "payloadDigest": "sha256:3464cf9df9fb1e70a33a616bf1b55c3588b8b3fd80b13d96ff6ab47b8cef858e",
+        "issuedAt": "2026-01-02T03:04:05.000Z"
+      },
+      "sig": "86BWgpPTOpuYcO93q3SGZpGAbH_MqjJs2ZG4-0i_raen7NKXToPOXdq4UAGE-pBus8X5O0OVzG1wCWIO23eVCA"
+    },
+    "explicitDefaultsInput": {
+      "dispatchRequestId": "dispatch:example/1",
+      "beadId": "bead-1",
+      "projectId": "example-project",
+      "startDeadline": "2026-01-02T03:09:05Z",
+      "schemaVersion": 1,
+      "launchKind": "implement",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "briefSha256": "sha256:0769d2634c05f525ce7e872132279e189313b5c8078963b986d92a8e5d57d7d6",
+      "routePolicy": {
+        "preferred": [
+          {
+            "providerInstanceId": "example-pool",
+            "model": "example-model"
+          }
+        ],
+        "fastMode": false,
+        "autoPoolThreadClass": "ephemeral"
+      },
+      "runtimeMode": "full-access",
+      "interactionMode": "default"
+    }
+  },
+  "daemonWithOptionals": {
+    "input": {
+      "dispatchRequestId": "dispatch:example/1",
+      "beadId": "bead-1",
+      "projectId": "example-project",
+      "startDeadline": "2026-01-02T03:09:05Z",
+      "schemaVersion": 1,
+      "launchKind": "implement",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567",
+      "briefSha256": "sha256:0769d2634c05f525ce7e872132279e189313b5c8078963b986d92a8e5d57d7d6",
+      "routePolicy": {
+        "preferred": [
+          {
+            "providerInstanceId": "example-pool",
+            "model": "example-model",
+            "effort": "medium",
+            "serviceTier": "priority"
+          }
+        ],
+        "allowedProviders": ["example-pool"],
+        "maxServiceTier": "priority",
+        "fastMode": true,
+        "autoPoolThreadClass": "interactive"
+      },
+      "fetchRemote": "origin",
+      "fetchBranch": "release/example",
+      "parentThreadId": "thread:parent",
+      "parentEnvironmentId": "example-parent-environment",
+      "notifyParentOnComplete": "never",
+      "runtimeMode": "auto"
+    },
+    "canonicalPayloadJson": "{\"baseSha\":\"0123456789abcdef0123456789abcdef01234567\",\"beadId\":\"bead-1\",\"briefSha256\":\"sha256:0769d2634c05f525ce7e872132279e189313b5c8078963b986d92a8e5d57d7d6\",\"dispatchRequestId\":\"dispatch:example/1\",\"fetchBranch\":\"release/example\",\"fetchRemote\":\"origin\",\"interactionMode\":\"default\",\"launchKind\":\"implement\",\"launchPath\":\"daemon\",\"notifyParentOnComplete\":\"never\",\"parentEnvironmentId\":\"example-parent-environment\",\"parentThreadId\":\"thread:parent\",\"projectId\":\"example-project\",\"routePolicy\":{\"allowedProviders\":[\"example-pool\"],\"autoPoolThreadClass\":\"interactive\",\"fastMode\":true,\"maxServiceTier\":\"priority\",\"preferred\":[{\"effort\":\"medium\",\"model\":\"example-model\",\"providerInstanceId\":\"example-pool\",\"serviceTier\":\"priority\"}]},\"runtimeMode\":\"auto\",\"schemaVersion\":1,\"startDeadline\":\"2026-01-02T03:09:05Z\"}",
+    "payloadDigest": "sha256:2b938fac68e69913c44945870afdb27db7a8807a026919192ee854b0f8c6b4f6",
+    "signingInputUtf8": "t3.start_grant.v1\n{\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:example/1\",\"environmentId\":\"example-environment\",\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"launchPath\":\"daemon\",\"ledgerId\":\"example-ledger\",\"payloadDigest\":\"sha256:2b938fac68e69913c44945870afdb27db7a8807a026919192ee854b0f8c6b4f6\",\"projectId\":\"example-project\",\"startDeadline\":\"2026-01-02T03:09:05Z\",\"storeEpoch\":\"00000000-0000-4000-8000-000000000001\"}",
+    "envelope": {
+      "v": 1,
+      "kind": "t3.start_grant.v1",
+      "kid": "ledger-test-key",
+      "payload": {
+        "ledgerId": "example-ledger",
+        "projectId": "example-project",
+        "dispatchRequestId": "dispatch:example/1",
+        "beadId": "bead-1",
+        "environmentId": "example-environment",
+        "storeEpoch": "00000000-0000-4000-8000-000000000001",
+        "launchPath": "daemon",
+        "startDeadline": "2026-01-02T03:09:05Z",
+        "payloadDigest": "sha256:2b938fac68e69913c44945870afdb27db7a8807a026919192ee854b0f8c6b4f6",
+        "issuedAt": "2026-01-02T03:04:05.000Z"
+      },
+      "sig": "GElXeenOW26TI2muSa7HCmAop9hSJYrzGayinYhev6d-mu-nIN-hRRhYFUsqyk1iqqyDkmUpSj8e15EFNeUNBw"
+    }
+  },
+  "manualWithOptions": {
+    "input": {
+      "dispatchRequestId": "dispatch:example/1",
+      "beadId": "bead-1",
+      "projectId": "example-project",
+      "startDeadline": "2026-01-02T03:09:05Z",
+      "environmentId": "example-environment",
+      "taskSha256": "sha256:55fb44cb69d14bb1a909c47f4f63e1fb157d274468f0e9e30e2c4363ae71b730",
+      "isolation": "worktree",
+      "baseRef": "refs/heads/main",
+      "startFromOrigin": true,
+      "target": {
+        "providerInstanceId": "example-pool",
+        "model": "example-model",
+        "options": {
+          "effort": "medium",
+          "fast": false
+        }
+      },
+      "runtimeMode": "full-access",
+      "interactionMode": "default",
+      "mode": "wait",
+      "timeoutMs": 2000,
+      "clientRequestId": "example-request",
+      "clientTag": "example-tag",
+      "title": "Example",
+      "role": "review"
+    },
+    "canonicalPayloadJson": "{\"baseRef\":\"refs/heads/main\",\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:example/1\",\"environmentId\":\"example-environment\",\"interactionMode\":\"default\",\"isolation\":\"worktree\",\"launchPath\":\"manual\",\"projectId\":\"example-project\",\"runtimeMode\":\"full-access\",\"startDeadline\":\"2026-01-02T03:09:05Z\",\"startFromOrigin\":true,\"target\":{\"model\":\"example-model\",\"options\":{\"effort\":\"medium\",\"fast\":false},\"providerInstanceId\":\"example-pool\"},\"taskSha256\":\"sha256:55fb44cb69d14bb1a909c47f4f63e1fb157d274468f0e9e30e2c4363ae71b730\"}",
+    "payloadDigest": "sha256:05d53809775ab948e32784cc0a16872c549f6c7307e89e53d9608797c989a338",
+    "signingInputUtf8": "t3.start_grant.v1\n{\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:example/1\",\"environmentId\":\"example-environment\",\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"launchPath\":\"manual\",\"ledgerId\":\"example-ledger\",\"payloadDigest\":\"sha256:05d53809775ab948e32784cc0a16872c549f6c7307e89e53d9608797c989a338\",\"projectId\":\"example-project\",\"startDeadline\":\"2026-01-02T03:09:05Z\",\"storeEpoch\":\"00000000-0000-4000-8000-000000000001\"}",
+    "envelope": {
+      "v": 1,
+      "kind": "t3.start_grant.v1",
+      "kid": "ledger-test-key",
+      "payload": {
+        "ledgerId": "example-ledger",
+        "projectId": "example-project",
+        "dispatchRequestId": "dispatch:example/1",
+        "beadId": "bead-1",
+        "environmentId": "example-environment",
+        "storeEpoch": "00000000-0000-4000-8000-000000000001",
+        "launchPath": "manual",
+        "startDeadline": "2026-01-02T03:09:05Z",
+        "payloadDigest": "sha256:05d53809775ab948e32784cc0a16872c549f6c7307e89e53d9608797c989a338",
+        "issuedAt": "2026-01-02T03:04:05.000Z"
+      },
+      "sig": "0u5hqxeDrukL7CQ4MnvxFRo62W7f3qNoiKW1DR8eb_X998qlHGKg26fq28brszEcgqKaQuaIIAAK9UTqF4xKDQ"
+    },
+    "emptyOptions": {
+      "input": {
+        "dispatchRequestId": "dispatch:example/1",
+        "beadId": "bead-1",
+        "projectId": "example-project",
+        "startDeadline": "2026-01-02T03:09:05Z",
+        "environmentId": "example-environment",
+        "taskSha256": "sha256:55fb44cb69d14bb1a909c47f4f63e1fb157d274468f0e9e30e2c4363ae71b730",
+        "isolation": "worktree",
+        "baseRef": "refs/heads/main",
+        "startFromOrigin": true,
+        "target": {
+          "providerInstanceId": "example-pool",
+          "model": "example-model",
+          "options": {}
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "mode": "wait",
+        "timeoutMs": 2000,
+        "clientRequestId": "example-request",
+        "clientTag": "example-tag",
+        "title": "Example",
+        "role": "review"
+      },
+      "omittedOptionsInput": {
+        "dispatchRequestId": "dispatch:example/1",
+        "beadId": "bead-1",
+        "projectId": "example-project",
+        "startDeadline": "2026-01-02T03:09:05Z",
+        "environmentId": "example-environment",
+        "taskSha256": "sha256:55fb44cb69d14bb1a909c47f4f63e1fb157d274468f0e9e30e2c4363ae71b730",
+        "isolation": "worktree",
+        "baseRef": "refs/heads/main",
+        "startFromOrigin": true,
+        "target": {
+          "providerInstanceId": "example-pool",
+          "model": "example-model"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "mode": "wait",
+        "timeoutMs": 2000,
+        "clientRequestId": "example-request",
+        "clientTag": "example-tag",
+        "title": "Example",
+        "role": "review"
+      },
+      "canonicalPayloadJson": "{\"baseRef\":\"refs/heads/main\",\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:example/1\",\"environmentId\":\"example-environment\",\"interactionMode\":\"default\",\"isolation\":\"worktree\",\"launchPath\":\"manual\",\"projectId\":\"example-project\",\"runtimeMode\":\"full-access\",\"startDeadline\":\"2026-01-02T03:09:05Z\",\"startFromOrigin\":true,\"target\":{\"model\":\"example-model\",\"providerInstanceId\":\"example-pool\"},\"taskSha256\":\"sha256:55fb44cb69d14bb1a909c47f4f63e1fb157d274468f0e9e30e2c4363ae71b730\"}",
+      "payloadDigest": "sha256:7e79d7a35155a492362e2dfe99d3d1d55cfcb07b60e22284f0cc4dac2075dc16"
+    }
+  },
+  "claimCredentialDaemon": {
+    "input": {
+      "environmentId": "example-environment",
+      "threadId": "thread:example",
+      "threadOrigin": "managed_daemon",
+      "beadId": "bead-1",
+      "dispatchRequestId": "dispatch:example/1",
+      "nonce": "BQUFBQUFBQUFBQUFBQUFBQ",
+      "issuedAt": "2026-01-02T03:04:05.000Z"
+    },
+    "canonicalPayloadJson": "{\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:example/1\",\"environmentId\":\"example-environment\",\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"nonce\":\"BQUFBQUFBQUFBQUFBQUFBQ\",\"threadId\":\"thread:example\",\"threadOrigin\":\"managed_daemon\"}",
+    "signingInputUtf8": "t3.claim_credential.v1\n{\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:example/1\",\"environmentId\":\"example-environment\",\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"nonce\":\"BQUFBQUFBQUFBQUFBQUFBQ\",\"threadId\":\"thread:example\",\"threadOrigin\":\"managed_daemon\"}",
+    "envelope": {
+      "v": 1,
+      "kind": "t3.claim_credential.v1",
+      "kid": "host-test-key",
+      "payload": {
+        "environmentId": "example-environment",
+        "threadId": "thread:example",
+        "threadOrigin": "managed_daemon",
+        "dispatchRequestId": "dispatch:example/1",
+        "beadId": "bead-1",
+        "nonce": "BQUFBQUFBQUFBQUFBQUFBQ",
+        "issuedAt": "2026-01-02T03:04:05.000Z"
+      },
+      "sig": "yrjrziCKkSguPysxu63o3RRmBibF_TCpm-sNdtOJ-vYwNpG6Qu3fAN8bE2UyO9U_pkbgIf0XjZs6S2RCViu0CQ"
+    },
+    "envToken": "eyJ2IjoxLCJraW5kIjoidDMuY2xhaW1fY3JlZGVudGlhbC52MSIsImtpZCI6Imhvc3QtdGVzdC1rZXkiLCJwYXlsb2FkIjp7ImVudmlyb25tZW50SWQiOiJleGFtcGxlLWVudmlyb25tZW50IiwidGhyZWFkSWQiOiJ0aHJlYWQ6ZXhhbXBsZSIsInRocmVhZE9yaWdpbiI6Im1hbmFnZWRfZGFlbW9uIiwiZGlzcGF0Y2hSZXF1ZXN0SWQiOiJkaXNwYXRjaDpleGFtcGxlLzEiLCJiZWFkSWQiOiJiZWFkLTEiLCJub25jZSI6IkJRVUZCUVVGQlFVRkJRVUZCUVVGQlEiLCJpc3N1ZWRBdCI6IjIwMjYtMDEtMDJUMDM6MDQ6MDUuMDAwWiJ9LCJzaWciOiJ5cmpyemlDS2tTZ3VQeXN4dTYzbzNSUm1CaWJGX1RDcG0tc05kdE9KLXZZd05wRzZRdTNmQU44YkUyVXlPOVVfcGtiZ0lmMFhqWnM2UzJSQ1ZpdTBDUSJ9"
+  },
+  "identityAssertionStamped": {
+    "input": {
+      "environmentId": "example-environment",
+      "threadId": "thread:example",
+      "threadOrigin": "managed_daemon",
+      "beadId": "bead-1",
+      "dispatchRequestId": "dispatch:example/1",
+      "nonce": "BgYGBgYGBgYGBgYGBgYGBg",
+      "issuedAt": "2026-01-02T03:04:05.000Z",
+      "challenge": "example-challenge",
+      "expiresAt": "2026-01-02T03:05:05Z"
+    },
+    "canonicalPayloadJson": "{\"beadId\":\"bead-1\",\"challenge\":\"example-challenge\",\"dispatchRequestId\":\"dispatch:example/1\",\"environmentId\":\"example-environment\",\"expiresAt\":\"2026-01-02T03:05:05Z\",\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"nonce\":\"BgYGBgYGBgYGBgYGBgYGBg\",\"threadId\":\"thread:example\",\"threadOrigin\":\"managed_daemon\"}",
+    "signingInputUtf8": "t3.identity_assertion.v1\n{\"beadId\":\"bead-1\",\"challenge\":\"example-challenge\",\"dispatchRequestId\":\"dispatch:example/1\",\"environmentId\":\"example-environment\",\"expiresAt\":\"2026-01-02T03:05:05Z\",\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"nonce\":\"BgYGBgYGBgYGBgYGBgYGBg\",\"threadId\":\"thread:example\",\"threadOrigin\":\"managed_daemon\"}",
+    "envelope": {
+      "v": 1,
+      "kind": "t3.identity_assertion.v1",
+      "kid": "host-test-key",
+      "payload": {
+        "environmentId": "example-environment",
+        "threadId": "thread:example",
+        "threadOrigin": "managed_daemon",
+        "beadId": "bead-1",
+        "dispatchRequestId": "dispatch:example/1",
+        "nonce": "BgYGBgYGBgYGBgYGBgYGBg",
+        "challenge": "example-challenge",
+        "issuedAt": "2026-01-02T03:04:05.000Z",
+        "expiresAt": "2026-01-02T03:05:05Z"
+      },
+      "sig": "R-MxmgqVqG85WqhaY6IGbApK_FL2IJNzTMXSguEfUPTfcuuajViAdIeTbP1J27fzh665oypEi12f4riCado7Aw"
+    }
+  },
+  "negativeVectors": [
+    {
+      "name": "altered launchPath",
+      "base": "daemonMinimal",
+      "payloadPatch": {
+        "launchPath": "manual"
+      }
+    },
+    {
+      "name": "altered baseSha",
+      "base": "daemonMinimal",
+      "requestPatch": {
+        "baseSha": "ffffffffffffffffffffffffffffffffffffffff"
+      },
+      "expected": "digest_mismatch"
+    },
+    {
+      "name": "altered startDeadline",
+      "base": "daemonMinimal",
+      "requestPatch": {
+        "startDeadline": "2026-01-02T03:09:06Z"
+      },
+      "expected": "digest_mismatch"
+    },
+    {
+      "name": "altered routePolicy",
+      "base": "daemonMinimal",
+      "requestPatch": {
+        "routePolicy": {
+          "preferred": [
+            {
+              "providerInstanceId": "example-pool",
+              "model": "example-model"
+            }
+          ],
+          "fastMode": true
+        }
+      },
+      "expected": "digest_mismatch"
+    },
+    {
+      "name": "absent vs null optional field",
+      "base": "daemonMinimal",
+      "requestPatch": {
+        "fetchRemote": null
+      },
+      "expected": "invalid_request"
+    },
+    {
+      "name": "wrong storeEpoch",
+      "base": "daemonMinimal",
+      "payloadPatch": {
+        "storeEpoch": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "name": "wrong kid",
+      "base": "daemonMinimal",
+      "envelopePatch": {
+        "kid": "unknown-key"
+      }
+    },
+    {
+      "name": "cross-kind substitution",
+      "base": "claimCredentialDaemon",
+      "envelopePatch": {
+        "kind": "t3.identity_assertion.v1"
+      },
+      "expectedKind": "t3.identity_assertion.v1"
+    }
+  ]
+}

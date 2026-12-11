@@ -1,0 +1,516 @@
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
+
+import { EnvironmentId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  OrchestrationV2BeadId,
+  OrchestrationV2DispatchRequestId,
+  ProviderTurnServiceTier,
+} from "./orchestrationV2.ts";
+import { OrchestratorMcpInteractionMode, OrchestratorMcpRuntimeMode } from "./orchestratorMcp.ts";
+
+const isWellFormed = (value: string) => !/[\uD800-\uDFFF]/u.test(value);
+const wellFormedString = Schema.String.check(
+  Schema.makeFilter(isWellFormed, { message: "Managed launch requires well-formed Unicode." }),
+);
+const decodeWellFormedString = Schema.decodeUnknownSync(wellFormedString);
+
+function hasWellFormedStrings(value: unknown): boolean {
+  if (typeof value === "string") return isWellFormed(value);
+  if (Array.isArray(value)) return value.every(hasWellFormedStrings);
+  if (value === null || typeof value !== "object") return true;
+  return Object.entries(value).every(
+    ([key, field]) => isWellFormed(key) && hasWellFormedStrings(field),
+  );
+}
+
+const strict = <S extends Schema.Top & { readonly fields: object }>(schema: S) =>
+  Schema.Unknown.check(
+    Schema.makeFilter(hasWellFormedStrings, {
+      message: "Managed launch requires well-formed Unicode.",
+    }),
+    Schema.makeFilter(
+      (value) =>
+        typeof value === "object" &&
+        value !== null &&
+        Object.keys(value).every((key) => Object.hasOwn(schema.fields, key)),
+    ),
+  ).pipe(Schema.decodeTo(schema));
+
+const id = TrimmedNonEmptyString;
+const sequence = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+);
+const launchPath = Schema.Literals(["daemon", "manual"]);
+const managedOrigin = Schema.Literals(["managed_daemon", "managed_manual"]);
+const dispatchFields = {
+  dispatchRequestId: OrchestrationV2DispatchRequestId,
+  beadId: OrchestrationV2BeadId,
+};
+const challenge = Schema.String.check(Schema.isMaxLength(128));
+const nonce = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9_-]{22,}$/),
+  Schema.makeFilter((value) => {
+    switch (value.length % 4) {
+      case 0:
+        return true;
+      case 2:
+        return /[AQgw]$/.test(value);
+      case 3:
+        return /[AEIMQUYcgkosw048]$/.test(value);
+      default:
+        return false;
+    }
+  }),
+);
+
+export const ManagedLaunchUtcTimestamp = Schema.String.check(
+  Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/),
+  Schema.makeFilter((value) => {
+    const ms = Date.parse(value);
+    const normalized = value.length === 20 ? value.replace(/Z$/, ".000Z") : value;
+    return Number.isFinite(ms) && DateTime.formatIso(DateTime.makeUnsafe(ms)) === normalized;
+  }),
+);
+export const ManagedLaunchPublicKey = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/));
+const signature = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{86}$/));
+export const ManagedLaunchSha256 = Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/));
+const baseSha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
+const gitName = Schema.String.check(
+  Schema.makeFilter(
+    (value) =>
+      value.length > 0 &&
+      !value.startsWith("-") &&
+      !value.endsWith(".") &&
+      !value.includes("..") &&
+      !/[\s\p{Cc}~^:?*[\\@]/u.test(value) &&
+      value
+        .split("/")
+        .every((part) => part.length > 0 && !part.startsWith(".") && !part.endsWith(".lock")),
+  ),
+);
+
+export const ManagedLaunchStartGrantKind = "t3.start_grant.v1";
+export const ManagedLaunchClaimCredentialKind = "t3.claim_credential.v1";
+export const ManagedLaunchIdentityAssertionKind = "t3.identity_assertion.v1";
+
+const startGrantPayload = strict(
+  Schema.Struct({
+    ledgerId: id,
+    projectId: id,
+    ...dispatchFields,
+    environmentId: id,
+    storeEpoch: id,
+    launchPath,
+    startDeadline: ManagedLaunchUtcTimestamp,
+    payloadDigest: ManagedLaunchSha256,
+    issuedAt: ManagedLaunchUtcTimestamp,
+  }),
+);
+
+const claimCredentialPayload = strict(
+  Schema.Struct({
+    environmentId: id,
+    threadId: id,
+    threadOrigin: managedOrigin,
+    ...dispatchFields,
+    nonce,
+    issuedAt: ManagedLaunchUtcTimestamp,
+  }),
+);
+
+export const MANAGED_LAUNCH_IDENTITY_ASSERTION_TTL_MS = 60_000;
+
+const identityAssertionPayload = strict(
+  Schema.Struct({
+    environmentId: id,
+    threadId: id,
+    threadOrigin: Schema.Union([managedOrigin, Schema.Literals(["delegated", "interactive"])]),
+    beadId: Schema.optionalKey(OrchestrationV2BeadId),
+    dispatchRequestId: Schema.optionalKey(OrchestrationV2DispatchRequestId),
+    nonce,
+    challenge: Schema.optionalKey(challenge),
+    issuedAt: ManagedLaunchUtcTimestamp,
+    expiresAt: ManagedLaunchUtcTimestamp,
+  }).check(
+    Schema.makeFilter(
+      ({ issuedAt, expiresAt }) =>
+        Date.parse(expiresAt) - Date.parse(issuedAt) === MANAGED_LAUNCH_IDENTITY_ASSERTION_TTL_MS,
+    ),
+  ),
+);
+
+const envelope = <K extends string, P extends Schema.Top>(kind: K, payload: P) =>
+  strict(
+    Schema.Struct({
+      v: Schema.Literal(1),
+      kind: Schema.Literal(kind),
+      kid: id,
+      payload,
+      sig: signature,
+    }),
+  );
+
+export const ManagedLaunchStartGrant = envelope(ManagedLaunchStartGrantKind, startGrantPayload);
+export const ManagedLaunchClaimCredential = envelope(
+  ManagedLaunchClaimCredentialKind,
+  claimCredentialPayload,
+);
+export const ManagedLaunchIdentityAssertion = envelope(
+  ManagedLaunchIdentityAssertionKind,
+  identityAssertionPayload,
+);
+export const ManagedLaunchSignedEnvelope = Schema.Union([
+  ManagedLaunchStartGrant,
+  ManagedLaunchClaimCredential,
+  ManagedLaunchIdentityAssertion,
+]);
+export type ManagedLaunchSignedEnvelope = typeof ManagedLaunchSignedEnvelope.Type;
+export type ManagedLaunchClaimCredential = typeof ManagedLaunchClaimCredential.Type;
+
+export const isManagedLaunchDeadlineExpired = (startDeadline: string, nowMs: number) =>
+  nowMs > Date.parse(startDeadline);
+
+const routeArm = strict(
+  Schema.Struct({
+    providerInstanceId: id,
+    model: id,
+    effort: Schema.optional(id),
+    serviceTier: Schema.optional(ProviderTurnServiceTier),
+  }),
+);
+
+const daemonFields = {
+  ...dispatchFields,
+  schemaVersion: Schema.Literal(1),
+  projectId: id,
+  launchKind: Schema.Literal("implement"),
+  baseSha,
+  fetchRemote: Schema.optional(gitName),
+  fetchBranch: Schema.optional(gitName),
+  briefSha256: ManagedLaunchSha256,
+  runtimeMode: Schema.optional(Schema.Literals(["full-access", "auto"])),
+  interactionMode: Schema.optional(Schema.Literal("default")),
+  routePolicy: strict(
+    Schema.Struct({
+      preferred: Schema.Array(routeArm).check(Schema.isMinLength(1)),
+      allowedProviders: Schema.optional(Schema.Array(id)),
+      maxServiceTier: Schema.optional(ProviderTurnServiceTier),
+      fastMode: Schema.optional(Schema.Boolean),
+      autoPoolThreadClass: Schema.optional(Schema.Literals(["ephemeral", "interactive"])),
+    }),
+  ),
+  startDeadline: ManagedLaunchUtcTimestamp,
+  parentThreadId: Schema.optional(id),
+  parentEnvironmentId: Schema.optional(EnvironmentId),
+  notifyParentOnComplete: Schema.optional(Schema.Literals(["always", "never"])),
+};
+
+const daemonDigestRequest = Schema.Struct(daemonFields);
+export type ManagedLaunchDaemonDigestRequest = typeof daemonDigestRequest.Type;
+
+const hasValidParent = ({
+  parentThreadId,
+  parentEnvironmentId,
+  notifyParentOnComplete,
+}: ManagedLaunchDaemonDigestRequest) =>
+  parentThreadId !== undefined ||
+  (parentEnvironmentId === undefined && notifyParentOnComplete === undefined);
+
+const manualOptionSelections = Schema.Array(
+  Schema.Struct({ id: wellFormedString, value: Schema.Unknown }),
+).check(
+  Schema.makeFilter((options) => new Set(options.map(({ id }) => id)).size === options.length, {
+    message: "Managed launch option IDs must be unique.",
+  }),
+);
+const decodeManualOptionSelections = Schema.decodeUnknownSync(manualOptionSelections);
+
+const manualDigestRequest = Schema.Struct({
+  ...dispatchFields,
+  projectId: id,
+  environmentId: id,
+  taskSha256: ManagedLaunchSha256,
+  isolation: Schema.Literals(["shared", "worktree"]),
+  baseRef: Schema.optional(id),
+  startFromOrigin: Schema.optional(Schema.Boolean),
+  target: Schema.optional(
+    strict(
+      Schema.Struct({
+        providerInstanceId: Schema.optional(id),
+        driverKind: Schema.optional(id),
+        model: Schema.optional(id),
+        environmentId: Schema.optional(id),
+        projectId: Schema.optional(id),
+        options: Schema.optional(
+          Schema.Union([Schema.Record(wellFormedString, Schema.Unknown), manualOptionSelections]),
+        ),
+      }),
+    ),
+  ),
+  runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
+  interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+  startDeadline: ManagedLaunchUtcTimestamp,
+});
+export type ManagedLaunchManualDigestRequest = typeof manualDigestRequest.Type;
+
+export const ManagedLaunchCreateRequest = strict(
+  Schema.Struct({
+    ...daemonFields,
+    brief: Schema.String.check(Schema.isMaxLength(120_000)),
+    startGrant: ManagedLaunchStartGrant,
+  }),
+).check(Schema.makeFilter(hasValidParent, { message: "Parent options require parentThreadId." }));
+export type ManagedLaunchCreateRequest = typeof ManagedLaunchCreateRequest.Type;
+
+export const ManagedLaunchResolveRequest = strict(
+  Schema.Struct({
+    dispatchRequestId: OrchestrationV2DispatchRequestId,
+    storeEpoch: id,
+  }),
+);
+export const ManagedLaunchIdentityAssertionRequest = strict(
+  Schema.Struct({
+    challenge: Schema.optionalKey(challenge),
+  }),
+);
+
+export const ManagedLaunchErrorCode = Schema.Literals([
+  "invalid_request",
+  "invalid_runtime_mode",
+  "invalid_interaction_mode",
+  "forbidden_caller_field",
+  "insufficient_scope",
+  "grant_invalid",
+  "project_not_launchable",
+  "store_epoch_mismatch",
+  "dispatch_request_fenced",
+  "bead_already_active",
+  "thread_busy",
+  "request_mismatch",
+  "launch_deadline_expired",
+  "base_sha_unavailable",
+  "launch_cap",
+  "route_unavailable",
+]);
+export type ManagedLaunchErrorCode = typeof ManagedLaunchErrorCode.Type;
+
+const statusByCode = {
+  invalid_request: 400,
+  invalid_runtime_mode: 400,
+  invalid_interaction_mode: 400,
+  forbidden_caller_field: 400,
+  insufficient_scope: 403,
+  grant_invalid: 403,
+  project_not_launchable: 403,
+  store_epoch_mismatch: 409,
+  dispatch_request_fenced: 409,
+  bead_already_active: 409,
+  thread_busy: 409,
+  request_mismatch: 409,
+  launch_deadline_expired: 409,
+  base_sha_unavailable: 409,
+  launch_cap: 429,
+  route_unavailable: 503,
+} as const satisfies Record<ManagedLaunchErrorCode, number>;
+
+export const managedLaunchErrorHttpStatus = (code: ManagedLaunchErrorCode) => statusByCode[code];
+
+// Call only after scope, grant, epoch, and request binding have been verified.
+export const shouldTombstoneManagedLaunchRefusal = (code: ManagedLaunchErrorCode) =>
+  code === "base_sha_unavailable" ||
+  code === "route_unavailable" ||
+  code === "bead_already_active" ||
+  code === "launch_deadline_expired" ||
+  code === "invalid_runtime_mode" ||
+  code === "invalid_interaction_mode";
+
+export const ManagedLaunchErrorResponse = Schema.Struct({
+  code: ManagedLaunchErrorCode,
+  message: Schema.String,
+});
+
+export const ManagedLaunchRecord = Schema.Struct({
+  ...dispatchFields,
+  launchPath,
+  projectId: id,
+  state: id,
+  requestDigest: ManagedLaunchSha256,
+  threadId: Schema.optionalKey(id),
+  nodeId: Schema.optionalKey(id),
+  refusalCode: Schema.optionalKey(ManagedLaunchErrorCode),
+  storeEpoch: id,
+  launchSeq: sequence,
+  createdAt: ManagedLaunchUtcTimestamp,
+  updatedAt: ManagedLaunchUtcTimestamp,
+});
+const snapshotFields = {
+  storeEpoch: id,
+  maxEventSequence: sequence,
+  highWaterLaunchSeq: sequence,
+};
+export const ManagedLaunchReadResponse = Schema.Struct({
+  ...snapshotFields,
+  record: Schema.NullOr(ManagedLaunchRecord),
+});
+export const ManagedLaunchFenceResponse = Schema.Struct({
+  ...snapshotFields,
+  record: ManagedLaunchRecord,
+});
+export const ManagedLaunchCapabilitiesResponse = Schema.Struct({
+  ...snapshotFields,
+  restartSuppression: Schema.Literal("grant_backed"),
+  hostKey: Schema.Struct({ kid: id, publicKey: ManagedLaunchPublicKey }),
+  claimSigningKeyIsolated: Schema.Boolean,
+  projects: Schema.Array(
+    Schema.Struct({
+      projectId: id,
+      requireStartGrantForBeads: Schema.Boolean,
+      activeKeyIds: Schema.Array(id),
+    }),
+  ),
+});
+export const ManagedLaunchRotateEpochResponse = Schema.Struct({
+  ...snapshotFields,
+  rotatedAt: ManagedLaunchUtcTimestamp,
+});
+
+function serializeString(value: string): string {
+  if (!isWellFormed(value)) decodeWellFormedString(value);
+  return JSON.stringify(value);
+}
+
+export function canonicalizeJcs(value: unknown): string {
+  if (value === null || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "string") return serializeString(value);
+  if (typeof value === "number" && Number.isFinite(value)) return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${Array.from(value, canonicalizeJcs).join(",")}]`;
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+  ) {
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .sort()
+      .flatMap((key) => {
+        const field = record[key];
+        return field === undefined ? [] : [`${serializeString(key)}:${canonicalizeJcs(field)}`];
+      });
+    return `{${entries.join(",")}}`;
+  }
+  throw new TypeError("JCS requires JSON values and finite numbers.");
+}
+
+export function canonicalDaemonPayloadDigestInput(
+  request: ManagedLaunchDaemonDigestRequest,
+): string {
+  if (!hasValidParent(request)) throw new TypeError("Parent options require parentThreadId.");
+  const {
+    dispatchRequestId,
+    beadId,
+    projectId,
+    baseSha,
+    fetchRemote,
+    fetchBranch,
+    briefSha256,
+    runtimeMode = "full-access",
+    interactionMode = "default",
+    startDeadline,
+    parentThreadId,
+    parentEnvironmentId,
+    notifyParentOnComplete,
+    routePolicy: {
+      preferred,
+      allowedProviders,
+      maxServiceTier,
+      fastMode = false,
+      autoPoolThreadClass = "ephemeral",
+    },
+  } = request;
+  return canonicalizeJcs({
+    launchPath: "daemon",
+    schemaVersion: 1,
+    dispatchRequestId,
+    beadId,
+    projectId,
+    launchKind: "implement",
+    baseSha,
+    fetchRemote,
+    fetchBranch,
+    briefSha256,
+    runtimeMode,
+    interactionMode,
+    routePolicy: {
+      preferred: preferred.map(({ providerInstanceId, model, effort, serviceTier }) => ({
+        providerInstanceId,
+        model,
+        effort,
+        serviceTier,
+      })),
+      allowedProviders,
+      maxServiceTier,
+      fastMode,
+      autoPoolThreadClass,
+    },
+    startDeadline,
+    parentThreadId,
+    parentEnvironmentId,
+    notifyParentOnComplete:
+      parentThreadId === undefined ? undefined : (notifyParentOnComplete ?? "never"),
+  });
+}
+
+function normalizeManualTarget(target: ManagedLaunchManualDigestRequest["target"]) {
+  if (target === undefined) return undefined;
+  const { providerInstanceId, driverKind, model, environmentId, projectId, options } = target;
+  const optionsById = Array.isArray(options)
+    ? Object.fromEntries(decodeManualOptionSelections(options).map(({ id, value }) => [id, value]))
+    : options;
+  const normalized = {
+    providerInstanceId,
+    driverKind,
+    model,
+    environmentId,
+    projectId,
+    options:
+      optionsById !== undefined && Object.values(optionsById).some((value) => value !== undefined)
+        ? optionsById
+        : undefined,
+  };
+  return Object.values(normalized).some((value) => value !== undefined) ? normalized : undefined;
+}
+
+export function canonicalManualPayloadDigestInput(
+  request: ManagedLaunchManualDigestRequest,
+): string {
+  const {
+    dispatchRequestId,
+    beadId,
+    projectId,
+    environmentId,
+    taskSha256,
+    isolation,
+    baseRef,
+    startFromOrigin = false,
+    target,
+    runtimeMode,
+    interactionMode,
+    startDeadline,
+  } = request;
+  return canonicalizeJcs({
+    launchPath: "manual",
+    dispatchRequestId,
+    beadId,
+    projectId,
+    environmentId,
+    taskSha256,
+    isolation,
+    baseRef,
+    startFromOrigin,
+    target: normalizeManualTarget(target),
+    runtimeMode,
+    interactionMode,
+    startDeadline,
+  });
+}

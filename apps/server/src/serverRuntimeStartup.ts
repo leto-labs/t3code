@@ -32,6 +32,8 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
+import { hasManagedLaunchTables } from "./persistence/Migrations.ts";
+import * as StoreEpoch from "./managedLaunch/StoreEpoch.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
@@ -734,3 +736,21 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
 
 export const layerWithOptions = (options?: StartupOptions) =>
   Layer.effect(ServerRuntimeStartup, make(options));
+
+export const layerReconcileStoreEpoch = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    if (config.managedLaunchStoreEpochFile !== undefined || (yield* hasManagedLaunchTables())) {
+      const store = yield* StoreEpoch.StoreEpochService;
+      yield* store.reconcileOnStartup();
+    }
+  }),
+);
+
+export const provideStartupShell =
+  <Shell, ShellError, ShellRequirements, Ready, ReadyError, ReadyRequirements>(
+    shell: Layer.Layer<Shell, ShellError, ShellRequirements>,
+    databaseReady: Layer.Layer<Ready, ReadyError, ReadyRequirements>,
+  ) =>
+  <App, AppError, AppRequirements>(app: Layer.Layer<App, AppError, AppRequirements>) =>
+    app.pipe(Layer.provideMerge(databaseReady), Layer.provideMerge(shell));

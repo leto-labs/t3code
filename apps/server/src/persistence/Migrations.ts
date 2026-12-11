@@ -148,6 +148,9 @@ import Migration0134 from "./Migrations/134_MessageAndRunOrigins.ts";
 import Migration0135 from "./Migrations/135_TurnItemsUpdatedAtIndex.ts";
 import Migration0136 from "./Migrations/136_DelegatedBeadProjection.ts";
 import Migration0137 from "./Migrations/137_DelegationExitFence.ts";
+import Migration0138 from "./Migrations/138_ManagedLaunch.ts";
+
+const MANAGED_LAUNCH_MIGRATION_ID = 138;
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -288,7 +291,10 @@ const migrationEntries = [
   [135, "TurnItemsUpdatedAtIndex", Migration0135],
   [136, "DelegatedBeadProjection", Migration0136],
   [137, "DelegationExitFence", Migration0137],
+  [MANAGED_LAUNCH_MIGRATION_ID, "ManagedLaunch", Migration0138],
 ] as const;
+
+const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
@@ -317,6 +323,13 @@ export function skippedV2Migrations(
     )
       return [];
     const recordedName = recordedNames.get(id);
+    // A newer ordinary database can predate the optional managed-launch schema on this branch.
+    if (
+      id === MANAGED_LAUNCH_MIGRATION_ID &&
+      latestRecordedId > latestMigrationId &&
+      recordedName === undefined
+    )
+      return [];
     return recordedName === name ? [] : [`${id}_${name} (recorded: ${recordedName ?? "nothing"})`];
   });
 }
@@ -346,7 +359,14 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
   });
 });
 
-const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
+export const hasManagedLaunchTables = Effect.fn("hasManagedLaunchTables")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table' AND name IN ('managed_launch_store_state', 'managed_launch_requests')
+  `;
+  return tables.length > 0;
+});
 
 // Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
 export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
@@ -362,7 +382,19 @@ export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* 
     FROM effect_sql_migrations
   `;
   const row = rows[0];
-  return (row?.latestId ?? 0) < latestMigrationId || (row?.previewRows ?? 0) > 0;
+  const recordedId = row?.latestId ?? 0;
+  if (recordedId > latestMigrationId) {
+    const markers = yield* sql`
+      SELECT 1 FROM effect_sql_migrations WHERE name = 'ManagedLaunch' LIMIT 1
+    `;
+    if (markers.length > 0 || (yield* hasManagedLaunchTables())) {
+      return yield* new Migrator.MigrationError({
+        kind: "BadState",
+        message: `This database requires schema migration ${recordedId}, but this build supports through ${latestMigrationId}. Start a build that supports the database's schema.`,
+      });
+    }
+  }
+  return recordedId < latestMigrationId || (row?.previewRows ?? 0) > 0;
 });
 
 const run = Migrator.make({});

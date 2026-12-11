@@ -3,6 +3,8 @@ import * as Schema from "effect/Schema";
 
 import {
   AuthEnvironmentScopes,
+  AuthOrchestrationLaunchScope,
+  AuthOrchestrationOperateScope,
   AuthEnvironmentScope,
   authScopeRequiredResponse,
   AuthGrantScopes,
@@ -12,7 +14,30 @@ import {
   sessionGrantsScope,
 } from "./auth.ts";
 
+const decodeAuthGrantScopes = Schema.decodeSync(AuthGrantScopes);
+
 describe("authorization grants", () => {
+  it("keeps managed launch opt-in and separate from operate", () => {
+    const operate = [AuthOrchestrationOperateScope];
+    expect(
+      sessionGrantsScope({ authenticated: true, scopes: operate }, AuthOrchestrationLaunchScope),
+    ).toBe(false);
+    expect(
+      sessionGrantsScope(
+        { authenticated: true, permissions: operate },
+        AuthOrchestrationLaunchScope,
+      ),
+    ).toBe(false);
+    const launch = decodeAuthGrantScopes([AuthOrchestrationLaunchScope]);
+    expect(
+      sessionGrantsScope(
+        { authenticated: true, permissions: launch },
+        AuthOrchestrationLaunchScope,
+      ),
+    ).toBe(true);
+    expect(AuthStandardClientScopes).not.toContain(AuthOrchestrationLaunchScope);
+  });
+
   it("decodes legacy review credentials without offering them in new grants", () => {
     const decodeAuthEnvironmentScopes = Schema.decodeSync(AuthEnvironmentScopes);
 

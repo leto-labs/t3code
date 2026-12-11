@@ -2026,6 +2026,11 @@ it.layer(
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager(5, {
         env: {
+          T3_STORE_EPOCH_FILE: "live-server-setting",
+          T3_MANAGED_LAUNCH_POLICY_FILE: "live-server-setting",
+          T3_MANAGED_LAUNCH_PUBKEYS_FILE: "live-server-setting",
+          T3_MANAGED_LAUNCH_CLAIM_KEY_FILE: "live-server-setting",
+          T3_MANAGED_LAUNCH_CLAIM_KEY_ID: "live-server-setting",
           PORT: "5173",
           T3CODE_PORT: "3773",
           T3CODE_THREAD_ID: "server-thread",
@@ -2048,6 +2053,11 @@ it.layer(
       expect(spawnInput).toBeDefined();
       if (!spawnInput) return;
 
+      expect(spawnInput.env.T3_STORE_EPOCH_FILE).toBeUndefined();
+      expect(spawnInput.env.T3_MANAGED_LAUNCH_POLICY_FILE).toBeUndefined();
+      expect(spawnInput.env.T3_MANAGED_LAUNCH_PUBKEYS_FILE).toBeUndefined();
+      expect(spawnInput.env.T3_MANAGED_LAUNCH_CLAIM_KEY_FILE).toBeUndefined();
+      expect(spawnInput.env.T3_MANAGED_LAUNCH_CLAIM_KEY_ID).toBeUndefined();
       expect(spawnInput.env.PORT).toBeUndefined();
       expect(spawnInput.env.T3CODE_PORT).toBeUndefined();
       expect(spawnInput.env.T3CODE_THREAD_ID).toBe("thread-1");

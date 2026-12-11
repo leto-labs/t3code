@@ -1,4 +1,5 @@
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as StoreEpoch from "./managedLaunch/StoreEpoch.ts";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
 import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
 import * as Random from "effect/Random";
@@ -1419,7 +1420,14 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(
         RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
       ),
-      Layer.provideMerge(layerHttpServer),
+      ServerRuntimeStartup.provideStartupShell(
+        layerHttpServer,
+        ServerRuntimeStartup.layerReconcileStoreEpoch.pipe(
+          Layer.provideMerge(StoreEpoch.layer),
+          Layer.provide(layerPersistence),
+          Layer.provide(ServerEnvironment.layerIdentity),
+        ),
+      ),
       Layer.provide(DatabaseMigrationProgress.layer),
       Layer.provide(layerApplicationObservability),
       Layer.provideMerge(FetchHttpClient.layer),
