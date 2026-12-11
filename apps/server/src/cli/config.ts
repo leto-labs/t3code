@@ -174,6 +174,26 @@ const EnvServerConfig = Config.all({
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
+  managedLaunchStoreEpochFile: Config.String("T3_STORE_EPOCH_FILE").pipe(
+    Config.option,
+    Config.map((value) => Option.getOrUndefined(value)?.trim() || undefined),
+  ),
+  managedLaunchPolicyFile: Config.String("T3_MANAGED_LAUNCH_POLICY_FILE").pipe(
+    Config.option,
+    Config.map((value) => Option.getOrUndefined(value)?.trim() || undefined),
+  ),
+  managedLaunchPubkeysFile: Config.String("T3_MANAGED_LAUNCH_PUBKEYS_FILE").pipe(
+    Config.option,
+    Config.map((value) => Option.getOrUndefined(value)?.trim() || undefined),
+  ),
+  managedLaunchClaimKeyFile: Config.String("T3_MANAGED_LAUNCH_CLAIM_KEY_FILE").pipe(
+    Config.option,
+    Config.map((value) => Option.getOrUndefined(value)?.trim() || undefined),
+  ),
+  managedLaunchClaimKeyId: Config.String("T3_MANAGED_LAUNCH_CLAIM_KEY_ID").pipe(
+    Config.option,
+    Config.map((value) => Option.getOrUndefined(value)?.trim() || undefined),
+  ),
   lan: Config.Boolean("T3CODE_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
 });
 
@@ -533,6 +553,11 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     ...(logs !== undefined ? { otlpLogsSource: logs.source } : {}),
     ...(logs?.variable !== undefined ? { otlpLogsVariable: logs.variable } : {}),
     otelEnvironment: otel,
+    managedLaunchStoreEpochFile: env.managedLaunchStoreEpochFile,
+    managedLaunchPolicyFile: env.managedLaunchPolicyFile,
+    managedLaunchPubkeysFile: env.managedLaunchPubkeysFile,
+    managedLaunchClaimKeyFile: env.managedLaunchClaimKeyFile,
+    managedLaunchClaimKeyId: env.managedLaunchClaimKeyId,
     mode,
     port,
     cwd,

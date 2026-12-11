@@ -174,7 +174,7 @@ describe("runMigrations", () => {
   );
 
   it.effect.each([
-    { id: 1, name: "Unexpected", reason: "expected fork:1_MessageAndRunOrigins, found fork:1_Unexpected" },
+    { id: 5, name: "Unexpected", reason: "expected fork:5_ManagedLaunch, found fork:5_Unexpected" },
     { id: 6, name: "NewerForkMigration", reason: "requires newer fork schema migrations" },
   ])("rejects fork migration $id ($name) with upstream at 135", ({ id, name, reason }) =>
     Effect.gen(function* () {
@@ -196,11 +196,7 @@ describe("runMigrations", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
-      if (id === 5) {
-        yield* sql`CREATE TABLE managed_launch_store_state (id INTEGER)`;
-      } else {
-        yield* sql`DELETE FROM fork_sql_migrations WHERE migration_id = ${id}`;
-      }
+      yield* sql`DELETE FROM fork_sql_migrations WHERE migration_id = ${id}`;
       const before = yield* readMigrationLedgers();
       assert.include((yield* Effect.flip(hasPendingMigrations())).message, reason);
       assert.include((yield* Effect.flip(runMigrations())).message, reason);

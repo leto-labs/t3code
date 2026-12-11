@@ -140,6 +140,11 @@ const DEFAULT_OPEN_ROWS = 30;
 // The tmux/screen/Zellij keys name the multiplexer pane that launched the server,
 // so inheriting them points multiplexer-aware tools at that unrelated pane.
 const TERMINAL_ENV_BLOCKLIST = new Set([
+  "T3_STORE_EPOCH_FILE",
+  "T3_MANAGED_LAUNCH_POLICY_FILE",
+  "T3_MANAGED_LAUNCH_PUBKEYS_FILE",
+  "T3_MANAGED_LAUNCH_CLAIM_KEY_FILE",
+  "T3_MANAGED_LAUNCH_CLAIM_KEY_ID",
   "PORT",
   "ELECTRON_RENDERER_PORT",
   "ELECTRON_RUN_AS_NODE",

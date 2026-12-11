@@ -351,6 +351,11 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   // Dev-runner servers are never launcher-managed (serviceLauncherClient.ts resolveStartup).
   delete output.T3_SERVICE_LAUNCHER_CONTEXT;
   delete output.T3_BOOT_SERVICE_UNIT;
+  delete output.T3_STORE_EPOCH_FILE;
+  delete output.T3_MANAGED_LAUNCH_POLICY_FILE;
+  delete output.T3_MANAGED_LAUNCH_PUBKEYS_FILE;
+  delete output.T3_MANAGED_LAUNCH_CLAIM_KEY_FILE;
+  delete output.T3_MANAGED_LAUNCH_CLAIM_KEY_ID;
 
   // Each worktree has its own state, so a dev server would count as a new
   // install of the developer's real accounts. Set it explicitly to opt in.

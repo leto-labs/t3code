@@ -85,6 +85,11 @@ export class ServerConfig extends Context.Service<
     readonly otlpLogsSource?: OtlpEndpointSource;
     readonly otlpLogsVariable?: string;
     readonly otelEnvironment: OtelEnvironment.OtelEnvironment;
+    readonly managedLaunchStoreEpochFile?: string | undefined;
+    readonly managedLaunchPolicyFile?: string | undefined;
+    readonly managedLaunchPubkeysFile?: string | undefined;
+    readonly managedLaunchClaimKeyFile?: string | undefined;
+    readonly managedLaunchClaimKeyId?: string | undefined;
     readonly mode: RuntimeMode;
     readonly port: number;
     readonly host: string | undefined;
