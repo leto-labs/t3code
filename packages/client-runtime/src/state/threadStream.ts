@@ -1,3 +1,4 @@
+import { preserveThreadDelegationSeal } from "@t3tools/contracts";
 import type {
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadProjection,
@@ -47,8 +48,15 @@ export function applyThreadStreamItem(
   item: OrchestrationV2ThreadStreamItem,
 ): ThreadStreamState {
   if (item.kind === "snapshot") {
+    const projection = boundedSnapshotProjection(item);
     return {
-      projection: boundedSnapshotProjection(item),
+      projection:
+        state.projection === null
+          ? projection
+          : {
+              ...projection,
+              thread: preserveThreadDelegationSeal(state.projection.thread, projection.thread),
+            },
       sequence: item.snapshotSequence,
       partial:
         item.hasMoreHistory === true || (item.historyCursor ?? null) !== null

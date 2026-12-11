@@ -1,5 +1,6 @@
 import type {
   OrchestrationV2Command,
+  OrchestrationV2InternalCommand,
   OrchestrationV2DomainEvent,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Run,
@@ -28,10 +29,14 @@ import * as Orchestrator from "../Orchestrator.ts";
 import type { RecordedCommandOutput } from "./CommandOutputRecorder.ts";
 import type { ProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 
+type ScenarioCommand =
+  | OrchestrationV2Command
+  | Extract<OrchestrationV2InternalCommand, { readonly type: "thread.delegation.seal" }>;
+
 export type OrchestratorV2ScenarioStep =
   | {
       readonly type: "dispatch";
-      readonly command: OrchestrationV2Command;
+      readonly command: ScenarioCommand;
       readonly await?: boolean;
       readonly key?: string;
     }
@@ -108,7 +113,7 @@ export type OrchestratorV2ScenarioStep =
 
 export interface OrchestratorV2Scenario {
   readonly name: string;
-  readonly commands: ReadonlyArray<OrchestrationV2Command>;
+  readonly commands: ReadonlyArray<ScenarioCommand>;
   readonly steps?: ReadonlyArray<OrchestratorV2ScenarioStep>;
   readonly projectionThreadIds?: ReadonlyArray<ThreadId>;
 }
@@ -135,8 +140,9 @@ export class OrchestratorV2ScenarioStepError extends Schema.TaggedError<Orchestr
   }
 }
 
-function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<ThreadId> {
+function commandThreadIds(command: ScenarioCommand): ReadonlyArray<ThreadId> {
   switch (command.type) {
+    case "thread.delegation.seal":
     case "thread.create":
     case "thread.stop":
     case "thread.archive":
@@ -215,7 +221,7 @@ function scenarioSteps(
   );
 }
 
-function scenarioCommands(scenario: OrchestratorV2Scenario): ReadonlyArray<OrchestrationV2Command> {
+function scenarioCommands(scenario: OrchestratorV2Scenario): ReadonlyArray<ScenarioCommand> {
   return scenarioSteps(scenario).flatMap((step) =>
     step.type === "dispatch" ? [step.command] : [],
   );

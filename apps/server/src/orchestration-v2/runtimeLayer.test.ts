@@ -22,6 +22,7 @@ import {
   type ApplicationStoredEvent,
   CheckpointId,
   CheckpointRef,
+  CheckpointScopeId,
   CommandId,
   ContextTransferId,
   EnvironmentId,
@@ -13355,3 +13356,392 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
     );
   },
 );
+
+it.layer(
+  layerScheduledTasksTest.pipe(
+    Layer.provideMerge(layerSharedApplicationDataPlaneTest),
+    Layer.provide(NodeCrypto.layer),
+  ),
+)("delegation exit fence", (it) => {
+  it.effect("rejects top-level and busy threads, then seals the delegated child once", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const tasks = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const parentId = ThreadId.make("thread:seal-parent");
+      const childId = ThreadId.make("thread:seal-child");
+      const projectId = ProjectId.make("project:seal");
+      const create = (threadId: ThreadId) =>
+        orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${threadId}`),
+          threadId,
+          projectId,
+          title: threadId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "agent",
+          creationSource: "mcp",
+          ...(threadId === parentId
+            ? {}
+            : {
+                delegatedFrom: {
+                  threadId: parentId,
+                  environmentId: EnvironmentId.make("environment:parent"),
+                  title: "Parent",
+                },
+                linkOrigin: {
+                  sessionId: "linked-session",
+                  label: "Parent",
+                  access: "full-access",
+                },
+              }),
+        });
+      yield* (yield* ProjectService.ProjectService).create({
+        commandId: CommandId.make("project:create-seal"),
+        projectId,
+        title: "Delegation exit",
+        workspaceRoot: "/tmp/runtime-layer-seal",
+      });
+      yield* create(parentId);
+      yield* create(childId);
+      const seal = (threadId: ThreadId, suffix: string) =>
+        threads.sealDelegation({
+          commandId: CommandId.make(`seal:${suffix}`),
+          threadId,
+        });
+      const refusal = (effect: ReturnType<typeof seal>) => Effect.flip(effect);
+      const topRefusal = yield* refusal(seal(parentId, "parent"));
+      assert.include(topRefusal, { code: "not_delegated" });
+      const now = yield* DateTime.now;
+      const nativeId = ThreadId.make("thread:seal-provider-native");
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:seal-provider-native"),
+            type: "thread.created",
+            threadId: nativeId,
+            occurredAt: now,
+            payload: {
+              ...(yield* orchestrator.getThreadProjection(parentId)).thread,
+              id: nativeId,
+              creationSource: "provider",
+              lineage: {
+                parentThreadId: parentId,
+                rootThreadId: parentId,
+                relationshipToParent: "subagent",
+              },
+            },
+          },
+        ],
+      });
+      assert.include(yield* refusal(seal(nativeId, "provider-native")), {
+        code: "not_delegated",
+      });
+
+      const taskId = ScheduledTaskId.make("schedule:seal");
+      const future = "2999-01-01T00:00:00.000Z";
+      const once = JSON.stringify({ type: "once", runAt: future });
+      yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, next_run_at, last_run_status, run_count
+        ) VALUES (
+          ${taskId}, 'Scheduled follow-up', 'Continue', 1, ${once}, ${projectId}, ${childId},
+          '{"type":"root"}', ${JSON.stringify(modelSelection)}, 'full-access', 'default', 'agent', 'mcp',
+          '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z', 'never', 0
+        )
+      `;
+      const dueRefusal = yield* refusal(seal(childId, "child"));
+      assert.include(dueRefusal, { code: "thread_busy" });
+      yield* sql`UPDATE scheduled_tasks SET next_run_at = '2999-01-01' WHERE task_id = 'schedule:seal'`;
+      const futureRefusal = yield* refusal(seal(childId, "child"));
+      assert.include(futureRefusal, { code: "thread_busy" });
+      yield* sql`UPDATE scheduled_tasks SET schedule_json = 'invalid' WHERE task_id = 'schedule:seal'`;
+      const invalidRefusal = yield* refusal(seal(childId, "child"));
+      assert.include(invalidRefusal, { code: "thread_busy" });
+      yield* sql`UPDATE scheduled_tasks SET schedule_json = '{"type":"webhook"}', next_run_at = NULL WHERE task_id = ${taskId}`;
+      assert.include(yield* refusal(seal(childId, "child")), { code: "thread_busy" });
+      yield* sql`
+        UPDATE scheduled_tasks SET schedule_json = ${once}, run_count = 1,
+          next_run_at = ${future}, last_run_status = 'succeeded' WHERE task_id = ${taskId}
+      `;
+      assert.include(yield* refusal(seal(childId, "child")), { code: "thread_busy" });
+      yield* sql`UPDATE scheduled_tasks SET last_run_status = 'failed' WHERE task_id = ${taskId}`;
+      assert.include(yield* refusal(seal(childId, "child")), { code: "thread_busy" });
+      yield* sql`UPDATE scheduled_tasks SET enabled = 0 WHERE task_id = 'schedule:seal'`;
+
+      const requestId = RuntimeRequestId.make("request:seal");
+      const nodeId = NodeId.make("node:seal");
+      const runId = RunId.make("run:seal");
+      const run = {
+        id: runId,
+        threadId: childId,
+        ordinal: 1,
+        providerInstanceId: modelSelection.instanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make("message:busy-seal-child"),
+        rootNodeId: null,
+        activeAttemptId: null,
+        requestedAt: now,
+        startedAt: null,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+      for (const status of ["queued", "running", "completed"] as const) {
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:seal-run:${status}`),
+              type: status === "queued" ? "run.created" : "run.updated",
+              threadId: childId,
+              runId,
+              occurredAt: now,
+              payload: { ...run, status, completedAt: status === "completed" ? now : null },
+            },
+          ],
+        });
+        if (status !== "completed") {
+          assert.include(yield* refusal(seal(childId, "child")), { code: "thread_busy" });
+        }
+      }
+      const request = {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: now,
+        resolvedAt: null,
+      } as const;
+      const requestEvent = {
+        id: EventId.make("event:pending-seal-request"),
+        type: "runtime-request.updated",
+        threadId: childId,
+        occurredAt: now,
+        payload: request,
+      } as const;
+      yield* eventSink.write({ events: [requestEvent] });
+      assert.include(yield* refusal(seal(childId, "child")), { code: "thread_busy" });
+      yield* eventSink.write({
+        events: [
+          {
+            ...requestEvent,
+            id: EventId.make("event:cancelled-seal-request"),
+            payload: { ...request, status: "cancelled", resolvedAt: now },
+          },
+        ],
+      });
+
+      const rollbackTarget = {
+        providerThreadId: ProviderThreadId.make("provider-thread:seal"),
+        checkpointId: CheckpointId.make("checkpoint:seal"),
+        scopeId: CheckpointScopeId.make("checkpoint-scope:seal"),
+      };
+      for (const request of [
+        { type: "provider-runtime.continue", sourceRunId: runId },
+        { type: "provider-thread.rollback", ...rollbackTarget },
+        {
+          type: "provider-turn.interrupt",
+          providerSessionId: ProviderSessionId.make("provider-session:seal"),
+          providerThreadId: rollbackTarget.providerThreadId,
+          providerTurnId: ProviderTurnId.make("provider-turn:seal"),
+        },
+      ] as const) {
+        const effectId = `effect:pending-seal:${request.type}`;
+        yield* outbox.enqueue([
+          { id: effectId, commandId: CommandId.make(effectId), threadId: childId, request },
+        ]);
+        assert.include(yield* refusal(seal(childId, "child")), { code: "thread_busy" });
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'cancelled' WHERE effect_id = ${effectId}`;
+      }
+
+      const acceptedSend = {
+        projectId,
+        threadId: childId,
+        commandId: CommandId.make("send:before-seal"),
+        messageId: MessageId.make("message:before-seal"),
+        text: "Send before sealing",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+      } as const;
+      const accepted = yield* threads.dispatch({
+        ...acceptedSend,
+        type: "message.dispatch",
+        dispatchMode: { type: "defer_start" },
+      });
+      const acceptedRun = (yield* orchestrator.getThreadProjection(childId)).runs.find(
+        (run) => run.userMessageId === acceptedSend.messageId,
+      );
+      assert.isDefined(acceptedRun);
+      yield* orchestrator.dispatch({
+        type: "prepared-run.fail",
+        commandId: CommandId.make("fail-preparation:before-seal"),
+        threadId: childId,
+        runId: acceptedRun!.id,
+        failure: makeProviderFailure({
+          cause: "Workspace unavailable",
+          message: "Workspace unavailable",
+          class: "validation_error",
+          retryable: false,
+        }),
+      });
+
+      const commit = eventSink.commitCommand;
+      const commitSpy = vi
+        .spyOn(eventSink, "commitCommand")
+        .mockImplementation((input) =>
+          input.commandType === "thread.delegation.seal"
+            ? sql`UPDATE scheduled_tasks SET enabled = 1 WHERE task_id = 'schedule:seal'`.pipe(
+                Effect.orDie,
+                Effect.andThen(commit(input)),
+              )
+            : commit(input),
+        );
+      const commitRefusal = yield* refusal(seal(childId, "child")).pipe(
+        Effect.ensuring(Effect.sync(() => commitSpy.mockRestore())),
+      );
+      assert.include(commitRefusal, { code: "thread_busy" });
+      yield* sql`
+        UPDATE scheduled_tasks SET enabled = 1, next_run_at = NULL, last_run_status = 'succeeded'
+        WHERE task_id = ${taskId}
+      `;
+
+      const sealed = yield* seal(childId, "child");
+      const [row] = yield* sql<{ readonly delegation_sealed_at: string }>`
+        SELECT delegation_sealed_at FROM orchestration_v2_projection_threads WHERE thread_id = ${childId}
+      `;
+      assert.equal(row?.delegation_sealed_at, sealed.sealedAt);
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(yield* seal(childId, "retry"), sealed);
+      assert.deepEqual(yield* seal(childId, "child"), sealed);
+
+      assert.isFalse((yield* tasks.setEnabled({ id: taskId, enabled: false })).task.enabled);
+      const enableRefusal = yield* Effect.flip(tasks.setEnabled({ id: taskId, enabled: true }));
+      assert.include(enableRefusal, {
+        _tag: "ScheduledTaskError",
+        message: "This delegated thread is sealed.",
+      });
+
+      const replay = yield* threads.sendToThread({ ...acceptedSend, mode: "queue" });
+      assert.equal(replay.dispatch.sequence, accepted.sequence);
+      assert.isTrue(replay.dispatch.replayed);
+
+      for (const commandId of [CommandId.make("rollback:sealed-child"), acceptedSend.commandId]) {
+        const rollback = yield* Effect.flip(
+          orchestrator.dispatch({
+            type: "checkpoint.rollback",
+            commandId,
+            threadId: childId,
+            checkpointId: rollbackTarget.checkpointId,
+            scopeId: rollbackTarget.scopeId,
+          }),
+        );
+        assert.include(rollback, { code: "delegation_sealed" });
+      }
+
+      const send = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("send:sealed-child"),
+          threadId: childId,
+          messageId: MessageId.make("message:sealed-child"),
+          text: "Continue",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        }),
+      );
+      assert.include(send, { code: "delegation_sealed" });
+      const resume = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make("resume:sealed-child"),
+          threadId: childId,
+        }),
+      );
+      assert.include(resume, { code: "delegation_sealed" });
+      const respond = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("answer:sealed-child"),
+          threadId: childId,
+          requestId,
+          answers: { choice: "Continue" },
+        }),
+      );
+      assert.include(respond, { code: "delegation_sealed" });
+      const retry = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "prepared-run.retry",
+          commandId: CommandId.make("retry:sealed-child"),
+          threadId: childId,
+          runId: RunId.make("run:seal"),
+        }),
+      );
+      assert.include(retry, { code: "delegation_sealed" });
+      const handoff = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("handoff:sealed-child"),
+          threadId: childId,
+          expected: null,
+          handoff: {
+            state: "pending",
+            handoffId: "test-handoff",
+            environmentId: EnvironmentId.make("environment:destination"),
+            label: "Destination",
+          },
+        }),
+      );
+      assert.include(handoff, { code: "delegation_sealed" });
+      const scheduledSend = yield* Effect.flip(
+        threads.sendToThread({
+          projectId,
+          threadId: childId,
+          commandId: CommandId.make("scheduled:sealed-child"),
+          messageId: MessageId.make("message:scheduled-sealed-child"),
+          scheduledTaskId: ScheduledTaskId.make("schedule:seal"),
+          origin: "scheduled_task",
+          text: "Scheduled continuation",
+          attachments: [],
+          mode: "queue",
+          createdBy: "agent",
+          creationSource: "mcp",
+        }),
+      );
+      assert.include(scheduledSend, { code: "delegation_sealed" });
+
+      const staleStartId = "effect:stale-start-on-sealed-child";
+      yield* outbox.enqueue([
+        {
+          id: staleStartId,
+          commandId: CommandId.make("stale-start:sealed-child"),
+          threadId: childId,
+          request: { type: "provider-turn.start", runId: RunId.make("run:missing") },
+        },
+      ]);
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* worker.drain();
+      const effect = Option.getOrThrow(yield* outbox.get(staleStartId));
+      assert.equal(effect.status, "succeeded");
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(childId)).runs.map(({ id }) => id),
+        [runId, acceptedRun!.id],
+      );
+    }),
+  );
+});

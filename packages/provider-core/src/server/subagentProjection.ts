@@ -67,6 +67,7 @@ export function makeSubagentChildThread(input: {
   // The remote parent delegated the parent thread, not its subagents.
   const {
     delegatedFrom: _delegatedFrom,
+    delegationSealedAt: _delegationSealedAt,
     beadId: _beadId,
     dispatchRequestId: _dispatchRequestId,
     delegatedBaseRef: _delegatedBaseRef,

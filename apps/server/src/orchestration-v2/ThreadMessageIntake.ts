@@ -23,6 +23,7 @@ function dispatchWasNotAccepted(
   error: Orchestrator.OrchestratorV2Error | ThreadManagement.ThreadManagementError,
 ) {
   switch (error._tag) {
+    case "OrchestratorDelegationFenceError":
     case "OrchestratorCommandRejectedError":
     case "OrchestratorThreadAlreadyExistsError":
     case "OrchestratorProjectionError":

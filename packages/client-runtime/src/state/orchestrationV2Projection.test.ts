@@ -1448,3 +1448,30 @@ describe("compacted reasoning live settle", () => {
     expect(afterAdvance?.subagents[0]?.tokenUsage).toEqual(advancedUsage);
   });
 });
+
+it("retains a delegation seal when a later thread update omits or overwrites it", () => {
+  const thread = emptyProjection.thread;
+  const sealed = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+    type: "thread.delegation-sealed",
+    id: EventId.make("event:delegation-fence"),
+    threadId,
+    occurredAt: now,
+    payload: { ...thread, delegationSealedAt: now },
+  });
+  const unsealedUpdate = applyOrchestrationV2ProjectionEvent(sealed, {
+    type: "thread.metadata-updated",
+    id: EventId.make("event:delegation-fence"),
+    threadId,
+    occurredAt: now,
+    payload: { ...thread, delegationSealedAt: null },
+  });
+  expect(unsealedUpdate?.thread.delegationSealedAt).toEqual(now);
+  const staleUpdate = applyOrchestrationV2ProjectionEvent(unsealedUpdate, {
+    type: "thread.unsettled",
+    id: EventId.make("event:delegation-fence"),
+    threadId,
+    occurredAt: now,
+    payload: { ...thread, delegationSealedAt: DateTime.add(now, { seconds: 1 }) },
+  });
+  expect(staleUpdate?.thread.delegationSealedAt).toEqual(now);
+});

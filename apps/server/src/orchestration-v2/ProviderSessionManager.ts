@@ -137,12 +137,16 @@ const WORKING_RUN_STATUSES: ReadonlySet<string> = new Set([
 
 /** Matches planDelegatedCompletionDelivery: true while a delegated task's result still wakes the thread. */
 const delegatedTaskWillWake = (records: {
-  readonly thread: Pick<OrchestrationV2AppThread, "archivedAt" | "deletedAt">;
+  readonly thread: Pick<
+    OrchestrationV2AppThread,
+    "archivedAt" | "deletedAt" | "delegationSealedAt"
+  >;
   readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "delegatedCompletion">>;
   readonly subagents: ReadonlyArray<
     Pick<OrchestrationV2Subagent, "origin" | "status" | "runId" | "completionDelivery">
   >;
 }): boolean =>
+  records.thread.delegationSealedAt == null &&
   records.thread.archivedAt === null &&
   records.thread.deletedAt === null &&
   records.subagents.some((task) => {
@@ -3740,6 +3744,19 @@ export const layerWithOptions = (
           sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
+              const openError = (cause: unknown) =>
+                new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                });
+              if (
+                yield* projectionStore
+                  .isDelegationSealed(input.threadId)
+                  .pipe(Effect.mapError(openError))
+              ) {
+                return yield* openError("This delegated thread is sealed.");
+              }
               const cwd = input.runtimePolicy.cwd;
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(

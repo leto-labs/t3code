@@ -560,6 +560,13 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly runId: RunId;
   }) => Effect.Effect<void, ThreadManagementFailure>;
+  readonly sealDelegation: (input: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+  }) => Effect.Effect<
+    { readonly threadId: ThreadId; readonly sealedAt: string },
+    Orchestrator.OrchestratorV2Error
+  >;
   readonly settleThread: (input: {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
@@ -853,11 +860,19 @@ const make = Effect.gen(function* () {
             );
       case "message.dispatch":
         return orchestrator.getThreadRecords(command.threadId, []).pipe(
-          Effect.flatMap((projection) =>
-            assertProviderInstanceEnabled({
-              projectId: projection.thread.projectId,
-              commandId: command.commandId,
-              instanceId: (command.modelSelection ?? projection.thread.modelSelection).instanceId,
+          Effect.flatMap(({ thread }) =>
+            Effect.gen(function* () {
+              if (thread.delegationSealedAt != null) {
+                return yield* new Orchestrator.OrchestratorDelegationFenceError({
+                  threadId: command.threadId,
+                  code: "delegation_sealed",
+                });
+              }
+              yield* assertProviderInstanceEnabled({
+                projectId: thread.projectId,
+                commandId: command.commandId,
+                instanceId: (command.modelSelection ?? thread.modelSelection).instanceId,
+              });
             }),
           ),
         );
@@ -894,7 +909,6 @@ const make = Effect.gen(function* () {
 
   const assertModelSelection = Effect.fn("orchestrationV2.threadManagement.assertModelSelection")(
     function* (command: OrchestrationV2ServerCommand) {
-      if (yield* hasReceipt(command.commandId)) return;
       switch (command.type) {
         case "thread.create":
           yield* sessions.validateModelSelection(command.modelSelection, command.projectId);
@@ -918,23 +932,23 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
-    ensureCommandTranscripts(command).pipe(
-      Effect.andThen(assertDispatchTargetEnabled(command)),
-      Effect.andThen(
-        assertModelSelection(command).pipe(
-          Effect.mapError(
-            (cause) =>
-              new Orchestrator.OrchestratorDispatchError({
-                commandId: command.commandId,
-                commandType: command.type,
-                cause,
-              }),
-          ),
+  const dispatch: ThreadManagementServiceShape["dispatch"] = Effect.fnUntraced(function* (command) {
+    if (!(yield* hasReceipt(command.commandId))) {
+      yield* ensureCommandTranscripts(command);
+      yield* assertDispatchTargetEnabled(command);
+      yield* assertModelSelection(command).pipe(
+        Effect.mapError(
+          (cause) =>
+            new Orchestrator.OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause,
+            }),
         ),
-      ),
-      Effect.andThen(orchestrator.dispatch(command)),
-    );
+      );
+    }
+    return yield* orchestrator.dispatch(command);
+  });
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
     input,
@@ -997,14 +1011,21 @@ const make = Effect.gen(function* () {
       mode === "queue"
         ? { ...(yield* getProjectThreadRecords(input, [])), runs: [], providerTurns: [] }
         : yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
-    if (target.thread.archivedAt !== null) {
+    const replay = yield* hasReceipt(input.commandId);
+    if (!replay && target.thread.delegationSealedAt != null) {
+      return yield* new Orchestrator.OrchestratorDelegationFenceError({
+        threadId: input.threadId,
+        code: "delegation_sealed",
+      });
+    }
+    if (!replay && target.thread.archivedAt !== null) {
       return yield* new ThreadManagementThreadArchivedError({
         threadId: input.threadId,
       });
     }
     const schemaProblem =
       input.outputSchema === undefined ? null : outputRequestProblem(input.outputSchema, input);
-    if (schemaProblem !== null) {
+    if (!replay && schemaProblem !== null) {
       return yield* new ThreadManagementRunOutputRejectedError({
         threadId: input.threadId,
         problem: schemaProblem,
@@ -1014,7 +1035,7 @@ const make = Effect.gen(function* () {
     const explicitSteer = mode === "steer" || mode === "restart";
     const missingSteeringTarget = explicitSteer && steerableRun === undefined;
     // A command receipt outlives its target turn. Dispatch validates and replays it.
-    if (missingSteeringTarget && !(yield* hasReceipt(input.commandId))) {
+    if (missingSteeringTarget && !replay) {
       return yield* new ThreadManagementNoSteerableRunError({
         threadId: input.threadId,
         mode,
@@ -1040,8 +1061,8 @@ const make = Effect.gen(function* () {
     }
 
     // Turn start would fail on its own after the send reported success; a replay keeps its answer.
-    // A live steer and a receipt replay without a target turn need no workspace.
-    if (!missingSteeringTarget && dispatchMode.type !== "steer_active") {
+    // A live steer and a receipt replay need no workspace.
+    if (!replay && dispatchMode.type !== "steer_active") {
       yield* worktreeRestore
         .restore(target.thread)
         .pipe(
@@ -1635,6 +1656,20 @@ const make = Effect.gen(function* () {
       Stream.runHead,
       Effect.timeoutOption(Duration.millis(SETTLE_AFTER_RUN_WAIT_MS)),
     );
+  });
+
+  const sealDelegation: ThreadManagementServiceShape["sealDelegation"] = Effect.fn(
+    "ThreadManagementService.sealDelegation",
+  )(function* (input) {
+    yield* orchestrator.dispatch({ ...input, type: "thread.delegation.seal" });
+    const { thread } = yield* orchestrator.getThreadRecords(input.threadId, []);
+    if (thread.delegationSealedAt == null) {
+      return yield* new Orchestrator.OrchestratorProjectionError({
+        threadId: input.threadId,
+        cause: "The delegation seal was not persisted.",
+      });
+    }
+    return { threadId: input.threadId, sealedAt: DateTime.formatIso(thread.delegationSealedAt) };
   });
 
   const settleThread: ThreadManagementServiceShape["settleThread"] = Effect.fn(
@@ -2319,6 +2354,7 @@ const make = Effect.gen(function* () {
     hasReceipt,
     waitForThread,
     settleAfterRun,
+    sealDelegation,
     settleThread,
     interruptThread,
     stopDelegatedTasks,

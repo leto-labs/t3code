@@ -241,9 +241,11 @@ const handlers = {
                   code:
                     error.reason === "not_found"
                       ? "thread_not_found"
-                      : error.reason === "refused"
-                        ? "invalid_request"
-                        : "orchestration_error",
+                      : error.reason === "delegation_sealed"
+                        ? error.reason
+                        : error.reason === "refused"
+                          ? "invalid_request"
+                          : "orchestration_error",
                   message: error.message,
                 }),
             ),

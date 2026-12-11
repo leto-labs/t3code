@@ -1291,9 +1291,13 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
         status: "completed",
         summary: "All 412 tests pass on the box.",
       });
-      // Delivery validation still reads messages; choosing the observer does not need another read.
-      expect(messageReads).toHaveLength(2);
-      expect(messageReads.filter((query) => !/\bmessage_id\s+IN\b/i.test(query))).toHaveLength(1);
+      // Status and peer authorization each read one thread shell. Delivery validates only named messages.
+      const shellReads = messageReads.filter((query) =>
+        /WHERE t\.deleted_at IS NULL AND t\.thread_id =/i.test(query),
+      );
+      expect(shellReads).toHaveLength(2);
+      expect(messageReads.filter((query) => /\bmessage_id\s+IN\b/i.test(query))).toHaveLength(1);
+      expect(messageReads).toHaveLength(3);
       const acknowledged = yield* a.projections.getThreadRecords(parentThreadId, ["subagents"], {
         subagentIds: [delegated.taskId],
       });

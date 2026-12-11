@@ -143,7 +143,11 @@ export const layer = Layer.effectDiscard(
                 : [request.delegatedCompletion.messageId],
           },
         );
-        if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
+        if (
+          projection.thread.delegationSealedAt != null ||
+          projection.thread.archivedAt !== null ||
+          projection.thread.deletedAt !== null
+        ) {
           yield* Effect.logInfo("orchestration-v2.provider-continuation.thread-archived", {
             threadId: request.threadId,
             providerThreadId: request.providerThreadId,

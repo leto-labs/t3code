@@ -70,6 +70,11 @@ export class EventSinkStreamError extends Schema.TaggedError<EventSinkStreamErro
   }
 }
 
+export class EventSinkDelegationBusyError extends Schema.TaggedError<EventSinkDelegationBusyError>()(
+  "EventSinkDelegationBusyError",
+  { threadId: ThreadId },
+) {}
+
 export const EventSinkV2Error = Schema.Union([EventSinkWriteError, EventSinkStreamError]);
 export type EventSinkV2Error = typeof EventSinkV2Error.Type;
 
@@ -850,6 +855,12 @@ const layerBase: Layer.Layer<
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
+          if (
+            input.commandType === "thread.delegation.seal" &&
+            (yield* projectionStore.hasPendingDelegationExitWork(input.threadId))
+          ) {
+            return yield* new EventSinkDelegationBusyError({ threadId: input.threadId });
+          }
           const reserved = yield* commandReceipts.insertIfAbsent({
             commandId: input.commandId,
             threadId: input.threadId,

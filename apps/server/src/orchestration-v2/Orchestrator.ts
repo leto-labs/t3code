@@ -32,6 +32,7 @@ import {
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
   isOrchestrationV2WorkActive,
+  isDelegatedAppThread,
   isProviderNativeSubagentThread,
   MessageId,
   type NodeId,
@@ -186,7 +187,7 @@ import {
   isBufferedProviderNotification,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
-import { EventSinkV2 } from "./EventSink.ts";
+import { EventSinkDelegationBusyError, EventSinkV2 } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -387,6 +388,7 @@ export class OrchestratorProviderSelectionBusyError extends Schema.TaggedError<O
 }
 
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
+const isEventSinkDelegationBusyError = Schema.is(EventSinkDelegationBusyError);
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
 function runtimePolicyCeilingCause(error: unknown) {
@@ -439,7 +441,27 @@ export class OrchestratorCommandIdConflictError extends Schema.TaggedError<Orche
   }
 }
 
+export class OrchestratorDelegationFenceError extends Schema.TaggedError<OrchestratorDelegationFenceError>()(
+  "OrchestratorDelegationFenceError",
+  {
+    threadId: ThreadId,
+    code: Schema.Literals(["delegation_sealed", "thread_busy", "not_delegated"]),
+  },
+) {
+  override get message(): string {
+    switch (this.code) {
+      case "delegation_sealed":
+        return "This delegated thread is sealed.";
+      case "thread_busy":
+        return "This delegated thread still has unfinished work.";
+      case "not_delegated":
+        return "Only delegated threads can be sealed.";
+    }
+  }
+}
+
 export const OrchestratorV2Error = Schema.Union([
+  OrchestratorDelegationFenceError,
   OrchestratorDispatchError,
   OrchestratorThreadAlreadyExistsError,
   OrchestratorCommandRejectedError,
@@ -736,6 +758,7 @@ export function threadHasUnfinishedWork(records: {
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   switch (command.type) {
+    case "thread.delegation.seal":
     case "thread.create":
     case "thread.archive":
     case "thread.unarchive":
@@ -2229,6 +2252,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .findThread(threadId)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
+  const isDelegationSealed = (threadId: ThreadId) =>
+    projectionStore
+      .isDelegationSealed(threadId)
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+
+  const requireUnsealed = Effect.fn("Orchestrator.requireUnsealed")(function* (threadId: ThreadId) {
+    if (yield* isDelegationSealed(threadId)) {
+      return yield* new OrchestratorDelegationFenceError({ threadId, code: "delegation_sealed" });
+    }
+  });
+
   /** Side chats live inside their parent, so deleting or archiving the parent takes them too. */
   const liveSideChatIds = Effect.fn("Orchestrator.liveSideChatIds")(
     function* (threadId: ThreadId) {
@@ -2440,6 +2474,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cohort?.disposition !== "open" ||
         delivery == null ||
         delivery.taskIds.length === 0 ||
+        controls.thread.delegationSealedAt != null ||
         controls.thread.archivedAt !== null ||
         controls.thread.deletedAt !== null
       )
@@ -2859,6 +2894,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ) {
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
+      if (yield* isDelegationSealed(threadId)) return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
         keepRunIds: [options?.failedRunId, options?.endedRunId, options?.queuedRunId].flatMap(
@@ -3805,6 +3841,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     runId: RunId,
   ) {
+    if (yield* isDelegationSealed(threadId)) return;
     if (yield* projectionStore.hasRunInterruptRequest(threadId, runId)) return;
     const retry = yield* readContinuationStartRetry(threadId, runId);
     if (retry === undefined) return;
@@ -3845,6 +3882,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     completedRunId: RunId,
   ) {
+    if (yield* isDelegationSealed(threadId)) return;
     const held = yield* projectionStore.getHeldQueuedRuns(threadId);
     if (held.length === 0) return;
     const projection = yield* projectionStore.getThreadRecords(
@@ -3950,6 +3988,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
   ) {
+    if (yield* isDelegationSealed(threadId)) return;
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["user_message"],
       turnItemStatuses: ["pending"],
@@ -4728,7 +4767,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const { includesRemarks: _, ...mutation } = entry;
         yield* dispatchThreadMutation(mutation, events, effects);
       }
-      if (wake === undefined || outdated[0]) return;
+      if (wake === undefined || outdated[0] || (yield* isDelegationSealed(command.threadId)))
+        return;
       const { sections, ...wakeMessage } = wake;
       const stamps = entries.map(({ entry, key }, index) => ({
         ...key,
@@ -8021,6 +8061,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: { readonly skipMessageQuestionSupersession?: boolean },
   ) {
+    yield* requireUnsealed(command.threadId);
     const origin = deriveOrchestrationV2MessageOrigin(command);
     const clientTag = command.clientTag === undefined ? {} : { clientTag: command.clientTag };
     const provenance = { origin, ...clientTag };
@@ -11702,6 +11743,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
       }
       const next = command.handoff?.state ?? null;
+      if (next === "pending" || next === "departing") yield* requireUnsealed(command.threadId);
       if (
         next === "departing" &&
         projection.runs.some((run) => isActiveRun(run) || run.status === "queued")
@@ -12009,7 +12051,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events,
       now,
     );
-    if (thread.archivedAt !== null || thread.deletedAt !== null) return;
+    if (
+      thread.delegationSealedAt != null ||
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null
+    )
+      return;
     for (const question of pendingQuestions) {
       if (previous.some(({ id }) => id === question.id)) continue;
       const wake = delegatedTaskQuestionWake(updatedTask, question);
@@ -13069,6 +13116,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         wake === undefined ||
         unchanged ||
+        projection.thread.delegationSealedAt != null ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null
       ) {
@@ -13142,6 +13190,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
+      yield* requireUnsealed(command.threadId);
       const responderActor = command.createdBy ?? "user";
       const responderSource = command.creationSource ?? "server";
       const answerOrigin =
@@ -16994,6 +17043,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const cohort = input.parentRun?.delegatedCompletion;
     if (
       input.parentRun === undefined ||
+      input.parentProjection.thread.delegationSealedAt != null ||
       input.parentProjection.thread.archivedAt !== null ||
       input.parentProjection.thread.deletedAt !== null ||
       (cohort !== undefined && cohort.disposition !== "open")
@@ -18037,6 +18087,70 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   type PendingRestartStop = Pick<Parameters<typeof markStoppedRun>[0], "thread" | "run">;
 
+  const dispatchThreadDelegationSeal = Effect.fn("Orchestrator.dispatchThreadDelegationSeal")(
+    function* (
+      command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.delegation.seal" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const { thread } = yield* loadProjectionForCommand(command, []);
+      if (!isDelegatedAppThread(thread) || isProviderNativeSubagentThread(thread)) {
+        return yield* new OrchestratorDelegationFenceError({
+          threadId: thread.id,
+          code: "not_delegated",
+        });
+      }
+      if (thread.delegationSealedAt != null) return;
+      const projection = yield* loadProjectionForCommand(
+        command,
+        ["runs", "runtimeRequests", "subagents", "nodes", "providerThreads", "turnItems"],
+        {
+          runStatuses: ["preparing", "starting", "running", "queued", "waiting"],
+          includeLatestExecutedRun: true,
+          runtimeRequestStatuses: ["pending"],
+          omitSettledLeafNodes: true,
+          omitSettledSubagents: true,
+          turnItemStatuses: ["pending", "running", "waiting"],
+        },
+      );
+      if (
+        threadHasUnfinishedWork(projection) ||
+        projection.subagents.some((task) => isOrchestrationV2WorkActive(task.status)) ||
+        projection.providerThreads.some(
+          (providerThread) => (providerThread.pendingBackgroundTasks?.length ?? 0) > 0,
+        ) ||
+        derivePendingBackgroundWork({
+          latestRun: projection.runs.findLast((run) => run.status !== "queued"),
+          providerThreads: projection.providerThreads,
+          turnItems: projection.turnItems,
+          activeProviderThreadId: thread.activeProviderThreadId,
+          pullRequests: thread.pullRequests,
+          runs: projection.runs,
+        }).length > 0 ||
+        projection.nodes.some((node) => isOrchestrationV2WorkActive(node.status)) ||
+        thread.handoff?.state === "pending" ||
+        thread.handoff?.state === "departing" ||
+        (yield* projectionStore
+          .hasPendingDelegationExitWork(thread.id)
+          .pipe(mapDispatchError(command)))
+      ) {
+        return yield* new OrchestratorDelegationFenceError({
+          threadId: thread.id,
+          code: "thread_busy",
+        });
+      }
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.delegation-sealed",
+        threadId: thread.id,
+        occurredAt: now,
+        payload: { ...thread, delegationSealedAt: now, updatedAt: now },
+      });
+    },
+  );
+
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
     command: DispatchCommand,
     cascadeIds: ReadonlyArray<ThreadId>,
@@ -18247,6 +18361,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         break;
       }
+      case "thread.delegation.seal":
+        yield* dispatchThreadDelegationSeal(command, events);
+        break;
       case "thread.settle":
       case "thread.unsettle":
       case "thread.snooze":
@@ -18695,6 +18812,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+    if (
+      Option.isSome(existingReceipt) &&
+      existingReceipt.value.status === "accepted" &&
+      existingReceipt.value.commandType === command.type &&
+      existingReceipt.value.threadId === commandThreadId(command)
+    ) {
+      return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+
+    switch (command.type) {
+      case "message.dispatch":
+      case "runtime-request.respond":
+      case "queue.resume":
+      case "queued-run.start":
+      case "queued-message.promote-to-steer":
+      case "prepared-run.retry":
+      case "prepared-run.release":
+      case "checkpoint.rollback":
+        yield* requireUnsealed(command.threadId);
+        break;
+      case "delegated_task.request":
+      case "delegated_task.remote.request":
+        yield* requireUnsealed(command.parentThreadId);
+        break;
+    }
+
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
@@ -18738,6 +18881,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           pendingRestartStop !== undefined ||
           isUnobservedAcknowledgement(command) ||
           command.type === "thread.background-work.settle" ||
+          command.type === "thread.delegation.seal" ||
           command.type === "delegated_task.remote.questions" ||
           // A stale visit changes no read state.
           command.type === "thread.visit" ||
@@ -18761,6 +18905,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.gen(function* () {
           // Refusals depend on modes the user can change; a recorded rejection would block the retry.
           if (
+            cause._tag === "OrchestratorDelegationFenceError" ||
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError"
           ) {
@@ -18893,13 +19038,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { updateDelegatedCompletionOnlyRunIds: plan.updateDelegatedCompletionOnlyRunIds }),
       })
       .pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorDispatchError({
-              commandId: command.commandId,
-              commandType: command.type,
-              cause,
-            }),
+        Effect.mapError((cause) =>
+          cause._tag === "EventSinkWriteError" && isEventSinkDelegationBusyError(cause.cause)
+            ? new OrchestratorDelegationFenceError({
+                threadId: cause.cause.threadId,
+                code: "thread_busy",
+              })
+            : new OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause,
+              }),
         ),
       );
 

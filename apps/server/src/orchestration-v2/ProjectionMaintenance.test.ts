@@ -258,13 +258,26 @@ it.effect("prunes events the projections cover once the retained day has passed"
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const now = yield* DateTime.now;
     const threadId = ThreadId.make("thread:prune");
-    yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
+    const thread = makeThread(threadId, now);
+    yield* sink.write({ events: [threadCreated(thread, now)] });
     for (const revision of [0, 1, 2]) {
       yield* sink.write({ events: [itemEvent(threadId, now, itemSpecs[0], revision)] });
     }
     yield* sink.write({ events: subagentEvents(threadId, now, 0) });
     yield* insertRunningRunUpdate(threadId);
     yield* sink.write({ events: [itemEvent(threadId, now, itemSpecs[1], 0)] });
+
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("event:prune:delegation-sealed"),
+          type: "thread.delegation-sealed",
+          threadId,
+          occurredAt: now,
+          payload: { ...thread, delegationSealedAt: now },
+        },
+      ],
+    });
 
     // The first pass only marks the head; nothing is a day old yet.
     assert.equal((yield* maintenance.pruneEventStore()).deletedEventCount, 0);
@@ -286,6 +299,7 @@ it.effect("prunes events the projections cover once the retained day has passed"
       "event:turn-item-compaction:subagent:0",
       "event:turn-item-compaction:subagent-item:0",
       "event:prune:run-running",
+      "event:prune:delegation-sealed",
       "event:turn-item-compaction:subagent:repeat",
       "event:turn-item-compaction:subagent-item:repeat",
       "event:turn-item-compaction:command:3",

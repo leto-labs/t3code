@@ -135,7 +135,10 @@ export class RemoteDelegation extends Context.Service<
     readonly runStatus: (
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
-    ) => Effect.Effect<OrchestratorMcpThreadRun["status"] | null>;
+    ) => Effect.Effect<{
+      readonly status: OrchestratorMcpThreadRun["status"] | null;
+      readonly sealedAt?: string | null | undefined;
+    } | null>;
     /**
      * Follows every open remote task until it ends, including after a
      * restart, and a finished one again when a Stop here owes it a stop there.
@@ -1209,14 +1212,19 @@ const make = Effect.gen(function* () {
   const runStatus = Effect.fn("RemoteDelegation.runStatus")(
     function* (scope: ThreadScope, task: OrchestrationV2Subagent) {
       const remote = task.remoteChild;
-      if (remote?.runId === undefined) return null;
+      if (remote === undefined) return null;
       const read = yield* forwarding.readThread(
         followScope(scope.thread, remote),
         remote.environmentId,
-        { threadId: remote.threadId, limit: 1, runLimit: 50 },
+        // A status probe needs only the header and runs. An empty page avoids reading or acknowledging a result.
+        { threadId: remote.threadId, beforePosition: 0, limit: 1, runLimit: 50 },
       );
-      return read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null;
+      return {
+        status: read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null,
+        sealedAt: read.thread.delegationSealedAt,
+      };
     },
+    Effect.timeoutOrElse({ duration: "3 seconds", orElse: () => Effect.succeed(null) }),
     Effect.orElseSucceed(() => null),
   );
 

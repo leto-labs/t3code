@@ -234,6 +234,7 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
 });
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  sealedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   beadId: Schema.optional(OrchestrationV2BeadId),
   dispatchRequestId: Schema.optional(Schema.NullOr(OrchestrationV2DispatchRequestId)),
   completionOutcome: Schema.optional(Schema.NullOr(OrchestrationV2DelegatedCompletionOutcome)),
@@ -483,6 +484,7 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
 export type OrchestratorMcpThreadReadInput = typeof OrchestratorMcpThreadReadInput.Type;
 
 export const OrchestratorMcpThreadDetail = Schema.Struct({
+  delegationSealedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   threadId: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
@@ -1134,6 +1136,9 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "thread_not_sendable",
       "thread_not_interruptible",
       "invalid_request",
+      "delegation_sealed",
+      "thread_busy",
+      "not_delegated",
       "orchestration_error",
       "thread_credential_required",
       "target_required",

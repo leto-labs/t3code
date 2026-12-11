@@ -77,7 +77,7 @@ export const make = Effect.gen(function* () {
             ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
           }),
         );
-      if (records === null) return false;
+      if (records === null || records.thread.delegationSealedAt != null) return false;
       const source = records.runs.find((candidate) => candidate.id === failedRun.id);
       if (
         !isSafeguardsContinuationEligible({

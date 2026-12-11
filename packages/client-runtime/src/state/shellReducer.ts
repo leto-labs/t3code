@@ -1,3 +1,4 @@
+import { preserveThreadDelegationSeal } from "@t3tools/contracts";
 import type {
   OrchestrationProjectShell,
   OrchestrationV2ShellSnapshot,
@@ -127,7 +128,11 @@ export function applyShellStreamThreadPatch(
 ): OrchestrationV2ThreadShell {
   let next: Record<string, unknown> | undefined;
   for (const [key, value] of Object.entries(patch)) {
-    if (value === undefined) continue;
+    if (
+      value === undefined ||
+      (key === "delegationSealedAt" && existing.delegationSealedAt != null)
+    )
+      continue;
     next ??= { ...existing };
     next[key] = value;
   }
@@ -169,7 +174,11 @@ export function applyShellStreamEvent(
         event.location === "active"
           ? snapshot.threads.find((thread) => thread.id === event.thread.id)
           : undefined;
-      if (existing !== undefined && sameData(existing, event.thread)) {
+      const thread =
+        existing === undefined
+          ? event.thread
+          : preserveThreadDelegationSeal(existing, event.thread);
+      if (existing !== undefined && sameData(existing, thread)) {
         return { ...snapshot, snapshotSequence: event.sequence };
       }
       const withoutThread = (threads: OrchestrationV2ShellSnapshot["threads"]) =>
@@ -178,7 +187,7 @@ export function applyShellStreamEvent(
         ...snapshot,
         threads:
           event.location === "active"
-            ? upsertById(snapshot.threads, event.thread)
+            ? upsertById(snapshot.threads, thread)
             : withoutThread(snapshot.threads),
         // The archive has its own bounded query/subscription. Older servers may
         // still send archive-located deltas here; remove them from the normal
@@ -292,8 +301,12 @@ export function applyShellStreamEventsWithStatus(
         const id = event.thread.id;
         if (event.location === "active") {
           const previous = threads.get(id);
-          if (previous !== undefined && sameData(previous, event.thread)) break;
-          threads.set(event.thread);
+          const thread =
+            previous === undefined
+              ? event.thread
+              : preserveThreadDelegationSeal(previous, event.thread);
+          if (previous !== undefined && sameData(previous, thread)) break;
+          threads.set(thread);
         } else {
           threads.remove(id);
         }

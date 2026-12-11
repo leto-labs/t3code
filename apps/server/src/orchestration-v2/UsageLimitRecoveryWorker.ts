@@ -46,6 +46,7 @@ export function limitRecoveryCommand(
     thread.status !== "failed" ||
     thread.lastErrorClass !== "usage_limit" ||
     !thread.latestRunId ||
+    thread.delegationSealedAt != null ||
     thread.archivedAt !== null ||
     thread.settledOverride === "settled" ||
     thread.pendingRuntimeRequest !== null

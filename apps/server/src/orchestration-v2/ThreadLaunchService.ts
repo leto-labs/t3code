@@ -1861,7 +1861,7 @@ const make = Effect.gen(function* () {
     "ThreadLaunchService.retryPreparation",
   )(function* (input) {
     const retry = yield* setupTracker.trackWorkspaceRetry(input.threadId);
-    const { runs } = yield* threads
+    const { thread, runs } = yield* threads
       .getThreadRecords(input.threadId, ["runs"], { runIds: [input.runId] })
       .pipe(
         Effect.mapError(
@@ -1869,6 +1869,12 @@ const make = Effect.gen(function* () {
             new Orchestrator.OrchestratorProjectionError({ threadId: input.threadId, cause }),
         ),
       );
+    if (thread.delegationSealedAt != null) {
+      return yield* new Orchestrator.OrchestratorDelegationFenceError({
+        threadId: input.threadId,
+        code: "delegation_sealed",
+      });
+    }
     // The interrupted preparation can still be removing its checkout.
     if (runs[0]?.status === "interrupted")
       yield* Effect.raceFirst(setupTracker.awaitWorkspaceRelease(input.threadId), retry.awaitStop);

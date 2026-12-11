@@ -12,6 +12,7 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ThreadHistoryPage,
@@ -15945,3 +15946,40 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }),
   );
 });
+
+it.effect("keeps the first delegation seal through replayed thread updates", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:delegation-fence");
+    const created: Extract<OrchestrationV2DomainEvent, { type: "thread.created" }> =
+      recordsThreadCreated(threadId);
+    yield* store.apply(created);
+    const sealedAt = recordsAt(10);
+    yield* store.apply({
+      ...created,
+      type: "thread.delegation-sealed",
+      occurredAt: sealedAt,
+      payload: { ...created.payload, delegationSealedAt: sealedAt, updatedAt: sealedAt },
+    });
+    for (const [type, nextSeal] of [
+      ["thread.metadata-updated", undefined],
+      ["thread.unarchived", null],
+      ["thread.unsettled", recordsAt(11)],
+    ] as const) {
+      yield* store.apply({
+        ...created,
+        type,
+        payload: { ...created.payload, delegationSealedAt: nextSeal },
+      });
+    }
+    const rows = yield* sql<{ column_seal: string; payload_seal: string }>`
+      SELECT delegation_sealed_at AS column_seal,
+        json_extract(payload_json, '$.delegationSealedAt') AS payload_seal
+      FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+    `;
+    const iso = DateTime.formatIso(sealedAt);
+    assert.deepEqual(rows, [{ column_seal: iso, payload_seal: iso }]);
+    assert.deepEqual((yield* store.getThread(threadId)).delegationSealedAt, sealedAt);
+  }).pipe(Effect.provide(layerTest)),
+);

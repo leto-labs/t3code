@@ -145,8 +145,9 @@ describe("OrchestratorMcpService", () => {
           },
         ],
       } as unknown as OrchestrationV2ThreadProjection;
+      const sealedAt = DateTime.makeUnsafe("2026-10-03T10:11:00Z");
       const childProjection = {
-        thread: { id: childThreadId, title: "Child" },
+        thread: { id: childThreadId, title: "Child", delegationSealedAt: sealedAt },
         runs: [
           {
             id: childRunId,
@@ -278,6 +279,7 @@ describe("OrchestratorMcpService", () => {
         settleAfterTaskRead = true;
         const result = yield* service.taskStatus(scope, taskId);
         assert.equal(result.status, "completed");
+        assert.equal(result.sealedAt, DateTime.formatIso(sealedAt));
         assert.equal(result.summary, "terminal result");
         assert.equal(result.latestTerminalRunId, childRunId);
         assert.equal(result.latestTerminalStatus, "completed");

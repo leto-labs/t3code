@@ -1,3 +1,4 @@
+import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
@@ -863,6 +864,7 @@ function WorkspacePreparationRetryButton(props: {
       const run = projection?.runs.find((candidate) => candidate.id === props.runId);
       return (
         projection !== undefined &&
+        !isThreadDelegationSealed(projection.thread) &&
         run !== undefined &&
         workspacePreparationRetryRunIds([run], projection.turnItems).has(run.id)
       );

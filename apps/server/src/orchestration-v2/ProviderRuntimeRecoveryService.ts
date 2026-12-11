@@ -1241,6 +1241,7 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const projection = yield* projections.getRuntimeRecoveryProjection(threadId);
           if (
+            projection.thread.delegationSealedAt != null ||
             !resolveProjectSettings(enabled, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate
           )
