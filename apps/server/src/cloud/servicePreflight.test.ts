@@ -147,7 +147,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       } else {
         expect(result.status).toBe("ready");
       }
-      expect(databaseMigrationHead(databasePath)).toBe(fixture.compatibility ?? 138);
+      expect(databaseMigrationHead(databasePath)).toBe(fixture.compatibility ?? 139);
       expect(yield* fs.readFile(databasePath)).toEqual(before);
     }),
   );
@@ -168,7 +168,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
 
       expect(preflight().status).toBe("ready");
-      expect(databaseMigrationHead(databasePath)).toBe(138);
+      expect(databaseMigrationHead(databasePath)).toBe(139);
 
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
         "ForkMigration",
@@ -235,7 +235,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       ).toBe("blocked");
       // A missing database is a fresh install.
       const missing = path.join(path.dirname(databasePath), "missing.sqlite");
-      expect(databaseMigrationHead(missing)).toBe(138);
+      expect(databaseMigrationHead(missing)).toBe(139);
       expect(recordedMigrations(missing)).toMatchObject({ upstream: [], fork: [] });
       expect(yield* fs.exists(missing)).toBe(false);
     }),

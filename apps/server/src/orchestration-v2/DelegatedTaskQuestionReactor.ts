@@ -41,7 +41,9 @@ const make = Effect.gen(function* () {
     request: OrchestrationV2RuntimeRequest,
   ) {
     if (task.childThreadId === null) return;
-    yield* engine.dispatch(delegatedTaskQuestionWake(task, delegatedTaskQuestion(request)));
+    yield* engine
+      .dispatch(delegatedTaskQuestionWake(task, delegatedTaskQuestion(request)))
+      .pipe(Effect.catchTags({ OrchestratorDelegationFenceError: () => Effect.void }));
   });
 
   const cancelQueuedWakes = Effect.fnUntraced(function* (
@@ -81,7 +83,12 @@ const make = Effect.gen(function* () {
       if (event.type === "run.updated") {
         if (!["completed", "failed", "waiting"].includes(event.payload.status)) return;
         const parent = yield* projections.getThreadRecords(event.threadId, ["subagents"]);
-        if (parent.thread.archivedAt !== null || parent.thread.deletedAt !== null) return;
+        if (
+          parent.thread.delegationSealedAt != null ||
+          parent.thread.archivedAt !== null ||
+          parent.thread.deletedAt !== null
+        )
+          return;
         for (const task of parent.subagents) {
           if (
             task.origin !== "app_owned" ||
@@ -186,6 +193,7 @@ const make = Effect.gen(function* () {
       );
       if (
         task === undefined ||
+        parent.thread.delegationSealedAt != null ||
         parent.thread.archivedAt !== null ||
         parent.thread.deletedAt !== null
       ) {

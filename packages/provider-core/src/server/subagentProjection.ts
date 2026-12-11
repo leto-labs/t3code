@@ -68,6 +68,7 @@ export function makeSubagentChildThread(input: {
   // Nor does a subagent take part in its parent's move.
   const {
     delegatedFrom: _delegatedFrom,
+    delegationSealedAt: _delegationSealedAt,
     beadId: _beadId,
     dispatchRequestId: _dispatchRequestId,
     delegatedBaseRef: _delegatedBaseRef,

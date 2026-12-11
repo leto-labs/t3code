@@ -171,6 +171,7 @@ import Migration0135 from "./Migrations/135_ScheduledTaskGateScript.ts";
 import MessageAndRunOrigins from "./ForkMigrations/001_MessageAndRunOrigins.ts";
 import TurnItemsUpdatedAtIndex from "./ForkMigrations/002_TurnItemsUpdatedAtIndex.ts";
 import DelegatedBeadProjection from "./ForkMigrations/003_DelegatedBeadProjection.ts";
+import DelegationExitFence from "./ForkMigrations/004_DelegationExitFence.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -315,6 +316,7 @@ const forkMigrations = {
   MessageAndRunOrigins,
   TurnItemsUpdatedAtIndex,
   DelegatedBeadProjection,
+  DelegationExitFence,
 };
 const forkMigrationEntries = forkMigrationManifest.map(
   ([id, name]) => [id, name, forkMigrations[name]] as const,

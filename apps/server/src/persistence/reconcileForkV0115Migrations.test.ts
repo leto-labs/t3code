@@ -120,6 +120,17 @@ describe("fork migration ledger", () => {
             'fork-bead', 'fork-dispatch')
         `;
         }
+        if (forkHead >= 4) {
+          yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json, delegation_sealed_at
+          ) VALUES (
+            'fork-thread', 'fork-project', 'Legacy thread', 'codex', 'full-access', 'default',
+            '2026-12-01', '2026-12-01', '{}', '2026-12-02'
+          )
+        `;
+        }
 
         assert.isTrue(yield* hasPendingMigrations());
         const steps: string[] = [];
@@ -151,12 +162,16 @@ describe("fork migration ledger", () => {
           yield* sql`SELECT bead_id, dispatch_request_id FROM orchestration_v2_projection_nodes`,
           forkHead >= 3 ? [{ bead_id: "fork-bead", dispatch_request_id: "fork-dispatch" }] : [],
         );
+        assert.deepStrictEqual(
+          yield* sql`SELECT delegation_sealed_at FROM orchestration_v2_projection_threads`,
+          forkHead >= 4 ? [{ delegation_sealed_at: "2026-12-02" }] : [],
+        );
         yield* assertTransferTimestamps(forkHead);
         yield* assertCurrent();
       }).pipe(Effect.provide(database)),
   );
 
-  it.effect.each([2, 3])("transfers a combined v0.1.16 prefix of %s without replay", (forkHead) =>
+  it.effect.each([2, 4])("transfers a combined v0.1.16 prefix of %s without replay", (forkHead) =>
     Effect.gen(function* () {
       yield* seedCombinedLedger(135, forkHead);
       if (forkHead === 2) {

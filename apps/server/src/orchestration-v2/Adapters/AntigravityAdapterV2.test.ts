@@ -2826,6 +2826,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
                 revokeThread: () => Effect.void,
               }),
               Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                isDelegationSealed: () => Effect.succeed(false),
                 findThread: () =>
                   Effect.succeed({
                     id: threadId,

@@ -1,3 +1,4 @@
+import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
@@ -113,6 +114,7 @@ import {
   AppState,
   Keyboard,
   Platform,
+  Text,
   useWindowDimensions,
   View,
   type GestureResponderEvent,
@@ -467,6 +469,8 @@ function ThreadDetailBody(
     >;
   },
 ) {
+  const delegationSealed = isThreadDelegationSealed(props.selectedThread);
+  const canOperateThread = props.canOperateThread && !delegationSealed;
   const gt = useGT();
   const messages = useMessages();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
@@ -749,7 +753,7 @@ function ThreadDetailBody(
   });
   const runStatusAction = async (action: "stop" | "wake" | "unsettle" | "dismiss") => {
     const permitted =
-      action === "wake" || action === "unsettle" ? canTriageThread : props.canOperateThread;
+      action === "wake" || action === "unsettle" ? canTriageThread : canOperateThread;
     if (statusPending || !permitted) return;
     const request: BackgroundWorkStopRequest = {
       threadKey: selectedThreadKey,
@@ -812,7 +816,7 @@ function ThreadDetailBody(
   const [goalCommandPending, setGoalCommandPending] = useState(false);
   const [goalSheetThreadKey, setGoalSheetThreadKey] = useState<string | null>(null);
   const runGoalCommand = async (command: string) => {
-    if (goalCommandPending || !props.canOperateThread) return;
+    if (goalCommandPending || !canOperateThread) return;
     setGoalCommandPending(true);
     // No `finally`: React Compiler cannot lower it.
     try {
@@ -858,7 +862,7 @@ function ThreadDetailBody(
       action: {
         label: statusPending ? gt`Stopping...` : gt({ context: "verb, button" })`Stop`,
         accessibilityLabel: gt`Stop background work`,
-        disabled: !props.canOperateThread || statusPending,
+        disabled: !canOperateThread || statusPending,
         onPress: () => void runStatusAction("stop"),
       },
     };
@@ -897,8 +901,7 @@ function ThreadDetailBody(
           : actionLabel,
         accessibilityLabel: actionLabel,
         disabled:
-          !(lifecycleSnoozed || settled ? canTriageThread : props.canOperateThread) ||
-          statusPending,
+          !(lifecycleSnoozed || settled ? canTriageThread : canOperateThread) || statusPending,
         onPress: () =>
           void runStatusAction(lifecycleSnoozed ? "wake" : settled ? "unsettle" : "dismiss"),
       },
@@ -919,7 +922,7 @@ function ThreadDetailBody(
           busy: props.activeThreadBusy,
         })
       : null;
-  const goalActionsDisabled = !props.canOperateThread || goalCommandPending;
+  const goalActionsDisabled = !canOperateThread || goalCommandPending;
   const canClearGoal = goalControls?.canClear ?? false;
   const canResumeGoal = goalControls?.canResume ?? false;
   if (
@@ -1078,7 +1081,7 @@ function ThreadDetailBody(
   // A queued-run edit, question or approval owns the composer, and its send carries no fresh session.
   const freshSessionAvailable =
     !props.draftMode &&
-    props.canOperateThread &&
+    canOperateThread &&
     props.queuedRunEdit === null &&
     props.activePendingApproval === null &&
     props.activePendingUserInput === null &&
@@ -1753,7 +1756,7 @@ function ThreadDetailBody(
                     skills={selectedProviderSkills}
                     onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
                     onAttachPreviewFile={
-                      props.canOperateThread &&
+                      canOperateThread &&
                       !isProviderSubagent &&
                       !composerSlotHidden &&
                       !props.isSavingQueuedEdit &&
@@ -1927,7 +1930,7 @@ function ThreadDetailBody(
                     />
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}
-                      canOperateThread={props.canOperateThread}
+                      canOperateThread={canOperateThread}
                     />
                     {props.draftMode ? null : (
                       <ThreadSideChatsRow
@@ -1945,7 +1948,7 @@ function ThreadDetailBody(
                     {freshSessionAvailable ? (
                       <FreshSessionNotice threadKey={selectedThreadKey} />
                     ) : null}
-                    {props.canOperateThread ? (
+                    {canOperateThread ? (
                       <ManagedRuntimeModeNotice
                         threadKey={selectedThreadKey}
                         threadRuntimeMode={props.selectedThread.runtimeMode}
@@ -2028,7 +2031,7 @@ function ThreadDetailBody(
                             nestedScrollEnabled
                           >
                             <PendingApprovalCard
-                              canOperateThread={props.canOperateThread}
+                              canOperateThread={canOperateThread}
                               approval={props.activePendingApproval}
                               respondingApprovalId={props.respondingApprovalId}
                               onRespond={props.onRespondToApproval}
@@ -2040,7 +2043,7 @@ function ThreadDetailBody(
                             environmentId={props.environmentId}
                             threadId={props.selectedThread.id}
                             workspaceRoot={props.threadCwd}
-                            canOperateThread={props.canOperateThread}
+                            canOperateThread={canOperateThread}
                             pendingUserInput={props.activePendingUserInput}
                             maxHeight={pendingUserInputMaxHeight}
                             collapsed={userInputCollapsed}
@@ -2069,7 +2072,14 @@ function ThreadDetailBody(
                 </View>
 
                 <View style={composerSlotHidden ? { display: "none" } : undefined}>
-                  {isProviderSubagent ? (
+                  {delegationSealed ? (
+                    <Text
+                      className="text-muted-foreground px-3 pt-2"
+                      style={{ paddingBottom: composerBottomInset + 6 }}
+                    >
+                      {gt`This delegated thread is sealed and read-only.`}
+                    </Text>
+                  ) : isProviderSubagent ? (
                     <View
                       className="self-center px-3 pt-1.5"
                       style={{
@@ -2113,7 +2123,7 @@ function ThreadDetailBody(
                     <>
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
-                        canOperateThread={props.canOperateThread}
+                        canOperateThread={canOperateThread}
                         reportedModelSelection={reportedModelSelection}
                         editorRef={composerEditorRef}
                         promptSuggestion={
@@ -2148,7 +2158,7 @@ function ThreadDetailBody(
                         offersSideChat={
                           props.offersSideChat &&
                           !props.draftMode &&
-                          props.canOperateThread &&
+                          canOperateThread &&
                           props.queuedRunEdit === null &&
                           props.activePendingApproval === null &&
                           props.activePendingUserInput === null

@@ -9,6 +9,7 @@ import {
   CommandId,
   GuestMessageId,
   MessageId,
+  ProjectId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -24,7 +25,7 @@ import {
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { OrchestratorDispatchError } from "./Orchestrator.ts";
+import { OrchestratorDelegationFenceError, OrchestratorDispatchError } from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 
@@ -134,6 +135,45 @@ it.effect("retains claimed copies when dispatch failure may have been accepted",
     );
     expect(threadFiles).toHaveLength(1);
     expect(NodeFS.existsSync(NodePath.join(config.attachmentsDir, `${pendingId}.png`))).toBe(true);
+  }).pipe(Effect.provide(layerIntakeTest)),
+);
+
+it.effect("releases the claimed attachment when a sealed thread refuses a send", () =>
+  Effect.gen(function* () {
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const id = ChatAttachmentId.make(createPendingAttachmentId()!);
+    const pendingPath = NodePath.join(attachmentsDir, `${id}.png`);
+    NodeFS.writeFileSync(pendingPath, new Uint8Array([1, 2, 3]));
+    const threadId = ThreadId.make("thread-sealed-intake");
+    const refused = yield* ThreadMessageIntake.sendToThread({
+      projectId: ProjectId.make("project-sealed-intake"),
+      threadId,
+      commandId: CommandId.make("send-sealed-intake"),
+      messageId: MessageId.make("message-sealed-intake"),
+      text: "Continue",
+      attachments: [{ type: "image", id, name: "shot.png", mimeType: "image/png", sizeBytes: 3 }],
+      mode: "queue",
+      createdBy: "agent",
+      creationSource: "mcp",
+    }).pipe(
+      Effect.provide(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          sendToThread: (input) => {
+            const path = resolveAttachmentPath({
+              attachmentsDir,
+              attachment: input.attachments[0]!,
+            });
+            expect(NodeFS.existsSync(path!)).toBe(true);
+            return Effect.fail(
+              new OrchestratorDelegationFenceError({ threadId, code: "delegation_sealed" }),
+            );
+          },
+        }),
+      ),
+      Effect.flip,
+    );
+    expect(refused._tag).toBe("OrchestratorDelegationFenceError");
+    expect(NodeFS.readdirSync(attachmentsDir)).toEqual([`${id}.png`]);
   }).pipe(Effect.provide(layerIntakeTest)),
 );
 

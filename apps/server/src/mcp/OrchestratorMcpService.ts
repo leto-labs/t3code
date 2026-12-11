@@ -1348,6 +1348,11 @@ function threadDetail(
     ...(pendingQuestionRequestIds.length === 0 ? {} : { pendingQuestionRequestIds }),
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),
+    ...(projection.thread.delegationSealedAt == null
+      ? {}
+      : {
+          delegationSealedAt: DateTime.formatIso(projection.thread.delegationSealedAt),
+        }),
     ...threadSnooze(shell, nowMs),
     ...(shell.pinnedAt != null ? { pinned: true } : {}),
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
@@ -2404,6 +2409,11 @@ const make = Effect.gen(function* () {
       taskId: task.id,
       ...delegateTaskCompletionFields(task, completionOutcome),
       childThreadId: task.childThreadId,
+      ...(childControls.thread.delegationSealedAt == null
+        ? {}
+        : {
+            sealedAt: DateTime.formatIso(childControls.thread.delegationSealedAt),
+          }),
       link: formatThreadLink(
         { environmentId: scope.environmentId, threadId: task.childThreadId },
         childControls.thread.title,
@@ -2553,9 +2563,10 @@ const make = Effect.gen(function* () {
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    const remoteStatus = yield* remoteDelegation.runStatus(scope, task);
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
+        ? remoteStatus?.status === "starting"
           ? "starting"
           : "running"
         : task.status === "completed" ||
@@ -2602,6 +2613,7 @@ const make = Effect.gen(function* () {
       taskId: task.id,
       ...delegateTaskCompletionFields(task, task.completionOutcome),
       childThreadId: null,
+      ...(remoteStatus?.sealedAt == null ? {} : { sealedAt: remoteStatus.sealedAt }),
       ...(task.remoteChild === undefined
         ? {}
         : {
@@ -4355,15 +4367,17 @@ const make = Effect.gen(function* () {
         })
         .pipe(
           Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-                  error._tag === "OrchestratorSubagentThreadReadOnlyError"
-                ? failure("thread_not_sendable", error.message)
-                : failure(
-                    "orchestration_error",
-                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                  ),
+            error._tag === "OrchestratorDelegationFenceError"
+              ? failure(error.code, error.message)
+              : isThreadManagementError(error)
+                ? threadManagementFailure(error)
+                : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+                    error._tag === "OrchestratorSubagentThreadReadOnlyError"
+                  ? failure("thread_not_sendable", error.message)
+                  : failure(
+                      "orchestration_error",
+                      `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                    ),
           ),
         );
       return {
@@ -4540,12 +4554,14 @@ const make = Effect.gen(function* () {
         })
         .pipe(
           Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : failure(
-                  "orchestration_error",
-                  `Unable to interrupt thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                ),
+            error._tag === "OrchestratorDelegationFenceError"
+              ? failure(error.code, error.message)
+              : isThreadManagementError(error)
+                ? threadManagementFailure(error)
+                : failure(
+                    "orchestration_error",
+                    `Unable to interrupt thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                  ),
           ),
         );
       if (result.type === "no_active_run") {

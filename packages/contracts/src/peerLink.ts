@@ -303,7 +303,13 @@ export class PeerLinkRequestError extends Schema.TaggedError<PeerLinkRequestErro
 export class ThreadHandoffError extends Schema.TaggedError<ThreadHandoffError>()(
   "ThreadHandoffError",
   {
-    reason: Schema.Literals(["not_found", "refused", "failed", "project_required"]),
+    reason: Schema.Literals([
+      "not_found",
+      "refused",
+      "failed",
+      "project_required",
+      "delegation_sealed",
+    ]),
     message: Schema.String,
     cause: Schema.optionalKey(Schema.Defect()),
   },

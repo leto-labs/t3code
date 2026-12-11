@@ -190,6 +190,7 @@ describe("runMigrations", () => {
   );
 
   it.effect.each([
+    { id: 3, reason: "expected fork:3_DelegatedBeadProjection" },
     { id: 5, reason: "managed-launch tables without fork migration 5" },
   ])("fails closed when a fork ledger is missing migration $id", ({ id, reason }) =>
     Effect.gen(function* () {
