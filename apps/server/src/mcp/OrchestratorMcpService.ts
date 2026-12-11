@@ -8,6 +8,7 @@ import {
   isProviderAvailable,
   MessageId,
   type ModelSelection,
+  type ProviderInstanceId,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
@@ -3300,6 +3301,8 @@ const make = Effect.gen(function* () {
         commandId: CommandId,
         launch: Effect.Effect<A, E, R>,
         replaying = false,
+        check: ReturnType<typeof threadLaunch.checkWorktreeBase> = Effect.void,
+        providerInstanceId?: ProviderInstanceId,
       ) =>
         Option.isNone(managedLaunch)
           ? input.beadId !== undefined &&
@@ -3308,7 +3311,10 @@ const make = Effect.gen(function* () {
             ? Effect.fail(
                 failure("orchestration_error", "Managed launch admission is unavailable."),
               )
-            : launch
+            : Effect.andThen(
+                check.pipe(Effect.mapError((error) => failure("invalid_request", error.message))),
+                launch,
+              )
           : managedLaunch.value
               .withManualAdmission(
                 input,
@@ -3316,6 +3322,8 @@ const make = Effect.gen(function* () {
                 derive.delegatedTaskThread({ commandId }),
                 launch,
                 replaying,
+                { check, describe: (error) => failure("invalid_request", error.message) },
+                providerInstanceId,
               )
               .pipe(
                 Effect.mapError((cause) =>
@@ -3385,7 +3393,7 @@ const make = Effect.gen(function* () {
         parent.thread.interactionMode,
         input.interactionMode,
       );
-      let checkRequestedBase: Effect.Effect<void, OrchestratorMcpFailure> = Effect.void;
+      let checkRequestedBase: ReturnType<typeof threadLaunch.checkWorktreeBase> = Effect.void;
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       let delegatedBaseRef: string | undefined;
       if (
@@ -3398,9 +3406,10 @@ const make = Effect.gen(function* () {
           baseRef: input.baseRef,
           startFromOrigin: input.startFromOrigin ?? false,
         };
-        checkRequestedBase = threadLaunch
-          .checkWorktreeBase({ projectId: parent.thread.projectId, workspaceStrategy })
-          .pipe(Effect.mapError((error) => failure("invalid_request", error.message)));
+        checkRequestedBase = threadLaunch.checkWorktreeBase({
+          projectId: parent.thread.projectId,
+          workspaceStrategy,
+        });
       } else if (
         input.isolation === "worktree" &&
         !isRetryOfAcceptedDelegation &&
@@ -3476,10 +3485,9 @@ const make = Effect.gen(function* () {
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const taskId = yield* admit(
+          const { taskId, preparation } = yield* admit(
             commandId,
             Effect.gen(function* () {
-              yield* restore(checkRequestedBase);
               // ThreadManagementService.dispatch is the chokepoint for this command
               // type's own enablement check, using the same command id and its
               // receipt-replay exemption, so no separate assert runs here.
@@ -3533,21 +3541,19 @@ const make = Effect.gen(function* () {
                 (stored) =>
                   stored.event.type === "run.created" && stored.event.threadId === childThreadId,
               );
-              if (
+              const preparation =
                 childThreadId !== null &&
                 childRunEvent?.event.type === "run.created" &&
                 childRunEvent.event.payload.workspacePreparation !== undefined
-              ) {
-                yield* threadLaunch.prepareRun({
-                  commandId,
-                  threadId: childThreadId,
-                  runId: childRunEvent.event.payload.id,
-                });
-              }
-              return taskId;
+                  ? { commandId, threadId: childThreadId, runId: childRunEvent.event.payload.id }
+                  : undefined;
+              return { taskId, preparation };
             }),
             isRetryOfAcceptedDelegation,
+            restore(checkRequestedBase),
+            target.modelSelection.instanceId,
           );
+          if (preparation !== undefined) yield* threadLaunch.prepareRun(preparation);
           return yield* input.mode === "wait"
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));

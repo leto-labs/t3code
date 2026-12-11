@@ -108,7 +108,6 @@ export interface ThreadLaunchInput {
   readonly commandId: CommandId;
   readonly threadId?: ThreadId;
   readonly reuseExistingThread?: boolean;
-  readonly awaitWorkspace?: boolean;
   readonly projectId: ProjectId;
   readonly title: string;
   readonly generateTitle?: boolean;
@@ -309,6 +308,7 @@ export class ThreadLaunchService extends Context.Service<
   }
 >()("t3/orchestration-v2/ThreadLaunchService") {}
 
+const isPinnedBase = (ref: string) => /^[0-9a-f]{40}$/i.test(ref);
 const isThreadLaunchError = Schema.is(ThreadLaunchError);
 
 function failureDetail(error: unknown): string {
@@ -524,20 +524,21 @@ const make = Effect.gen(function* () {
     }
     const baseResolves =
       hasBaseCommit ||
-      (yield* Effect.gen(function* () {
-        if (strategy.startFromOrigin === true) {
-          const remote = yield* git.resolveWorktreeBaseRemote({ cwd, refName: baseRef });
-          // The remote may have deleted the branch; ask it rather than trusting the name.
-          if (
-            remote !== null &&
-            (yield* git.fetchWorktreeBaseCommit({ cwd, refName: baseRef, remote })) !== null
-          )
-            return true;
-        }
-        // git worktree add accepts remote-tracking branches; let Git decide when any matching ref exists.
-        if (yield* git.hasRefNamed({ cwd, refName: baseRef })) return true;
-        return !(yield* git.hasCommit({ cwd, refName: "HEAD" }));
-      }).pipe(Effect.orElseSucceed(() => true)));
+      (!isPinnedBase(baseRef) &&
+        (yield* Effect.gen(function* () {
+          if (strategy.startFromOrigin === true) {
+            const remote = yield* git.resolveWorktreeBaseRemote({ cwd, refName: baseRef });
+            // The remote may have deleted the branch; ask it rather than trusting the name.
+            if (
+              remote !== null &&
+              (yield* git.fetchWorktreeBaseCommit({ cwd, refName: baseRef, remote })) !== null
+            )
+              return true;
+          }
+          // git worktree add accepts remote-tracking branches; let Git decide when any matching ref exists.
+          if (yield* git.hasRefNamed({ cwd, refName: baseRef })) return true;
+          return !(yield* git.hasCommit({ cwd, refName: "HEAD" }));
+        }).pipe(Effect.orElseSucceed(() => true))));
     if (!baseResolves)
       return yield* new ThreadLaunchBaseRefError({
         projectId: project.id,
@@ -789,7 +790,9 @@ const make = Effect.gen(function* () {
         let startRef = requestedBaseRef;
         let baseRefName = requestedBaseRef;
         const remote =
-          input.workspaceStrategy.startFromOrigin === true && projectIsRepository
+          !isPinnedBase(requestedBaseRef) &&
+          input.workspaceStrategy.startFromOrigin === true &&
+          projectIsRepository
             ? yield* git
                 .resolveWorktreeBaseRemote({
                   cwd: project.workspaceRoot,
@@ -828,6 +831,20 @@ const make = Effect.gen(function* () {
               refName: startRef === "-" ? "@{-1}" : startRef,
             })
             .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId))));
+        if (!recordedBaseResolves && isPinnedBase(requestedBaseRef)) {
+          return yield* mapError(
+            input,
+            "provision-worktree",
+            threadId,
+          )(
+            new ThreadLaunchBaseRefError({
+              projectId: project.id,
+              projectTitle: project.title,
+              workspaceRoot: project.workspaceRoot,
+              baseRef: requestedBaseRef,
+            }),
+          );
+        }
         if (!recordedBaseResolves) {
           const remoteName =
             remote?.remoteName ??
@@ -995,7 +1012,11 @@ const make = Effect.gen(function* () {
           input.beadId !== undefined &&
           input.workspaceStrategy.type === "worktree" &&
           worktreePath !== null
-            ? yield* Effect.promise((signal) => resolveDelegatedWorktreeHead(worktreePath, signal))
+            ? isPinnedBase(input.workspaceStrategy.baseRef)
+              ? input.workspaceStrategy.baseRef
+              : yield* Effect.promise((signal) =>
+                  resolveDelegatedWorktreeHead(worktreePath, signal),
+                )
             : undefined;
         yield* threads
           .dispatch({
@@ -1809,9 +1830,6 @@ const make = Effect.gen(function* () {
               runId,
             );
           }).pipe(Effect.onError(() => releasePreparation(input.commandId)));
-        }
-        if (input.awaitWorkspace === true) {
-          yield* setupTracker.awaitWorkspaceRelease(threadId).pipe(Effect.interruptible);
         }
         const projection = yield* threads
           .getThreadProjection(threadId)

@@ -27,7 +27,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { AppText as Text } from "../../components/ui/AppText";
-import { environmentThreadDetails } from "../../state/threads";
+import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { SubagentRow } from "./SubagentRow";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import { SubagentStopButton } from "./SubagentStopButton";
@@ -53,6 +53,16 @@ export function useThreadTurnSubagents(target: AgentsTarget | null): ThreadTurnS
   );
 }
 
+const EMPTY_CHILD_AGENT_THREADS_ATOM = Atom.make<readonly never[]>([]);
+
+export function useChildAgentThreads(target: AgentsTarget | null) {
+  return useAtomValue(
+    target === null
+      ? EMPTY_CHILD_AGENT_THREADS_ATOM
+      : environmentThreadShells.childAgentThreadsAtom(target),
+  );
+}
+
 export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
   const target = route.params;
   const navigation = useNavigation();
@@ -63,6 +73,16 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
   const messages = useMessages();
   const turn = useThreadTurnSubagents(target);
   const subagents = turn?.subagents ?? [];
+  const childThreads = useChildAgentThreads(target).filter(
+    (child) =>
+      !subagents.some(
+        (agent) =>
+          (child.environmentId === target.environmentId &&
+            child.threadId === agent.childThreadId) ||
+          (child.environmentId === agent.remoteChild?.environmentId &&
+            child.threadId === agent.remoteChild.threadId),
+      ),
+  );
   const hasLiveAgent = (turn?.liveCount ?? 0) > 0;
   const workflowGroups = useMemo(
     () =>
@@ -107,7 +127,7 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
       contentContainerClassName="px-5 pb-6"
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
     >
-      {subagents.length === 0 ? (
+      {subagents.length === 0 && childThreads.length === 0 ? (
         <Text className="pt-6 text-center text-sm text-foreground-muted">
           <T>No agents in this turn.</T>
         </Text>
@@ -136,6 +156,18 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
           );
         })
       )}
+      {childThreads.map((child) => (
+        <Pressable
+          key={`${child.environmentId}:${child.threadId}`}
+          className="min-h-12 justify-center border-b border-border"
+          accessibilityRole="button"
+          onPress={() => openChildThread(child, child.title)}
+        >
+          <Text className="text-sm text-foreground" numberOfLines={1}>
+            {child.title}
+          </Text>
+        </Pressable>
+      ))}
     </ScrollView>
   );
 

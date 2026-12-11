@@ -1300,7 +1300,12 @@ export const layer: Layer.Layer<
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
-          autoPoolThreadClass: isDelegatedAppThread(projection.thread) ? "ephemeral" : "long_lived",
+          autoPoolThreadClass:
+            projection.thread.managedLaunch?.autoPoolThreadClass ??
+            (projection.thread.managedLaunch?.launchPath === "daemon" ||
+            isDelegatedAppThread(projection.thread)
+              ? "ephemeral"
+              : "long_lived"),
           projectId: projection.thread.projectId,
           providerSessionId,
           modelSelection: run.modelSelection,

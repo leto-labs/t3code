@@ -309,11 +309,13 @@ describe("CodexAdapterV2 process spawning", () => {
     const { config } = CodexAdapterV2.codexThreadRuntimeParams({
       ...input,
       delegation: { beadId: "bead-123", dispatchRequestId: "dispatch-1" },
+      claimEnvironment: { T3CODE_CLAIM_CREDENTIAL: "test-claim" },
     });
     for (const prefix of ["shell_environment_policy.set", "mcp_servers.tools.env"]) {
       assert.equal(config[`${prefix}.T3CODE_THREAD_ID`], input.threadId);
       assert.equal(config[`${prefix}.T3CODE_BEAD_ID`], "bead-123");
       assert.equal(config[`${prefix}.T3CODE_DISPATCH_REQUEST_ID`], "dispatch-1");
+      assert.equal(config[`${prefix}.T3CODE_CLAIM_CREDENTIAL`], "test-claim");
     }
     const plain = CodexAdapterV2.codexThreadRuntimeParams(input).config;
     assert.isFalse(Object.keys(plain).some((key) => /BEAD_ID|DISPATCH_REQUEST_ID/.test(key)));
@@ -323,6 +325,9 @@ describe("CodexAdapterV2 process spawning", () => {
     Effect.gen(function* () {
       const inherited = {
         ...process.env,
+        T3CODE_CLAIM_CREDENTIAL: "inherited-test-claim",
+        T3_STORE_EPOCH_FILE: "inherited-test-epoch",
+        T3_MANAGED_LAUNCH_SETTING: "inherited-test-setting",
         T3CODE_BEAD_ID: "parent-bead",
         T3CODE_DISPATCH_REQUEST_ID: "parent-dispatch",
       };
@@ -332,7 +337,7 @@ describe("CodexAdapterV2 process spawning", () => {
           process.execPath,
           [
             "-p",
-            "JSON.stringify([process.env.T3CODE_BEAD_ID, process.env.T3CODE_DISPATCH_REQUEST_ID])",
+            "JSON.stringify([process.env.T3CODE_BEAD_ID, process.env.T3CODE_DISPATCH_REQUEST_ID, process.env.T3CODE_CLAIM_CREDENTIAL, process.env.T3_STORE_EPOCH_FILE, process.env.T3_MANAGED_LAUNCH_SETTING])",
           ],
           {
             env: ProviderAdapter.withoutDelegatedProcessEnvironment(inherited),
@@ -340,7 +345,7 @@ describe("CodexAdapterV2 process spawning", () => {
           },
         ),
       );
-      assert.deepEqual(JSON.parse(stdout), [null, null]);
+      assert.deepEqual(JSON.parse(stdout), [null, null, null, null, null]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

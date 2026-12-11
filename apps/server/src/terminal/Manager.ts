@@ -1862,7 +1862,11 @@ function toSessionKey(threadId: string, terminalId: string): string {
 
 function shouldExcludeTerminalEnvKey(key: string): boolean {
   const normalizedKey = key.toUpperCase();
-  if (normalizedKey.startsWith("T3CODE_")) {
+  if (
+    normalizedKey.startsWith("T3CODE_") ||
+    normalizedKey.startsWith("T3_MANAGED_LAUNCH_") ||
+    normalizedKey === "T3_STORE_EPOCH_FILE"
+  ) {
     return true;
   }
   if (normalizedKey.startsWith("VITE_")) {
@@ -1909,6 +1913,13 @@ function createTerminalSpawnEnv(
   spawnEnv.TERM_PROGRAM_VERSION = packageJson.version;
   if (runtimeEnv) {
     for (const [key, value] of Object.entries(runtimeEnv)) {
+      const name = key.toUpperCase();
+      if (
+        name === "T3CODE_CLAIM_CREDENTIAL" ||
+        name === "T3_STORE_EPOCH_FILE" ||
+        name.startsWith("T3_MANAGED_LAUNCH_")
+      )
+        continue;
       const existingKey =
         platform === "win32"
           ? Object.keys(spawnEnv).find((candidate) => candidate.toLowerCase() === key.toLowerCase())

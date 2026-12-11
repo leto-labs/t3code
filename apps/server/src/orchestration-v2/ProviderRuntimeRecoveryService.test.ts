@@ -461,15 +461,21 @@ it.effect.each([
   "running-resume",
   "managed-daemon",
   "managed-manual",
+  "managed-running-startup",
+  "managed-running-shutdown",
 ] as const)("recovers $0 work after restart", (scenario) => {
-  const managed = scenario === "managed-daemon" || scenario === "managed-manual";
-  const status = managed
-    ? "queued"
-    : scenario.startsWith("starting")
-      ? "starting"
-      : scenario.startsWith("running")
-        ? "running"
-        : scenario;
+  const managed = scenario.startsWith("managed-");
+  const managedRunning =
+    scenario === "managed-running-startup" || scenario === "managed-running-shutdown";
+  const status = managedRunning
+    ? "running"
+    : managed
+      ? "queued"
+      : scenario.startsWith("starting")
+        ? "starting"
+        : scenario.startsWith("running")
+          ? "running"
+          : scenario;
   const resent = scenario === "starting-scheduled" || scenario === "running-delegated";
   const terminalized =
     managed ||
@@ -488,6 +494,7 @@ it.effect.each([
   const runId = RunId.make("run_queued_restart");
   const attemptId = RunAttemptId.make("attempt_queued_restart");
   const steeredAttemptId = RunAttemptId.make("attempt_queued_restart_steered");
+  const managedProviderThreadId = ProviderThreadId.make("managed-background-thread");
   const rootNodeId = NodeId.make("node_queued_restart");
   const pendingRequestId = RuntimeRequestId.make("pending-recovery-request");
   const pendingRequestNodeId =
@@ -501,7 +508,7 @@ it.effect.each([
       ...(managed
         ? {
             managedLaunch: {
-              launchPath: scenario === "managed-daemon" ? "daemon" : "manual",
+              launchPath: scenario === "managed-manual" ? "manual" : "daemon",
               beadId: "example-bead",
               dispatchRequestId: "example-dispatch",
               projectId: "example-project",
@@ -539,9 +546,36 @@ it.effect.each([
         ]
       : [],
     providerSessions: [],
-    providerThreads: [],
-    providerTurns:
-      scenario === "starting-steered"
+    providerThreads: managedRunning
+      ? [
+          {
+            id: managedProviderThreadId,
+            ownerNodeId: null,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            providerInstanceId: ProviderInstanceId.make("claude"),
+            status: "active",
+            pendingBackgroundTasks: [
+              {
+                kind: "background_task",
+                taskId: "managed-background",
+                description: "Test command",
+              },
+            ],
+          },
+        ]
+      : [],
+    providerTurns: managedRunning
+      ? [
+          {
+            id: ProviderTurnId.make("managed-running-turn"),
+            providerThreadId: managedProviderThreadId,
+            runAttemptId: attemptId,
+            nodeId: rootNodeId,
+            status: "running",
+            startedAt,
+          },
+        ]
+      : scenario === "starting-steered"
         ? [
             {
               id: ProviderTurnId.make("provider_turn_queued_restart_steered"),
@@ -560,6 +594,7 @@ it.effect.each([
         userMessageId: MessageId.make("message_queued_restart"),
         queuePosition: 1,
         ...(managed ? { queueHeld: true } : {}),
+        ...(managedRunning ? { providerThreadId: managedProviderThreadId } : {}),
         providerInstanceId: ProviderInstanceId.make("codex"),
         ...(scenario === "running-resume"
           ? { usageLimitContinuationOfRunId: RunId.make("run_queued_restart_limited") }
@@ -697,7 +732,9 @@ it.effect.each([
 
   return Effect.gen(function* () {
     const summary =
-      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile(
+        scenario === "managed-running-shutdown" ? "shutdown" : "startup",
+      );
     assert.equal(summary.terminalizedRuns, terminalized ? 1 : 0);
     const command = committedInput;
     assert.isNotNull(command);
@@ -707,7 +744,7 @@ it.effect.each([
     const nodeEvent = command.events.find((event) => event.type === "node.updated");
     assert.deepInclude(runEvent?.type === "run.updated" ? runEvent.payload : null, {
       status: terminalized ? "cancelled" : resent ? "starting" : "queued",
-      startedAt: scenario === "starting-steered" ? startedAt : null,
+      startedAt: managedRunning || scenario === "starting-steered" ? startedAt : null,
     });
     assert.isEmpty(command.effects);
     const seal = command.events.find((event) => event.type === "thread.delegation-sealed");
@@ -721,6 +758,17 @@ it.effect.each([
       );
     } else {
       assert.isUndefined(seal);
+    }
+    if (managedRunning) {
+      const backgroundThread = command.events.find(
+        (event) => event.type === "provider-thread.updated",
+      );
+      assert.deepInclude(backgroundThread?.payload, { pendingBackgroundTasks: [], status: "idle" });
+      const cancelled = command.events.find(
+        (event) => event.type === "run.background-work-cancelled",
+      );
+      assert.deepInclude(cancelled?.payload, { runId });
+      assert.include(JSON.stringify(cancelled?.payload), "managed-background");
     }
     assert.deepEqual(
       written.map((effect) => effect.request),

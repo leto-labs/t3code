@@ -487,6 +487,10 @@ const relationshipShellsAtomFamily = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`web-thread-relationship-shells:${key}`));
 });
 
+export function useChildAgentThreads(ref: ScopedThreadRef) {
+  return useAtomValue(environmentThreadShells.childAgentThreadsAtom(ref));
+}
+
 export function useThreadRelationshipShells(
   ref: ScopedThreadRef,
 ): ReadonlyArray<OrchestrationV2ThreadShell> {

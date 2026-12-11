@@ -1410,6 +1410,9 @@ const layerMakeServer = Layer.unwrap(
     return layerServerApplication.pipe(
       Layer.provideMerge(
         ManagedLaunch.layer.pipe(
+          Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+          Layer.provide(layerServerSettings),
+          Layer.provide(GitVcsDriver.layer),
           Layer.provide(ProjectionStoreV2.layer),
           Layer.provide(RuntimeLayer.layerProjectService),
           Layer.provide(ServerEnvironment.layerIdentity),

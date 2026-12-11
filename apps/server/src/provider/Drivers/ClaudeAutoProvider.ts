@@ -252,9 +252,12 @@ export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(functi
     Effect.provideService(HostProcess.HomeDirectory, home),
   );
 
-  const members = Effect.fn("ClaudeAutoProvider.members")(function* (projectId?: ProjectId) {
+  const members = Effect.fn("ClaudeAutoProvider.members")(function* (
+    projectId?: ProjectId,
+    cachedSettings?: ServerSettings,
+  ) {
     return yield* Effect.gen(function* () {
-      const settings = yield* readSettings;
+      const settings = cachedSettings ?? (yield* readSettings);
       const memberIds =
         currentAutoPool(settings.providerInstances, input.instanceId, DRIVER)?.memberIds ?? [];
       if (memberIds.length === 0)

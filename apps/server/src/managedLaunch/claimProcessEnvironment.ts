@@ -3,7 +3,6 @@ import {
   ManagedLaunchClaimCredentialKind,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -13,17 +12,15 @@ import { ServerConfig } from "../config.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import * as Signing from "./Signing.ts";
 
-export const ManagedLaunchProcessEnvironment = Context.Reference<{
-  readonly T3CODE_CLAIM_CREDENTIAL?: string;
-}>("t3/managedLaunch/ManagedLaunchProcessEnvironment", { defaultValue: () => ({}) });
-
-export const issueClaimProcessEnvironment = Effect.fn("ManagedLaunch.issueClaimProcessEnvironment")(
-  function* (thread: OrchestrationV2AppThread) {
+export const makeClaimProcessEnvironmentIssuer = Effect.gen(function* () {
+  const config = yield* Effect.serviceOption(ServerConfig);
+  const identity = yield* Effect.serviceOption(ServerEnvironmentIdentity);
+  return Effect.fn("ManagedLaunch.issueClaimProcessEnvironment")(function* (
+    thread: OrchestrationV2AppThread,
+  ) {
     const stamp = thread.managedLaunch;
     if (stamp === undefined) return {};
-    const config = yield* Effect.serviceOption(ServerConfig);
     if (Option.isNone(config) || config.value.managedLaunchClaimKeyFile === undefined) return {};
-    const identity = yield* Effect.serviceOption(ServerEnvironmentIdentity);
     if (Option.isNone(identity)) return {};
     const { managedLaunchClaimKeyFile: path, managedLaunchClaimKeyId: kid } = config.value;
     const key = yield* Effect.tryPromise({
@@ -50,5 +47,46 @@ export const issueClaimProcessEnvironment = Effect.fn("ManagedLaunch.issueClaimP
       },
     });
     return { T3CODE_CLAIM_CREDENTIAL: Signing.encodeClaimCredentialEnv(credential) };
-  },
-);
+  });
+});
+
+export const issueClaimProcessEnvironment = Effect.fnUntraced(function* (
+  thread: OrchestrationV2AppThread,
+) {
+  const issue = yield* makeClaimProcessEnvironmentIssuer;
+  return yield* issue(thread);
+});
+
+export function scrubClaimCredential<T>(input: T): T {
+  if (typeof input === "string") {
+    if (!input.includes("CLAIM_CREDENTIAL") && !input.includes("eyJ")) return input;
+    return input
+      .replace(/(T3CODE_CLAIM_CREDENTIAL["']?\s*[:=]\s*)[^\s,}]+/gi, "$1[redacted]")
+      .replace(/eyJ[A-Za-z0-9_-]{125,}/g, (token) =>
+        Buffer.from(token, "base64url").toString("utf8").includes("t3.claim_credential.v1")
+          ? "[redacted]"
+          : token,
+      ) as T;
+  }
+  if (input === null || typeof input !== "object") return input;
+  if (Array.isArray(input)) {
+    const values = input.map(scrubClaimCredential);
+    return (values.some((value, index) => value !== input[index]) ? values : input) as T;
+  }
+  if ("kind" in input && input.kind === "t3.claim_credential.v1") return "[redacted]" as T;
+  const record = input as Record<string, unknown>;
+  let copy: Record<string, unknown> | undefined;
+  for (const [key, value] of Object.entries(record)) {
+    if (key.toUpperCase().split(".").at(-1) === "T3CODE_CLAIM_CREDENTIAL") {
+      copy ??= { ...record };
+      delete copy[key];
+      continue;
+    }
+    const clean = scrubClaimCredential(value);
+    if (clean !== value) {
+      copy ??= { ...record };
+      copy[key] = clean;
+    }
+  }
+  return (copy ?? input) as T;
+}

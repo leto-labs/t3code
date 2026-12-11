@@ -71,6 +71,7 @@ import {
   useQuietThreadProjection,
   useQuietThreadShell,
   useThreadRelationshipShells,
+  useChildAgentThreads,
   useReopenedRemoteTasks,
   useHiddenThreadKeys,
   useAnyEnvironmentHiding,
@@ -585,6 +586,7 @@ export function ThreadRelationshipsPanel(props: {
   const m = useMessages();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
   const projection = useQuietThreadProjection(ref)?.projection ?? null;
+  const childThreads = useChildAgentThreads(ref);
   const providersByEnvironment = useEnvironmentProviders();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const relationshipShells = useThreadRelationshipShells(ref);
@@ -773,6 +775,18 @@ export function ThreadRelationshipsPanel(props: {
         : agent,
     ),
   );
+  const shellOnlyChildren = childThreads.filter(
+    (child) =>
+      !(
+        child.environmentId === ref.environmentId &&
+        visibleRelationships.some(({ threadId }) => threadId === child.threadId)
+      ) &&
+      !remoteSubagents.some(
+        ({ remoteChild }) =>
+          remoteChild.environmentId === child.environmentId &&
+          remoteChild.threadId === child.threadId,
+      ),
+  );
   const { remoteActive = [], remotePrevious = [] } = groupBy(
     remoteSubagents.map((remote) => ({ remote })),
     ({ remote }) => (isFinishedAgentStatus(remote.status) ? "remotePrevious" : "remoteActive"),
@@ -809,6 +823,7 @@ export function ThreadRelationshipsPanel(props: {
     props.showLineage &&
     (related.length > 0 ||
       active.length > 0 ||
+      shellOnlyChildren.length > 0 ||
       previous.length > 0 ||
       runningCount > 0 ||
       remoteActive.length > 0 ||
@@ -1207,6 +1222,7 @@ export function ThreadRelationshipsPanel(props: {
             canDetach ||
             related.length > 0 ||
             active.length > 0 ||
+            shellOnlyChildren.length > 0 ||
             remoteActive.length > 0 ||
             delegatedFrom !== undefined
           }
@@ -1244,6 +1260,27 @@ export function ThreadRelationshipsPanel(props: {
                 fallbackLabel={currentThread?.linkOrigin?.label}
                 anyInstanceBadge={hasInstanceBadge(providerEntries)}
               />
+            </ThreadLineageRowList>
+          )}
+          {shellOnlyChildren.length > 0 && (
+            <ThreadLineageRowList hiddenCount={0} onShowMore={() => {}}>
+              {shellOnlyChildren.map((child) => (
+                <li key={scopedThreadKey(child)} className="flex h-8 items-center">
+                  <ThreadDetailsControl
+                    size="sm"
+                    variant="ghost"
+                    part="primary"
+                    onClick={() =>
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: buildThreadRouteParams(child),
+                      })
+                    }
+                  >
+                    <span className="truncate">{child.title}</span>
+                  </ThreadDetailsControl>
+                </li>
+              ))}
             </ThreadLineageRowList>
           )}
           {groups.map((group) => (

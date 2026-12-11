@@ -398,7 +398,27 @@ describe("MuseAdapterV2", () => {
         yield* sessions.set(config);
         const fake = yield* makeFakeMuse();
         fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
-        const harness = yield* makeHarness(fake, INSTANCE_ID, nativeId);
+        const harness = yield* makeHarness(
+          fake,
+          INSTANCE_ID,
+          nativeId,
+          undefined,
+          undefined,
+          runtimePolicy,
+          {
+            createHost: async (options) => {
+              assert.equal(options.environment?.T3CODE_CLAIM_CREDENTIAL, "test-claim");
+              assert.equal(options.environment?.T3CODE_THREAD_ID, THREAD_ID);
+              fake.observeProcessExit(options.onProcessExit);
+              return fake.host;
+            },
+          },
+        ).pipe(
+          Effect.provideService(ProviderAdapter.ClaimProcessEnvironment, {
+            threadId: THREAD_ID,
+            T3CODE_CLAIM_CREDENTIAL: "test-claim",
+          }),
+        );
         const call = yield* fake.takeCall(nativeId ? "session/resume" : "session/start");
         assert.deepStrictEqual(call.params.config, {
           mcpServers: {

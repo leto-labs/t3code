@@ -2841,6 +2841,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   });
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    supportsClaimProcessEnvironment: true,
     instanceId: options.instanceId,
     driver,
     checksVersionAtHandshake: flavor.checksVersionAtHandshake === true,
@@ -2852,6 +2853,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     }),
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
+        const claimEnvironment = yield* ProviderAdapter.claimProcessEnvironmentFor(input.threadId);
         const delegationEnvironment = ProviderAdapter.delegatedProcessEnvironment(
           input.runtimePolicy,
         );
@@ -2864,7 +2866,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 T3CODE_BEAD_ID: undefined,
                 T3CODE_DISPATCH_REQUEST_ID: undefined,
                 ...(threadId === input.threadId
-                  ? { T3CODE_THREAD_ID: threadId, ...delegationEnvironment }
+                  ? { T3CODE_THREAD_ID: threadId, ...delegationEnvironment, ...claimEnvironment }
                   : {}),
               },
             })),

@@ -15960,14 +15960,31 @@ it.effect("keeps the first delegation seal and managed stamp through replayed th
       dispatchRequestId: "example-dispatch",
       projectId: created.payload.projectId,
     } as const;
-    yield* store.apply({ ...created, payload: { ...created.payload, managedLaunch } });
+    const payload = {
+      ...created.payload,
+      managedLaunch,
+      lineage: {
+        ...created.payload.lineage,
+        relationshipToParent: "subagent",
+        parentThreadId: ThreadId.make("managed-parent"),
+      },
+    } as const;
+    yield* store.apply({ ...created, payload });
+    assert.isTrue((yield* store.getThreadShell(threadId))?.managedChild);
+    assert.isTrue(
+      (yield* store.listActiveShellIndex()).find(({ id }) => id === threadId)?.managedChild,
+    );
     const sealedAt = recordsAt(10);
     yield* store.apply({
       ...created,
       type: "thread.delegation-sealed",
       occurredAt: sealedAt,
-      payload: { ...created.payload, delegationSealedAt: sealedAt, updatedAt: sealedAt },
+      payload: { ...payload, delegationSealedAt: sealedAt, updatedAt: sealedAt },
     });
+    assert.isUndefined((yield* store.getThreadShell(threadId))?.managedChild);
+    assert.isUndefined(
+      (yield* store.listActiveShellIndex()).find(({ id }) => id === threadId)?.managedChild,
+    );
     for (const [type, nextSeal] of [
       ["thread.metadata-updated", undefined],
       ["thread.unarchived", null],
@@ -15976,7 +15993,7 @@ it.effect("keeps the first delegation seal and managed stamp through replayed th
       yield* store.apply({
         ...created,
         type,
-        payload: { ...created.payload, delegationSealedAt: nextSeal },
+        payload: { ...payload, delegationSealedAt: nextSeal },
       });
     }
     const rows = yield* sql<{

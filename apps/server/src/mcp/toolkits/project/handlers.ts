@@ -432,15 +432,16 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 Effect.flatMap((launches) =>
                   launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
                 ),
-                Effect.mapError(
-                  (error) =>
-                    new OrchestratorMcpFailure({
-                      code: "invalid_request",
-                      message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
-                    }),
-                ),
               )
             : Effect.void;
+        const describeWorktreeError = (error: Effect.Error<typeof checkWorktree>) =>
+          new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              strategy?.type === "worktree"
+                ? `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`
+                : error.message,
+          });
         // A caller outside a thread has nothing to inherit, so it starts with the
         // project's effective defaults, as the composer does. Its mode stays
         // within the ceiling it was approved with.
@@ -492,76 +493,71 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             supportedRuntimeModes: selectedProvider?.supportedRuntimeModes,
           });
         }
-        const launch = Effect.andThen(
-          checkWorktree,
-          ThreadMessageIntake.launchThread({
-            commandId,
-            threadId,
-            projectId,
-            title: firstLineTitle(input.title) ?? input.title,
-            ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
-            ...(input.generateTitle === true ? {} : { titleRenamed: true }),
-            modelSelection,
-            runtimeMode: startedRuntimeMode,
-            interactionMode,
-            // A worker gets its caller's tools as they are now; later changes stay with the caller.
-            ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
-            workspaceStrategy: strategy ?? { type: "root" },
-            // A blank message is no message: clients that fill every optional field send "".
-            ...(!input.message?.trim() && attachments.length === 0
-              ? {}
-              : {
-                  initialMessage: {
-                    messageId,
-                    ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-                    text: input.message ?? "",
-                    origin:
-                      linkOrigin !== undefined && input.workflowRun !== undefined
-                        ? "workflow"
-                        : linkOrigin !== undefined && input.delegatedFrom !== undefined
-                          ? "delegated_task"
-                          : "mcp_launch",
-                    ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
-                    attachments,
-                    ...(input.outputSchema === undefined
-                      ? {}
-                      : { outputSchema: input.outputSchema }),
-                  },
-                }),
-            createdBy: "agent",
-            creationSource: "mcp",
-            ...(linkOrigin === undefined ? {} : { linkOrigin }),
-            ...(linkOrigin === undefined || input.delegatedFrom === undefined
-              ? {}
-              : { delegatedFrom: input.delegatedFrom }),
-            // A link's word for it, like `delegatedFrom`: nothing else may name a run.
-            ...(linkOrigin === undefined || input.workflowRun === undefined
-              ? {}
-              : { workflowRun: input.workflowRun }),
-          }).pipe(
-            Effect.mapError((error) => {
-              if (error._tag === "AttachmentClaimError") {
-                return new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: error.message,
-                });
-              }
-              if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
-                return new OrchestratorMcpFailure({
-                  code: "invalid_request",
-                  message: error.message,
-                });
-              }
-              // The administrator's ceiling refuses the mode; say so rather than "unavailable".
-              if (error._tag === "ThreadLaunchError" && isAboveCeilingError(error.cause)) {
-                return new OrchestratorMcpFailure({
-                  code: "invalid_request",
-                  message: error.cause.message,
-                });
-              }
-              return unavailable();
-            }),
-          ),
+        const launch = ThreadMessageIntake.launchThread({
+          commandId,
+          threadId,
+          projectId,
+          title: firstLineTitle(input.title) ?? input.title,
+          ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
+          ...(input.generateTitle === true ? {} : { titleRenamed: true }),
+          modelSelection,
+          runtimeMode: startedRuntimeMode,
+          interactionMode,
+          // A worker gets its caller's tools as they are now; later changes stay with the caller.
+          ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
+          workspaceStrategy: strategy ?? { type: "root" },
+          // A blank message is no message: clients that fill every optional field send "".
+          ...(!input.message?.trim() && attachments.length === 0
+            ? {}
+            : {
+                initialMessage: {
+                  messageId,
+                  ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+                  text: input.message ?? "",
+                  origin:
+                    linkOrigin !== undefined && input.workflowRun !== undefined
+                      ? "workflow"
+                      : linkOrigin !== undefined && input.delegatedFrom !== undefined
+                        ? "delegated_task"
+                        : "mcp_launch",
+                  ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
+                  attachments,
+                  ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+                },
+              }),
+          createdBy: "agent",
+          creationSource: "mcp",
+          ...(linkOrigin === undefined ? {} : { linkOrigin }),
+          ...(linkOrigin === undefined || input.delegatedFrom === undefined
+            ? {}
+            : { delegatedFrom: input.delegatedFrom }),
+          // A link's word for it, like `delegatedFrom`: nothing else may name a run.
+          ...(linkOrigin === undefined || input.workflowRun === undefined
+            ? {}
+            : { workflowRun: input.workflowRun }),
+        }).pipe(
+          Effect.mapError((error) => {
+            if (error._tag === "AttachmentClaimError") {
+              return new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: error.message,
+              });
+            }
+            if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
+              return new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: error.message,
+              });
+            }
+            // The administrator's ceiling refuses the mode; say so rather than "unavailable".
+            if (error._tag === "ThreadLaunchError" && isAboveCeilingError(error.cause)) {
+              return new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: error.cause.message,
+              });
+            }
+            return unavailable();
+          }),
         );
         const managedLaunch = yield* Effect.serviceOption(ManagedLaunchService);
         const delegation = linkOrigin === undefined ? undefined : input.delegatedFrom;
@@ -620,7 +616,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           replaying &&
           (yield* context.threads.hasReceipt(commandId));
         const result = yield* Option.isNone(managedLaunch) || delegation?.beadId === undefined
-          ? launch
+          ? Effect.andThen(checkWorktree.pipe(Effect.mapError(describeWorktreeError)), launch)
           : managedLaunch.value
               .withManualAdmission(
                 {
@@ -635,6 +631,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 threadId,
                 launch,
                 replayingDelegation,
+                { check: checkWorktree, describe: describeWorktreeError },
+                modelSelection.instanceId,
               )
               .pipe(
                 Effect.mapError((cause) =>

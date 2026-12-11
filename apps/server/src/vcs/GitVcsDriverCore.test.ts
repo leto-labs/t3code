@@ -452,6 +452,80 @@ it.effect.each(["root", "nested", "worktree"] as const)(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("requires a configured remote even when the pinned commit is local", () =>
+  Effect.gen(function* () {
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const cwd = yield* makeTmpDir();
+    yield* initRepoWithCommit(cwd);
+    const baseSha = yield* git(cwd, ["rev-parse", "HEAD"]);
+    const resolve = (fetchRemote?: string) =>
+      GitVcsDriver.resolvePinnedGitBase(driver, { cwd, baseSha, fetchRemote });
+    assert.isTrue(yield* resolve());
+    assert.isFalse(yield* resolve("https://example.com/repository.git"));
+    assert.isFalse(yield* resolve("unknown"));
+    yield* git(cwd, ["remote", "add", "origin", "https://example.com/repository.git"]);
+    assert.isTrue(yield* resolve("origin"));
+    yield* git(cwd, ["remote", "rename", "origin", "réseau"]);
+    assert.isTrue(yield* resolve("réseau"));
+    assert.isFalse(
+      yield* GitVcsDriver.resolvePinnedGitBase(driver, {
+        cwd,
+        baseSha: "0".repeat(40),
+      }),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["direct", "branch", "missing"] as const)(
+  "rechecks the exact commit after a bounded fetch (%s)",
+  (outcome) =>
+    Effect.gen(function* () {
+      const baseSha = "a".repeat(40);
+      const calls: string[][] = [];
+      let fetched = false;
+      const present = outcome !== "missing";
+      const resolved = yield* GitVcsDriver.resolvePinnedGitBase(
+        {
+          execute: (input) =>
+            Effect.sync(() => {
+              assert.isAtMost(input.timeoutMs ?? Infinity, 15_000);
+              calls.push([...input.args]);
+              const [operation, , , , ref] = input.args;
+              if (operation === "fetch") {
+                fetched = outcome === "direct" || ref === "refs/heads/release";
+              }
+              const successful =
+                operation === "remote" ||
+                operation === "check-ref-format" ||
+                (operation === "fetch" ? fetched : fetched && present);
+              return {
+                exitCode: ChildProcessSpawner.ExitCode(successful ? 0 : 1),
+                stdout: operation === "remote" ? "origin\n" : "commit\n",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              };
+            }),
+        },
+        { cwd: ".", baseSha, fetchRemote: "origin", fetchBranch: "release" },
+      );
+      assert.equal(resolved, present);
+      assert.deepEqual(calls, [
+        ["remote"],
+        ["cat-file", "-e", `${baseSha}^{commit}`],
+        ["fetch", "--no-tags", "--", "origin", baseSha],
+        ...(outcome === "direct"
+          ? []
+          : [
+              ["check-ref-format", "refs/heads/release"],
+              ["fetch", "--no-tags", "--", "origin", "refs/heads/release"],
+            ]),
+        ["cat-file", "-e", `${baseSha}^{commit}`],
+        ...(present ? [["cat-file", "-t", baseSha]] : []),
+      ]);
+    }),
+);
+
 it.effect.each(["origin"] as const)(
   "recognizes %s as the primary remote after a driver mutation",
   (remoteName) =>

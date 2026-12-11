@@ -1,16 +1,21 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Git admission probes are bounded and pass arguments without a shell.
+// @effect-diagnostics nodeBuiltinImport:off -- Managed launches assign random thread IDs before admission.
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import {
+  autoPoolOwnerId,
+  AutoPoolThreadClass,
+  type ModelSelection,
+  type ProviderDriverKind,
   CommandId,
   isDelegatedAppThread,
   ManagedLaunchCreateRequest,
   ManagedLaunchResolveRequest,
+  ManagedLaunchRealizedRoute,
+  type ProviderInstanceId,
   ManagedLaunchErrorCode,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   ProjectId,
-  ProviderInstanceId,
-  ProviderTurnServiceTier,
+  resolveProjectProviderInstanceEnabled,
   ThreadId,
   isManagedLaunchDeadlineExpired,
   shouldTombstoneManagedLaunchRefusal,
@@ -24,32 +29,29 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 
 import { ServerConfig } from "../config.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import { ProviderAdapterRegistryV2 } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { WorktreeSetupTracker } from "../project/WorktreeSetupTracker.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
+import { GitVcsDriver, resolvePinnedGitBase } from "../vcs/GitVcsDriver.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as Signing from "./Signing.ts";
 import { StoreEpochService } from "./StoreEpoch.ts";
 import { ManagedLaunchCreation } from "./threadStamp.ts";
 
+type RealizedRoute = typeof ManagedLaunchRealizedRoute.Type;
+
 const decodeRecordPayload = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      realizedRoute: Schema.optional(
-        Schema.Struct({
-          providerInstanceId: Schema.String,
-          model: Schema.String,
-          effort: Schema.optional(Schema.String),
-          serviceTier: Schema.optional(ProviderTurnServiceTier),
-        }),
-      ),
+      realizedRoute: Schema.optional(ManagedLaunchRealizedRoute),
       baseSha: Schema.optional(Schema.String),
     }),
   ),
@@ -57,7 +59,16 @@ const decodeRecordPayload = Schema.decodeUnknownOption(
 const encodeRecordPayload = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 type DispatchRequestId = ManagedLaunchCreateRequest["dispatchRequestId"];
-type Route = ManagedLaunchCreateRequest["routePolicy"]["preferred"][number];
+
+const tierRank = { standard: 0, priority: 1, fast: 1, ultrafast: 2 } as const;
+
+const effortOption = (driver: ProviderDriverKind) =>
+  driver === "claudeAgent" ? "effort" : driver === "pi" ? "thinking" : "reasoningEffort";
+
+type WorktreeCheckError = Effect.Error<
+  ReturnType<ThreadLaunchService["Service"]["checkWorktreeBase"]>
+>;
+
 interface Receipt {
   readonly state: "pending" | "started" | "tombstoned";
   readonly request_digest: string;
@@ -68,46 +79,12 @@ interface Receipt {
 }
 
 export const BaseShaResolver = Context.Reference<
-  (
-    cwd: string,
-    input: Pick<ManagedLaunchCreateRequest, "baseSha" | "fetchRemote" | "fetchBranch">,
-  ) => Effect.Effect<boolean>
->("t3/managedLaunch/BaseShaResolver", {
-  defaultValue: () => (cwd, input) => {
-    const git = (args: string[]) =>
-      Effect.callback<string | undefined>((resume, signal) => {
-        NodeChildProcess.execFile(
-          "git",
-          args,
-          { cwd, timeout: 15_000, maxBuffer: 64 * 1024, signal },
-          (error, stdout) => resume(Effect.succeed(error === null ? stdout.trim() : undefined)),
-        );
-      });
-    const check = git([
-      "rev-parse",
-      "--verify",
-      "--end-of-options",
-      `${input.baseSha}^{commit}`,
-    ]).pipe(Effect.map((sha) => sha === input.baseSha));
-    return Effect.gen(function* () {
-      if (yield* check) return true;
-      if (input.fetchRemote === undefined) return false;
-      yield* git([
-        "fetch",
-        "--no-tags",
-        "--",
-        input.fetchRemote,
-        input.fetchBranch ?? input.baseSha,
-      ]);
-      return yield* check;
-    });
-  },
-});
-
-export const RouteResolver = Context.Reference<
-  | ((policy: ManagedLaunchCreateRequest["routePolicy"]) => Effect.Effect<Route | undefined>)
+  | ((
+      cwd: string,
+      input: Pick<ManagedLaunchCreateRequest, "baseSha" | "fetchRemote" | "fetchBranch">,
+    ) => Effect.Effect<boolean>)
   | undefined
->("t3/managedLaunch/RouteResolver", { defaultValue: () => undefined });
+>("t3/managedLaunch/BaseShaResolver", { defaultValue: () => undefined });
 
 const failure = (code: ManagedLaunchErrorCode, fields: Record<string, unknown> = {}) => ({
   code,
@@ -134,8 +111,19 @@ const make = Effect.gen(function* () {
   const launches = yield* ThreadLaunchService;
   const projects = yield* ProjectService;
   const providers = yield* ProviderRegistry;
-  const checkBaseSha = yield* BaseShaResolver;
-  const routeResolver = yield* RouteResolver;
+  const baseShaResolver = yield* BaseShaResolver;
+  const git = yield* Effect.serviceOption(GitVcsDriver);
+  const checkBaseSha =
+    baseShaResolver ??
+    ((
+      cwd: string,
+      request: Pick<ManagedLaunchCreateRequest, "baseSha" | "fetchRemote" | "fetchBranch">,
+    ) =>
+      Option.isSome(git)
+        ? resolvePinnedGitBase(git.value, { cwd, ...request })
+        : Effect.succeed(false));
+  const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
+  const adapters = yield* Effect.serviceOption(ProviderAdapterRegistryV2);
   const admission = yield* Semaphore.make(1);
   const setupTracker = yield* WorktreeSetupTracker;
   const inFlightCreates = new Set<DispatchRequestId>();
@@ -161,30 +149,136 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const resolveRoute =
-    routeResolver ??
-    Effect.fn("ManagedLaunchService.resolveRoute")(function* (
-      policy: ManagedLaunchCreateRequest["routePolicy"],
-    ) {
-      const available = yield* providers.getProviders;
-      return policy.preferred.find((route) =>
-        available.some(
-          (provider) =>
-            provider.instanceId === route.providerInstanceId &&
-            provider.enabled &&
-            provider.installed &&
-            provider.status === "ready" &&
-            (policy.allowedProviders === undefined ||
-              policy.allowedProviders.includes(provider.driver) ||
-              policy.allowedProviders.includes(provider.instanceId)) &&
-            (policy.maxServiceTier === undefined ||
-              route.serviceTier === undefined ||
-              policy.maxServiceTier === route.serviceTier ||
-              route.serviceTier === "standard") &&
-            provider.models.some((model) => model.slug === route.model),
-        ),
-      );
+  const claimCapableAdapter = Effect.fnUntraced(function* (
+    instanceId: ProviderInstanceId | undefined,
+  ) {
+    if (instanceId === undefined || Option.isNone(adapters)) return undefined;
+    const adapter = yield* adapters.value
+      .get(instanceId)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    return adapter?.supportsClaimProcessEnvironment === true ? adapter : undefined;
+  });
+
+  const resolveRoute = Effect.fn("ManagedLaunchService.resolveRoute")(function* (
+    policy: ManagedLaunchCreateRequest["routePolicy"],
+    projectId: ProjectId,
+  ) {
+    const autoPoolThreadClass: AutoPoolThreadClass =
+      policy.autoPoolThreadClass === "interactive" ? "long_lived" : "ephemeral";
+    const eligible = (route: RealizedRoute, modelSelection: ModelSelection) => ({
+      route,
+      modelSelection,
+      autoPoolThreadClass,
     });
+    if (Option.isNone(serverSettings) || Option.isNone(adapters)) return undefined;
+    const settings = yield* serverSettings.value.getCachedSettings ?? Effect.undefined;
+    if (settings === undefined) return undefined;
+    const { providerInstances } = settings;
+    const available = yield* providers.getProviders;
+    for (const arm of policy.preferred) {
+      const provider = available.find(({ instanceId }) => instanceId === arm.providerInstanceId);
+      if (
+        provider === undefined ||
+        !provider.enabled ||
+        !provider.installed ||
+        provider.status !== "ready" ||
+        autoPoolOwnerId(providerInstances, provider.instanceId) !== undefined ||
+        (policy.allowedProviders !== undefined &&
+          !policy.allowedProviders.includes(provider.driver) &&
+          !policy.allowedProviders.includes(provider.instanceId))
+      )
+        continue;
+      const model = provider.models.find(({ slug }) => slug === arm.model);
+      if (
+        model === undefined ||
+        !resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)
+      )
+        continue;
+      const adapter = yield* claimCapableAdapter(provider.instanceId);
+      if (adapter === undefined) continue;
+
+      const serviceTier = arm.serviceTier ?? "standard";
+      if (
+        (policy.fastMode !== true && serviceTier !== "standard") ||
+        (policy.maxServiceTier !== undefined &&
+          tierRank[serviceTier] > tierRank[policy.maxServiceTier])
+      )
+        continue;
+
+      const descriptors = model.capabilities?.optionDescriptors ?? [];
+      const effort =
+        descriptors.find((descriptor) => descriptor.role === "reasoning") ??
+        descriptors.find(({ id }) => id === effortOption(provider.driver));
+      if (
+        arm.effort !== undefined &&
+        !(effort?.type === "select" && effort.options.some(({ id }) => id === arm.effort))
+      )
+        continue;
+
+      const tier = descriptors.find(({ id }) => id === "serviceTier");
+      const fastMode = descriptors.find(({ id }) => id === "fastMode");
+      const tierChoice =
+        tier?.type === "select"
+          ? (tier.options.find(({ id }) => id === serviceTier) ??
+            (serviceTier === "standard"
+              ? tier.options.find(({ id }) => id === "default")
+              : undefined))
+          : undefined;
+      if (
+        (tier?.type === "select" && tierChoice === undefined) ||
+        (tierChoice === undefined &&
+          serviceTier !== "standard" &&
+          !(serviceTier === "fast" && fastMode?.type === "boolean"))
+      )
+        continue;
+
+      const modelSelection = {
+        instanceId: provider.instanceId,
+        model: arm.model,
+        options: [
+          ...(arm.effort === undefined || effort === undefined
+            ? []
+            : [{ id: effort.id, value: arm.effort }]),
+          ...(tierChoice === undefined ? [] : [{ id: "serviceTier", value: tierChoice.id }]),
+          ...(fastMode?.type !== "boolean"
+            ? []
+            : [{ id: "fastMode", value: serviceTier === "fast" }]),
+        ],
+      };
+      const pool = adapter.previewPoolSelection;
+      const preview =
+        pool === undefined
+          ? undefined
+          : yield* pool(modelSelection, projectId, autoPoolThreadClass, settings);
+      if (pool !== undefined && preview === undefined) continue;
+      const realizedEffort =
+        preview?.modelSelection.options?.find(({ id }) => id === effort?.id)?.value ??
+        arm.effort ??
+        (effort?.type === "select"
+          ? (effort.currentValue ?? effort.options.find(({ isDefault }) => isDefault)?.id)
+          : undefined);
+      return eligible(
+        {
+          ...arm,
+          ...(typeof realizedEffort === "string" ? { effort: realizedEffort } : {}),
+          serviceTier,
+          autoPoolThreadClass,
+          ...(preview === undefined
+            ? {}
+            : {
+                poolInstanceId: provider.instanceId,
+                accountRef: preview.accountRef,
+              }),
+        },
+        preview === undefined
+          ? modelSelection
+          : {
+              ...preview.modelSelection,
+              instanceId: provider.instanceId,
+            },
+      );
+    }
+  });
 
   const getReceipt = Effect.fn("ManagedLaunchService.getReceipt")(function* (id: string) {
     const [row] = yield* sql<Receipt>`
@@ -285,7 +379,7 @@ const make = Effect.gen(function* () {
         const changed = yield* sql`
         UPDATE managed_launch_requests
         SET state = ${state}, node_id = COALESCE(${details.nodeId ?? null}, node_id),
-          payload_json = COALESCE(${details.payload ?? null}, payload_json),
+          payload_json = json_patch(payload_json, ${details.payload ?? "{}"}),
           refusal_code = ${details.refusal ?? null}, updated_at = ${now}, launch_seq = ${seq}
         WHERE dispatch_request_id = ${id} AND state = 'pending'
         RETURNING dispatch_request_id
@@ -329,6 +423,7 @@ const make = Effect.gen(function* () {
     A,
     E,
     R,
+    R2 = never,
   >(
     input: Pick<
       OrchestratorMcpDelegateTaskInput,
@@ -348,7 +443,16 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     launch: Effect.Effect<A, E, R>,
     replaying = false,
+    validation?: {
+      readonly check: Effect.Effect<void, WorktreeCheckError, R2>;
+      readonly describe: (error: WorktreeCheckError) => OrchestratorMcpFailure;
+    },
+    providerInstanceId?: ProviderInstanceId,
   ) {
+    const validate =
+      validation === undefined
+        ? Effect.void
+        : validation.check.pipe(Effect.mapError(validation.describe));
     const { beadId, dispatchRequestId, startGrant, startDeadline } = input;
     if (
       config.managedLaunchPolicyFile === undefined ||
@@ -356,14 +460,14 @@ const make = Effect.gen(function* () {
       (replaying &&
         (dispatchRequestId === undefined || (yield* getReceipt(dispatchRequestId)) === undefined))
     ) {
-      return yield* launch;
+      return yield* Effect.andThen(validate, launch);
     }
     const trust = yield* getTrust();
     const refuse = (message: string) =>
       new OrchestratorMcpFailure({ code: "invalid_request", message });
     if (trust === undefined) return yield* refuse("project_not_launchable");
     const policy = Object.hasOwn(trust.projects, projectId) ? trust.projects[projectId] : undefined;
-    if (policy?.requireStartGrantForBeads !== true) return yield* launch;
+    if (policy?.requireStartGrantForBeads !== true) return yield* Effect.andThen(validate, launch);
     if (
       startGrant === undefined ||
       dispatchRequestId === undefined ||
@@ -371,38 +475,41 @@ const make = Effect.gen(function* () {
     ) {
       return yield* refuse("grant_invalid");
     }
+    const digest = Signing.computeManualPayloadDigest({
+      dispatchRequestId,
+      beadId,
+      projectId,
+      environmentId,
+      taskSha256: Signing.sha256Prefixed(input.task),
+      isolation: input.isolation ?? "shared",
+      ...(input.baseRef === undefined ? {} : { baseRef: input.baseRef }),
+      ...(input.startFromOrigin === undefined ? {} : { startFromOrigin: input.startFromOrigin }),
+      ...(input.target === undefined ? {} : { target: input.target }),
+      ...(input.runtimeMode === undefined ? {} : { runtimeMode: input.runtimeMode }),
+      ...(input.interactionMode === undefined ? {} : { interactionMode: input.interactionMode }),
+      startDeadline,
+    });
+    const grant = startGrant.payload;
+    if (
+      !Signing.verifyManagedLaunchStartGrant({ trust, envelope: startGrant, projectId }) ||
+      grant.launchPath !== "manual" ||
+      grant.environmentId !== environmentId ||
+      grant.projectId !== projectId ||
+      grant.beadId !== beadId ||
+      grant.dispatchRequestId !== dispatchRequestId ||
+      grant.startDeadline !== startDeadline ||
+      grant.payloadDigest !== digest
+    )
+      return yield* refuse("grant_invalid");
+    const preflight =
+      validation === undefined ||
+      replaying ||
+      (yield* getReceipt(dispatchRequestId)) !== undefined ||
+      isManagedLaunchDeadlineExpired(startDeadline, yield* Clock.currentTimeMillis)
+        ? undefined
+        : yield* validation.check.pipe(Effect.result, Effect.interruptible);
     return yield* admission.withPermit(
       Effect.gen(function* () {
-        const digest = Signing.computeManualPayloadDigest({
-          dispatchRequestId,
-          beadId,
-          projectId,
-          environmentId,
-          taskSha256: Signing.sha256Prefixed(input.task),
-          isolation: input.isolation ?? "shared",
-          ...(input.baseRef === undefined ? {} : { baseRef: input.baseRef }),
-          ...(input.startFromOrigin === undefined
-            ? {}
-            : { startFromOrigin: input.startFromOrigin }),
-          ...(input.target === undefined ? {} : { target: input.target }),
-          ...(input.runtimeMode === undefined ? {} : { runtimeMode: input.runtimeMode }),
-          ...(input.interactionMode === undefined
-            ? {}
-            : { interactionMode: input.interactionMode }),
-          startDeadline,
-        });
-        const grant = startGrant.payload;
-        if (
-          !Signing.verifyManagedLaunchStartGrant({ trust, envelope: startGrant, projectId }) ||
-          grant.launchPath !== "manual" ||
-          grant.environmentId !== environmentId ||
-          grant.projectId !== projectId ||
-          grant.beadId !== beadId ||
-          grant.dispatchRequestId !== dispatchRequestId ||
-          grant.startDeadline !== startDeadline ||
-          grant.payloadDigest !== digest
-        )
-          return yield* refuse("grant_invalid");
         const snapshot = yield* epochs.getSnapshot();
         const existing = yield* getReceipt(dispatchRequestId);
         if (existing === undefined && grant.storeEpoch !== snapshot.storeEpoch)
@@ -431,28 +538,16 @@ const make = Effect.gen(function* () {
             refusal = "launch_deadline_expired";
           } else if ((yield* findActiveBead(beadId)) !== undefined) {
             refusal = "bead_already_active";
-          } else if (input.isolation === "worktree" && input.baseRef !== undefined) {
-            const base = yield* launches
-              .checkWorktreeBase({
-                projectId,
-                workspaceStrategy: {
-                  type: "worktree",
-                  baseRef: input.baseRef,
-                  ...(input.startFromOrigin === undefined
-                    ? {}
-                    : { startFromOrigin: input.startFromOrigin }),
-                },
-              })
-              .pipe(Effect.result);
-            if (base._tag === "Failure") {
-              if (
-                base.failure._tag !== "ThreadLaunchBaseRefError" &&
-                base.failure._tag !== "ThreadLaunchNotRepositoryError"
-              ) {
-                return yield* base.failure;
-              }
-              refusal = "base_sha_unavailable";
+          } else if ((yield* claimCapableAdapter(providerInstanceId)) === undefined) {
+            refusal = "route_unavailable";
+          } else if (preflight?._tag === "Failure" && validation !== undefined) {
+            if (
+              preflight.failure._tag !== "ThreadLaunchBaseRefError" &&
+              preflight.failure._tag !== "ThreadLaunchNotRepositoryError"
+            ) {
+              return yield* validation.describe(preflight.failure);
             }
+            refusal = "base_sha_unavailable";
           }
           if (refusal !== undefined && shouldTombstoneManagedLaunchRefusal(refusal)) {
             yield* insertReceipt({ ...receipt, state: "tombstoned", refusal });
@@ -552,14 +647,11 @@ const make = Effect.gen(function* () {
     if (replay !== undefined) return replay;
 
     const baseAvailable =
-      badMode === undefined && (yield* checkBaseSha(project.value.workspaceRoot, request));
-    const route = baseAvailable ? yield* resolveRoute(request.routePolicy) : undefined;
-    const driver =
-      route?.effort === undefined
-        ? undefined
-        : (yield* providers.getProviders).find(
-            (provider) => provider.instanceId === route.providerInstanceId,
-          )?.driver;
+      badMode === undefined &&
+      (yield* checkBaseSha(project.value.workspaceRoot, request).pipe(Effect.interruptible));
+    const selected = baseAvailable
+      ? yield* resolveRoute(request.routePolicy, projectId)
+      : undefined;
     return yield* admission.withPermit(
       Effect.gen(function* () {
         const replay = yield* inspectReceipt;
@@ -625,11 +717,12 @@ const make = Effect.gen(function* () {
             return failure("launch_cap", { result: "unknown" });
         }
         if (!baseAvailable) return yield* refuse("base_sha_unavailable");
-        if (route === undefined) return yield* refuse("route_unavailable");
+        if (selected === undefined) return yield* refuse("route_unavailable");
         if (isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)) {
           return yield* refuse("launch_deadline_expired");
         }
         const threadId = ThreadId.make(NodeCrypto.randomUUID());
+        const { accountRef: _previewAccount, ...route } = selected.route;
         const payload = { realizedRoute: route, baseSha: request.baseSha };
         const expectedNodeId = derive.rootNode({ runId: derive.run({ threadId, ordinal: 1 }) });
         yield* insertReceipt({
@@ -648,23 +741,7 @@ const make = Effect.gen(function* () {
             title: request.beadId,
             runtimeMode: request.runtimeMode ?? "full-access",
             interactionMode: request.interactionMode ?? "default",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make(route.providerInstanceId),
-              model: route.model,
-              options: [
-                ...(route.effort === undefined
-                  ? []
-                  : [
-                      {
-                        id: driver === "claudeAgent" ? "effort" : "reasoningEffort",
-                        value: route.effort,
-                      },
-                    ]),
-                ...(route.serviceTier === undefined
-                  ? []
-                  : [{ id: "serviceTier", value: route.serviceTier }]),
-              ],
-            },
+            modelSelection: selected.modelSelection,
             workspaceStrategy: { type: "worktree", baseRef: request.baseSha },
             initialMessage: { text: brief, attachments: [] },
             createdBy: "agent",
@@ -675,6 +752,7 @@ const make = Effect.gen(function* () {
               threadId,
               stamp: {
                 launchPath: "daemon",
+                autoPoolThreadClass: selected.autoPoolThreadClass,
                 beadId: request.beadId,
                 dispatchRequestId: id,
                 projectId,
@@ -732,7 +810,6 @@ const make = Effect.gen(function* () {
             yield* setupTracker.awaitWorkspaceRelease(threadId);
             const thread = yield* getThread(threadId);
             const realized = yield* encodeRecordPayload({
-              ...payload,
               worktreePath: thread?.worktreePath ?? null,
               branch: thread?.branch ?? null,
             });
@@ -860,8 +937,10 @@ const make = Effect.gen(function* () {
       ) {
         return failure("project_not_launchable");
       }
-      const realizedRoute = yield* resolveRoute(input.routePolicy);
-      return realizedRoute === undefined ? failure("route_unavailable") : { realizedRoute };
+      const selected = yield* resolveRoute(input.routePolicy, projectId);
+      return selected === undefined
+        ? failure("route_unavailable")
+        : { realizedRoute: selected.route };
     }
     const record = yield* read(input.dispatchRequestId);
     if (record.result === "never_started" && isRefusal(record.refusalCode)) {

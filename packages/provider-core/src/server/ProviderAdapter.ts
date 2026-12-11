@@ -4,6 +4,7 @@ import {
   OrchestrationV2DispatchRequestId,
   type AgentFeedbackMode,
   type AutoPoolThreadClass,
+  type ServerSettings,
   ChatAttachment,
   CheckpointId,
   MessageId,
@@ -44,7 +45,7 @@ import {
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import type * as DateTime from "effect/DateTime";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
@@ -80,16 +81,36 @@ export function delegatedProcessEnvironment(
       };
 }
 
+export const ClaimProcessEnvironment = Context.Reference<{
+  readonly threadId?: ThreadId;
+  readonly T3CODE_CLAIM_CREDENTIAL?: string;
+}>("t3/provider/ClaimProcessEnvironment", { defaultValue: () => ({}) });
+
+export const claimProcessEnvironmentFor = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const claim = yield* ClaimProcessEnvironment;
+  return claim.threadId === threadId && claim.T3CODE_CLAIM_CREDENTIAL !== undefined
+    ? { T3CODE_CLAIM_CREDENTIAL: claim.T3CODE_CLAIM_CREDENTIAL }
+    : {};
+});
+
+export function isDelegatedProcessEnvironmentKey(key: string): boolean {
+  const name = key.toUpperCase();
+  return (
+    name === "T3CODE_CLAIM_CREDENTIAL" ||
+    name === "T3CODE_BEAD_ID" ||
+    name === "T3CODE_DISPATCH_REQUEST_ID" ||
+    name === "T3CODE_THREAD_ID" ||
+    name === "T3_STORE_EPOCH_FILE" ||
+    name.startsWith("T3_MANAGED_LAUNCH_")
+  );
+}
+
 export function withoutDelegatedProcessEnvironment(
   environment: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
-  const {
-    T3CODE_CLAIM_CREDENTIAL: _claimCredential,
-    T3CODE_BEAD_ID: _beadId,
-    T3CODE_DISPATCH_REQUEST_ID: _dispatchRequestId,
-    ...rest
-  } = environment;
-  return rest;
+  return Object.fromEntries(
+    Object.entries(environment).filter(([key]) => !isDelegatedProcessEnvironmentKey(key)),
+  );
 }
 
 export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
@@ -985,6 +1006,15 @@ export class ProviderAdapterV2 extends Context.Service<
     readonly getCapabilities: () => Effect.Effect<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterV2Error
+    >;
+    readonly supportsClaimProcessEnvironment?: true;
+    readonly previewPoolSelection?: (
+      selection: ModelSelection,
+      projectId: ProjectId,
+      threadClass: AutoPoolThreadClass,
+      settings: ServerSettings,
+    ) => Effect.Effect<
+      { accountRef: ProviderInstanceId; modelSelection: ModelSelection } | undefined
     >;
     readonly validateModelSelection?: (
       selection: ModelSelection,

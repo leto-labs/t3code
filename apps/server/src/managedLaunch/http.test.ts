@@ -14,7 +14,11 @@ import {
   ManagedLaunchClaimCredentialKind,
   ManagedLaunchIdentityAssertionKind,
   ManagedLaunchStartGrantKind,
+  ManagedLaunchReadResponse,
+  ManagedLaunchResolveResponse,
+  type ModelSelection,
   type ManagedLaunchManualDigestRequest,
+  DEFAULT_SERVER_SETTINGS,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -52,16 +56,13 @@ import {
 } from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { ProjectService } from "../project/ProjectService.ts";
+import { ProviderAdapterRegistryV2 } from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import vectors from "../../../../packages/contracts/src/__fixtures__/managedLaunchV1Vectors.json" with { type: "json" };
 import { issueClaimProcessEnvironment } from "./claimProcessEnvironment.ts";
 import * as ManagedLaunchHttp from "./http.ts";
-import {
-  BaseShaResolver,
-  ManagedLaunchService,
-  RouteResolver,
-  layer,
-} from "./ManagedLaunchService.ts";
+import { BaseShaResolver, ManagedLaunchService, layer } from "./ManagedLaunchService.ts";
 import * as Signing from "./Signing.ts";
 import * as StoreEpoch from "./StoreEpoch.ts";
 import { ManagedLaunchCreation } from "./threadStamp.ts";
@@ -70,7 +71,13 @@ const { ledger, host } = vectors.testKeys;
 const projectId = ProjectId.make("example-project");
 const environmentId = EnvironmentId.make("example-environment");
 const providerInstanceId = ProviderInstanceId.make("example-provider");
+const poolId = ProviderInstanceId.make("example-pool");
+const accountId = ProviderInstanceId.make("example-account");
+const disabledId = ProviderInstanceId.make("example-disabled");
+const unsupportedId = ProviderInstanceId.make("example-unsupported");
 const prefix = "/api/managed-launches";
+const decodeReadResponse = Schema.decodeUnknownEffect(ManagedLaunchReadResponse);
+const decodeResolveResponse = Schema.decodeUnknownEffect(ManagedLaunchResolveResponse);
 const parseJson = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
@@ -247,30 +254,80 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurr
         ),
     }),
     Layer.mock(ProviderRegistry)({
-      getProviders: Effect.succeed([
-        {
-          instanceId: providerInstanceId,
-          driver: ProviderDriverKind.make("claudeAgent"),
+      getProviders: Effect.succeed(
+        [providerInstanceId, poolId, accountId, disabledId, unsupportedId].map((instanceId) => ({
+          instanceId,
+          driver: ProviderDriverKind.make(instanceId === unsupportedId ? "cursor" : "claudeAgent"),
           enabled: true,
           installed: true,
           version: "test",
           status: "ready",
           auth: { status: "authenticated" },
           checkedAt: DateTime.formatIso(now),
-          models: [{ slug: "example-model", name: "Example", isCustom: false, capabilities: null }],
+          models: [
+            {
+              slug: "example-model",
+              name: "Example",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    label: "Effort",
+                    type: "select",
+                    options: [{ id: "high", label: "High" }],
+                  },
+                  ...(instanceId !== poolId
+                    ? []
+                    : [
+                        {
+                          id: "fastMode",
+                          label: "Fast",
+                          type: "boolean" as const,
+                        },
+                      ]),
+                ],
+              },
+            },
+          ],
           slashCommands: [],
           skills: [],
-        },
-      ]),
+        })),
+      ),
     }),
     Layer.succeed(BaseShaResolver, (_cwd, input) =>
       Effect.succeed(input.baseSha !== "0".repeat(40)),
     ),
-    Layer.succeed(RouteResolver, (policy) =>
-      Effect.succeed(
-        policy.preferred.find((route) => route.providerInstanceId === providerInstanceId),
-      ),
-    ),
+    Layer.mock(ServerSettingsService)({
+      getCachedSettings: Effect.succeed({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: Object.fromEntries(
+          [providerInstanceId, poolId, accountId, disabledId, unsupportedId].map((id) => [
+            id,
+            {
+              driver: ProviderDriverKind.make(id === unsupportedId ? "cursor" : "claudeAgent"),
+              enabled: true,
+              ...(id === poolId ? { config: { autoPoolMemberIds: [accountId] } } : {}),
+            },
+          ]),
+        ),
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { [disabledId]: { enabled: false } } },
+        },
+      }),
+    }),
+    Layer.mock(ProviderAdapterRegistryV2)({
+      get: (instanceId) =>
+        Effect.succeed({
+          ...(instanceId === unsupportedId ? {} : { supportsClaimProcessEnvironment: true }),
+          ...(instanceId !== poolId
+            ? {}
+            : {
+                previewPoolSelection: (modelSelection: ModelSelection) =>
+                  Effect.succeed({ accountRef: accountId, modelSelection }),
+              }),
+        } as never),
+    }),
   );
   const services = layer.pipe(
     Layer.provide(
@@ -410,6 +467,78 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurr
     watermark,
   };
 });
+
+it.effect("chooses the first permitted arm and resolves the pool without a receipt", () =>
+  Effect.gen(function* () {
+    const { send, request, initial, appThreads } = yield* fixture();
+    const arm = (instance: ProviderInstanceId) => ({
+      providerInstanceId: instance,
+      model: "example-model",
+    });
+    const preferred = [
+      arm(accountId),
+      arm(disabledId),
+      arm(unsupportedId),
+      { ...arm(poolId), serviceTier: "fast" as const },
+      arm(providerInstanceId),
+    ];
+    const resolve = (routePolicy: ManagedLaunchDaemonDigestRequest["routePolicy"]) =>
+      send("POST", "/resolve", "read", { projectId, routePolicy, storeEpoch: initial.storeEpoch });
+    const fallback = yield* resolve({ preferred, fastMode: true, maxServiceTier: "standard" });
+    assert.equal(fallback.status, 200);
+    assert.deepInclude(fallback.body.realizedRoute, arm(providerInstanceId));
+    const poolPolicy = {
+      preferred,
+      fastMode: true,
+      maxServiceTier: "fast" as const,
+      allowedProviders: [poolId],
+    };
+    const pool = yield* resolve(poolPolicy);
+    assert.equal(pool.status, 200);
+    const resolved = yield* decodeResolveResponse(pool.body);
+    assert.deepInclude(resolved.realizedRoute, {
+      ...arm(poolId),
+      poolInstanceId: poolId,
+      accountRef: accountId,
+      serviceTier: "fast",
+      autoPoolThreadClass: "ephemeral",
+    });
+    const refused = yield* resolve({ ...poolPolicy, fastMode: false });
+    assert.equal(refused.body.code, "route_unavailable");
+    assert.equal((yield* send("GET", "/capabilities", "read")).body.highWaterLaunchSeq, 0);
+    assert.equal(appThreads.size, 0);
+    const created = yield* send(
+      "POST",
+      "",
+      "launch",
+      request("pool-root", { routePolicy: poolPolicy }),
+    );
+    assert.equal(created.status, 201);
+    const read = yield* send("GET", "/pool-root", "read");
+    assert.equal(read.status, 200);
+    for (const body of [created.body, read.body]) {
+      const decoded = yield* decodeReadResponse(body);
+      assert.equal(decoded.result, "started");
+      if (decoded.result !== "started") return assert.fail("Expected a started launch");
+      assert.deepInclude(decoded.realizedRoute, {
+        ...arm(poolId),
+        poolInstanceId: poolId,
+        autoPoolThreadClass: "ephemeral",
+      });
+    }
+    const recorded = yield* send("POST", "/resolve", "read", {
+      dispatchRequestId: "pool-root",
+      storeEpoch: initial.storeEpoch,
+    });
+    assert.equal(recorded.status, 200);
+    const recordedRoute = yield* decodeResolveResponse(recorded.body);
+    assert.deepEqual(recordedRoute.realizedRoute, read.body.realizedRoute);
+    const root = appThreads.get(ThreadId.make(String(created.body.threadId)));
+    assert.equal(root?.managedLaunch?.autoPoolThreadClass, "ephemeral");
+    assert.equal(root?.lineage.parentThreadId, null);
+    assert.equal(root?.modelSelection.options?.find(({ id }) => id === "fastMode")?.value, true);
+  }),
+);
 
 it.effect("authenticates, resolves without writing, creates, replays, and seals", () =>
   Effect.gen(function* () {
@@ -617,23 +746,25 @@ it.effect(
           taskSha256: Signing.sha256Prefixed(task),
           startDeadline,
         } satisfies ManagedLaunchManualDigestRequest;
-        const startGrant = Signing.signManagedLaunchEnvelope({
-          kind: ManagedLaunchStartGrantKind,
-          kid: ledger.kid,
-          privateKeySeed: Buffer.from(ledger.seedHex, "hex"),
-          payload: {
-            ledgerId: "example-ledger",
-            projectId,
-            environmentId,
-            storeEpoch: initial.storeEpoch,
-            launchPath: "manual",
-            dispatchRequestId,
-            beadId,
-            startDeadline,
-            issuedAt: "2000-01-01T00:00:00Z",
-            payloadDigest: Signing.computeManualPayloadDigest(payload),
-          },
-        });
+        const sign = (digestRequest: ManagedLaunchManualDigestRequest) =>
+          Signing.signManagedLaunchEnvelope({
+            kind: ManagedLaunchStartGrantKind,
+            kid: ledger.kid,
+            privateKeySeed: Buffer.from(ledger.seedHex, "hex"),
+            payload: {
+              ledgerId: "example-ledger",
+              projectId,
+              environmentId,
+              storeEpoch: initial.storeEpoch,
+              launchPath: "manual",
+              dispatchRequestId: digestRequest.dispatchRequestId,
+              beadId,
+              startDeadline,
+              issuedAt: "2000-01-01T00:00:00Z",
+              payloadDigest: Signing.computeManualPayloadDigest(digestRequest),
+            },
+          });
+        const startGrant = sign(payload);
         assert.equal(
           yield* service.withManualAdmission(
             { ...raw, startGrant },
@@ -649,6 +780,9 @@ it.effect(
           projectId,
           threadId,
           ManagedLaunchCreation,
+          false,
+          undefined,
+          providerInstanceId,
         );
         assert.deepEqual(stamp?.stamp, {
           launchPath: "manual",
@@ -660,6 +794,29 @@ it.effect(
           payload_json: string;
         }>`SELECT payload_json FROM managed_launch_requests`;
         assert.deepEqual(receipts, []);
+
+        const unsupported = { ...payload, dispatchRequestId: "unsupported-manual" };
+        const launch = Effect.die("Unsupported adapter must never start a thread");
+        const rejectedTarget = yield* Effect.flip(
+          service.withManualAdmission(
+            {
+              ...raw,
+              dispatchRequestId: unsupported.dispatchRequestId,
+              startGrant: sign(unsupported),
+            },
+            projectId,
+            threadId,
+            launch,
+            false,
+            undefined,
+            unsupportedId,
+          ),
+        );
+        assert.deepInclude(rejectedTarget, { message: "route_unavailable" });
+        assert.deepInclude(yield* service.read(unsupported.dispatchRequestId), {
+          result: "never_started",
+          refusalCode: "route_unavailable",
+        });
       });
       yield* run.pipe(Effect.provide(runtime));
     }),

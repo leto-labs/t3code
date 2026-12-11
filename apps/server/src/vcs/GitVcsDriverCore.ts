@@ -1213,6 +1213,61 @@ const windowsLongPathConfigEnv = (
 ): NodeJS.ProcessEnv =>
   platform === "win32" ? gitConfigEnv(env, "core.longpaths", "true", platform) : {};
 
+export const resolvePinnedGitBase = Effect.fn("GitVcsDriver.resolvePinnedGitBase")(
+  function* (
+    git: Pick<GitVcsDriver.GitVcsDriver["Service"], "execute">,
+    input: {
+      readonly cwd: string;
+      readonly baseSha: string;
+      readonly fetchRemote?: string | undefined;
+      readonly fetchBranch?: string | undefined;
+    },
+  ) {
+    const { baseSha, fetchRemote, fetchBranch } = input;
+    if (!/^[0-9a-f]{40}$/.test(baseSha)) return false;
+    const run = (args: readonly string[]) =>
+      git.execute({
+        operation: "GitVcsDriver.resolvePinnedGitBase",
+        cwd: input.cwd,
+        args,
+        allowNonZeroExit: true,
+        timeoutMs: 15_000,
+        maxOutputBytes: 64 * 1024,
+        env: { GIT_TERMINAL_PROMPT: "0" },
+      });
+    if (fetchRemote !== undefined) {
+      if (fetchRemote === "" || /^[./-]/.test(fetchRemote) || /[:\\\r\n]/.test(fetchRemote))
+        return false;
+      const remotes = yield* run(["remote"]);
+      if (
+        remotes.exitCode !== 0 ||
+        remotes.stdoutTruncated ||
+        !remotes.stdout.split(/\r?\n/).includes(fetchRemote)
+      )
+        return false;
+    }
+    const hasCommit = run(["cat-file", "-e", `${baseSha}^{commit}`]).pipe(
+      Effect.flatMap((result) =>
+        result.exitCode === 0
+          ? run(["cat-file", "-t", baseSha]).pipe(
+              Effect.map((type) => type.exitCode === 0 && type.stdout.trim() === "commit"),
+            )
+          : Effect.succeed(false),
+      ),
+    );
+    if (yield* hasCommit) return true;
+    if (fetchRemote === undefined) return false;
+    const fetched = yield* run(["fetch", "--no-tags", "--", fetchRemote, baseSha]);
+    if (fetched.exitCode !== 0 && fetchBranch !== undefined && !fetchBranch.startsWith("-")) {
+      const branch = `refs/heads/${fetchBranch}`;
+      const checked = yield* run(["check-ref-format", branch]);
+      if (checked.exitCode === 0) yield* run(["fetch", "--no-tags", "--", fetchRemote, branch]);
+    }
+    return yield* hasCommit;
+  },
+  Effect.orElseSucceed(() => false),
+);
+
 export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;

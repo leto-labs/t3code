@@ -629,6 +629,7 @@ const ManagedLaunchThreadStamp = Schema.Struct({
   dispatchRequestId: OrchestrationV2DispatchRequestId,
   projectId: ProjectId,
   notifyParentOnComplete: Schema.optional(Schema.Literals(["never", "on_failure", "always"])),
+  autoPoolThreadClass: Schema.optional(Schema.Literals(["ephemeral", "long_lived"])),
 });
 
 export const OrchestrationV2AppThread = Schema.Struct({
@@ -2846,6 +2847,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
+  managedChild: Schema.optionalKey(Schema.Literal(true)),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
@@ -2943,6 +2945,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   ),
   historyOrigin: OrchestrationV2ThreadShell.fields.historyOrigin,
   linkOrigin: OrchestrationV2ThreadShell.fields.linkOrigin,
+  managedChild: OrchestrationV2ThreadShell.fields.managedChild,
   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
   handoff: OrchestrationV2ThreadShell.fields.handoff,

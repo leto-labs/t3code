@@ -1,3 +1,4 @@
+import { scrubClaimCredential } from "../managedLaunch/claimProcessEnvironment.ts";
 import { StoreEpochService } from "../managedLaunch/StoreEpoch.ts";
 import {
   CommandId,
@@ -451,7 +452,8 @@ const layerBase: Layer.Layer<
       const latestSubagents = new Map<NodeId, OrchestrationV2Subagent>();
       return Effect.forEach(
         events,
-        (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> => {
+        (rawEvent): Effect.Effect<OrchestrationV2DomainEvent, unknown> => {
+          const event = scrubClaimCredential(rawEvent);
           if (event.type === "turn-item.updated") {
             return turnItemPositions
               .normalize(
@@ -528,6 +530,29 @@ const layerBase: Layer.Layer<
           else yield* recordProjectedSequence(sequence);
         }
         if (Option.isSome(epochs)) {
+          for (const { event } of storedEvents) {
+            if (
+              event.type !== "provider-turn.updated" ||
+              event.payload.ordinal !== 1 ||
+              event.payload.startedAt === null ||
+              event.payload.promptDropped === true
+            )
+              continue;
+
+            const { executionInstanceId, model, nodeId, serviceTier } = event.payload;
+            yield* sql`
+              UPDATE managed_launch_requests
+              SET payload_json = json_patch(payload_json, json_object('realizedRoute',
+                json_object(
+                  'model', COALESCE(${model ?? null}, json_extract(payload_json, '$.realizedRoute.model')),
+                  'serviceTier', COALESCE(${serviceTier ?? null}, json_extract(payload_json, '$.realizedRoute.serviceTier')),
+                  'accountRef', COALESCE(${executionInstanceId ?? null}, json_extract(payload_json, '$.realizedRoute.accountRef'))
+                )
+              ))
+              WHERE thread_id = ${event.threadId} AND node_id = ${nodeId}
+                AND launch_path = 'daemon' AND state IN ('pending', 'started')
+            `;
+          }
           const sealed = storedEvents.filter(
             ({ event }) =>
               event.type === "thread.delegation-sealed" &&

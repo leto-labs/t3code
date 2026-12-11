@@ -1,6 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
+import { AutoPoolThreadClass } from "./autoPoolHints.ts";
 import { EnvironmentId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   OrchestrationV2BeadId,
@@ -171,18 +172,28 @@ export type ManagedLaunchClaimCredential = typeof ManagedLaunchClaimCredential.T
 export const isManagedLaunchDeadlineExpired = (startDeadline: string, nowMs: number) =>
   nowMs > Date.parse(startDeadline);
 
-const routeArm = strict(
-  Schema.Struct({
-    providerInstanceId: id,
-    model: id,
-    effort: Schema.optional(id),
-    serviceTier: Schema.optional(ProviderTurnServiceTier),
-  }),
-);
+const routeArmFields = {
+  providerInstanceId: id,
+  model: id,
+  effort: Schema.optional(id),
+  serviceTier: Schema.optional(ProviderTurnServiceTier),
+};
+const ManagedLaunchRouteArm = strict(Schema.Struct(routeArmFields));
+
+export const ManagedLaunchRealizedRoute = Schema.Struct({
+  ...routeArmFields,
+  autoPoolThreadClass: Schema.optionalKey(AutoPoolThreadClass),
+  poolInstanceId: Schema.optionalKey(id),
+  accountRef: Schema.optionalKey(id),
+});
+
+export const ManagedLaunchResolveResponse = Schema.Struct({
+  realizedRoute: ManagedLaunchRealizedRoute,
+});
 
 const managedLaunchRoutePolicy = strict(
   Schema.Struct({
-    preferred: Schema.Array(routeArm).check(Schema.isMinLength(1)),
+    preferred: Schema.Array(ManagedLaunchRouteArm).check(Schema.isMinLength(1)),
     allowedProviders: Schema.optional(Schema.Array(id)),
     maxServiceTier: Schema.optional(ProviderTurnServiceTier),
     fastMode: Schema.optional(Schema.Boolean),
@@ -382,7 +393,7 @@ const startedResponse = Schema.Struct({
   sealedAt: Schema.NullOr(ManagedLaunchUtcTimestamp),
   worktreePath: Schema.NullOr(id),
   branch: Schema.NullOr(id),
-  realizedRoute: Schema.optionalKey(routeArm),
+  realizedRoute: Schema.optionalKey(ManagedLaunchRealizedRoute),
   baseSha: Schema.optionalKey(baseSha),
 });
 const neverStartedResponse = Schema.Struct({

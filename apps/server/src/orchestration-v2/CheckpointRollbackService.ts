@@ -414,7 +414,12 @@ export const layer: Layer.Layer<
       const existingSession = context.providerSession;
       const session = yield* sessions.open({
         threadId: input.threadId,
-        autoPoolThreadClass: isDelegatedAppThread(context.thread) ? "ephemeral" : "long_lived",
+        autoPoolThreadClass:
+          context.thread.managedLaunch?.autoPoolThreadClass ??
+          (context.thread.managedLaunch?.launchPath === "daemon" ||
+          isDelegatedAppThread(context.thread)
+            ? "ephemeral"
+            : "long_lived"),
         projectId: context.thread.projectId,
         providerSessionId: providerThread.providerSessionId,
         modelSelection,

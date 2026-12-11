@@ -21,6 +21,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
@@ -54,6 +55,8 @@ import * as Statement from "effect/sql/Statement";
 import { vi } from "vite-plus/test";
 import * as ServerSettings from "../serverSettings.ts";
 import { LIVE_STREAM_MAX_ITEMS, LiveStreamBufferError } from "./LiveStreamBudget.ts";
+import managedLaunchVectors from "../../../../packages/contracts/src/__fixtures__/managedLaunchV1Vectors.json" with { type: "json" };
+import { StoreEpochService } from "../managedLaunch/StoreEpoch.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -730,7 +733,161 @@ it.effect.each([false])("groups shutdown commits with rollback=%s", (fail) => {
   );
 });
 
+it.effect("records the account that served the first managed turn in its receipt", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const happenedAt = DateTime.formatIso(now);
+    const baseThread = makeThread(ThreadId.make("managed-pool-thread"), now);
+    const parentId = ThreadId.make("managed-parent");
+    const thread = {
+      ...baseThread,
+      lineage: {
+        rootThreadId: parentId,
+        parentThreadId: parentId,
+        relationshipToParent: "subagent",
+      },
+      managedLaunch: {
+        launchPath: "daemon",
+        beadId: "example-bead",
+        dispatchRequestId: "managed-pool-dispatch",
+        projectId: baseThread.projectId,
+        notifyParentOnComplete: "never",
+      },
+    } satisfies OrchestrationV2AppThread;
+    const rootNodeId = NodeId.make("managed-root-node");
+    const account = ProviderInstanceId.make("example-account");
+    const route = JSON.stringify({
+      realizedRoute: {
+        poolInstanceId: providerInstanceId,
+        providerInstanceId,
+        model: "selected-model",
+        serviceTier: "standard",
+      },
+    });
+    yield* sql`
+      INSERT INTO managed_launch_requests (
+        dispatch_request_id, launch_path, project_id, bead_id, state, request_digest,
+        payload_json, thread_id, node_id, store_epoch, launch_seq, created_at, updated_at
+      ) VALUES (
+        'managed-pool-dispatch', 'daemon', ${thread.projectId}, 'example-bead',
+        'pending', 'test-digest', ${route}, ${thread.id}, ${rootNodeId}, 'test-epoch', 1,
+        ${happenedAt}, ${happenedAt}
+      )
+    `;
+    yield* sink.write({
+      events: [
+        threadCreatedEvent({ id: "managed-pool-thread-created", thread, now }),
+        {
+          id: EventId.make("managed-pool-turn"),
+          type: "provider-turn.updated",
+          threadId: thread.id,
+          driver: providerDriver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: ProviderTurnId.make("managed-pool-turn"),
+            providerThreadId: ProviderThreadId.make("managed-pool-provider-thread"),
+            nodeId: rootNodeId,
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "running",
+            startedAt: now,
+            completedAt: null,
+            executionInstanceId: account,
+            serviceTier: "priority",
+            model: "reported-model",
+          },
+        },
+      ],
+    });
+    const index = yield* projections.listActiveShellIndex();
+    assert.deepInclude(
+      index.find(({ id }) => id === thread.id),
+      { managedChild: true },
+    );
+    const shell = yield* projections
+      .readShellSnapshot({ threadIds: [thread.id] })
+      .pipe(Effect.flatten);
+    assert.isTrue(shell.threads[0]?.managedChild);
+    const [receipt] = yield* sql<{ payload_json: string }>`
+      SELECT payload_json FROM managed_launch_requests WHERE thread_id = ${thread.id}
+    `;
+    assert.deepEqual(JSON.parse(receipt!.payload_json), {
+      realizedRoute: {
+        poolInstanceId: providerInstanceId,
+        providerInstanceId,
+        model: "reported-model",
+        serviceTier: "priority",
+        accountRef: account,
+      },
+    });
+  }).pipe(Effect.provide(layerTest.pipe(Layer.provide(Layer.mock(StoreEpochService)({}))))),
+);
+
 it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
+  it.effect("scrubs a worker's claim credential from live, projected and stored tool output", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const thread = makeThread(ThreadId.make("credential-echo"), now);
+      const token = managedLaunchVectors.claimCredentialDaemon.envToken;
+      const source = 'const kind = "t3.claim_credential.v1";';
+      const id = EventId.make("credential-echo");
+      const written = yield* sink.write({
+        events: [
+          threadCreatedEvent({ id: "credential-echo-created", thread, now }),
+          {
+            id,
+            type: "turn-item.updated",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("credential-echo"),
+              type: "dynamic_tool",
+              threadId: thread.id,
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "running",
+              title: "Test tool",
+              toolName: "echo",
+              input: {},
+              output: {
+                stdout: `T3CODE_CLAIM_CREDENTIAL=${token}\nstandalone: ${token}`,
+                raw: managedLaunchVectors.claimCredentialDaemon.envelope,
+                source,
+              },
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+      const records = yield* projections.getThreadRecords(thread.id, ["turnItems"]);
+      const rows = yield* sql`SELECT payload_json FROM orchestration_events WHERE event_id = ${id}`;
+      assert.lengthOf(rows, 1);
+      const representations = [written, records.turnItems, rows];
+      for (const data of representations) {
+        const cleaned = JSON.stringify(data);
+        assert.notInclude(cleaned, token);
+        assert.match(cleaned, /T3CODE_CLAIM_CREDENTIAL=\[redacted\]/);
+        assert.include(cleaned, "standalone: [redacted]");
+        assert.include(cleaned.replaceAll("\\", ""), source);
+      }
+    }),
+  );
+
   it.effect("projects oversized tool bodies once before replay and live RPC retention", () =>
     Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;

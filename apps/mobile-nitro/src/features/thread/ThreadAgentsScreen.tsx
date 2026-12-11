@@ -39,7 +39,11 @@ import { environmentPresentations } from "../../state/environments.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentThreadDetails, threadEnvironment } from "../../state/threads.ts";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -276,6 +280,18 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   }));
   const turn = useAtomValue(environmentThreadDetails.turnSubagentsAtom(threadRef));
   const subagents = turn?.subagents ?? [];
+  const childThreads = useAtomValue(
+    environmentThreadShells.childAgentThreadsAtom(threadRef),
+  ).filter(
+    (child) =>
+      !subagents.some(
+        (agent) =>
+          (child.environmentId === threadRef.environmentId &&
+            child.threadId === agent.childThreadId) ||
+          (child.environmentId === agent.remoteChild?.environmentId &&
+            child.threadId === agent.remoteChild.threadId),
+      ),
+  );
   const workflowGroups = useMemo(
     () =>
       new Map(
@@ -338,7 +354,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       {inspector === undefined ? null : <NavigationBar title={{ text: m(msg("Agents")) }} />}
       <ScrollPage paddingHorizontal={20} paddingBottom={24}>
-        {subagents.length === 0 ? (
+        {subagents.length === 0 && childThreads.length === 0 ? (
           <Text
             key="empty"
             fontSize={14}
@@ -381,6 +397,17 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
             );
           })
         )}
+        {childThreads.map((child) => (
+          <Pressable
+            key={`${child.environmentId}:${child.threadId}`}
+            layout={{ minHeight: 44, justifyContent: "center" }}
+            onPress={() => open(child, child.title)}
+          >
+            <Text fontSize={14} color={theme.foreground}>
+              {child.title}
+            </Text>
+          </Pressable>
+        ))}
       </ScrollPage>
     </View>
   );
@@ -454,7 +481,10 @@ export function ThreadStatusPills(props: {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const turn = useAtomValue(environmentThreadDetails.turnSubagentsAtom(props.threadRef));
-  const agents = resolveSubagentPillSegment(turn, m);
+  const childThreads = useAtomValue(environmentThreadShells.childAgentThreadsAtom(props.threadRef));
+  const agents =
+    (turn !== null && turn.liveCount > 0 ? resolveSubagentPillSegment(turn, m) : null) ??
+    (childThreads.some((child) => child.active) ? { label: m(msg("Agents")) } : null);
   if (agents === null) return <QueuedPill target={props.threadRef} count={props.queuedCount} />;
   return (
     <View layout={{ flexDirection: "row", justifyContent: "center", gap: 8 }}>

@@ -187,6 +187,7 @@ describe("omitIdleSubagentShells", () => {
     const threads = [
       row("root", null),
       row("idle", "root"),
+      row("silent-managed", "root", { managedChild: true }),
       row("running", "root", { activityRunStatus: "running" }),
       row("queued", "root", { status: "queued" }),
       row("asking", "root", {
@@ -208,6 +209,7 @@ describe("omitIdleSubagentShells", () => {
     ];
     expect(omitIdleSubagentShells(threads).map((thread) => thread.id)).toEqual([
       "root",
+      "silent-managed",
       "running",
       "queued",
       "asking",
@@ -230,7 +232,9 @@ describe("omitIdleSubagentShells", () => {
             title: "Remote parent",
           },
         });
-        const threads = [root, delegated];
+        const managed = row("managed", "root", { managedChild: true });
+        const sealed = row("sealed-managed", "root");
+        const threads = [root, delegated, managed, sealed];
         const result = yield* loadSubscriberShellSnapshot({
           sql,
           listShellIndex: Effect.succeed(
@@ -245,6 +249,7 @@ describe("omitIdleSubagentShells", () => {
               snoozedUntil: thread.snoozedUntil ?? null,
               settledOverride: thread.settledOverride ?? null,
               settledAt: thread.settledAt ?? null,
+              ...(thread.managedChild === true ? { managedChild: true as const } : {}),
               mayBeLive: false,
               hasRemoteTasks: false,
             })),
@@ -268,6 +273,7 @@ describe("omitIdleSubagentShells", () => {
         expect(result.snapshot.threads.map((thread) => thread.id)).toEqual([
           "root",
           "remote-child",
+          "managed",
         ]);
         expect(result.subagentThreadIds.has("remote-child")).toBe(true);
         expect(

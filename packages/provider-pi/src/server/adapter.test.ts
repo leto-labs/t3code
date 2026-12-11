@@ -1524,7 +1524,12 @@ describe("PiAdapterV2", () => {
         browserToolsAvailable: true,
       });
       const fake = yield* makeFakePi;
-      yield* openRuntime(fake);
+      yield* openRuntime(fake).pipe(
+        Effect.provideService(ProviderAdapter.ClaimProcessEnvironment, {
+          threadId: THREAD_ID,
+          T3CODE_CLAIM_CREDENTIAL: "test-claim",
+        }),
+      );
       const spawn = fake.lastSpawn();
       assert.isTrue(spawn.args.includes("--extension"));
       const extensions = spawn.args.flatMap((arg, index) =>
@@ -1539,6 +1544,7 @@ describe("PiAdapterV2", () => {
       assert.equal(spawn.env.T3_MCP_BEARER_TOKEN, "secret-pi-token");
       assert.equal(spawn.env.T3_PI_RUNTIME_MODE, "full-access");
       assert.equal(spawn.env.T3CODE_THREAD_ID, THREAD_ID);
+      assert.equal(spawn.env.T3CODE_CLAIM_CREDENTIAL, "test-claim");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

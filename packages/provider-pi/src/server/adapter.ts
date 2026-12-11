@@ -487,6 +487,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
     });
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    supportsClaimProcessEnvironment: true,
     instanceId: options.instanceId,
     driver: PI_PROVIDER,
     getCapabilities: Effect.fn("PiAdapter.getCapabilities")(function () {
@@ -500,6 +501,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
     ) {
       if (input.runtimePolicy.interactionMode === "plan")
         return yield* protocolError("Pi does not support dedicated Plan mode");
+      const claimEnvironment = yield* ProviderAdapter.claimProcessEnvironmentFor(input.threadId);
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
@@ -554,6 +556,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               ...ProviderAdapter.withoutDelegatedProcessEnvironment(options.environment),
               T3CODE_THREAD_ID: input.threadId,
               ...ProviderAdapter.delegatedProcessEnvironment(input.runtimePolicy),
+              ...claimEnvironment,
             },
             mcpSession,
             extensionPath,

@@ -8,6 +8,7 @@ import {
   managedLaunchErrorHttpStatus,
   canonicalizeJcs,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -72,8 +73,17 @@ const dispatchId = Effect.map(HttpServerRequest.HttpServerRequest, (request) =>
   parseDispatchId(request.url),
 );
 
-const internalError = Effect.gen(function* () {
-  yield* Effect.logError("Managed launch request failed unexpectedly.");
+const internalError = Effect.fnUntraced(function* (cause: Cause.Cause<unknown>) {
+  const error = Cause.squash(cause);
+  const errorTag =
+    typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string"
+      ? error._tag
+      : error instanceof Error
+        ? error.name
+        : "UnknownError";
+  yield* Effect.logError("Managed launch request failed unexpectedly.").pipe(
+    Effect.annotateLogs({ code: "internal_error", subsystem: "managed_launch", errorTag }),
+  );
   const snapshot = yield* (yield* ManagedLaunchService).snapshot().pipe(Effect.option);
   return json(
     {
@@ -87,26 +97,24 @@ const internalError = Effect.gen(function* () {
   );
 });
 
-const operator = Effect.fn("ManagedLaunchHttp.operator")(
-  function* <A, E, R>(
-    scope: typeof AuthOrchestrationLaunchScope | typeof AuthOrchestrationReadScope,
-    handle: Effect.Effect<A, E, R>,
-  ) {
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    if (!/^Bearer \S+$/i.test(request.headers.authorization ?? "")) {
-      return json({ code: "unauthorized" }, 401);
-    }
-    const auth = yield* EnvironmentAuth;
-    const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.result);
-    if (session._tag === "Failure") {
-      if (isServerAuthInternalError(session.failure)) return yield* internalError;
-      return json({ code: "unauthorized" }, 401);
-    }
-    if (!session.success.scopes.includes(scope)) return problem("insufficient_scope");
-    return yield* handle;
-  },
-  Effect.catchCause(() => internalError),
-);
+const operator = Effect.fn("ManagedLaunchHttp.operator")(function* <A, E, R>(
+  scope: typeof AuthOrchestrationLaunchScope | typeof AuthOrchestrationReadScope,
+  handle: Effect.Effect<A, E, R>,
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  if (!/^Bearer \S+$/i.test(request.headers.authorization ?? "")) {
+    return json({ code: "unauthorized" }, 401);
+  }
+  const auth = yield* EnvironmentAuth;
+  const session = yield* auth.authenticateHttpRequest(request).pipe(Effect.result);
+  if (session._tag === "Failure") {
+    if (isServerAuthInternalError(session.failure))
+      return yield* internalError(Cause.fail(session.failure));
+    return json({ code: "unauthorized" }, 401);
+  }
+  if (!session.success.scopes.includes(scope)) return problem("insufficient_scope");
+  return yield* handle;
+}, Effect.catchCause(internalError));
 
 const reply = (result: Record<string, unknown>, success = 200) =>
   json(result, isErrorCode(result.code) ? managedLaunchErrorHttpStatus(result.code) : success);
@@ -182,7 +190,7 @@ export const layer = HttpRouter.addAll([
         : result.status === 409
           ? problem("delegation_sealed")
           : json({ code: "identity_unavailable" }, result.status);
-    }).pipe(Effect.catchCause(() => internalError)),
+    }).pipe(Effect.catchCause(internalError)),
   ),
   HttpRouter.route(
     "GET",

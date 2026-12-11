@@ -3070,20 +3070,28 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
   const openWith = (
     cli: ReturnType<typeof makeFakeClaudeCli>,
     native?: ProviderEventLoggers.EventNdjsonLogger,
+    managed?: { readonly resume: boolean },
   ) =>
     Effect.gen(function* () {
       const runner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
       return yield* runner.open({
         threadId: ThreadId.make("thread-claude-mcp-channel"),
         providerSessionId: ProviderSessionId.make("provider-session-claude-mcp-channel"),
+        ...(managed === undefined
+          ? {}
+          : {
+              delegation: { beadId: "example-bead", dispatchRequestId: "example-dispatch" },
+              claimEnvironment: { T3CODE_CLAIM_CREDENTIAL: "test-claim" },
+              ...(managed.resume ? { resume: true as const } : {}),
+            }),
         options: {
           ...ClaudeAdapterV2.makeClaudeQueryOptions({
             modelSelection: CLAUDE_TEST_MODEL_SELECTION,
             nativeThreadId: "native-thread-claude-mcp-channel",
             title: "Existing T3 title",
-            resume: false,
+            resume: managed?.resume ?? false,
             cwd: null,
-            environment: { PATH: "/usr/bin" },
+            environment: { PATH: "/usr/bin", T3CODE_CLAIM_CREDENTIAL: "inherited-test-claim" },
             mcpServers: { "t3-code": t3McpServer },
           }),
           pathToClaudeCodeExecutable: "/opt/claude/cli.js",
@@ -3117,7 +3125,23 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
       assert.notInclude(spawned, "--title");
       assert.notInclude(spawned, "--mcp-config");
       assert.notInclude(spawned, "dummy-mcp-credential");
+      assert.notInclude(spawned, "inherited-test-claim");
     }),
+  );
+  it.effect.each([false, true])(
+    "passes the thread credential through the CLI spawn (resume: %s)",
+    (resume) =>
+      Effect.gen(function* () {
+        const cli = makeFakeClaudeCli();
+        const session = yield* openWith(cli, undefined, { resume });
+        yield* session.close;
+        assert.deepInclude(cli.spawns[0]?.env, {
+          T3CODE_THREAD_ID: "thread-claude-mcp-channel",
+          T3CODE_BEAD_ID: "example-bead",
+          T3CODE_DISPATCH_REQUEST_ID: "example-dispatch",
+          T3CODE_CLAIM_CREDENTIAL: "test-claim",
+        });
+      }),
   );
 });
 

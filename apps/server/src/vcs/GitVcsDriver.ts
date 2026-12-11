@@ -3033,6 +3033,8 @@ export const make = Effect.gen(function* () {
 export const layerVcs = Layer.effect(VcsDriver.VcsDriver, makeVcsDriver);
 export const layer = Layer.effect(GitVcsDriver, make).pipe(Layer.provide(CheckoutCloner.layer));
 
+export { resolvePinnedGitBase } from "./GitVcsDriverCore.ts";
+
 export const findRegisteredWorktreePath = Effect.fn("GitVcsDriver.findRegisteredWorktreePath")(
   function* (workspaceRoot: string, requestedPath: string) {
     const git = yield* GitVcsDriver;

@@ -2034,6 +2034,7 @@ it.layer(
           PORT: "5173",
           T3CODE_PORT: "3773",
           T3CODE_THREAD_ID: "server-thread",
+          T3CODE_CLAIM_CREDENTIAL: "inherited-test-credential",
           VITE_DEV_SERVER_URL: "http://localhost:5173",
           TEST_TERMINAL_KEEP: "keep-me",
           TMUX: "/tmp/tmux-1000/default,1234,0",
@@ -2046,7 +2047,12 @@ it.layer(
       yield* manager.open(
         openInput({
           terminalId: "explicit",
-          env: { TMUX_PANE: "%9", T3CODE_THREAD_ID: "client-thread" },
+          env: {
+            TMUX_PANE: "%9",
+            T3CODE_THREAD_ID: "client-thread",
+            T3CODE_CLAIM_CREDENTIAL: "override-test-credential",
+            T3_MANAGED_LAUNCH_NEW_SETTING: "override-test-setting",
+          },
         }),
       );
       const spawnInput = ptyAdapter.spawnInputs[0];
@@ -2060,6 +2066,9 @@ it.layer(
       expect(spawnInput.env.T3_MANAGED_LAUNCH_CLAIM_KEY_ID).toBeUndefined();
       expect(spawnInput.env.PORT).toBeUndefined();
       expect(spawnInput.env.T3CODE_PORT).toBeUndefined();
+      expect(spawnInput.env.T3CODE_CLAIM_CREDENTIAL).toBeUndefined();
+      expect(ptyAdapter.spawnInputs[1]?.env.T3CODE_CLAIM_CREDENTIAL).toBeUndefined();
+      expect(ptyAdapter.spawnInputs[1]?.env.T3_MANAGED_LAUNCH_NEW_SETTING).toBeUndefined();
       expect(spawnInput.env.T3CODE_THREAD_ID).toBe("thread-1");
       expect(ptyAdapter.spawnInputs[1]?.env.T3CODE_THREAD_ID).toBe("thread-1");
       expect(spawnInput.env.VITE_DEV_SERVER_URL).toBeUndefined();

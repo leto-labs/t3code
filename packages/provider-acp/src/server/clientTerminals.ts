@@ -1,3 +1,4 @@
+import { isDelegatedProcessEnvironmentKey } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Channel from "effect/Channel";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -251,16 +252,16 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
             Object.entries(options.environment ?? (yield* HostProcess.Environment)).filter(
               ([name]) =>
                 !name.toUpperCase().startsWith("T3_ACP_MCP_") &&
-                !["T3CODE_THREAD_ID", "T3CODE_BEAD_ID", "T3CODE_DISPATCH_REQUEST_ID"].includes(
-                  name.toUpperCase(),
-                ),
+                !isDelegatedProcessEnvironmentKey(name),
             ),
           );
           const sessionEnvironment = options.environmentForSession?.(request.sessionId);
           const environment = mergeEnvironments(isWindows, [
             Object.entries(inheritedEnvironment),
             Object.entries(sessionEnvironment ?? {}),
-            (request.env ?? []).map((variable) => [variable.name, variable.value] as const),
+            (request.env ?? [])
+              .filter(({ name }) => !isDelegatedProcessEnvironmentKey(name))
+              .map((variable) => [variable.name, variable.value] as const),
           ]);
           // Agents that send shell source write bash; Node's shell on Windows is cmd.exe.
           const gitExecutable =

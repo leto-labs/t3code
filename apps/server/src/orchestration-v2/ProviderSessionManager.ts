@@ -1,3 +1,4 @@
+import { makeClaimProcessEnvironmentIssuer } from "../managedLaunch/claimProcessEnvironment.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -521,6 +522,7 @@ export const layerWithOptions = (
     ProviderSessionManagerV2,
     Effect.gen(function* () {
       const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+      const issueClaimProcessEnvironment = yield* makeClaimProcessEnvironmentIssuer;
       const fileSystem = yield* FileSystem.FileSystem;
       const mcpSessionRegistry = yield* McpSessionRegistry.McpSessionRegistry;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -535,16 +537,21 @@ export const layerWithOptions = (
         if (names.length === 0) return tools;
         const environment = yield* HostProcess.Environment;
         // Read each time, so a token rotated in the shell profile reaches the next session.
-        const unset = names.filter((name) => environment[name] === undefined);
+        const unset = names.filter(
+          (name) =>
+            environment[name] === undefined &&
+            !ProviderAdapter.isDelegatedProcessEnvironmentKey(name),
+        );
         const shell: Partial<Record<string, string>> =
           unset.length === 0 || Option.isNone(spawner)
             ? {}
             : yield* readLoginShellVariables(unset).pipe(
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner.value),
               );
-        const expanded = expandEnvironmentReferences(
-          tools.servers,
-          (name) => environment[name] ?? shell[name],
+        const expanded = expandEnvironmentReferences(tools.servers, (name) =>
+          ProviderAdapter.isDelegatedProcessEnvironmentKey(name)
+            ? undefined
+            : (environment[name] ?? shell[name]),
         );
         if (expanded.missing.length > 0) {
           yield* Effect.logWarning("Left out MCP servers whose environment variables aren't set.", {
@@ -3808,6 +3815,21 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
+              const appThread = yield* projectionStore
+                .getThread(input.threadId)
+                .pipe(Effect.option);
+              if (
+                Option.isSome(appThread) &&
+                appThread.value.managedLaunch !== undefined &&
+                adapter.supportsClaimProcessEnvironment !== true
+              ) {
+                return yield* openError(
+                  "This provider does not support managed launch process credentials.",
+                );
+              }
+              const claimEnvironment = Option.isSome(appThread)
+                ? yield* issueClaimProcessEnvironment(appThread.value)
+                : {};
               const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
               const prepared = yield* prepareMcpSession(
                 input.threadId,
@@ -3860,6 +3882,10 @@ export const layerWithOptions = (
                 )
                 .pipe(
                   Effect.provideService(Scope.Scope, sessionScope),
+                  Effect.provideService(ProviderAdapter.ClaimProcessEnvironment, {
+                    threadId: input.threadId,
+                    ...claimEnvironment,
+                  }),
                   // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
                   Effect.onError(() =>
                     dropReservation.pipe(

@@ -6,7 +6,7 @@ import {
   ThreadId,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -58,58 +58,78 @@ it.effect("attributes forwarded native subagents to their pool member", () =>
       capabilities: CodexAutoCapabilities,
       quotaFailure: () => undefined,
       router: {
-        reserve: () =>
-          Effect.succeed({
-            ...member,
-            modelSelection: { ...modelSelection, instanceId: member.instance.instanceId },
+        reserve: (_threadId, _selection, _projectId, _exclude, threadClass) =>
+          Effect.sync(() => {
+            expect(threadClass).toBe("ephemeral");
+            return {
+              ...member,
+              modelSelection: { ...modelSelection, instanceId: member.instance.instanceId },
+            };
           }),
         release: () => Effect.void,
+        preview: unused,
         reserveCurrent: unused,
         hasUsageAllowance: unused,
         normalizeSelection: unused,
         refreshUsage: unused,
         refreshStale: unused,
       },
-      openNative: () =>
-        Effect.succeed({
-          instanceId: poolId,
-          driver,
-          providerSessionId,
-          providerSession: {
-            id: providerSessionId,
+      openNative: (_member, sessionInput) =>
+        Effect.gen(function* () {
+          expect(yield* ProviderAdapter.claimProcessEnvironmentFor(sessionInput.threadId)).toEqual({
+            T3CODE_CLAIM_CREDENTIAL: "test-claim",
+          });
+          expect(
+            yield* ProviderAdapter.claimProcessEnvironmentFor(ThreadId.make("unrelated")),
+          ).toEqual({});
+          return {
+            instanceId: poolId,
             driver,
-            providerInstanceId: poolId,
-            status: "ready",
-            cwd: "/test-workspace",
-            model: CODEX_AUTO_MODEL,
-            capabilities: CodexAutoCapabilities,
-            createdAt: now,
-            updatedAt: now,
-            lastError: null,
-          },
-          isReusable: Effect.succeed(true),
-          events: Stream.make(
-            update,
-            { ...update, subagent: { ...subagent, executionInstanceId: poolId } },
-            { ...update, subagent: { ...subagent, executionInstanceId: executingSeat } },
-          ),
-          ensureThread: unused,
-          resumeThread: unused,
-          startTurn: unused,
-          steerTurn: unused,
-          interruptTurn: unused,
-          respondToRuntimeRequest: unused,
-          readThreadSnapshot: unused,
-          rollbackThread: unused,
-          forkThread: unused,
+            providerSessionId,
+            providerSession: {
+              id: providerSessionId,
+              driver,
+              providerInstanceId: poolId,
+              status: "ready",
+              cwd: "/test-workspace",
+              model: CODEX_AUTO_MODEL,
+              capabilities: CodexAutoCapabilities,
+              createdAt: now,
+              updatedAt: now,
+              lastError: null,
+            },
+            isReusable: Effect.succeed(true),
+            events: Stream.make(
+              update,
+              { ...update, subagent: { ...subagent, executionInstanceId: poolId } },
+              { ...update, subagent: { ...subagent, executionInstanceId: executingSeat } },
+            ),
+            ensureThread: unused,
+            resumeThread: unused,
+            startTurn: unused,
+            steerTurn: unused,
+            interruptTurn: unused,
+            respondToRuntimeRequest: unused,
+            readThreadSnapshot: unused,
+            rollbackThread: unused,
+            forkThread: unused,
+          };
         }),
     });
-    const session = yield* adapter.openSession({
-      threadId,
-      providerSessionId,
-      modelSelection,
-      runtimePolicy: { cwd: null, runtimeMode: "full-access", interactionMode: "default" },
-    });
+    const session = yield* adapter
+      .openSession({
+        threadId,
+        autoPoolThreadClass: "ephemeral",
+        providerSessionId,
+        modelSelection,
+        runtimePolicy: { cwd: null, runtimeMode: "full-access", interactionMode: "default" },
+      })
+      .pipe(
+        Effect.provideService(ProviderAdapter.ClaimProcessEnvironment, {
+          threadId,
+          T3CODE_CLAIM_CREDENTIAL: "test-claim",
+        }),
+      );
     expect(yield* session.events.pipe(Stream.take(3), Stream.runCollect)).toEqual([
       { ...update, subagent: { ...subagent, executionInstanceId: member.instance.instanceId } },
       { ...update, subagent: { ...subagent, executionInstanceId: member.instance.instanceId } },
