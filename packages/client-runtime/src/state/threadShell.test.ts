@@ -48,6 +48,9 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
   const threadFamilyAtom = (familyEnvironmentId: EnvironmentId, threadId: ThreadId) =>
     familyAtom(JSON.stringify([familyEnvironmentId, threadId]));
   const threadGroupsEnabledAtom = Atom.family((_environmentId: EnvironmentId) => Atom.make(true));
+  const hiddenThreadTagsAtom = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.make<ReadonlyArray<string> | null>(null),
+  );
   const catalogValueAtom = Atom.make({
     isReady: true,
     entries: new Map(
@@ -70,6 +73,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     registry: AtomRegistry.make(),
     snapshotAtom,
     catalogValueAtom,
+    hiddenThreadTagsAtom,
     connectionPhaseAtom,
     shellStateAtom,
     threadFamilyAtom,
@@ -80,7 +84,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
       connectionPhaseAtom,
       shellStateAtom,
       threadFamilyAtom,
-      hiddenThreadTagsAtom: () => Atom.make(null),
+      hiddenThreadTagsAtom,
       threadGroupsEnabledAtom,
     }),
   };
@@ -711,6 +715,54 @@ describe("v2 thread shell lists", () => {
     expect(isThreadWorking(registry.get(parent)!)).toBe(true);
     disposeInputs();
     disposeParent();
+    registry.dispose();
+  });
+
+  it("finds local and connected remote child agents from shells alone", () => {
+    const { registry, threads, snapshotAtom, connectionPhaseAtom, hiddenThreadTagsAtom } =
+      makeHarness([environmentId, remoteEnvironmentId]);
+    const parent = { ...v2ThreadShell, tags: ["hidden"] };
+    const localChild = {
+      ...parent,
+      id: ThreadId.make("local-child"),
+      title: "Local child",
+      managedChild: true as const,
+      status: "completed" as const,
+      lineage: {
+        ...parent.lineage,
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    const remoteChild = {
+      ...parent,
+      id: ThreadId.make("remote-child"),
+      title: "Remote child",
+      status: "completed" as const,
+      delegatedFrom: { environmentId, threadId: parent.id, title: parent.title },
+    };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [parent, localChild],
+    });
+    registry.set(snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: [remoteChild] });
+    const children = threads.childAgentThreadsAtom({ environmentId, threadId: parent.id });
+    const dispose = registry.mount(children);
+    const local = { environmentId, threadId: localChild.id, title: localChild.title, active: true };
+    const remote = {
+      environmentId: remoteEnvironmentId,
+      threadId: remoteChild.id,
+      title: remoteChild.title,
+      active: false,
+    };
+    expect(registry.get(children)).toEqual([local, remote]);
+    registry.set(connectionPhaseAtom(remoteEnvironmentId), "offline");
+    expect(registry.get(children)).toEqual([local]);
+    registry.set(hiddenThreadTagsAtom(environmentId), ["hidden"]);
+    expect(registry.get(children)).toEqual([]);
+    registry.set(hiddenThreadTagsAtom(environmentId), null);
+    expect(registry.get(children)).toEqual([local]);
+    dispose();
     registry.dispose();
   });
 

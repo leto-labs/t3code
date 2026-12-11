@@ -1,4 +1,5 @@
 import {
+  type ServerSettings,
   CodexSettings,
   ProviderDriverKind,
   ProviderSetupError,
@@ -118,9 +119,12 @@ export const makeCodexAutoProvider = Effect.fn("makeCodexAutoProvider")(function
   const readSettings = host.settings.get.pipe(
     Effect.mapError(() => failure("Codex Auto could not read provider configuration.")),
   );
-  const members = Effect.fn("members")(function* (projectId?: ProjectId) {
+  const members = Effect.fn("members")(function* (
+    projectId?: ProjectId,
+    cachedSettings?: ServerSettings,
+  ) {
     return yield* Effect.gen(function* () {
-      const settings = yield* readSettings;
+      const settings = cachedSettings ?? (yield* readSettings);
       const memberIds =
         currentAutoPool(
           settings.providerInstances,

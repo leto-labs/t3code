@@ -4,6 +4,7 @@ import {
   type ManagedLaunchManualDigestRequest,
   type ProjectId,
 } from "@t3tools/contracts";
+import { ProviderAdapterV2 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -17,6 +18,7 @@ import {
   ProjectionStoreThreadNotFoundError,
   ProjectionStoreV2,
 } from "../orchestration-v2/ProjectionStore.ts";
+import { ProviderAdapterRegistryV2 } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
@@ -66,6 +68,13 @@ export const manualAdmissionFixture = Effect.fn("manualAdmissionFixture")(functi
     Layer.mock(ProjectService)({}),
     Layer.mock(WorktreeSetupTracker)({}),
     Layer.mock(ProviderRegistry)({}),
+    Layer.mock(ProviderAdapterRegistryV2)({
+      get: (instanceId) =>
+        Effect.succeed({
+          instanceId,
+          supportsClaimProcessEnvironment: true,
+        } as ProviderAdapterV2["Service"]),
+    }),
     Layer.succeed(ServerEnvironmentIdentity, { getEnvironmentId: Effect.succeed(environmentId) }),
   );
   const runtime = yield* Layer.build(

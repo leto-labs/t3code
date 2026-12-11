@@ -25,7 +25,7 @@ import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react-native";
 import { use } from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -120,6 +120,16 @@ export function useThreadTurnSubagents(target: AgentsTarget | null): ThreadTurnS
   );
 }
 
+const EMPTY_CHILD_AGENT_THREADS_ATOM = Atom.make<readonly never[]>([]);
+
+export function useChildAgentThreads(target: AgentsTarget | null) {
+  return useAtomValue(
+    target === null
+      ? EMPTY_CHILD_AGENT_THREADS_ATOM
+      : environmentThreadShells.childAgentThreadsAtom(target),
+  );
+}
+
 export function useThreadHasSubagents(target: AgentsTarget | null): boolean {
   useMountThreadFamily(target, "badge");
   const subagentsSource = useAtomValue(
@@ -138,8 +148,13 @@ export function useThreadHasSubagents(target: AgentsTarget | null): boolean {
       : environmentThreadShells.quietThreadShellAtom(target),
     (shell) => (shell?.runningSubagentCount ?? 0) > 0,
   );
+  const childThreads = useChildAgentThreads(target);
   if (target === null) return false;
-  if (hasRunningSubagent) return true;
+  if (
+    hasRunningSubagent ||
+    childThreads.some((child) => child.environmentId !== target.environmentId)
+  )
+    return true;
   return hasAnyThreadSubagents({
     currentThreadId: target.threadId,
     projection: subagentsSource,
@@ -174,6 +189,15 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
       descendants.flatMap((row) => (row.subagent === null ? [] : [row.subagent])),
     ),
   ];
+  const linkedChildren = useChildAgentThreads(target).filter(
+    (child) =>
+      child.environmentId !== target.environmentId &&
+      !reachSubagents.some(
+        (agent) =>
+          child.environmentId === agent.remoteChild?.environmentId &&
+          child.threadId === agent.remoteChild.threadId,
+      ),
+  );
   const reach = useLinkedThreadReach(target.environmentId, reachSubagents);
   const hasLiveAgent = overview.liveCount > 0;
 
@@ -266,7 +290,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
       contentContainerClassName="gap-4 px-5 pt-2 pb-6"
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
     >
-      {sections.length === 0 ? (
+      {sections.length === 0 && linkedChildren.length === 0 ? (
         <Text className="pt-6 text-center text-sm text-foreground-muted">
           <T>No agents yet</T>
         </Text>
@@ -304,6 +328,18 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
           );
         })
       )}
+      {linkedChildren.map((child) => (
+        <Pressable
+          key={`${child.environmentId}:${child.threadId}`}
+          className="min-h-12 justify-center border-b border-border"
+          accessibilityRole="button"
+          onPress={() => openChildThread(child, child.title)}
+        >
+          <Text className="text-sm text-foreground" numberOfLines={1}>
+            {child.title}
+          </Text>
+        </Pressable>
+      ))}
     </ScrollView>
   );
 

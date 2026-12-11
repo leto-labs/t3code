@@ -1899,6 +1899,10 @@ export function codexThreadRuntimeParams(input: {
   readonly modelSelection?: Pick<ModelSelection, "model" | "options">;
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly delegation?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId"> | undefined;
+  readonly claimEnvironment?: Pick<
+    ProviderAdapter.ClaimProcessEnvironmentVariables,
+    "T3CODE_CLAIM_CREDENTIAL"
+  >;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
 }): {
@@ -1913,6 +1917,10 @@ export function codexThreadRuntimeParams(input: {
       : {
           [PortScanner.AGENT_THREAD_ENV]: input.threadId,
           ...ProviderAdapter.delegatedProcessEnvironment(input.delegation ?? input.runtimePolicy),
+          ...input.claimEnvironment,
+          ...McpProviderSession.identityAssertionEnvironment(
+            mcpSession?.threadId === input.threadId ? mcpSession : undefined,
+          ),
         };
   const t3Server =
     mcpSession === undefined
@@ -2462,6 +2470,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   const shownMcpStartupFailures = new Map<string, Map<string, string>>();
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    supportsClaimProcessEnvironment: true,
     instanceId: adapterOptions.instanceId,
     driver: CODEX_PROVIDER,
     checksVersionAtHandshake: adapterOptions.compatibility !== undefined,
@@ -2473,6 +2482,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     }),
     openSession: Effect.fn("CodexAdapterV2.openSession")(
       function* (input) {
+        const { T3CODE_CLAIM_CREDENTIAL } = yield* ProviderAdapter.claimProcessEnvironmentFor(
+          input.threadId,
+        );
+        const threadRuntimeParams = (params: Parameters<typeof codexThreadRuntimeParams>[0]) =>
+          codexThreadRuntimeParams({
+            ...params,
+            ...(params.threadId === input.threadId && T3CODE_CLAIM_CREDENTIAL !== undefined
+              ? { claimEnvironment: { T3CODE_CLAIM_CREDENTIAL } }
+              : {}),
+          });
         const scope = yield* Scope.Scope;
         const resolvedRuntime =
           adapterOptions.resolveRuntime === undefined
@@ -9436,7 +9455,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               loadedConfig.delete(threadId);
               yield* resumeNativeThread(threadId, mcpServerNames, {
                 excludeTurns: true,
-                ...codexThreadRuntimeParams({
+                ...threadRuntimeParams({
                   backgroundCompaction: asyncCompaction,
                   threadId: turnInput.threadId,
                   delegation: turnInput.appThread,
@@ -9881,7 +9900,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 Effect.flatMap(([mcpSession, mcpServerNames, backgroundCompaction]) =>
                   resumeNativeThread(threadId, mcpServerNames, {
                     excludeTurns: true,
-                    ...codexThreadRuntimeParams({
+                    ...threadRuntimeParams({
                       backgroundCompaction,
                       threadId: providerThread.appThreadId,
                       delegation:
@@ -10072,7 +10091,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction]) =>
                 client
                   .request("thread/start", {
-                    ...codexThreadRuntimeParams({
+                    ...threadRuntimeParams({
                       backgroundCompaction,
                       threadId: threadInput.threadId,
                       mcpSession,
@@ -10136,7 +10155,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const asyncCompaction = yield* backgroundCompactionEnabled;
               const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
                 excludeTurns: true,
-                ...codexThreadRuntimeParams({
+                ...threadRuntimeParams({
                   backgroundCompaction: asyncCompaction,
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
@@ -11399,7 +11418,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 const asyncCompaction = yield* backgroundCompactionEnabled;
                 yield* resumeNativeThread(threadId, mcpServerNames, {
                   excludeTurns: true,
-                  ...codexThreadRuntimeParams({
+                  ...threadRuntimeParams({
                     backgroundCompaction: asyncCompaction,
                     threadId: threadInput.providerThread.appThreadId,
                     delegation:
@@ -11458,7 +11477,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 threadId,
                 excludeTurns: true,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
-                ...codexThreadRuntimeParams({
+                ...threadRuntimeParams({
                   backgroundCompaction: forkBackgroundCompaction,
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),

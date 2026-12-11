@@ -6141,15 +6141,20 @@ it.layer(Layer.fresh(layerManagedLaunchRuntimeTest))("delegation exit fence", (i
         contextHandoffId: null,
       };
       const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
-      for (const [launchPath, trigger] of [
-        ["daemon", "shutdown"],
-        ["daemon", "startup"],
-        ["manual", "startup"],
+      for (const [launchPath, trigger, status] of [
+        ["daemon", "shutdown", "queued"],
+        ["daemon", "startup", "queued"],
+        ["manual", "startup", "queued"],
+        ["daemon", "startup", "running"],
+        ["daemon", "shutdown", "running"],
       ] as const) {
-        const recoveryId = `${launchPath}:${trigger}`;
+        const recoveryId = `${launchPath}:${trigger}:${status}`;
+        const running = status === "running";
         const interruptedId = ThreadId.make(`thread:managed-interrupted:${recoveryId}`);
         const interruptedRunId = RunId.make(`run:${recoveryId}`);
         const continuationId = CommandId.make(`command:managed-continue:${recoveryId}`);
+        const providerThreadId = ProviderThreadId.make(`provider-thread:${recoveryId}`);
+        const backgroundTaskId = `managed-background:${recoveryId}`;
         yield* create(interruptedId).pipe(
           Effect.provideService(ManagedLaunchCreation, {
             threadId: interruptedId,
@@ -6172,12 +6177,51 @@ it.layer(Layer.fresh(layerManagedLaunchRuntimeTest))("delegation exit fence", (i
                 ...run,
                 id: interruptedRunId,
                 threadId: interruptedId,
-                status: "queued",
-                queueHeld: true,
+                status,
+                ...(running ? { startedAt: now, providerThreadId } : { queueHeld: true }),
               },
             },
           ],
         });
+        if (running) {
+          const driver = ProviderDriverKind.make("codex");
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`event:managed-provider:${recoveryId}`),
+                type: "provider-thread.updated",
+                threadId: interruptedId,
+                driver,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: providerThreadId,
+                  driver,
+                  providerInstanceId: modelSelection.instanceId,
+                  providerSessionId: null,
+                  appThreadId: interruptedId,
+                  ownerNodeId: null,
+                  nativeThreadRef: null,
+                  nativeConversationHeadRef: null,
+                  status: "active",
+                  firstRunOrdinal: 1,
+                  lastRunOrdinal: 1,
+                  pendingBackgroundTasks: [
+                    {
+                      kind: "background_task",
+                      taskId: backgroundTaskId,
+                      description: "Test command",
+                    },
+                  ],
+                  handoffIds: [],
+                  forkedFrom: null,
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+        }
         yield* outbox.enqueue([
           {
             id: continuationId,
@@ -6192,6 +6236,23 @@ it.layer(Layer.fresh(layerManagedLaunchRuntimeTest))("delegation exit fence", (i
         const recovered = yield* orchestrator.getThreadProjection(interruptedId);
         assert.isNotNull(recovered.thread.delegationSealedAt);
         assert.equal(recovered.runs[0]?.status, "cancelled");
+        if (running) {
+          assert.deepEqual(recovered.runs[0]?.startedAt, now);
+          assert.deepInclude(recovered.providerThreads[0], {
+            id: providerThreadId,
+            status: "idle",
+            pendingBackgroundTasks: [],
+          });
+          assert.include(
+            JSON.stringify(recovered.runs[0]?.restartCancelledBackgroundWork),
+            backgroundTaskId,
+          );
+          const [backgroundCancelled] = yield* sql<{ readonly runId: string }>`
+            SELECT json_extract(payload_json, '$.runId') AS runId FROM orchestration_events
+            WHERE stream_id = ${interruptedId} AND event_type = 'run.background-work-cancelled'
+          `;
+          assert.equal(backgroundCancelled?.runId, interruptedRunId);
+        }
         const [continuation] = yield* outbox.listByCommandId(continuationId);
         assert.equal(continuation?.status, "cancelled");
         assert.deepEqual(

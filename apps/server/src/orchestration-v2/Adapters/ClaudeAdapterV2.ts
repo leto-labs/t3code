@@ -1,4 +1,3 @@
-import { ManagedLaunchProcessEnvironment } from "../../managedLaunch/claimProcessEnvironment.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
   compactDynamicToolOutput,
@@ -964,7 +963,8 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 
 export interface ClaudeAgentSdkQueryOpenInput {
   readonly delegation?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId">;
-  readonly claimEnvironment?: { readonly T3CODE_CLAIM_CREDENTIAL?: string };
+  readonly claimEnvironment?: ProviderAdapter.ClaimProcessEnvironmentVariables &
+    ReturnType<typeof McpProviderSession.identityAssertionEnvironment>;
   readonly resume?: true;
   /** A helper process beside the thread's agent: Force stop and OOM reports keep the agent's. */
   readonly untracked?: true;
@@ -7183,6 +7183,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     `${nativeThreadId}\u0000${server}`;
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    supportsClaimProcessEnvironment: true,
     instanceId: adapterOptions.instanceId,
     driver: CLAUDE_PROVIDER,
     getCapabilities: Effect.fn("ClaudeAdapterV2.getCapabilities")(function () {
@@ -7207,6 +7208,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     }),
     openSession: Effect.fn("ClaudeAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
+        const sessionClaim = yield* ProviderAdapter.claimProcessEnvironmentFor(input.threadId);
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
@@ -16214,8 +16216,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             .pipe(Effect.orElseSucceed(() => turnInput.runtimePolicy.cwd));
           // After MCP setup, restore the launch or resume label until Claude's first message.
           const openPhase = shouldResume ? "resume" : "launch";
-          // Read right before opening so an update during startup counts too.
-          const claimEnvironment = yield* ManagedLaunchProcessEnvironment;
           const openQueryRuntime = reportStartupPhase(openPhase).pipe(
             Effect.andThen(readProgram),
             Effect.flatMap((program) =>
@@ -16227,7 +16227,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     : { delegation: turnInput.appThread }),
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
-                  claimEnvironment,
+                  claimEnvironment: {
+                    ...(turnInput.threadId === input.threadId ? sessionClaim : {}),
+                    ...McpProviderSession.identityAssertionEnvironment(mcpSession),
+                  },
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: (phase) => reportStartupPhase(phase ?? openPhase),
                 })

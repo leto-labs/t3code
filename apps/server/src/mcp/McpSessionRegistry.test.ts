@@ -261,3 +261,54 @@ it.effect.each(["provider-session", "thread", "all"] as const)(
       expect(yield* registry.resolve(token)).toBeUndefined();
     }),
 );
+
+it.effect(
+  "restricts identity tokens to identity assertions and uses the MCP session lifecycle",
+  () =>
+    Effect.gen(function* () {
+      let now = 1_000;
+      const registry = yield* makeRegistry(() => now, makeFakeHttpServer("::1"));
+      const threadId = ThreadId.make("identity-thread");
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const request = { threadId, providerInstanceId };
+      const defaultConfig = (yield* registry.issue(request)).config;
+      expect(defaultConfig.identityAssertion).toBeUndefined();
+
+      const issue = registry.issue({ ...request, identityAssertion: true });
+      const first = (yield* issue).config;
+      const identity = first.identityAssertion!;
+      const full = first.authorizationHeader.slice("Bearer ".length);
+      expect(identity.url).toBe("http://[::1]:43123/api/managed-launches/identity-assertion");
+      expect(identity.token).toMatch(/^t3id_[A-Za-z0-9_-]{43}$/);
+      expect(yield* registry.resolve(identity.token)).toBeUndefined();
+      const scope = yield* registry.resolveIdentityAssertion(identity.token);
+      expect(scope?.thread).toMatchObject({ threadId, providerSessionId: first.providerSessionId });
+      expect(scope?.capabilities.size).toBe(0);
+      expect(yield* registry.resolveIdentityAssertion(full)).toEqual(yield* registry.resolve(full));
+
+      now += 101;
+      expect(yield* registry.resolveIdentityAssertion(identity.token)).toBeUndefined();
+      now -= 101;
+      expect(yield* registry.resolveIdentityAssertion(identity.token)).toBeUndefined();
+      yield* registry.touch(threadId);
+      expect(yield* registry.resolveIdentityAssertion(identity.token)).toEqual(scope);
+
+      const second = (yield* issue).config;
+      yield* registry.revokeProviderSession(first.providerSessionId);
+      expect(yield* registry.resolveIdentityAssertion(identity.token)).toBeUndefined();
+      expect(yield* registry.resolveIdentityAssertion(full)).toBeUndefined();
+      expect(
+        yield* registry.resolveIdentityAssertion(second.identityAssertion!.token),
+      ).toBeDefined();
+      yield* registry.revokeThread(threadId);
+      expect(
+        yield* registry.resolveIdentityAssertion(second.identityAssertion!.token),
+      ).toBeUndefined();
+
+      const third = (yield* issue).config;
+      yield* registry.revokeAll;
+      expect(
+        yield* registry.resolveIdentityAssertion(third.identityAssertion!.token),
+      ).toBeUndefined();
+    }),
+);

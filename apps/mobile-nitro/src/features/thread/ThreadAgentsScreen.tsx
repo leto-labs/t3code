@@ -68,6 +68,7 @@ const EMPTY_SUBAGENTS_SOURCE_ATOM = Atom.make<Pick<
   "runs" | "subagents"
 > | null>(null);
 const EMPTY_DESCENDANT_SUBAGENTS_ATOM = Atom.make<ReadonlyArray<OrchestrationV2ThreadShell>>([]);
+const EMPTY_CHILD_AGENT_THREADS_ATOM = Atom.make<readonly never[]>([]);
 const EMPTY_THREAD_SHELL_ATOM = Atom.make<EnvironmentThreadShell | null>(null);
 const NO_FAMILY_MOUNT_ATOM = Atom.make(null);
 const NO_PRESENTATIONS_ATOM: typeof environmentPresentations.presentationsAtom = Atom.make(
@@ -104,15 +105,24 @@ export function useThreadHasSubagents(threadRef: ScopedThreadRef | null): boolea
       : environmentThreadShells.quietThreadShellAtom(threadRef),
     selectHasRunningSubagents,
   );
+  const childThreads = useAtomValue(
+    threadRef === null
+      ? EMPTY_CHILD_AGENT_THREADS_ATOM
+      : environmentThreadShells.childAgentThreadsAtom(threadRef),
+  );
   return useMemo(() => {
     if (threadRef === null) return false;
-    if (hasRunningSubagent) return true;
+    if (
+      hasRunningSubagent ||
+      childThreads.some((child) => child.environmentId !== threadRef.environmentId)
+    )
+      return true;
     return hasAnyThreadSubagents({
       currentThreadId: threadRef.threadId,
       projection: subagentsSource,
       shells: descendantShells,
     });
-  }, [descendantShells, hasRunningSubagent, subagentsSource, threadRef]);
+  }, [childThreads, descendantShells, hasRunningSubagent, subagentsSource, threadRef]);
 }
 
 /**
@@ -396,6 +406,17 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
   );
   const reach = useLinkedThreadReach(threadRef.environmentId, reachSubagents);
 
+  const linkedChildren = useAtomValue(
+    environmentThreadShells.childAgentThreadsAtom(threadRef),
+  ).filter(
+    (child) =>
+      child.environmentId !== threadRef.environmentId &&
+      !reachSubagents.some(
+        (agent) =>
+          child.environmentId === agent.remoteChild?.environmentId &&
+          child.threadId === agent.remoteChild.threadId,
+      ),
+  );
   const open = (target: SubagentThreadTarget, title: string) => {
     if (target.linked !== undefined) {
       if (openInspectorPreview !== null) {
@@ -472,7 +493,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
         />
       )}
       <ScrollPage gap={16} paddingHorizontal={20} paddingTop={8} paddingBottom={24}>
-        {sections.length === 0 ? (
+        {sections.length === 0 && linkedChildren.length === 0 ? (
           <Text
             key="empty"
             fontSize={14}
@@ -512,6 +533,17 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
             ),
           )
         )}
+        {linkedChildren.map((child) => (
+          <Pressable
+            key={`${child.environmentId}:${child.threadId}`}
+            layout={{ minHeight: 44, justifyContent: "center" }}
+            onPress={() => open(child, child.title)}
+          >
+            <Text fontSize={14} color={theme.foreground}>
+              {child.title}
+            </Text>
+          </Pressable>
+        ))}
       </ScrollPage>
     </View>
   );
@@ -582,7 +614,10 @@ export function ThreadStatusPills(props: {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const turn = useAtomValue(environmentThreadDetails.turnSubagentsAtom(props.threadRef));
-  const agents = resolveSubagentPillSegment(turn, m);
+  const childThreads = useAtomValue(environmentThreadShells.childAgentThreadsAtom(props.threadRef));
+  const agents =
+    (turn !== null && turn.liveCount > 0 ? resolveSubagentPillSegment(turn, m) : null) ??
+    (childThreads.some((child) => child.active) ? { label: m(msg("Agents")) } : null);
   if (agents === null) return <QueuedPill target={props.threadRef} count={props.queuedCount} />;
   return (
     <View layout={{ flexDirection: "row", justifyContent: "center", gap: 8 }}>

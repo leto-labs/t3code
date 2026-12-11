@@ -59,6 +59,28 @@ vi.mock(import("../ui/toast"), async (original) => {
   return { ...actual, toastManager: { ...actual.toastManager, add: toast } };
 });
 
+vi.mock(import("../../state/threads"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const empty = Atom.make([]);
+  const children = Atom.make(() => [
+    {
+      environmentId: childEnvironmentId,
+      threadId: childThreadId,
+      title: child.title,
+      active: false,
+    },
+  ]);
+  return {
+    ...actual,
+    environmentThreadShells: {
+      ...actual.environmentThreadShells,
+      childAgentThreadsAtom: (ref) =>
+        ref.environmentId === parentEnvironmentId ? children : empty,
+    },
+  };
+});
+
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 
 const childPath = `/${childEnvironmentId}/${childThreadId}`;
@@ -83,6 +105,20 @@ function renderChild(...replies: ReadonlyArray<unknown>) {
 }
 
 const parentRow = (screen: Screen) => screen.getByRole("button", { name: /Parent/ });
+
+it("opens a silent child from the parent with no subagent turn items", async () => {
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={parentEnvironmentId}
+      threadId={child.delegatedFrom!.threadId}
+      showLineage
+      showSideChats={false}
+    />,
+    { router: parentPath },
+  );
+  await screen.getByRole("button", { name: "Child", exact: true }).click();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(childPath));
+});
 
 it("opens a remote parent this client has not loaded", async () => {
   await using screen = await renderChild(live);

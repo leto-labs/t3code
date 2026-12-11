@@ -533,15 +533,16 @@ const launchesThread = McpToolAccess.startsThreads(
               Effect.flatMap((launches) =>
                 launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
               ),
-              Effect.mapError(
-                (error) =>
-                  new OrchestratorMcpFailure({
-                    code: "invalid_request",
-                    message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
-                  }),
-              ),
             )
           : Effect.void;
+      const describeWorktreeError = (error: Effect.Error<typeof checkWorktree>) =>
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            strategy?.type === "worktree"
+              ? `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`
+              : error.message,
+        });
       // A caller outside a thread has nothing to inherit, so it starts with the
       // project's effective defaults, as the composer does. Its mode stays
       // within the ceiling it was approved with.
@@ -715,7 +716,7 @@ const launchesThread = McpToolAccess.startsThreads(
         replaying &&
         (yield* context.threads.hasReceipt(commandId));
       const result = yield* Option.isNone(managedLaunch) || delegation?.beadId === undefined
-        ? checkWorktree.pipe(Effect.andThen(launch))
+        ? Effect.andThen(checkWorktree.pipe(Effect.mapError(describeWorktreeError)), launch)
         : managedLaunch.value
             .withManualAdmission(
               {
@@ -728,8 +729,10 @@ const launchesThread = McpToolAccess.startsThreads(
               },
               projectId,
               threadId,
-              checkWorktree.pipe(Effect.andThen(launch)),
+              launch,
               replayingDelegation,
+              { check: checkWorktree, describe: describeWorktreeError },
+              modelSelection.instanceId,
             )
             .pipe(
               Effect.mapError((cause) =>

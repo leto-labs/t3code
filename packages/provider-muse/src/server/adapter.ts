@@ -307,6 +307,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       ...(payload === undefined ? {} : { payload }),
     });
   return ProviderAdapter.ProviderAdapterV2.of({
+    supportsClaimProcessEnvironment: true,
     instanceId: options.instanceId,
     driver: MUSE_PROVIDER,
     getCapabilities: Effect.fn("MuseAdapter.getCapabilities")(function () {
@@ -321,6 +322,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       if (!options.settings.enabled) return yield* protocolError("Muse Code is disabled");
       if (input.runtimePolicy.interactionMode === "plan")
         return yield* protocolError("Muse Code does not support dedicated Plan mode");
+      const claimEnvironment = yield* ProviderAdapter.claimProcessEnvironmentFor(input.threadId);
       const scope = yield* Effect.scope;
       // Native realpath also corrects filesystem case, which Muse validates.
       const requestedCwd = input.runtimePolicy.cwd ?? providerHost.paths.cwd;
@@ -1802,6 +1804,8 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
             T3CODE_THREAD_ID: input.threadId,
             ...ProviderAdapter.delegatedProcessEnvironment(input.runtimePolicy),
+            ...claimEnvironment,
+            ...McpProviderSession.identityAssertionEnvironment(mcpSession),
           },
           mcpSession,
         );

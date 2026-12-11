@@ -33,7 +33,7 @@ import {
   type ResolvedMcpServer,
   type RuntimeRequestId,
   type ThreadTokenUsageSnapshot,
-  type ThreadId,
+  ThreadId,
   isRuntimeModeAbove,
   parseGoalCommand,
   type TurnTokenUsage,
@@ -1483,6 +1483,7 @@ export function acpMcpContext(
       // the same variable (PortScanner.AGENT_THREAD_ENV; a string literal here
       // because this package cannot reach apps/server).
       T3CODE_THREAD_ID: session.threadId,
+      ...McpProviderSession.identityAssertionEnvironment(session),
       T3_ACP_MCP_ENDPOINT: session.endpoint,
       T3_ACP_MCP_AUTHORIZATION: session.authorizationHeader,
       T3_ACP_MCP_NODE: self.command,
@@ -2918,6 +2919,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   });
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    supportsClaimProcessEnvironment: true,
     instanceId: options.instanceId,
     driver,
     checksVersionAtHandshake: flavor.checksVersionAtHandshake === true,
@@ -2929,6 +2931,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     }),
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
+        const claimEnvironment = yield* ProviderAdapter.claimProcessEnvironmentFor(input.threadId);
         const delegationEnvironment = ProviderAdapter.delegatedProcessEnvironment(
           input.runtimePolicy,
         );
@@ -2941,7 +2944,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 T3CODE_BEAD_ID: undefined,
                 T3CODE_DISPATCH_REQUEST_ID: undefined,
                 ...(threadId === input.threadId
-                  ? { T3CODE_THREAD_ID: threadId, ...delegationEnvironment }
+                  ? { T3CODE_THREAD_ID: threadId, ...delegationEnvironment, ...claimEnvironment }
                   : {}),
               },
             })),
@@ -3026,23 +3029,31 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 defaultCwd: input.runtimePolicy.cwd ?? process.cwd(),
                 environment: options.clientTerminals.environment,
                 shellCommands: options.clientTerminals.shellCommands,
-                environmentForSession: (sessionId) => {
-                  const remembered = terminalEnvironmentBySessionId.get(sessionId);
-                  if (remembered !== undefined) return remembered;
-                  if (pendingTerminalEnvironment === null) return undefined;
-                  if (
-                    pendingTerminalEnvironment.sessionId === null &&
-                    pendingTerminalEnvironment.claimUnknownSession
-                  ) {
-                    pendingTerminalEnvironment = {
-                      ...pendingTerminalEnvironment,
-                      sessionId,
+                environmentForSession: Effect.fn("AcpAdapter.terminalEnvironment")(
+                  function* (sessionId) {
+                    let environment = terminalEnvironmentBySessionId.get(sessionId);
+                    if (environment === undefined && pendingTerminalEnvironment !== null) {
+                      if (
+                        pendingTerminalEnvironment.sessionId === null &&
+                        pendingTerminalEnvironment.claimUnknownSession
+                      ) {
+                        pendingTerminalEnvironment = { ...pendingTerminalEnvironment, sessionId };
+                      }
+                      if (pendingTerminalEnvironment.sessionId === sessionId) {
+                        environment = pendingTerminalEnvironment.environment;
+                      }
+                    }
+                    const threadId = environment?.T3CODE_THREAD_ID;
+                    if (threadId === undefined) return environment;
+                    const session = yield* mcpSessions.read(ThreadId.make(threadId));
+                    const identity = McpProviderSession.identityAssertionEnvironment(session);
+                    return {
+                      ...environment,
+                      T3CODE_IDENTITY_ASSERTION_URL: identity.T3CODE_IDENTITY_ASSERTION_URL,
+                      T3CODE_IDENTITY_ASSERTION_TOKEN: identity.T3CODE_IDENTITY_ASSERTION_TOKEN,
                     };
-                  }
-                  return pendingTerminalEnvironment.sessionId === sessionId
-                    ? pendingTerminalEnvironment.environment
-                    : undefined;
-                },
+                  },
+                ),
               }).pipe(
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
               );

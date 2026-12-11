@@ -4,6 +4,7 @@ import * as Fiber from "effect/Fiber";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- The fixture writes temporary signing keys and policy files.
 import { assert, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import {
@@ -15,7 +16,11 @@ import {
   ManagedLaunchClaimCredentialKind,
   ManagedLaunchIdentityAssertionKind,
   ManagedLaunchStartGrantKind,
+  ManagedLaunchReadResponse,
+  ManagedLaunchResolveResponse,
+  type ModelSelection,
   type ManagedLaunchManualDigestRequest,
+  DEFAULT_SERVER_SETTINGS,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -31,15 +36,16 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HttpRouter } from "effect/http";
+import { HttpRouter, HttpServer } from "effect/http";
+import * as NetAddress from "effect/net/NetAddress";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { EnvironmentAuth, ServerAuthInvalidCredentialError } from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
-import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
-import { McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
+import { ServerEnvironment, ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import { __testing as mcpRegistryTesting, McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
 import {
   emptyProjection,
   ProjectionStoreThreadNotFoundError,
@@ -53,16 +59,13 @@ import {
 } from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { ProjectService } from "../project/ProjectService.ts";
+import { ProviderAdapterRegistryV2 } from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import vectors from "../../../../packages/contracts/src/__fixtures__/managedLaunchV1Vectors.json" with { type: "json" };
 import { issueClaimProcessEnvironment } from "./claimProcessEnvironment.ts";
 import * as ManagedLaunchHttp from "./http.ts";
-import {
-  BaseShaResolver,
-  ManagedLaunchService,
-  RouteResolver,
-  layer,
-} from "./ManagedLaunchService.ts";
+import { BaseShaResolver, ManagedLaunchService, layer } from "./ManagedLaunchService.ts";
 import * as Signing from "./Signing.ts";
 import * as StoreEpoch from "./StoreEpoch.ts";
 import { ManagedLaunchCreation } from "./threadStamp.ts";
@@ -71,7 +74,13 @@ const { ledger, host } = vectors.testKeys;
 const projectId = ProjectId.make("example-project");
 const environmentId = EnvironmentId.make("example-environment");
 const providerInstanceId = ProviderInstanceId.make("example-provider");
+const poolId = ProviderInstanceId.make("example-pool");
+const accountId = ProviderInstanceId.make("example-account");
+const disabledId = ProviderInstanceId.make("example-disabled");
+const unsupportedId = ProviderInstanceId.make("example-unsupported");
 const prefix = "/api/managed-launches";
+const decodeReadResponse = Schema.decodeUnknownEffect(ManagedLaunchReadResponse);
+const decodeResolveResponse = Schema.decodeUnknownEffect(ManagedLaunchResolveResponse);
 const parseJson = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
@@ -248,30 +257,80 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurr
         ),
     }),
     Layer.mock(ProviderRegistry)({
-      getProviders: Effect.succeed([
-        {
-          instanceId: providerInstanceId,
-          driver: ProviderDriverKind.make("claudeAgent"),
+      getProviders: Effect.succeed(
+        [providerInstanceId, poolId, accountId, disabledId, unsupportedId].map((instanceId) => ({
+          instanceId,
+          driver: ProviderDriverKind.make(instanceId === unsupportedId ? "cursor" : "claudeAgent"),
           enabled: true,
           installed: true,
           version: "test",
           status: "ready",
           auth: { status: "authenticated" },
           checkedAt: DateTime.formatIso(now),
-          models: [{ slug: "example-model", name: "Example", isCustom: false, capabilities: null }],
+          models: [
+            {
+              slug: "example-model",
+              name: "Example",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    label: "Effort",
+                    type: "select",
+                    options: [{ id: "high", label: "High" }],
+                  },
+                  ...(instanceId !== poolId
+                    ? []
+                    : [
+                        {
+                          id: "fastMode",
+                          label: "Fast",
+                          type: "boolean" as const,
+                        },
+                      ]),
+                ],
+              },
+            },
+          ],
           slashCommands: [],
           skills: [],
-        },
-      ]),
+        })),
+      ),
     }),
     Layer.succeed(BaseShaResolver, (_cwd, input) =>
       Effect.succeed(input.baseSha !== "0".repeat(40)),
     ),
-    Layer.succeed(RouteResolver, (policy) =>
-      Effect.succeed(
-        policy.preferred.find((route) => route.providerInstanceId === providerInstanceId),
-      ),
-    ),
+    Layer.mock(ServerSettingsService)({
+      getCachedSettings: Effect.succeed({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: Object.fromEntries(
+          [providerInstanceId, poolId, accountId, disabledId, unsupportedId].map((id) => [
+            id,
+            {
+              driver: ProviderDriverKind.make(id === unsupportedId ? "cursor" : "claudeAgent"),
+              enabled: true,
+              ...(id === poolId ? { config: { autoPoolMemberIds: [accountId] } } : {}),
+            },
+          ]),
+        ),
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { [disabledId]: { enabled: false } } },
+        },
+      }),
+    }),
+    Layer.mock(ProviderAdapterRegistryV2)({
+      get: (instanceId) =>
+        Effect.succeed({
+          ...(instanceId === unsupportedId ? {} : { supportsClaimProcessEnvironment: true }),
+          ...(instanceId !== poolId
+            ? {}
+            : {
+                previewPoolSelection: (modelSelection: ModelSelection) =>
+                  Effect.succeed({ accountRef: accountId, modelSelection }),
+              }),
+        } as never),
+    }),
   );
   const services = layer.pipe(
     Layer.provide(
@@ -305,26 +364,24 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurr
           });
     },
   });
-  const session = Layer.mock(McpSessionRegistry)({
-    resolve: (token) =>
-      Effect.succeed(
-        token !== "thread"
-          ? undefined
-          : {
-              environmentId,
-              requestNamespace: "test-mcp",
-              thread: {
-                threadId: [...appThreads.keys()][0]!,
-                providerInstanceId,
-                providerSessionId: "test-provider-session",
-                subagent: false,
-              },
-              client: undefined,
-              capabilities: new Set(),
-              issuedAt: nowMs,
-            },
-      ),
-  });
+  const registry = yield* mcpRegistryTesting.make({ now: () => nowMs }).pipe(
+    Effect.provideService(
+      ServerEnvironment,
+      ServerEnvironment.of({
+        getEnvironmentId: Effect.succeed(environmentId),
+        getDescriptor: Effect.die("unused"),
+      }),
+    ),
+    Effect.provideService(
+      HttpServer.HttpServer,
+      HttpServer.HttpServer.of({
+        address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+        serve: () => Effect.void,
+      }),
+    ),
+    Effect.provide(NodeCrypto.layer),
+  );
+  const session = Layer.succeed(McpSessionRegistry, registry);
   const runtime = yield* Layer.build(services);
   const initial = yield* StoreEpoch.StoreEpochService.pipe(
     Effect.flatMap((epochs) => epochs.reconcileOnStartup()),
@@ -337,13 +394,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurr
   const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
   yield* Effect.addFinalizer(() => Effect.promise(dispose));
 
-  const send = (
-    method: string,
-    suffix: string,
-    token?: keyof typeof scopes | "thread",
-    body?: unknown,
-    rawBody?: string,
-  ) =>
+  const send = (method: string, suffix: string, token?: string, body?: unknown, rawBody?: string) =>
     Effect.promise(async () => {
       const response = await handler(
         new Request(`http://localhost${prefix}${suffix}`, {
@@ -401,6 +452,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurr
   const watermark = Effect.promise(async () => parseJson(await NodeFSP.readFile(sidecar, "utf8")));
   return {
     send,
+    registry,
     request,
     initial,
     appThreads,
@@ -411,6 +463,78 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurr
     watermark,
   };
 });
+
+it.effect("chooses the first permitted arm and resolves the pool without a receipt", () =>
+  Effect.gen(function* () {
+    const { send, request, initial, appThreads } = yield* fixture();
+    const arm = (instance: ProviderInstanceId) => ({
+      providerInstanceId: instance,
+      model: "example-model",
+    });
+    const preferred = [
+      arm(accountId),
+      arm(disabledId),
+      arm(unsupportedId),
+      { ...arm(poolId), serviceTier: "fast" as const },
+      arm(providerInstanceId),
+    ];
+    const resolve = (routePolicy: ManagedLaunchDaemonDigestRequest["routePolicy"]) =>
+      send("POST", "/resolve", "read", { projectId, routePolicy, storeEpoch: initial.storeEpoch });
+    const fallback = yield* resolve({ preferred, fastMode: true, maxServiceTier: "standard" });
+    assert.equal(fallback.status, 200);
+    assert.deepInclude(fallback.body.realizedRoute, arm(providerInstanceId));
+    const poolPolicy = {
+      preferred,
+      fastMode: true,
+      maxServiceTier: "fast" as const,
+      allowedProviders: [poolId],
+    };
+    const pool = yield* resolve(poolPolicy);
+    assert.equal(pool.status, 200);
+    const resolved = yield* decodeResolveResponse(pool.body);
+    assert.deepInclude(resolved.realizedRoute, {
+      ...arm(poolId),
+      poolInstanceId: poolId,
+      accountRef: accountId,
+      serviceTier: "fast",
+      autoPoolThreadClass: "ephemeral",
+    });
+    const refused = yield* resolve({ ...poolPolicy, fastMode: false });
+    assert.equal(refused.body.code, "route_unavailable");
+    assert.equal((yield* send("GET", "/capabilities", "read")).body.highWaterLaunchSeq, 0);
+    assert.equal(appThreads.size, 0);
+    const created = yield* send(
+      "POST",
+      "",
+      "launch",
+      request("pool-root", { routePolicy: poolPolicy }),
+    );
+    assert.equal(created.status, 201);
+    const read = yield* send("GET", "/pool-root", "read");
+    assert.equal(read.status, 200);
+    for (const body of [created.body, read.body]) {
+      const decoded = yield* decodeReadResponse(body);
+      assert.equal(decoded.result, "started");
+      if (decoded.result !== "started") return assert.fail("Expected a started launch");
+      assert.deepInclude(decoded.realizedRoute, {
+        ...arm(poolId),
+        poolInstanceId: poolId,
+        autoPoolThreadClass: "ephemeral",
+      });
+    }
+    const recorded = yield* send("POST", "/resolve", "read", {
+      dispatchRequestId: "pool-root",
+      storeEpoch: initial.storeEpoch,
+    });
+    assert.equal(recorded.status, 200);
+    const recordedRoute = yield* decodeResolveResponse(recorded.body);
+    assert.deepEqual(recordedRoute.realizedRoute, read.body.realizedRoute);
+    const root = appThreads.get(ThreadId.make(String(created.body.threadId)));
+    assert.equal(root?.managedLaunch?.autoPoolThreadClass, "ephemeral");
+    assert.equal(root?.lineage.parentThreadId, null);
+    assert.equal(root?.modelSelection.options?.find(({ id }) => id === "fastMode")?.value, true);
+  }),
+);
 
 it.effect("authenticates, resolves without writing, creates, replays, and seals", () =>
   Effect.gen(function* () {
@@ -527,17 +651,29 @@ it.effect(
 
 it.effect("signs a challenge only for a live MCP thread and uses its stamp", () =>
   Effect.gen(function* () {
-    const { send, request, runtime, appThreads } = yield* fixture();
+    const { send, registry, request, runtime, appThreads } = yield* fixture();
     const launched = yield* send("POST", "", "launch", request("identity"));
     assert.equal(launched.status, 201);
+    const managedId = ThreadId.make(String(launched.body.threadId));
+    const { config } = yield* registry.issue({
+      threadId: managedId,
+      providerInstanceId,
+      identityAssertion: true,
+    });
+    const identity = config.identityAssertion;
+    assert.isDefined(identity);
+    const fullToken = config.authorizationHeader.slice("Bearer ".length);
+    const fullAssertion = yield* send("POST", "/identity-assertion", fullToken);
+    assert.equal(fullAssertion.status, 200);
+    assert.include(fullAssertion.body.payload, { threadId: managedId });
     for (const token of ["launch", "read", "operate"] as const) {
       assert.equal((yield* send("POST", "/identity-assertion", token)).status, 401);
     }
     assert.equal(
-      (yield* send("POST", "/identity-assertion", "thread", { challenge: "\ud800" })).status,
+      (yield* send("POST", "/identity-assertion", identity.token, { challenge: "\ud800" })).status,
       400,
     );
-    const assertion = yield* send("POST", "/identity-assertion", "thread", {
+    const assertion = yield* send("POST", "/identity-assertion", identity.token, {
       challenge: "example",
     });
     assert.equal(assertion.status, 200);
@@ -555,7 +691,7 @@ it.effect("signs a challenge only for a live MCP thread and uses its stamp", () 
       threadOrigin: "managed_daemon",
       challenge: "example",
     });
-    const thread = appThreads.get(ThreadId.make(String(launched.body.threadId)));
+    const thread = appThreads.get(managedId);
     assert.isDefined(thread);
     const processEnv = yield* issueClaimProcessEnvironment(thread).pipe(Effect.provide(runtime));
     assert.isDefined(processEnv.T3CODE_CLAIM_CREDENTIAL);
@@ -569,9 +705,37 @@ it.effect("signs a challenge only for a live MCP thread and uses its stamp", () 
     );
     assert.include(claim.payload, { threadId: thread.id, threadOrigin: "managed_daemon" });
     assert.equal((yield* send("POST", "/identity/fence", "launch")).status, 200);
-    const sealed = yield* send("POST", "/identity-assertion", "thread");
+    const sealed = yield* send("POST", "/identity-assertion", identity.token);
     assert.equal(sealed.status, 409);
     assert.equal(sealed.body.code, "delegation_sealed");
+
+    const plainId = ThreadId.make("example-planning-thread");
+    const { managedLaunch: _stamp, ...plain } = thread;
+    appThreads.set(plainId, { ...plain, id: plainId });
+    const plainEnv = yield* issueClaimProcessEnvironment(plain).pipe(Effect.provide(runtime));
+    assert.deepEqual(plainEnv, {});
+    const planning = yield* registry.issue({
+      threadId: plainId,
+      providerInstanceId,
+      identityAssertion: true,
+    });
+    assert.isDefined(planning.config.identityAssertion);
+    const plainAssertion = yield* send(
+      "POST",
+      "/identity-assertion",
+      planning.config.identityAssertion.token,
+    );
+    assert.equal(plainAssertion.status, 200);
+    assert.isTrue(
+      Signing.verifyManagedLaunchEnvelope({
+        envelope: plainAssertion.body,
+        expectedKind: ManagedLaunchIdentityAssertionKind,
+        publicKeyBase64Url: host.publicKeyBase64Url,
+      }),
+    );
+    assert.include(plainAssertion.body.payload, { threadId: plainId, threadOrigin: "interactive" });
+    assert.notProperty(plainAssertion.body.payload, "beadId");
+    assert.notProperty(plainAssertion.body.payload, "dispatchRequestId");
   }),
 );
 
@@ -618,23 +782,25 @@ it.effect(
           taskSha256: Signing.sha256Prefixed(task),
           startDeadline,
         } satisfies ManagedLaunchManualDigestRequest;
-        const startGrant = Signing.signManagedLaunchEnvelope({
-          kind: ManagedLaunchStartGrantKind,
-          kid: ledger.kid,
-          privateKeySeed: Buffer.from(ledger.seedHex, "hex"),
-          payload: {
-            ledgerId: "example-ledger",
-            projectId,
-            environmentId,
-            storeEpoch: initial.storeEpoch,
-            launchPath: "manual",
-            dispatchRequestId,
-            beadId,
-            startDeadline,
-            issuedAt: "2000-01-01T00:00:00Z",
-            payloadDigest: Signing.computeManualPayloadDigest(payload),
-          },
-        });
+        const sign = (digestRequest: ManagedLaunchManualDigestRequest) =>
+          Signing.signManagedLaunchEnvelope({
+            kind: ManagedLaunchStartGrantKind,
+            kid: ledger.kid,
+            privateKeySeed: Buffer.from(ledger.seedHex, "hex"),
+            payload: {
+              ledgerId: "example-ledger",
+              projectId,
+              environmentId,
+              storeEpoch: initial.storeEpoch,
+              launchPath: "manual",
+              dispatchRequestId: digestRequest.dispatchRequestId,
+              beadId,
+              startDeadline,
+              issuedAt: "2000-01-01T00:00:00Z",
+              payloadDigest: Signing.computeManualPayloadDigest(digestRequest),
+            },
+          });
+        const startGrant = sign(payload);
         assert.equal(
           yield* service.withManualAdmission(
             { ...raw, startGrant },
@@ -650,6 +816,9 @@ it.effect(
           projectId,
           threadId,
           ManagedLaunchCreation,
+          false,
+          undefined,
+          providerInstanceId,
         );
         assert.deepEqual(stamp?.stamp, {
           launchPath: "manual",
@@ -661,6 +830,29 @@ it.effect(
           payload_json: string;
         }>`SELECT payload_json FROM managed_launch_requests`;
         assert.deepEqual(receipts, []);
+
+        const unsupported = { ...payload, dispatchRequestId: "unsupported-manual" };
+        const launch = Effect.die("Unsupported adapter must never start a thread");
+        const rejectedTarget = yield* Effect.flip(
+          service.withManualAdmission(
+            {
+              ...raw,
+              dispatchRequestId: unsupported.dispatchRequestId,
+              startGrant: sign(unsupported),
+            },
+            projectId,
+            threadId,
+            launch,
+            false,
+            undefined,
+            unsupportedId,
+          ),
+        );
+        assert.deepInclude(rejectedTarget, { message: "route_unavailable" });
+        assert.deepInclude(yield* service.read(unsupported.dispatchRequestId), {
+          result: "never_started",
+          refusalCode: "route_unavailable",
+        });
       });
       yield* run.pipe(Effect.provide(runtime));
     }),

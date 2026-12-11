@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -203,6 +203,11 @@ it.layer(NodeServices.layer)("Codex Auto durable admission", (it) => {
           return choice.instance.instanceId;
         });
         hints.replace({ ...common, mode: "shadow", revision: 1 }, now);
+        const projectId = ProjectId.make("example-project");
+        expect(
+          (yield* router.preview(selection, projectId, "ephemeral"))?.instance.instanceId,
+        ).toBe("alice");
+        expect(hints.getEffective(now).shadow.totalDecisions).toBe(0);
         expect(yield* route("agrees")).toBe("alice");
         expect(yield* route("diverges", true)).toBe("alice");
         expect(hints.getEffective(now).shadow).toMatchObject({
@@ -225,6 +230,12 @@ it.layer(NodeServices.layer)("Codex Auto durable admission", (it) => {
         expect(hints.getEffective(now).shadow.totalDecisions).toBe(3);
         hints.replace({ ...common, mode: "active", revision: 3 }, now);
         expect(hints.getEffective(now).shadow.totalDecisions).toBe(0);
+        expect(
+          (yield* router.preview(selection, projectId, "ephemeral"))?.instance.instanceId,
+        ).toBe("bob");
+        expect(
+          (yield* router.preview(selection, projectId, "long_lived"))?.instance.instanceId,
+        ).toBe("alice");
         expect(yield* route("new-ephemeral", true)).toBe("bob");
         expect(yield* route("new-long-lived")).toBe("alice");
         expect(yield* route("diverges", true)).toBe("alice");

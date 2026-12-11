@@ -329,7 +329,16 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   const isDesktopMode = mode === "dev:desktop";
 
   const output: NodeJS.ProcessEnv = {
-    ...baseEnv,
+    ...Object.fromEntries(
+      Object.entries(baseEnv).filter(([key]) => {
+        const name = key.toUpperCase();
+        return (
+          name !== "T3CODE_CLAIM_CREDENTIAL" &&
+          name !== "T3CODE_IDENTITY_ASSERTION_URL" &&
+          name !== "T3CODE_IDENTITY_ASSERTION_TOKEN"
+        );
+      }),
+    ),
     PORT: String(webPort),
     // Vite's loadRepoEnv can restore HOST, or this, from .env; set in every mode, it keeps
     // Vite's bind on the announced URL.
