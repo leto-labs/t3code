@@ -392,9 +392,17 @@ describe("MuseAdapterV2", () => {
         providerInstanceId: INSTANCE_ID,
         endpoint: "http://127.0.0.1:43210/mcp",
         authorizationHeader: "Bearer thread-scoped-test-token",
+        identityAssertion: {
+          url: "http://127.0.0.1/api/managed-launches/identity-assertion",
+          token: "test-identity",
+        },
         browserToolsAvailable: true,
       };
-      for (const nativeId of [undefined, "saved-native-session"]) {
+      for (const [nativeId, owner] of [
+        [undefined, THREAD_ID],
+        ["saved-native-session", THREAD_ID],
+        [undefined, ThreadId.make("unrelated")],
+      ] as const) {
         yield* sessions.set(config);
         const fake = yield* makeFakeMuse();
         fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
@@ -407,7 +415,15 @@ describe("MuseAdapterV2", () => {
           runtimePolicy,
           {
             createHost: async (options) => {
-              assert.equal(options.environment?.T3CODE_CLAIM_CREDENTIAL, "test-claim");
+              assert.equal(
+                options.environment?.T3CODE_CLAIM_CREDENTIAL,
+                owner === THREAD_ID ? "test-claim" : undefined,
+              );
+              assert.include(options.environment, {
+                T3CODE_IDENTITY_ASSERTION_URL:
+                  "http://127.0.0.1/api/managed-launches/identity-assertion",
+                T3CODE_IDENTITY_ASSERTION_TOKEN: "test-identity",
+              });
               assert.equal(options.environment?.T3CODE_THREAD_ID, THREAD_ID);
               fake.observeProcessExit(options.onProcessExit);
               return fake.host;
@@ -415,7 +431,7 @@ describe("MuseAdapterV2", () => {
           },
         ).pipe(
           Effect.provideService(ProviderAdapter.ClaimProcessEnvironment, {
-            threadId: THREAD_ID,
+            threadId: owner,
             T3CODE_CLAIM_CREDENTIAL: "test-claim",
           }),
         );

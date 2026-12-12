@@ -876,7 +876,8 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 
 export interface ClaudeAgentSdkQueryOpenInput {
   readonly delegation?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId">;
-  readonly claimEnvironment?: { readonly T3CODE_CLAIM_CREDENTIAL?: string };
+  readonly claimEnvironment?: ProviderAdapter.ClaimProcessEnvironmentVariables &
+    ReturnType<typeof McpProviderSession.identityAssertionEnvironment>;
   readonly resume?: true;
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
@@ -15822,9 +15823,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     : { delegation: turnInput.appThread }),
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
-                  ...(turnInput.threadId === input.threadId
-                    ? { claimEnvironment: sessionClaim }
-                    : {}),
+                  claimEnvironment: {
+                    ...(turnInput.threadId === input.threadId ? sessionClaim : {}),
+                    ...McpProviderSession.identityAssertionEnvironment(mcpSession),
+                  },
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: (phase) => reportStartupPhase(phase ?? openPhase),
                 })

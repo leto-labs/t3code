@@ -1521,6 +1521,10 @@ describe("PiAdapterV2", () => {
         providerInstanceId: PI_INSTANCE_ID,
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-pi-token",
+        identityAssertion: {
+          url: "http://127.0.0.1/api/managed-launches/identity-assertion",
+          token: "test-identity",
+        },
         browserToolsAvailable: true,
       });
       const fake = yield* makeFakePi;
@@ -1544,7 +1548,20 @@ describe("PiAdapterV2", () => {
       assert.equal(spawn.env.T3_MCP_BEARER_TOKEN, "secret-pi-token");
       assert.equal(spawn.env.T3_PI_RUNTIME_MODE, "full-access");
       assert.equal(spawn.env.T3CODE_THREAD_ID, THREAD_ID);
-      assert.equal(spawn.env.T3CODE_CLAIM_CREDENTIAL, "test-claim");
+      assert.include(spawn.env, {
+        T3CODE_CLAIM_CREDENTIAL: "test-claim",
+        T3CODE_IDENTITY_ASSERTION_URL: "http://127.0.0.1/api/managed-launches/identity-assertion",
+        T3CODE_IDENTITY_ASSERTION_TOKEN: "test-identity",
+      });
+      yield* (yield* McpProviderSessions.McpProviderSessions).clear(THREAD_ID);
+      const unrelated = yield* makeFakePi;
+      yield* openRuntime(unrelated).pipe(
+        Effect.provideService(ProviderAdapter.ClaimProcessEnvironment, {
+          threadId: ThreadId.make("unrelated"),
+        }),
+      );
+      assert.isUndefined(unrelated.lastSpawn().env.T3CODE_IDENTITY_ASSERTION_URL);
+      assert.isUndefined(unrelated.lastSpawn().env.T3CODE_IDENTITY_ASSERTION_TOKEN);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

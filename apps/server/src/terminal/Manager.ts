@@ -1916,6 +1916,8 @@ function createTerminalSpawnEnv(
       const name = key.toUpperCase();
       if (
         name === "T3CODE_CLAIM_CREDENTIAL" ||
+        name === "T3CODE_IDENTITY_ASSERTION_URL" ||
+        name === "T3CODE_IDENTITY_ASSERTION_TOKEN" ||
         name === "T3_STORE_EPOCH_FILE" ||
         name.startsWith("T3_MANAGED_LAUNCH_")
       )

@@ -1148,7 +1148,10 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
       const issued = yield* registry.issue({
         threadId,
         providerInstanceId: ProviderInstanceId.make("codex"),
+        identityAssertion: true,
       });
+      const identityToken = issued.config.identityAssertion?.token;
+      expect(identityToken).toMatch(/^t3id_[A-Za-z0-9_-]{43}$/);
       const providerToken = issued.config.authorizationHeader.slice("Bearer ".length);
       const oauth = yield* auth.issueMcpClientSession({
         label: "MCP header test",
@@ -1191,6 +1194,7 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
         [`Basic ${providerToken}`, "unsupported_scheme"],
         ["Bearer", "missing_bearer_token"],
         ["bEaReR ", "missing_bearer_token"],
+        [`bearer ${identityToken}`, "unknown_or_expired_token"],
         [`bearer ${providerToken.toUpperCase()}`, "unknown_or_expired_token"],
         [`bEaReR ${oauth.token.toUpperCase()}`, "unknown_or_expired_token"],
       ] as const) {

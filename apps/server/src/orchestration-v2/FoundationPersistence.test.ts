@@ -838,6 +838,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       const thread = makeThread(ThreadId.make("credential-echo"), now);
       const token = managedLaunchVectors.claimCredentialDaemon.envToken;
       const source = 'const kind = "t3.claim_credential.v1";';
+      const identityToken = `t3id_${"aB_4-".repeat(8)}xyz`;
+      const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJleGFtcGxlIn0.example";
       const id = EventId.make("credential-echo");
       const written = yield* sink.write({
         events: [
@@ -864,6 +866,12 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
               input: {},
               output: {
                 stdout: `T3CODE_CLAIM_CREDENTIAL=${token}\nstandalone: ${token}`,
+                identity: [
+                  `T3CODE_IDENTITY_ASSERTION_TOKEN=${identityToken}`,
+                  JSON.stringify({ T3CODE_IDENTITY_ASSERTION_TOKEN: "unknown-token-format" }),
+                  `standalone identity: ${identityToken}`,
+                ],
+                jwt,
                 raw: managedLaunchVectors.claimCredentialDaemon.envelope,
                 source,
               },
@@ -883,6 +891,11 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         assert.notInclude(cleaned, token);
         assert.match(cleaned, /T3CODE_CLAIM_CREDENTIAL=\[redacted\]/);
         assert.include(cleaned, "standalone: [redacted]");
+        assert.notInclude(cleaned, identityToken);
+        assert.notInclude(cleaned, "unknown-token-format");
+        assert.include(cleaned, "T3CODE_IDENTITY_ASSERTION_TOKEN=[redacted]");
+        assert.include(cleaned, "standalone identity: [redacted]");
+        assert.include(cleaned, jwt);
         assert.include(cleaned.replaceAll("\\", ""), source);
       }
     }),

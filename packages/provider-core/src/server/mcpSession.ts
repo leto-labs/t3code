@@ -59,6 +59,7 @@ export interface McpProviderSessionConfig {
   readonly providerInstanceId: ProviderInstanceId;
   readonly endpoint: string;
   readonly authorizationHeader: string;
+  readonly identityAssertion?: { readonly url: string; readonly token: string };
   /** Omit preview_* instructions when the user withholds agent browser access. */
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;
@@ -72,6 +73,16 @@ export interface McpProviderSessionConfig {
    * Its failed startup then gets a Sign in card, which a plain gateway refusal never shows.
    */
   readonly gatewaySignInRequired?: (server: string) => Effect.Effect<boolean>;
+}
+
+export function identityAssertionEnvironment(session?: McpProviderSessionConfig) {
+  const identity = session?.identityAssertion;
+  return identity === undefined
+    ? {}
+    : {
+        T3CODE_IDENTITY_ASSERTION_URL: identity.url,
+        T3CODE_IDENTITY_ASSERTION_TOKEN: identity.token,
+      };
 }
 
 export function withAgentDeviceEnvironment(

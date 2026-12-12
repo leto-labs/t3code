@@ -1803,6 +1803,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             T3CODE_THREAD_ID: input.threadId,
             ...ProviderAdapter.delegatedProcessEnvironment(input.runtimePolicy),
             ...claimEnvironment,
+            ...McpProviderSession.identityAssertionEnvironment(mcpSession),
           },
           mcpSession,
         );

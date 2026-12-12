@@ -10356,4 +10356,74 @@ describe("AcpAdapterV2", () => {
         }
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it.live(
+    "supplies the owning ACP runtime with its identity assertion environment on open and resume",
+    () =>
+      Effect.gen(function* () {
+        const makeRuntime = makeMockRuntime({
+          childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+          mockAgentPath: yield* bundledMockAgentPath,
+        });
+        const instanceId = ProviderInstanceId.make("acp-identity-test");
+        const observed: Array<NodeJS.ProcessEnv | undefined> = [];
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            makeRuntime: (input) => {
+              observed.push(input.processEnvironment);
+              return makeRuntime(input);
+            },
+          },
+          selfInvocation: yield* resolveSelfInvocation(),
+          clientTerminals: {},
+        });
+        const threadId = ThreadId.make("owning-acp-thread");
+        const modelSelection = { instanceId, model: "default" };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const url = "http://127.0.0.1/api/managed-launches/identity-assertion";
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+
+        for (const [owner, active, token, initialNativeThreadId] of [
+          [threadId, threadId, "first-identity", undefined],
+          [threadId, ThreadId.make("other-acp-thread"), "first-identity", undefined],
+          [threadId, threadId, "reopened-identity", "mock-session-1"],
+        ] as const) {
+          yield* mcpSessions.set({
+            environmentId: EnvironmentId.make("acp-identity-environment"),
+            threadId: owner,
+            providerSessionId: "acp-identity-credential",
+            providerInstanceId: instanceId,
+            endpoint: "http://127.0.0.1/mcp",
+            authorizationHeader: "Bearer mock-acp-mcp",
+            browserToolsAvailable: true,
+            identityAssertion: { url, token },
+          });
+          yield* adapter
+            .openSession({
+              threadId: active,
+              providerSessionId: ProviderSessionId.make("acp-identity-session"),
+              modelSelection,
+              runtimePolicy,
+              ...(initialNativeThreadId === undefined ? {} : { initialNativeThreadId }),
+            })
+            .pipe(Effect.scoped);
+          const environment = observed.at(-1);
+          assert.equal(
+            environment?.T3CODE_IDENTITY_ASSERTION_URL,
+            owner === active ? url : undefined,
+          );
+          assert.equal(
+            environment?.T3CODE_IDENTITY_ASSERTION_TOKEN,
+            owner === active ? token : undefined,
+          );
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

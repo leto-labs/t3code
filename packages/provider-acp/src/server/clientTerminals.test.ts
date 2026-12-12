@@ -54,37 +54,56 @@ describe("AcpClientTerminals", () => {
   it.live("resolves terminal environment from the requesting ACP session", () =>
     Effect.gen(function* () {
       const inheritedEnvironment = yield* HostProcess.Environment;
+      let sessionAToken = "identity-session-a";
       const terminals = yield* makeAcpClientTerminals({
         defaultCwd: process.cwd(),
         environmentForSession: (sessionId) =>
-          sessionId === "unknown"
-            ? undefined
-            : {
-                T3_ACP_MCP_AUTHORIZATION: sessionId === "session-a" ? "token-a" : "token-b",
-                T3CODE_THREAD_ID: sessionId,
-                ...(sessionId === "session-a" ? { T3CODE_CLAIM_CREDENTIAL: "test-claim" } : {}),
-              },
+          Effect.succeed(
+            sessionId === "unknown"
+              ? undefined
+              : {
+                  T3_ACP_MCP_AUTHORIZATION: sessionId === "session-a" ? "token-a" : "token-b",
+                  T3CODE_THREAD_ID: sessionId,
+                  T3CODE_IDENTITY_ASSERTION_URL:
+                    "http://127.0.0.1/api/managed-launches/identity-assertion",
+                  T3CODE_IDENTITY_ASSERTION_TOKEN:
+                    sessionId === "session-a" ? sessionAToken : `identity-${sessionId}`,
+                  ...(sessionId === "session-a" ? { T3CODE_CLAIM_CREDENTIAL: "test-claim" } : {}),
+                },
+          ),
       });
       yield* Effect.addFinalizer(() => terminals.disposeAll);
       inheritedEnvironment.T3_TEST_INHERITED = "refreshed";
 
       for (const [sessionId, expected] of [
-        ["session-a", "token-a||session-a|test-claim|refreshed|T3_TEST_OVERRIDE=request"],
-        ["session-b", "token-b||session-b||refreshed|T3_TEST_OVERRIDE=request"],
-        ["unknown", "||||refreshed|T3_TEST_OVERRIDE=inherited"],
+        [
+          "session-a",
+          "token-a||session-a|test-claim|http://127.0.0.1/api/managed-launches/identity-assertion|identity-session-a|refreshed|T3_TEST_OVERRIDE=request",
+        ],
+        [
+          "session-b",
+          "token-b||session-b||http://127.0.0.1/api/managed-launches/identity-assertion|identity-session-b|refreshed|T3_TEST_OVERRIDE=request",
+        ],
+        [
+          "session-a",
+          "token-a||session-a|test-claim|http://127.0.0.1/api/managed-launches/identity-assertion|rotated-session-a|refreshed|T3_TEST_OVERRIDE=request",
+        ],
+        ["unknown", "||||||refreshed|T3_TEST_OVERRIDE=inherited"],
       ] as const) {
         const created = yield* terminals.create({
           sessionId,
           command: process.execPath,
           args: [
             "-e",
-            "const env = process.env; process.stdout.write([env.T3_ACP_MCP_AUTHORIZATION ?? '', env.t3_Acp_Mcp_Endpoint ?? '', env.T3CODE_THREAD_ID ?? '', env.T3CODE_CLAIM_CREDENTIAL ?? '', env.T3_TEST_INHERITED, ...Object.keys(env).filter((name) => name.toUpperCase() === 'T3_TEST_OVERRIDE').map((name) => name + '=' + env[name])].join('|'))",
+            "const env = process.env; process.stdout.write([env.T3_ACP_MCP_AUTHORIZATION ?? '', env.t3_Acp_Mcp_Endpoint ?? '', env.T3CODE_THREAD_ID ?? '', env.T3CODE_CLAIM_CREDENTIAL ?? '', env.T3CODE_IDENTITY_ASSERTION_URL ?? '', env.T3CODE_IDENTITY_ASSERTION_TOKEN ?? '', env.T3_TEST_INHERITED, ...Object.keys(env).filter((name) => name.toUpperCase() === 'T3_TEST_OVERRIDE').map((name) => name + '=' + env[name])].join('|'))",
           ],
           ...(sessionId === "unknown"
             ? {}
             : {
                 env: [
                   { name: "T3CODE_CLAIM_CREDENTIAL", value: "wrong-claim" },
+                  { name: "t3code_identity_assertion_token", value: "wrong-identity" },
+                  { name: "T3CODE_IDENTITY_ASSERTION_URL", value: "wrong-url" },
                   { name: "T3_TEST_OVERRIDE", value: "first" },
                   { name: "t3_Test_Override", value: "second" },
                   { name: "T3_TEST_OVERRIDE", value: "request" },
@@ -94,6 +113,7 @@ describe("AcpClientTerminals", () => {
         yield* terminals.waitForExit({ sessionId, terminalId: created.terminalId });
         const output = yield* terminals.output({ sessionId, terminalId: created.terminalId });
         expect(output.output).toBe(expected);
+        if (sessionId === "session-a") sessionAToken = "rotated-session-a";
       }
     }).pipe(
       Effect.provideService(HostProcess.Environment, {
@@ -102,6 +122,8 @@ describe("AcpClientTerminals", () => {
         t3_Acp_Mcp_Endpoint: "launching-thread-endpoint",
         T3CODE_THREAD_ID: "launching-thread",
         T3CODE_CLAIM_CREDENTIAL: "inherited-claim",
+        T3CODE_IDENTITY_ASSERTION_URL: "http://127.0.0.1/api/managed-launches/identity-assertion",
+        T3CODE_IDENTITY_ASSERTION_TOKEN: "test-identity",
         T3_TEST_INHERITED: "kept",
         T3_TEST_OVERRIDE: "inherited",
       }),
@@ -116,7 +138,7 @@ describe("AcpClientTerminals", () => {
       const terminals = yield* makeAcpClientTerminals({
         defaultCwd: process.cwd(),
         shellCommands: true,
-        environmentForSession: () => ({ T3_ACP_MCP_NODE: "mailbox-probe" }),
+        environmentForSession: () => Effect.succeed({ T3_ACP_MCP_NODE: "mailbox-probe" }),
       });
       yield* Effect.addFinalizer(() => terminals.disposeAll);
       const terminal = yield* terminals.create({

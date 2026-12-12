@@ -1791,7 +1791,10 @@ export function codexThreadRuntimeParams(input: {
   readonly modelSelection?: Pick<ModelSelection, "model" | "options">;
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly delegation?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId"> | undefined;
-  readonly claimEnvironment?: { readonly T3CODE_CLAIM_CREDENTIAL?: string };
+  readonly claimEnvironment?: Pick<
+    ProviderAdapter.ClaimProcessEnvironmentVariables,
+    "T3CODE_CLAIM_CREDENTIAL"
+  >;
   readonly reasoningEffort?: string | undefined;
 }): {
   readonly cwd?: string;
@@ -1806,6 +1809,9 @@ export function codexThreadRuntimeParams(input: {
           [PortScanner.AGENT_THREAD_ENV]: input.threadId,
           ...ProviderAdapter.delegatedProcessEnvironment(input.delegation ?? input.runtimePolicy),
           ...input.claimEnvironment,
+          ...McpProviderSession.identityAssertionEnvironment(
+            mcpSession?.threadId === input.threadId ? mcpSession : undefined,
+          ),
         });
   const t3Server =
     mcpSession === undefined
@@ -2345,11 +2351,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     }),
     openSession: Effect.fn("CodexAdapterV2.openSession")(
       function* (input) {
-        const claimEnvironment = yield* ProviderAdapter.claimProcessEnvironmentFor(input.threadId);
+        const { T3CODE_CLAIM_CREDENTIAL } = yield* ProviderAdapter.claimProcessEnvironmentFor(
+          input.threadId,
+        );
         const threadRuntimeParams = (params: Parameters<typeof codexThreadRuntimeParams>[0]) =>
           codexThreadRuntimeParams({
             ...params,
-            ...(params.threadId === input.threadId ? { claimEnvironment } : {}),
+            ...(params.threadId === input.threadId && T3CODE_CLAIM_CREDENTIAL !== undefined
+              ? { claimEnvironment: { T3CODE_CLAIM_CREDENTIAL } }
+              : {}),
           });
         const scope = yield* Scope.Scope;
         const resolvedRuntime =

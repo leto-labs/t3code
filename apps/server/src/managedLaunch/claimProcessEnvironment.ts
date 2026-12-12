@@ -59,9 +59,20 @@ export const issueClaimProcessEnvironment = Effect.fnUntraced(function* (
 
 export function scrubClaimCredential<T>(input: T): T {
   if (typeof input === "string") {
-    if (!input.includes("CLAIM_CREDENTIAL") && !input.includes("eyJ")) return input;
+    if (
+      !input.includes("CLAIM_CREDENTIAL") &&
+      !input.includes("IDENTITY_ASSERTION_TOKEN") &&
+      !input.includes("eyJ") &&
+      !input.includes("t3id_")
+    )
+      return input;
     return input
       .replace(/(T3CODE_CLAIM_CREDENTIAL["']?\s*[:=]\s*)[^\s,}]+/gi, "$1[redacted]")
+      .replace(
+        /(T3CODE_IDENTITY_ASSERTION_TOKEN["']?\s*[:=]\s*)(?:(["']).*?\2|[^\s,}]+)/gi,
+        (_match, prefix: string, quote = "") => `${prefix}${quote}[redacted]${quote}`,
+      )
+      .replace(/t3id_[A-Za-z0-9_-]{32,}/g, "[redacted]")
       .replace(/eyJ[A-Za-z0-9_-]{125,}/g, (token) =>
         Buffer.from(token, "base64url").toString("utf8").includes("t3.claim_credential.v1")
           ? "[redacted]"
@@ -77,7 +88,8 @@ export function scrubClaimCredential<T>(input: T): T {
   const record = input as Record<string, unknown>;
   let copy: Record<string, unknown> | undefined;
   for (const [key, value] of Object.entries(record)) {
-    if (key.toUpperCase().split(".").at(-1) === "T3CODE_CLAIM_CREDENTIAL") {
+    const name = key.toUpperCase().split(".").at(-1);
+    if (name === "T3CODE_CLAIM_CREDENTIAL" || name === "T3CODE_IDENTITY_ASSERTION_TOKEN") {
       copy ??= { ...record };
       delete copy[key];
       continue;

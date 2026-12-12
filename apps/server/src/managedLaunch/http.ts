@@ -175,7 +175,7 @@ export const layer = HttpRouter.addAll([
       const request = yield* HttpServerRequest.HttpServerRequest;
       const token = /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
       if (token === undefined) return json({ code: "unauthorized" }, 401);
-      const scope = yield* (yield* McpSessionRegistry).resolve(token);
+      const scope = yield* (yield* McpSessionRegistry).resolveIdentityAssertion(token);
       if (scope === undefined) return json({ code: "unauthorized" }, 401);
       const body = yield* readBody(true);
       if (Option.isNone(body)) return problem("invalid_request");

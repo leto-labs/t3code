@@ -48,6 +48,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
+import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
@@ -557,6 +558,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               T3CODE_THREAD_ID: input.threadId,
               ...ProviderAdapter.delegatedProcessEnvironment(input.runtimePolicy),
               ...claimEnvironment,
+              ...McpProviderSession.identityAssertionEnvironment(mcpSession),
             },
             mcpSession,
             extensionPath,

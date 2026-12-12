@@ -131,7 +131,7 @@ export interface AcpClientTerminalsOptions {
   readonly defaultCwd: string;
   readonly environment?: NodeJS.ProcessEnv | undefined;
   readonly environmentForSession?:
-    | ((sessionId: string) => NodeJS.ProcessEnv | undefined)
+    | ((sessionId: string) => Effect.Effect<NodeJS.ProcessEnv | undefined>)
     | undefined;
   readonly forceKillAfter?: Duration.Input | undefined;
 }
@@ -255,7 +255,9 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
                 !isDelegatedProcessEnvironmentKey(name),
             ),
           );
-          const sessionEnvironment = options.environmentForSession?.(request.sessionId);
+          const sessionEnvironment = yield* (
+            options.environmentForSession?.(request.sessionId) ?? Effect.undefined
+          );
           const environment = mergeEnvironments(isWindows, [
             Object.entries(inheritedEnvironment),
             Object.entries(sessionEnvironment ?? {}),

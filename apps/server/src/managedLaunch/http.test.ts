@@ -3,6 +3,7 @@ import * as Fiber from "effect/Fiber";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- The fixture writes temporary signing keys and policy files.
 import { assert, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import {
@@ -34,15 +35,16 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HttpRouter } from "effect/http";
+import { HttpRouter, HttpServer } from "effect/http";
+import * as NetAddress from "effect/net/NetAddress";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { EnvironmentAuth, ServerAuthInvalidCredentialError } from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
-import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
-import { McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
+import { ServerEnvironment, ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import { __testing as mcpRegistryTesting, McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
 import {
   emptyProjection,
   ProjectionStoreThreadNotFoundError,
@@ -361,26 +363,24 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurr
           });
     },
   });
-  const session = Layer.mock(McpSessionRegistry)({
-    resolve: (token) =>
-      Effect.succeed(
-        token !== "thread"
-          ? undefined
-          : {
-              environmentId,
-              requestNamespace: "test-mcp",
-              thread: {
-                threadId: [...appThreads.keys()][0]!,
-                providerInstanceId,
-                providerSessionId: "test-provider-session",
-                subagent: false,
-              },
-              client: undefined,
-              capabilities: new Set(),
-              issuedAt: nowMs,
-            },
-      ),
-  });
+  const registry = yield* mcpRegistryTesting.make({ now: () => nowMs }).pipe(
+    Effect.provideService(
+      ServerEnvironment,
+      ServerEnvironment.of({
+        getEnvironmentId: Effect.succeed(environmentId),
+        getDescriptor: Effect.die("unused"),
+      }),
+    ),
+    Effect.provideService(
+      HttpServer.HttpServer,
+      HttpServer.HttpServer.of({
+        address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+        serve: () => Effect.void,
+      }),
+    ),
+    Effect.provide(NodeCrypto.layer),
+  );
+  const session = Layer.succeed(McpSessionRegistry, registry);
   const runtime = yield* Layer.build(services);
   const initial = yield* StoreEpoch.StoreEpochService.pipe(
     Effect.flatMap((epochs) => epochs.reconcileOnStartup()),
@@ -393,13 +393,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurr
   const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
   yield* Effect.addFinalizer(() => Effect.promise(dispose));
 
-  const send = (
-    method: string,
-    suffix: string,
-    token?: keyof typeof scopes | "thread",
-    body?: unknown,
-    rawBody?: string,
-  ) =>
+  const send = (method: string, suffix: string, token?: string, body?: unknown, rawBody?: string) =>
     Effect.promise(async () => {
       const response = await handler(
         new Request(`http://localhost${prefix}${suffix}`, {
@@ -457,6 +451,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (maxConcurr
   const watermark = Effect.promise(async () => parseJson(await NodeFSP.readFile(sidecar, "utf8")));
   return {
     send,
+    registry,
     request,
     initial,
     appThreads,
@@ -655,17 +650,29 @@ it.effect(
 
 it.effect("signs a challenge only for a live MCP thread and uses its stamp", () =>
   Effect.gen(function* () {
-    const { send, request, runtime, appThreads } = yield* fixture();
+    const { send, registry, request, runtime, appThreads } = yield* fixture();
     const launched = yield* send("POST", "", "launch", request("identity"));
     assert.equal(launched.status, 201);
+    const managedId = ThreadId.make(String(launched.body.threadId));
+    const { config } = yield* registry.issue({
+      threadId: managedId,
+      providerInstanceId,
+      identityAssertion: true,
+    });
+    const identity = config.identityAssertion;
+    assert.isDefined(identity);
+    const fullToken = config.authorizationHeader.slice("Bearer ".length);
+    const fullAssertion = yield* send("POST", "/identity-assertion", fullToken);
+    assert.equal(fullAssertion.status, 200);
+    assert.include(fullAssertion.body.payload, { threadId: managedId });
     for (const token of ["launch", "read", "operate"] as const) {
       assert.equal((yield* send("POST", "/identity-assertion", token)).status, 401);
     }
     assert.equal(
-      (yield* send("POST", "/identity-assertion", "thread", { challenge: "\ud800" })).status,
+      (yield* send("POST", "/identity-assertion", identity.token, { challenge: "\ud800" })).status,
       400,
     );
-    const assertion = yield* send("POST", "/identity-assertion", "thread", {
+    const assertion = yield* send("POST", "/identity-assertion", identity.token, {
       challenge: "example",
     });
     assert.equal(assertion.status, 200);
@@ -683,7 +690,7 @@ it.effect("signs a challenge only for a live MCP thread and uses its stamp", () 
       threadOrigin: "managed_daemon",
       challenge: "example",
     });
-    const thread = appThreads.get(ThreadId.make(String(launched.body.threadId)));
+    const thread = appThreads.get(managedId);
     assert.isDefined(thread);
     const processEnv = yield* issueClaimProcessEnvironment(thread).pipe(Effect.provide(runtime));
     assert.isDefined(processEnv.T3CODE_CLAIM_CREDENTIAL);
@@ -697,9 +704,37 @@ it.effect("signs a challenge only for a live MCP thread and uses its stamp", () 
     );
     assert.include(claim.payload, { threadId: thread.id, threadOrigin: "managed_daemon" });
     assert.equal((yield* send("POST", "/identity/fence", "launch")).status, 200);
-    const sealed = yield* send("POST", "/identity-assertion", "thread");
+    const sealed = yield* send("POST", "/identity-assertion", identity.token);
     assert.equal(sealed.status, 409);
     assert.equal(sealed.body.code, "delegation_sealed");
+
+    const plainId = ThreadId.make("example-planning-thread");
+    const { managedLaunch: _stamp, ...plain } = thread;
+    appThreads.set(plainId, { ...plain, id: plainId });
+    const plainEnv = yield* issueClaimProcessEnvironment(plain).pipe(Effect.provide(runtime));
+    assert.deepEqual(plainEnv, {});
+    const planning = yield* registry.issue({
+      threadId: plainId,
+      providerInstanceId,
+      identityAssertion: true,
+    });
+    assert.isDefined(planning.config.identityAssertion);
+    const plainAssertion = yield* send(
+      "POST",
+      "/identity-assertion",
+      planning.config.identityAssertion.token,
+    );
+    assert.equal(plainAssertion.status, 200);
+    assert.isTrue(
+      Signing.verifyManagedLaunchEnvelope({
+        envelope: plainAssertion.body,
+        expectedKind: ManagedLaunchIdentityAssertionKind,
+        publicKeyBase64Url: host.publicKeyBase64Url,
+      }),
+    );
+    assert.include(plainAssertion.body.payload, { threadId: plainId, threadOrigin: "interactive" });
+    assert.notProperty(plainAssertion.body.payload, "beadId");
+    assert.notProperty(plainAssertion.body.payload, "dispatchRequestId");
   }),
 );
 

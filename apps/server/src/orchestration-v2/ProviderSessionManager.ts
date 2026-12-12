@@ -1,4 +1,5 @@
 import { makeClaimProcessEnvironmentIssuer } from "../managedLaunch/claimProcessEnvironment.ts";
+import { ServerConfig } from "../config.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -375,6 +376,7 @@ interface LiveSessionEntry {
   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
   readonly openedWithLinkedEnvironments: boolean | null | undefined;
   readonly linkedEnvironmentsByThread: ReadonlyMap<ThreadId, boolean | null>;
+  readonly identityAssertionsEnabled: boolean;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
   readonly supportsMultipleProviderThreads: boolean;
@@ -522,6 +524,9 @@ export const layerWithOptions = (
     ProviderSessionManagerV2,
     Effect.gen(function* () {
       const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+      const config = yield* Effect.serviceOption(ServerConfig);
+      const identityAssertionsEnabled =
+        Option.getOrUndefined(config)?.managedLaunchClaimKeyFile !== undefined;
       const issueClaimProcessEnvironment = yield* makeClaimProcessEnvironmentIssuer;
       const fileSystem = yield* FileSystem.FileSystem;
       const mcpSessionRegistry = yield* McpSessionRegistry.McpSessionRegistry;
@@ -781,6 +786,7 @@ export const layerWithOptions = (
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
+        identityAssertion: boolean,
       ): Effect.Effect<PreparedMcpCredential> =>
         options.configureMcp === false
           ? mcpSessions
@@ -829,6 +835,7 @@ export const layerWithOptions = (
                     );
                   if (
                     resolved !== undefined &&
+                    (existing.identityAssertion !== undefined) === identityAssertion &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
@@ -861,7 +868,10 @@ export const layerWithOptions = (
                         ),
                       ),
                     );
-                    return { mcpCredentialId: existing.providerSessionId, issued: false };
+                    return {
+                      mcpCredentialId: existing.providerSessionId,
+                      issued: false,
+                    };
                   }
                   dropMcpCredentialReservation(threadId, existing.providerSessionId);
                 }
@@ -883,6 +893,7 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  identityAssertion,
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
@@ -901,7 +912,10 @@ export const layerWithOptions = (
                     ),
                 });
                 reserveMcpCredential(threadId, credential.config.providerSessionId);
-                return { mcpCredentialId: credential.config.providerSessionId, issued: true };
+                return {
+                  mcpCredentialId: credential.config.providerSessionId,
+                  issued: true,
+                };
               }),
             );
       const clearMcpSession = (threadId: ThreadId, mcpCredentialId?: string) =>
@@ -2211,7 +2225,12 @@ export const layerWithOptions = (
               Effect.uninterruptible,
             );
             if (attached !== undefined) {
-              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
+              const session = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
+              const prepared = yield* prepareMcpSession(
+                input.threadId,
+                input.providerInstanceId,
+                session?.identityAssertionsEnabled === true,
+              );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
                 const mcpCredentialId = prepared.mcpCredentialId;
@@ -3831,11 +3850,14 @@ export const layerWithOptions = (
                 ? yield* issueClaimProcessEnvironment(appThread.value)
                 : {};
               const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
+              const sessionIdentityAssertionsEnabled =
+                identityAssertionsEnabled && adapter.supportsClaimProcessEnvironment === true;
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
+                sessionIdentityAssertionsEnabled,
               );
-              const mcpCredentialId = prepared.mcpCredentialId;
+              const { mcpCredentialId } = prepared;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {
                 if (!reservationDropped && mcpCredentialId !== undefined) {
@@ -3923,6 +3945,7 @@ export const layerWithOptions = (
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 openedWithLinkedEnvironments,
+                identityAssertionsEnabled: sessionIdentityAssertionsEnabled,
                 linkedEnvironmentsByThread: new Map(),
                 mcpCredentialIdByThread:
                   mcpCredentialId === undefined

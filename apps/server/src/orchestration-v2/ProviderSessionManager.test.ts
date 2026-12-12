@@ -6,6 +6,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   EnvironmentId,
   MessageId,
+  OrchestrationV2BeadId,
+  OrchestrationV2DispatchRequestId,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
@@ -41,6 +43,7 @@ import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
 
+import { ServerConfig } from "../config.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -506,6 +509,8 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   state: Ref.Ref<TestProviderRuntimeState>,
   options: {
     readonly failEventStream?: boolean;
+    readonly adapterDriver?: ProviderDriverKind;
+    readonly supportsClaimProcessEnvironment?: true;
     readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
     readonly capabilities?: OrchestrationV2ProviderCapabilities;
     readonly extensionStatuses?: OrchestrationV2ProviderSession["extensionStatuses"];
@@ -514,6 +519,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
     >;
     readonly beforeOpen?: (input: {
+      readonly threadId: ThreadId;
       readonly providerSessionId: ProviderSessionId;
       readonly initialProviderItemIdentityVersion?: 2;
     }) => Effect.Effect<void>;
@@ -565,7 +571,10 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   );
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: ProviderInstanceId.make("codex"),
-    driver: CODEX_DRIVER,
+    driver: options.adapterDriver ?? CODEX_DRIVER,
+    ...(options.supportsClaimProcessEnvironment === true
+      ? { supportsClaimProcessEnvironment: true }
+      : {}),
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
@@ -713,6 +722,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
 
 function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
+  readonly adapterDriver?: ProviderDriverKind;
+  readonly supportsClaimProcessEnvironment?: true;
+  readonly claimKeyFile?: string;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
   readonly failEventStream?: boolean;
@@ -724,6 +736,7 @@ function layerTest(input: {
     ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
   >;
   readonly beforeOpen?: (input: {
+    readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
     readonly initialProviderItemIdentityVersion?: 2;
   }) => Effect.Effect<void>;
@@ -784,6 +797,10 @@ function layerTest(input: {
   const layerRegistry = Layer.unwrap(
     makeProviderAdapter(input.state, {
       failEventStream: input.failEventStream ?? false,
+      ...(input.adapterDriver === undefined ? {} : { adapterDriver: input.adapterDriver }),
+      ...(input.supportsClaimProcessEnvironment === true
+        ? { supportsClaimProcessEnvironment: true }
+        : {}),
       ...(input.normalizeThreadLoadModelSelection === undefined
         ? {}
         : { normalizeThreadLoadModelSelection: input.normalizeThreadLoadModelSelection }),
@@ -884,6 +901,25 @@ function layerTest(input: {
           layerTestStores,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ThreadCommandExecutor.layer,
+          ...(input.claimKeyFile === undefined
+            ? []
+            : [
+                Layer.effect(
+                  ServerConfig,
+                  Effect.map(ServerConfig, (config) => ({
+                    ...config,
+                    managedLaunchClaimKeyFile: input.claimKeyFile,
+                  })),
+                ).pipe(
+                  Layer.provide(
+                    ServerConfig.layerTest(process.cwd(), { prefix: "identity-session-" }),
+                  ),
+                  Layer.provide(NodeServices.layer),
+                ),
+                Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+                  getEnvironmentId: fakeEnvironment.getEnvironmentId,
+                }),
+              ]),
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
           ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
@@ -6114,4 +6150,150 @@ it.effect(
         Effect.scoped,
       );
     }),
+);
+
+it.effect.each([
+  { driver: "codex", enabled: false, supported: true },
+  { driver: "codex", enabled: true, supported: true },
+  { driver: "cursor", enabled: true, supported: false },
+  { driver: "opencode", enabled: true, supported: false },
+] as const)(
+  "scopes identity environments across session reopen on $driver (configured: $enabled)",
+  ({ driver, enabled, supported }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const claimKeyFile = yield* fs.makeTempFileScoped();
+      yield* fs.writeFileString(
+        claimKeyFile,
+        JSON.stringify({
+          kid: "example",
+          privateKeySeed: Buffer.alloc(32, 1).toString("base64url"),
+        }),
+      );
+
+      const state = yield* Ref.make(emptyState);
+      const captured = new Map<ThreadId, ProviderAdapter.ClaimProcessEnvironmentVariables>();
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const now = yield* DateTime.now;
+        const planning = ThreadId.make("planning");
+        const worker = ThreadId.make("worker");
+        const planningEvent = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId: planning,
+          now,
+        });
+        const workerEvent = yield* makeThreadCreatedEvent({ idAllocator, threadId: worker, now });
+        yield* sink.write({
+          events: [
+            planningEvent,
+            {
+              ...workerEvent,
+              payload: {
+                ...workerEvent.payload,
+                managedLaunch: {
+                  projectId: workerEvent.payload.projectId,
+                  launchPath: "daemon",
+                  beadId: OrchestrationV2BeadId.make("example-bead"),
+                  dispatchRequestId: OrchestrationV2DispatchRequestId.make("example-dispatch"),
+                },
+              },
+            },
+          ],
+        });
+
+        const open = (threadId: ThreadId, id: string, initialNativeThreadId?: string) =>
+          manager.open({
+            threadId,
+            providerSessionId: ProviderSessionId.make(id),
+            modelSelection,
+            runtimePolicy,
+            ...(initialNativeThreadId === undefined ? {} : { initialNativeThreadId }),
+          });
+        const planningSession = yield* open(planning, "planning-session");
+        const planningEnv = captured.get(planning);
+        assert.isDefined(planningEnv);
+        assert.isUndefined(planningEnv.T3CODE_CLAIM_CREDENTIAL);
+        assert.deepEqual(planningEnv, {});
+        const planningIdentity = (yield* mcpSessions.read(planning))?.identityAssertion;
+        if (!enabled || !supported) {
+          assert.isUndefined(planningIdentity);
+          return;
+        }
+
+        const expectedUrl = "http://127.0.0.1:43123/api/managed-launches/identity-assertion";
+        assert.equal(planningIdentity?.url, expectedUrl);
+        const planningToken = planningIdentity?.token;
+        assert.isDefined(planningToken);
+        assert.equal(
+          (yield* registry.resolveIdentityAssertion(planningToken))?.thread.threadId,
+          planning,
+        );
+
+        const sibling = ThreadId.make("shared-session-sibling");
+        yield* sink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: sibling, now })],
+        });
+        yield* open(sibling, String(planningSession.providerSessionId));
+        const siblingToken = (yield* mcpSessions.read(sibling))?.identityAssertion?.token;
+        assert.isDefined(siblingToken);
+        assert.notEqual(siblingToken, planningToken);
+        assert.equal(
+          (yield* registry.resolveIdentityAssertion(siblingToken))?.thread.threadId,
+          sibling,
+        );
+        yield* manager.detach({
+          threadId: sibling,
+          providerSessionId: planningSession.providerSessionId,
+          revokeMcpCredential: true,
+        });
+        assert.isUndefined(yield* registry.resolveIdentityAssertion(siblingToken));
+        assert.isDefined(yield* registry.resolveIdentityAssertion(planningToken));
+
+        const workerSession = yield* open(worker, "worker-session", "saved-worker");
+        const workerEnv = captured.get(worker);
+        assert.isDefined(workerEnv?.T3CODE_CLAIM_CREDENTIAL);
+        const workerIdentity = (yield* mcpSessions.read(worker))?.identityAssertion;
+        assert.equal(workerIdentity?.url, expectedUrl);
+        const workerToken = workerIdentity?.token;
+        assert.isDefined(workerToken);
+        assert.notEqual(workerToken, planningToken);
+        assert.equal(
+          (yield* registry.resolveIdentityAssertion(workerToken))?.thread.threadId,
+          worker,
+        );
+        yield* manager.close(workerSession.providerSessionId);
+        assert.isUndefined(yield* registry.resolveIdentityAssertion(workerToken));
+        assert.isDefined(yield* registry.resolveIdentityAssertion(planningToken));
+
+        yield* open(worker, "worker-reopened", "saved-worker");
+        const reopened = (yield* mcpSessions.read(worker))?.identityAssertion?.token;
+        assert.isDefined(reopened);
+        assert.notEqual(reopened, workerToken);
+        assert.equal((yield* registry.resolveIdentityAssertion(reopened))?.thread.threadId, worker);
+        yield* manager.close(planningSession.providerSessionId);
+        assert.isUndefined(yield* registry.resolveIdentityAssertion(planningToken));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            adapterDriver: ProviderDriverKind.make(driver),
+            ...(enabled ? { claimKeyFile } : {}),
+            ...(supported ? { supportsClaimProcessEnvironment: true } : {}),
+            beforeOpen: ({ threadId }) =>
+              Effect.gen(function* () {
+                captured.set(threadId, yield* ProviderAdapter.claimProcessEnvironmentFor(threadId));
+                assert.deepEqual(
+                  yield* ProviderAdapter.claimProcessEnvironmentFor(ThreadId.make("unrelated")),
+                  {},
+                );
+              }),
+          }),
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

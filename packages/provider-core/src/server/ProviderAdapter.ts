@@ -81,15 +81,18 @@ export function delegatedProcessEnvironment(
       };
 }
 
-export const ClaimProcessEnvironment = Context.Reference<{
-  readonly threadId?: ThreadId;
+export interface ClaimProcessEnvironmentVariables {
   readonly T3CODE_CLAIM_CREDENTIAL?: string;
-}>("t3/provider/ClaimProcessEnvironment", { defaultValue: () => ({}) });
+}
+
+export const ClaimProcessEnvironment = Context.Reference<
+  ClaimProcessEnvironmentVariables & { readonly threadId?: ThreadId }
+>("t3/provider/ClaimProcessEnvironment", { defaultValue: () => ({}) });
 
 export const claimProcessEnvironmentFor = Effect.fnUntraced(function* (threadId: ThreadId) {
-  const claim = yield* ClaimProcessEnvironment;
-  return claim.threadId === threadId && claim.T3CODE_CLAIM_CREDENTIAL !== undefined
-    ? { T3CODE_CLAIM_CREDENTIAL: claim.T3CODE_CLAIM_CREDENTIAL }
+  const { threadId: owner, T3CODE_CLAIM_CREDENTIAL } = yield* ClaimProcessEnvironment;
+  return owner === threadId && T3CODE_CLAIM_CREDENTIAL !== undefined
+    ? { T3CODE_CLAIM_CREDENTIAL }
     : {};
 });
 
@@ -97,6 +100,8 @@ export function isDelegatedProcessEnvironmentKey(key: string): boolean {
   const name = key.toUpperCase();
   return (
     name === "T3CODE_CLAIM_CREDENTIAL" ||
+    name === "T3CODE_IDENTITY_ASSERTION_URL" ||
+    name === "T3CODE_IDENTITY_ASSERTION_TOKEN" ||
     name === "T3CODE_BEAD_ID" ||
     name === "T3CODE_DISPATCH_REQUEST_ID" ||
     name === "T3CODE_THREAD_ID" ||

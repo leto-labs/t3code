@@ -306,8 +306,22 @@ describe("CodexAdapterV2 process spawning", () => {
       mcpSession: undefined,
       stdioMcpServers: ["tools"],
     };
+    const session = {
+      threadId: input.threadId,
+      environmentId: EnvironmentId.make("example-environment"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerSessionId: "example-session",
+      endpoint: "http://127.0.0.1/mcp",
+      authorizationHeader: "Bearer example-mcp",
+      browserToolsAvailable: false,
+      identityAssertion: {
+        url: "http://127.0.0.1/api/managed-launches/identity-assertion",
+        token: "test-identity",
+      },
+    };
     const { config } = CodexAdapterV2.codexThreadRuntimeParams({
       ...input,
+      mcpSession: session,
       delegation: { beadId: "bead-123", dispatchRequestId: "dispatch-1" },
       claimEnvironment: { T3CODE_CLAIM_CREDENTIAL: "test-claim" },
     });
@@ -316,9 +330,20 @@ describe("CodexAdapterV2 process spawning", () => {
       assert.equal(config[`${prefix}.T3CODE_BEAD_ID`], "bead-123");
       assert.equal(config[`${prefix}.T3CODE_DISPATCH_REQUEST_ID`], "dispatch-1");
       assert.equal(config[`${prefix}.T3CODE_CLAIM_CREDENTIAL`], "test-claim");
+      assert.equal(
+        config[`${prefix}.T3CODE_IDENTITY_ASSERTION_URL`],
+        "http://127.0.0.1/api/managed-launches/identity-assertion",
+      );
+      assert.equal(config[`${prefix}.T3CODE_IDENTITY_ASSERTION_TOKEN`], "test-identity");
     }
-    const plain = CodexAdapterV2.codexThreadRuntimeParams(input).config;
-    assert.isFalse(Object.keys(plain).some((key) => /BEAD_ID|DISPATCH_REQUEST_ID/.test(key)));
+    const plain = CodexAdapterV2.codexThreadRuntimeParams({
+      ...input,
+      threadId: ThreadId.make("thread:sibling"),
+      mcpSession: session,
+    }).config;
+    assert.isFalse(
+      Object.keys(plain).some((key) => /BEAD_ID|DISPATCH_REQUEST_ID|IDENTITY_ASSERTION/.test(key)),
+    );
   });
 
   it.effect("removes inherited delegation identifiers from a non-bead child", () =>
@@ -326,6 +351,8 @@ describe("CodexAdapterV2 process spawning", () => {
       const inherited = {
         ...process.env,
         T3CODE_CLAIM_CREDENTIAL: "inherited-test-claim",
+        T3CODE_IDENTITY_ASSERTION_URL: "http://127.0.0.1/api/managed-launches/identity-assertion",
+        T3CODE_IDENTITY_ASSERTION_TOKEN: "test-identity",
         T3_STORE_EPOCH_FILE: "inherited-test-epoch",
         T3_MANAGED_LAUNCH_SETTING: "inherited-test-setting",
         T3CODE_BEAD_ID: "parent-bead",
@@ -337,7 +364,7 @@ describe("CodexAdapterV2 process spawning", () => {
           process.execPath,
           [
             "-p",
-            "JSON.stringify([process.env.T3CODE_BEAD_ID, process.env.T3CODE_DISPATCH_REQUEST_ID, process.env.T3CODE_CLAIM_CREDENTIAL, process.env.T3_STORE_EPOCH_FILE, process.env.T3_MANAGED_LAUNCH_SETTING])",
+            "JSON.stringify([process.env.T3CODE_BEAD_ID, process.env.T3CODE_DISPATCH_REQUEST_ID, process.env.T3CODE_CLAIM_CREDENTIAL, process.env.T3_STORE_EPOCH_FILE, process.env.T3_MANAGED_LAUNCH_SETTING, process.env.T3CODE_IDENTITY_ASSERTION_URL, process.env.T3CODE_IDENTITY_ASSERTION_TOKEN])",
           ],
           {
             env: ProviderAdapter.withoutDelegatedProcessEnvironment(inherited),
@@ -345,7 +372,7 @@ describe("CodexAdapterV2 process spawning", () => {
           },
         ),
       );
-      assert.deepEqual(JSON.parse(stdout), [null, null, null, null, null]);
+      assert.deepEqual(JSON.parse(stdout), [null, null, null, null, null, null, null]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
