@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { ProviderUsageLimitError } from "@t3tools/provider-core/server/failure";
+import { applyPreferredCodexDefaultModel } from "./CodexProvider.ts";
 import {
   autoPoolSubscriptionEligible,
   autoPoolHeadroom,
@@ -41,7 +42,7 @@ const withServiceTier = (model: ServerProviderModel): ServerProviderModel => {
 export function codexAutoModels(
   members: readonly ServerProvider[],
 ): readonly ServerProviderModel[] {
-  return autoPoolModels(members, withServiceTier);
+  return applyPreferredCodexDefaultModel(autoPoolModels(members, withServiceTier));
 }
 
 /** Routing reads cached allowance; native admission rechecks the account before inference. */

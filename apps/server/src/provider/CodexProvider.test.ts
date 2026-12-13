@@ -25,7 +25,7 @@ import {
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
 
-function makeFakeCodexAppServers() {
+function makeFakeCodexAppServers(models?: ReadonlyArray<string>) {
   const helpers: Array<{
     readonly codexHome: unknown;
     readonly crash: Effect.Effect<void>;
@@ -105,7 +105,25 @@ function makeFakeCodexAppServers() {
               if (frame.method === "account/read") {
                 return startupWork.holdAccount
                   ? Deferred.succeed(startupWork.accountRequested, undefined)
-                  : respond(frame.id, { account: null, requiresOpenaiAuth: true });
+                  : respond(frame.id, { account: null, requiresOpenaiAuth: models === undefined });
+              }
+              if (frame.method === "model/list") {
+                return respond(frame.id, {
+                  data:
+                    models?.map((model, index) => ({
+                      model,
+                      id: model,
+                      displayName: model,
+                      description: "",
+                      defaultReasoningEffort: "medium",
+                      supportedReasoningEfforts: [],
+                      hidden: false,
+                      isDefault: index === 0,
+                    })) ?? [],
+                });
+              }
+              if (frame.method === "config/read") {
+                return respond(frame.id, { config: {}, origins: {} });
               }
               helper.requests.push(frame.params);
               return respond(frame.id, {
@@ -346,6 +364,28 @@ it("marks the most preferred available model as default", () => {
     ],
   );
 });
+
+it.effect.each([
+  { models: ["gpt-6.3-astra", "gpt-6.2-sol"], expected: "gpt-6.2-sol" },
+  { models: ["gpt-6.3-astra"], expected: "gpt-6.3-astra" },
+])("defaults native discovery to $expected for $models", ({ models, expected }) =>
+  Effect.gen(function* () {
+    const { spawner } = makeFakeCodexAppServers(models);
+    const snapshot = yield* checkCodexProviderStatus(defaultCodexSettings, undefined, {}).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+
+    assert.strictEqual(snapshot.status, "ready");
+    assert.deepStrictEqual(
+      snapshot.models.map((model) => model.slug),
+      models,
+    );
+    assert.deepStrictEqual(
+      snapshot.models.filter((model) => model.isDefault).map((model) => model.slug),
+      [expected],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
+);
 
 it("reports native quota only for an OpenAI login on a native route", () => {
   const chatgpt = { type: "chatgpt", email: "a@example.com", planType: "pro" } as const;

@@ -2011,10 +2011,6 @@ const make = Effect.gen(function* () {
     );
   };
 
-  /**
-   * The user's top starred model on this instance, else their top visible model. With every model
-   * hidden it falls back to the provider's first model, as before, rather than refusing the call.
-   */
   const instanceDefaultModel = Effect.fn("OrchestratorMcpService.instanceDefaultModel")(function* (
     provider: ServerProvider,
   ) {
@@ -2026,12 +2022,21 @@ const make = Effect.gen(function* () {
         .filter((favorite) => favorite.provider === provider.instanceId)
         .map((favorite) => resolveModelFavoriteSlug([provider], favorite)),
     );
-    const models = visibleModels(
-      provider,
-      settings.providerModelPreferences?.[provider.instanceId],
-    );
-    return (models.find((model) => starred.has(model.slug)) ?? models[0] ?? provider.models[0])
-      ?.slug;
+    const preferences = settings.providerModelPreferences?.[provider.instanceId];
+    const models = visibleModels(provider, preferences);
+    const starredModel = models.find((model) => starred.has(model.slug));
+    if (starredModel) return starredModel.slug;
+
+    const firstVisible = models[0];
+    if (
+      provider.driver === "codex" &&
+      firstVisible &&
+      !preferences?.modelOrder.includes(firstVisible.slug)
+    ) {
+      const defaultModel = models.find((model) => !model.isCustom && model.isDefault);
+      if (defaultModel) return defaultModel.slug;
+    }
+    return (firstVisible ?? provider.models[0])?.slug;
   });
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {

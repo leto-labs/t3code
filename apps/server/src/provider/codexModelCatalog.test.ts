@@ -50,6 +50,30 @@ const draft = (version: string | null, models: ReadonlyArray<ServerProviderModel
 });
 
 describe("applyCodexModelCatalog", () => {
+  it("keeps discovered Sol as the default when the supplied catalog favors Astra", () => {
+    const models = [
+      model({ slug: "gpt-6.3-astra", isDefault: true }),
+      model({ slug: "gpt-6.2-sol" }),
+    ];
+    const remoteCatalog: ModelCatalog.ProviderCatalog = {
+      defaultChatModel: "gpt-6.3-astra",
+      models: models.map(({ slug }) => entry({ slug })),
+    };
+
+    for (const [discovered, expected] of [
+      [models, "gpt-6.2-sol"],
+      [[models[0]!], "gpt-6.3-astra"],
+      [[models[0]!, { ...models[1]!, isCustom: true }], "gpt-6.3-astra"],
+    ] as const) {
+      const result = applyCodexModelCatalog(draft("0.177.3", discovered), remoteCatalog);
+      assert.deepStrictEqual(
+        result.models.filter((model) => model.isDefault).map((model) => model.slug),
+        [expected],
+      );
+    }
+    assert.strictEqual(remoteCatalog.defaultChatModel, "gpt-6.3-astra");
+  });
+
   it("names current models that need a newer Codex and are missing from discovery", () => {
     assert.deepStrictEqual(applyCodexModelCatalog(draft("1.1.9"), catalog).updateRequiredModels, [
       { slug: "gpt-next", name: "GPT Next", badge: "new", minVersion: "1.2.0" },

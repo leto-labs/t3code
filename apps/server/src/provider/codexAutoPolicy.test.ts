@@ -26,6 +26,23 @@ import { CODEX_AUTO_MODEL, CODEX_AUTO_NOW, codexAutoFixture } from "./testUtils/
 const selection = { instanceId: ProviderInstanceId.make("codex_auto"), model: CODEX_AUTO_MODEL };
 
 describe("Codex Auto catalog and usage", () => {
+  it("defaults to Sol only when every member advertises it", () => {
+    const first = codexAutoFixture("first").read();
+    const second = codexAutoFixture("second").read();
+    const astra = { ...first.models[0]!, slug: "gpt-6.3-astra", isDefault: true };
+    const sol = { ...first.models[0]!, slug: "gpt-6.2-sol" };
+    const firstMember = { ...first, models: [astra, sol] };
+
+    const models = codexAutoModels([firstMember, { ...second, models: [astra, sol] }]);
+    expect(models.map((model) => [model.slug, model.isDefault])).toEqual([
+      ["gpt-6.3-astra", undefined],
+      ["gpt-6.2-sol", true],
+    ]);
+    expect(codexAutoModels([firstMember, { ...second, models: [astra] }])).toMatchObject([
+      { slug: "gpt-6.3-astra", isDefault: true },
+    ]);
+  });
+
   it("advertises the configured intersection even when the standard-tier account is exhausted", () => {
     const fast = codexAutoFixture("fast", CODEX_AUTO_NOW, ["default", "priority", "ultrafast"]);
     const standard = codexAutoFixture("standard");

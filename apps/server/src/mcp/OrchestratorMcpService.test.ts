@@ -4054,7 +4054,33 @@ describe("OrchestratorMcpService provider resolution", () => {
           {
             name: "change provider with override",
             target: { providerInstanceId: peerId, options: { reasoningEffort: "max" } },
-            expected: { instanceId: peerId, model: inherited.model, options: override },
+            expected: { instanceId: peerId, model: "gpt-6.2-sol", options: override },
+          },
+          {
+            name: "change Codex instance with no model uses its advertised default",
+            target: { providerInstanceId: peerId },
+            expected: { instanceId: peerId, model: "gpt-6.2-sol" },
+          },
+          {
+            name: "explicit Astra overrides the Codex default",
+            target: { providerInstanceId: peerId, model: "gpt-6.3-astra" },
+            expected: { instanceId: peerId, model: "gpt-6.3-astra" },
+          },
+          {
+            name: "explicit Astra must be advertised by the target instance",
+            modelUnavailable: true,
+            target: { providerInstanceId: peerId, model: "gpt-6.3-astra" },
+            expected: { instanceId: peerId, model: "gpt-6.3-astra" },
+          },
+          {
+            name: "change Codex instance falls back to the first visible model when Sol is hidden",
+            settings: {
+              providerModelPreferences: {
+                [peerId]: { hiddenModels: ["gpt-6.2-sol"], modelOrder: ["gpt-6.2-sol"] },
+              },
+            },
+            target: { providerInstanceId: peerId },
+            expected: { instanceId: peerId, model: inherited.model },
           },
           {
             name: "change provider without a model skips hidden models and follows the user's order",
@@ -4074,7 +4100,13 @@ describe("OrchestratorMcpService provider resolution", () => {
             settings: {
               providerModelPreferences: {
                 [peerId]: {
-                  hiddenModels: [inherited.model, "peer-second", "peer-third"],
+                  hiddenModels: [
+                    inherited.model,
+                    "peer-second",
+                    "peer-third",
+                    "gpt-6.3-astra",
+                    "gpt-6.2-sol",
+                  ],
                   modelOrder: [],
                 },
               },
@@ -4221,11 +4253,18 @@ describe("OrchestratorMcpService provider resolution", () => {
               },
               {
                 ...providerSnapshot({ instanceId: peerId, driver, model: inherited.model }),
-                models: [inherited.model, "peer-second", "peer-third"].map((model) => ({
+                models: [
+                  inherited.model,
+                  "peer-second",
+                  "peer-third",
+                  ...("modelUnavailable" in testCase ? [] : ["gpt-6.3-astra"]),
+                  "gpt-6.2-sol",
+                ].map((model) => ({
                   slug: model,
                   name: model,
                   isCustom: false,
                   capabilities: null,
+                  ...(model === "gpt-6.2-sol" ? { isDefault: true } : {}),
                   ...(model === "peer-second" ? { aliases: ["peer-second-previous"] } : {}),
                 })),
               },
@@ -4267,12 +4306,19 @@ describe("OrchestratorMcpService provider resolution", () => {
             const service = yield* OrchestratorMcpService.OrchestratorMcpService;
             const capabilities = yield* service.capabilities(scope);
             assert.deepEqual(capabilities.inheritedOptions, inherited.options);
-            yield* service.delegateTask(scope, {
+            const delegation = service.delegateTask(scope, {
               task: "Review the change.",
               target: yield* decodeTarget(testCase.target),
               mode: "async",
               clientRequestId: testCase.name,
             });
+            if ("modelUnavailable" in testCase) {
+              const error = yield* delegation.pipe(Effect.flip);
+              assert.equal(error.code, "model_unavailable");
+              assert.isEmpty(commands);
+              return;
+            }
+            yield* delegation;
             assert.deepEqual(
               (commands[0] as { modelSelection: unknown }).modelSelection,
               testCase.expected,
