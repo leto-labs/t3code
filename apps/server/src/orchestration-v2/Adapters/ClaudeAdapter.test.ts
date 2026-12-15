@@ -7797,6 +7797,17 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         }),
         { matched: [], unmatchedKind: "finished" },
       );
+      const finished = yield* awaitTasks({
+        providerThread: h.providerThread,
+        taskIds: [WAKE_TASK_ID, "never-listed"],
+        awaited: true,
+        includeCompleted: true,
+      });
+      assert.deepStrictEqual(finished.matched, []);
+      assert.deepStrictEqual(
+        finished.completed?.map(({ taskId }) => taskId),
+        [WAKE_TASK_ID],
+      );
       yield* h.finishTurn();
     }).pipe(Effect.provide(layerAdapterTest)),
   );

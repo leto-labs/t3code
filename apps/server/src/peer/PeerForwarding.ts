@@ -11,6 +11,7 @@ import {
   type PeerLinkError,
   RuntimeMode,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -101,6 +102,11 @@ export const remoteTarget = (scope: Scope, environmentId: EnvironmentId | undefi
 // Older peers reject beforePosition during parameter validation.
 const BEFORE_POSITION_REFUSAL =
   /^Invalid parameters for tool 't3_thread_read': Unknown arguments? (?:"[^"]+", )*"beforePosition"(?:, "[^"]+")*\. Accepted arguments: /;
+const THREAD_WAIT_ARGUMENT_REFUSAL =
+  /^Invalid parameters for tool 't3_thread_wait': Unknown arguments? ((?:"[^"]+", )*"[^"]+")\. Accepted arguments: /;
+const THREAD_WAIT_COMPAT_OPTIONS = ["knownPendingQuestions", "untilDelegatedWorkSettled"] as const;
+const THREAD_WAIT_COMPAT_TTL_MS = 5 * 60_000;
+type ThreadWaitCompatOption = (typeof THREAD_WAIT_COMPAT_OPTIONS)[number];
 const refusesBeforePosition = (failure: { readonly code: string; readonly message: string }) =>
   failure.code === "invalid_request" && BEFORE_POSITION_REFUSAL.test(failure.message);
 
@@ -118,6 +124,13 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const legacyThreadWaitOptions = new Map<
+    EnvironmentId,
+    {
+      readonly unsupported: ReadonlySet<ThreadWaitCompatOption>;
+      readonly expiresAtMs: number;
+    }
+  >();
 
   /**
    * The caller's own limits and thread, which travel with every forwarded call: the peer sees only the
@@ -235,27 +248,71 @@ const make = Effect.gen(function* () {
       input,
     );
 
-  const waitForThread: PeerForwarding["Service"]["waitForThread"] = (
-    scope,
-    environmentId,
-    input,
-    questionCursor,
-  ) =>
-    forward<OrchestratorMcpThreadWaitResult>(
-      scope,
-      "t3_thread_wait",
-      OrchestratorMcpThreadWaitInput,
-      OrchestratorMcpThreadWaitResult,
-      environmentId,
-      {
-        ...input,
-        timeoutMs: Math.min(
-          MAX_WAIT_TIMEOUT_MS,
-          Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
-        ),
-      },
-      questionCursor,
+  const waitForThread: PeerForwarding["Service"]["waitForThread"] = Effect.fn(
+    "PeerForwarding.waitForThread",
+  )(function* (scope, environmentId, input, questionCursor) {
+    const { knownPendingQuestions, untilDelegatedWorkSettled, ...params } = input;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const cached = legacyThreadWaitOptions.get(environmentId);
+    const omitted =
+      cached !== undefined && cached.expiresAtMs > nowMs ? cached.unsupported : undefined;
+    if (cached !== undefined && omitted === undefined) {
+      legacyThreadWaitOptions.delete(environmentId);
+    }
+    const wait = (unsupported?: ReadonlySet<ThreadWaitCompatOption>) =>
+      forward<OrchestratorMcpThreadWaitResult>(
+        scope,
+        "t3_thread_wait",
+        OrchestratorMcpThreadWaitInput,
+        OrchestratorMcpThreadWaitResult,
+        environmentId,
+        {
+          ...params,
+          timeoutMs: Math.min(
+            MAX_WAIT_TIMEOUT_MS,
+            Math.max(1, params.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
+          ),
+          ...(knownPendingQuestions === undefined || unsupported?.has("knownPendingQuestions")
+            ? {}
+            : { knownPendingQuestions }),
+          ...(untilDelegatedWorkSettled === undefined ||
+          unsupported?.has("untilDelegatedWorkSettled")
+            ? {}
+            : { untilDelegatedWorkSettled }),
+        },
+        questionCursor,
+      );
+    const refusedOptions = (error: OrchestratorMcpFailure) => {
+      const args =
+        error.code === "invalid_request"
+          ? THREAD_WAIT_ARGUMENT_REFUSAL.exec(error.message)?.[1]
+          : undefined;
+      return THREAD_WAIT_COMPAT_OPTIONS.filter(
+        (option) =>
+          input[option] !== undefined && !omitted?.has(option) && args?.includes(`"${option}"`),
+      );
+    };
+    return yield* wait(omitted).pipe(
+      Effect.catchIf(
+        (error) => refusedOptions(error).length > 0,
+        (error) =>
+          Effect.gen(function* () {
+            const nowMs = yield* Clock.currentTimeMillis;
+            const current = legacyThreadWaitOptions.get(environmentId);
+            const unsupported = new Set(omitted);
+            if (current !== undefined && current.expiresAtMs > nowMs) {
+              for (const option of current.unsupported) unsupported.add(option);
+            }
+            for (const option of refusedOptions(error)) unsupported.add(option);
+            legacyThreadWaitOptions.set(environmentId, {
+              unsupported,
+              expiresAtMs: nowMs + THREAD_WAIT_COMPAT_TTL_MS,
+            });
+            return yield* wait(unsupported);
+          }),
+      ),
     );
+  });
 
   // While a policy turns links off, agents start nothing over them. Tasks already running there
   // keep following through readThread, waitForThread and interruptThread, so they still finish.

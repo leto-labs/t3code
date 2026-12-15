@@ -862,6 +862,13 @@ export type ProviderAdapterSubagentOutcome = {
   readonly result: OrchestrationV2Subagent["result"];
 };
 
+export interface ProviderAdapterCompletedBackgroundTask {
+  readonly taskId: string;
+  readonly status: "completed" | "failed" | "cancelled";
+  readonly summary?: string;
+  readonly outputFile?: string;
+}
+
 export interface ProviderAdapterSessionRuntime {
   /** False after an internal process replacement failed; reopen rather than reuse that runtime. */
   readonly isReusable?: Effect.Effect<boolean>;
@@ -1016,6 +1023,7 @@ export interface ProviderAdapterSessionRuntime {
    * Marks or unmarks background tasks the agent will resume from, using the ids the agent saw.
    * Ids not running on this provider thread come back unmatched and change nothing. Each mark
    * replaces the last, so `needsUserAction` is set only while `awaited` is, and a plain mark clears it.
+   * Request details for tasks that already finished on this provider thread with `includeCompleted`.
    */
   readonly awaitBackgroundTasks?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
@@ -1023,10 +1031,12 @@ export interface ProviderAdapterSessionRuntime {
     readonly awaited: boolean;
     /** Only a person can end this work, so the thread asks for input instead of showing Working. */
     readonly needsUserAction?: boolean;
+    readonly includeCompleted?: boolean;
   }) => Effect.Effect<
     {
       readonly matched: ReadonlyArray<string>;
-      /** For analytics when nothing matched: whether this session ever listed one of the ids. */
+      readonly completed?: ReadonlyArray<ProviderAdapterCompletedBackgroundTask>;
+      /** For analytics when nothing matched or returned a completed task: whether this session ever listed one of the ids. */
       readonly unmatchedKind?: "finished" | "never_listed";
     },
     ProviderAdapterError

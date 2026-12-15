@@ -1075,6 +1075,27 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             needsUserAction: boolean;
           }
         >();
+        const completedBackgroundShells = new Map<
+          string,
+          {
+            readonly providerThreadId: OrchestrationV2ProviderThread["id"];
+            readonly task: ProviderAdapter.ProviderAdapterCompletedBackgroundTask;
+          }
+        >();
+        const recordCompletedShell = (
+          providerThreadId: OrchestrationV2ProviderThread["id"],
+          keys: ReadonlyArray<string>,
+          task: ProviderAdapter.ProviderAdapterCompletedBackgroundTask,
+        ) => {
+          for (const key of keys) {
+            completedBackgroundShells.delete(key);
+            completedBackgroundShells.set(key, { providerThreadId, task });
+          }
+          for (const oldest of completedBackgroundShells.keys()) {
+            if (completedBackgroundShells.size <= 64) break;
+            completedBackgroundShells.delete(oldest);
+          }
+        };
         // Runs a Stop ended; a shell they started that is reported only afterwards is stopped too.
         const stoppedRuns = new Set<ProviderAdapter.ProviderAdapterTurnInput["runId"]>();
         let latestRunId: ProviderAdapter.ProviderAdapterTurnInput["runId"] | undefined;
@@ -1185,6 +1206,18 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           const started = backgroundShells.get(shell.id);
           if (started === undefined) return;
           backgroundShells.delete(shell.id);
+          const completionKeys =
+            started.pid === undefined ? [shell.id] : [shell.id, String(started.pid)];
+          const summary = cursorBackgroundShellDetail(shell).trim();
+          recordCompletedShell(providerThreadId, completionKeys, {
+            taskId: shell.id,
+            status: shell.stopped
+              ? "cancelled"
+              : shell.exitCode === 0 || shell.exitCode === undefined
+                ? "completed"
+                : "failed",
+            ...(summary.length > 0 ? { summary } : {}),
+          });
           yield* publishBackgroundShells(providerThreadId);
           // Nobody waits to hear about a shell the agent or a Stop killed.
           if (shell.stopped) return;
@@ -3572,19 +3605,28 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             needsUserAction,
           }) {
             // Cursor shows the agent a shell's id and its pid; either names it.
-            const matched = [...new Set(taskIds)].filter((taskId) => {
+            const uniqueTaskIds = [...new Set(taskIds)];
+            const matched: string[] = [];
+            const completed: ProviderAdapter.ProviderAdapterCompletedBackgroundTask[] = [];
+            for (const taskId of uniqueTaskIds) {
               const shell =
                 backgroundShells.get(taskId) ??
                 [...backgroundShells.values()].find(
-                  (shell) => shell.pid !== undefined && String(shell.pid) === taskId,
+                  (candidate) => candidate.pid !== undefined && String(candidate.pid) === taskId,
                 );
-              if (shell?.providerThreadId !== providerThread.id) return false;
-              shell.awaited = awaited;
-              shell.needsUserAction = awaited && needsUserAction === true;
-              return true;
-            });
+              if (shell?.providerThreadId === providerThread.id) {
+                shell.awaited = awaited;
+                shell.needsUserAction = awaited && needsUserAction === true;
+                matched.push(taskId);
+                continue;
+              }
+              const finished = completedBackgroundShells.get(taskId);
+              if (finished?.providerThreadId === providerThread.id) {
+                completed.push({ ...finished.task, taskId });
+              }
+            }
             if (matched.length > 0) yield* publishBackgroundShells(providerThread.id);
-            return { matched };
+            return { matched, ...(completed.length === 0 ? {} : { completed }) };
           }),
           stopTask: ({ providerThread, taskId }) =>
             Effect.sync(() => {

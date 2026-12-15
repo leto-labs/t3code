@@ -14347,25 +14347,48 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 }) {
                   const outlives = flavor.toolOutlivesPrompt;
                   const context = yield* Ref.get(activeTurn);
-                  if (
-                    outlives === undefined ||
-                    !defersFinalizeForBackgroundWork ||
-                    context === null ||
-                    context.finalized ||
-                    context.nativeThreadId !== providerThread.nativeThreadRef?.nativeId
-                  ) {
+                  const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+                  if (outlives === undefined || !defersFinalizeForBackgroundWork) {
                     return { matched: [] };
                   }
-                  const runningOutliving = [...context.tools.values()].filter(
-                    (tool) => toolStatus(tool.status) === "running" && outlives(tool),
-                  );
+                  const runningOutliving =
+                    context !== null &&
+                    !context.finalized &&
+                    context.nativeThreadId === nativeThreadId
+                      ? [...context.tools.values()].filter(
+                          (tool) => toolStatus(tool.status) === "running" && outlives(tool),
+                        )
+                      : [];
                   if (awaited) {
-                    if (runningOutliving.length === 0) return { matched: [] };
-                    for (const tool of runningOutliving) {
-                      context.unawaitedToolCallIds.delete(tool.toolCallId);
+                    const detached = yield* Ref.get(detachedUnawaitedTools);
+                    const matched: string[] = [];
+                    const completed: ProviderAdapter.ProviderAdapterCompletedBackgroundTask[] = [];
+                    for (const taskId of new Set(taskIds)) {
+                      const callId = context?.toolCallIdsByBackgroundTaskId.get(taskId) ?? taskId;
+                      const owner =
+                        context?.tools.has(callId) === true ? context : detached.get(callId);
+                      const tool =
+                        owner?.nativeThreadId === nativeThreadId
+                          ? owner?.tools.get(callId)
+                          : undefined;
+                      if (
+                        tool !== undefined &&
+                        outlives(tool) &&
+                        (tool.status === "completed" || tool.status === "failed")
+                      ) {
+                        completed.push({ taskId, status: tool.status });
+                      } else if (runningOutliving.length > 0) {
+                        matched.push(taskId);
+                      }
                     }
-                    return { matched: [...new Set(taskIds)] };
+                    if (context !== null && matched.length > 0) {
+                      for (const tool of runningOutliving) {
+                        context.unawaitedToolCallIds.delete(tool.toolCallId);
+                      }
+                    }
+                    return { matched, ...(completed.length === 0 ? {} : { completed }) };
                   }
+                  if (context === null) return { matched: [] };
                   const held = runningOutliving.filter(
                     (tool) => !context.unawaitedToolCallIds.has(tool.toolCallId),
                   );

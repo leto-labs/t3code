@@ -44,6 +44,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2FileOperation,
+  OrchestrationV2DelegatedTaskQuestions,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
   isProviderNativeSubagentThread,
@@ -204,9 +205,17 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+        "'shared' (default): parent checkout locally, project checkout on a linked host. 'worktree': separate checkout. Uncommitted edits stay out.",
     }),
   ),
+  baseRef: Schema.optional(TrimmedNonEmptyString).annotate({
+    description:
+      "Worktree base branch, tag, or commit. Required on a linked host. Locally defaults to the parent commit.",
+  }),
+  startFromOrigin: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "With baseRef, true fetches a remote branch (e.g. origin/main). False uses the ref on the host. Defaults to the linked project's setting or false locally.",
+  }),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
       description:
@@ -300,7 +309,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
-      "A question blocks the child and ends a wait. Answer via `t3_pending_request` on `childThreadId`, or the user does.",
+      "A question blocks the child. Answer with `t3_pending_request` using `childThreadId` or the environment and thread IDs in `remoteChild`.",
   }),
   pendingApproval: Schema.NullOr(
     Schema.Struct({ requestId: RuntimeRequestId, kind: ProviderRequestKind, runId: RunId }),
@@ -559,6 +568,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   pendingRequestCount: NonNegativeInt,
   /** Live questions the active turn waits on; answer them with `t3_pending_request`. Absent when none. */
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  pendingRemoteChildQuestionCount: Schema.optional(NonNegativeInt),
+  pendingRemoteChildApprovalCount: Schema.optional(NonNegativeInt),
   archived: Schema.Boolean,
   settled: Schema.Boolean,
   settledAt: Schema.NullOr(IsoDateTime),
@@ -672,6 +683,8 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   timeoutMs: Schema.optional(Schema.Finite).annotate({
     description: "Default 30000, max 45000.",
   }),
+  /** Remote delegation passes its last snapshot to wait for a change. */
+  knownPendingQuestions: Schema.optional(OrchestrationV2DelegatedTaskQuestions),
   untilDelegatedWorkSettled: Schema.optional(
     Schema.Boolean.annotate({
       description:
@@ -693,6 +706,7 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,
   timedOut: Schema.Boolean,
+  pendingQuestions: Schema.optional(OrchestrationV2DelegatedTaskQuestions),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   /** With untilDelegatedWorkSettled, once settled: the run whose reply is the thread's result. */
   resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),

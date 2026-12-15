@@ -11,6 +11,9 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   ProjectId,
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadWaitInput,
+  OrchestratorMcpThreadWaitResult,
   ProviderInstanceId,
   ProviderTurnId,
   RunId,
@@ -22,12 +25,17 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, McpServer } from "effect/ai";
+import * as Schema from "effect/Schema";
+import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -51,6 +59,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -807,6 +816,145 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
       expect(retried).toBe(first);
       expect(other).not.toBe(first);
       expect(first).not.toContain("same-key");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("falls back on an older peer and probes its wait options again after expiry", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const {
+        knownPendingQuestions: _questions,
+        untilDelegatedWorkSettled: _settlement,
+        ...legacyFields
+      } = OrchestratorMcpThreadWaitInput.fields;
+      const toolkit = Toolkit.make(
+        Tool.make("t3_thread_wait", {
+          parameters: Schema.Struct(legacyFields),
+          success: OrchestratorMcpThreadWaitResult,
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        }),
+      );
+      const settled = {
+        threadId: boxThread,
+        runId: boxRun,
+        status: "completed",
+        timedOut: false,
+      } as const;
+      const b = yield* servePeer(
+        box,
+        McpHttpServer.toolkitRegistration(
+          toolkit,
+          McpToolAccess.toLayer(toolkit, {
+            t3_thread_wait: McpToolAccess.reads(() => Effect.succeed(settled)),
+          }),
+        ),
+      );
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b, "auto");
+      const nativeFetch = yield* FetchHttpClient.Fetch;
+      const requests: string[] = [];
+      const fetch: typeof globalThis.fetch = (input, init) => {
+        if (init?.body instanceof Uint8Array) {
+          const body = new TextDecoder().decode(init.body);
+          if (body.includes('"name":"t3_thread_wait"')) requests.push(body);
+        }
+        return nativeFetch(input, init);
+      };
+      const wait = a
+        .call("thread:laptop-full", "t3_thread_wait", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          knownPendingQuestions: [],
+          untilDelegatedWorkSettled: true,
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+      expect((yield* wait).structuredContent).toEqual(settled);
+      yield* TestClock.adjust(Duration.minutes(4));
+      expect((yield* wait).structuredContent).toEqual(settled);
+      yield* TestClock.adjust(Duration.minutes(1));
+      expect((yield* wait).structuredContent).toEqual(settled);
+      expect(requests.map((body) => body.includes('"knownPendingQuestions"'))).toEqual([
+        true,
+        false,
+        false,
+        true,
+        false,
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps omitted wait options when another refusal arrives after cache expiry", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const seen: Array<readonly [boolean, boolean]> = [];
+      const toolkit = Toolkit.make(
+        Tool.make("t3_thread_wait", {
+          parameters: OrchestratorMcpThreadWaitInput,
+          success: OrchestratorMcpThreadWaitResult,
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        }),
+      );
+      const settled = {
+        threadId: boxThread,
+        runId: boxRun,
+        status: "completed",
+        timedOut: false,
+      } as const;
+      const b = yield* servePeer(
+        box,
+        McpHttpServer.toolkitRegistration(
+          toolkit,
+          McpToolAccess.toLayer(toolkit, {
+            t3_thread_wait: McpToolAccess.reads((input) =>
+              Effect.gen(function* () {
+                const questions = input.knownPendingQuestions !== undefined;
+                const nested = input.untilDelegatedWorkSettled === true;
+                seen.push([questions, nested]);
+                if (!questions && !nested) return settled;
+                if (nested) {
+                  yield* Deferred.succeed(entered, undefined);
+                  yield* Deferred.await(release);
+                }
+                const key = nested ? "untilDelegatedWorkSettled" : "knownPendingQuestions";
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `Invalid parameters for tool 't3_thread_wait': Unknown argument "${key}". Accepted arguments: threadId.`,
+                });
+              }),
+            ),
+          }),
+        ),
+      );
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b, "auto");
+      const wait = (both: boolean) =>
+        a.call("thread:laptop-full", "t3_thread_wait", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          knownPendingQuestions: [],
+          ...(both ? { untilDelegatedWorkSettled: true } : {}),
+        });
+      expect((yield* wait(false)).structuredContent).toEqual(settled);
+      yield* TestClock.adjust(Duration.minutes(4));
+      const crossing = yield* wait(true).pipe(Effect.forkChild);
+      yield* Effect.raceFirst(Deferred.await(entered), Fiber.await(crossing));
+      yield* TestClock.adjust(Duration.minutes(1));
+      yield* Deferred.succeed(release, undefined);
+      expect((yield* Fiber.join(crossing)).structuredContent).toEqual(settled);
+      expect((yield* wait(true)).structuredContent).toEqual(settled);
+      expect(seen).toEqual([
+        [true, false],
+        [false, false],
+        [false, true],
+        [false, false],
+        [false, false],
+      ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

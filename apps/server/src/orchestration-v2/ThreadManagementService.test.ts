@@ -8,6 +8,8 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2TurnItem,
   ProjectId,
+  ProviderSessionId,
+  RuntimeRequestId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
@@ -21,6 +23,8 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -60,6 +64,7 @@ const makeLayer = (options?: {
   readonly worktreeRestore?: Layer.Layer<ThreadWorktreeRestore>;
   readonly agentScope?: Layer.Layer<never>;
   readonly runEffectWorker?: boolean;
+  readonly onRuntimeRequestWait?: Effect.Effect<void>;
 }) => {
   const layerDb = SqlitePersistence.layerMemory;
   const layerSettings = ServerSettings.layerTest(options?.settings);
@@ -74,13 +79,29 @@ const makeLayer = (options?: {
       ...(options?.settings === undefined ? {} : { settings: options.settings }),
     },
   );
+  const onRuntimeRequestWait = options?.onRuntimeRequestWait;
+  const layerWaits =
+    onRuntimeRequestWait === undefined
+      ? layerCore
+      : Layer.effect(
+          Orchestrator.OrchestratorV2,
+          Effect.map(Orchestrator.OrchestratorV2, (orchestrator) => ({
+            ...orchestrator,
+            streamStoredEventsFrom: (input) => {
+              const events = orchestrator.streamStoredEventsFrom(input);
+              return input?.eventType === "runtime-request.updated"
+                ? Stream.concat(Stream.fromEffect(onRuntimeRequestWait).pipe(Stream.drain), events)
+                : events;
+            },
+          })),
+        ).pipe(Layer.provideMerge(layerCore));
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDb));
   const layerMgmt = Layer.fresh(ThreadManagementService.layerWithLegacyImporter).pipe(
     Layer.provide(
       options?.worktreeRestore === undefined
-        ? Layer.mergeAll(layerCore, layerReceipts, layerSettings)
+        ? Layer.mergeAll(layerWaits, layerReceipts, layerSettings)
         : Layer.mergeAll(
-            layerCore,
+            layerWaits,
             layerReceipts,
             layerSettings,
             LegacyV1ThreadImporter.layer.pipe(Layer.provide(Layer.mergeAll(layerCore, layerDb))),
@@ -88,7 +109,7 @@ const makeLayer = (options?: {
           ),
     ),
   );
-  const base = Layer.mergeAll(layerCore, layerReceipts, layerSettings, layerMgmt).pipe(
+  const base = Layer.mergeAll(layerWaits, layerReceipts, layerSettings, layerMgmt).pipe(
     Layer.provideMerge(NodeCrypto.layer),
   );
   return options?.agentScope === undefined ? base : base.pipe(Layer.provide(options.agentScope));
@@ -513,6 +534,102 @@ it.effect(
       expect(waited.run?.status).toBe("completed");
     }).pipe(Effect.provide(layer));
   },
+);
+
+it.effect("a pending approval and its withdrawal wake an established thread wait", () =>
+  Effect.gen(function* () {
+    const waiting = yield* Queue.unbounded<void>();
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const projectId = ProjectId.make("project:approval-wait");
+      const threadId = ThreadId.make("thread:approval-wait");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("approval-wait:create"),
+        threadId,
+        projectId,
+        title: "Approval wait",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("approval-wait:message"),
+        threadId,
+        messageId: MessageId.make("approval-wait:message"),
+        text: "Wait for approval",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const request = {
+        id: RuntimeRequestId.make("request:approval-wait"),
+        nodeId: run.rootNodeId!,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "command",
+        status: "pending",
+        responseCapability: {
+          type: "live",
+          providerSessionId: ProviderSessionId.make("session:approval-wait"),
+        },
+        createdAt: now,
+        resolvedAt: null,
+      } as const;
+      const approval = { id: request.id, blocking: true, kind: request.kind };
+      const wait = {
+        projectId,
+        threadId,
+        runId: run.id,
+        timeoutMs: 45_000,
+      };
+      const arrival = yield* threads
+        .waitForThread({ ...wait, knownPendingQuestions: [] })
+        .pipe(Effect.forkChild);
+      yield* Queue.take(waiting);
+      const event = {
+        id: EventId.make("approval-wait:pending"),
+        type: "runtime-request.updated",
+        threadId,
+        runId: run.id,
+        occurredAt: now,
+        payload: request,
+      } as const;
+      yield* eventSink.write({ events: [event] });
+      expect(yield* Fiber.join(arrival)).toMatchObject({
+        timedOut: false,
+        pendingQuestions: [approval],
+      });
+
+      const withdrawal = yield* threads
+        .waitForThread({ ...wait, knownPendingQuestions: [approval] })
+        .pipe(Effect.forkChild);
+      yield* Queue.take(waiting);
+      yield* eventSink.write({
+        events: [
+          {
+            ...event,
+            id: EventId.make("approval-wait:withdrawn"),
+            payload: { ...request, status: "cancelled", resolvedAt: now },
+          },
+        ],
+      });
+      expect(yield* Fiber.join(withdrawal)).toMatchObject({
+        timedOut: false,
+        pendingQuestions: [],
+      });
+    }).pipe(Effect.provide(makeLayer({ onRuntimeRequestWait: Queue.offer(waiting, undefined) })));
+  }),
 );
 
 it.effect("forceStopThread refuses once a newer run has started without killing anything", () => {

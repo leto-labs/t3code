@@ -25,8 +25,9 @@ import {
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
 import {
-  isPreferredRemoteSubagent,
   partitionProjectionSubagents,
+  selectRemoteChildRepresentatives,
+  type RemoteSubagent,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
   canDetachThreadProviderSession,
@@ -37,7 +38,6 @@ import {
   NodeId,
   type EnvironmentId,
   type OrchestrationV2DelegatedFrom,
-  type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
   type ScopedThreadRef,
@@ -171,10 +171,6 @@ function ThreadLineageRowList(props: {
     </>
   );
 }
-
-type RemoteSubagent = OrchestrationV2Subagent & {
-  readonly remoteChild: OrchestrationV2RemoteTaskChild;
-};
 
 /** A task delegated to a linked environment has no thread here, so it gets its own row kind. */
 type LineageRow = ThreadRelationshipWalkRow | { readonly remote: RemoteSubagent };
@@ -747,25 +743,10 @@ export function ThreadRelationshipsPanel(props: {
     (family.data?.threads ?? []).map((thread) => [thread.id, thread]),
   );
   const reopened = useReopenedRemoteTasks(ref);
-  // Each follow-up sent to a linked thread is its own task; the thread gets one row, like local ones.
-  const remoteByChild = new Map<string, RemoteSubagent>();
-  for (const agent of (projection?.subagents ?? []).filter(
-    (agent): agent is RemoteSubagent => agent.remoteChild !== undefined,
-  )) {
-    // A reopened task runs again; its recorded times belong to the earlier run.
-    const remote = reopened.has(agent.id)
-      ? { ...agent, status: "running" as const, startedAt: null }
-      : agent;
-    const key = scopedThreadKey(
-      scopeThreadRef(remote.remoteChild.environmentId, remote.remoteChild.threadId),
-    );
-    const current = remoteByChild.get(key);
-    if (current === undefined || isPreferredRemoteSubagent(remote, current)) {
-      remoteByChild.set(key, remote);
-    }
-  }
+  const remoteByThread = selectRemoteChildRepresentatives(projection?.subagents ?? [], reopened);
+  const remoteSubagents = [...remoteByThread.values()];
   const { remoteActive = [], remotePrevious = [] } = groupBy(
-    [...remoteByChild.values()].map((remote) => ({ remote })),
+    remoteSubagents.map((remote) => ({ remote })),
     ({ remote }) => (isFinishedAgentStatus(remote.status) ? "remotePrevious" : "remoteActive"),
   );
   const groups: ReadonlyArray<{
@@ -1296,7 +1277,7 @@ export function ThreadRelationshipsPanel(props: {
                 visibleRows.map((row) =>
                   "remote" in row ? (
                     <RemoteSubagentRow
-                      key={row.remote.id}
+                      key={scopedThreadKey(row.remote.remoteChild)}
                       agent={row.remote}
                       parentRef={ref}
                       // Its provider instance belongs to the environment it runs in.

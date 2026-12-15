@@ -39,7 +39,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
-import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
+import { delegatedTaskQuestionNotice } from "../../apps/server/src/orchestration-v2/delegatedTaskQuestionWake.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
@@ -3585,11 +3585,10 @@ const main = Effect.gen(function* () {
         prompt:
           question === undefined
             ? testCase.prompt
-            : remoteQuestionNotice(
+            : delegatedTaskQuestionNotice(
                 question.taskId,
-                question.environmentId,
-                question.threadId,
-                question.requestId,
+                `environmentId ${question.environmentId}, threadId ${question.threadId}`,
+                { id: question.requestId, blocking: true },
               ),
         expect: flags.arm === "raw" ? (testCase.expectRaw ?? testCase.expect) : testCase.expect,
         setup: {

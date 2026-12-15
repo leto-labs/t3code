@@ -34,7 +34,10 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
-import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
+import {
+  subagentThreadTitle,
+  withExecutedModelNote,
+} from "@t3tools/provider-core/server/subagentProjection";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -54,7 +57,6 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
-import { remoteQuestionNotice } from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
@@ -299,7 +301,13 @@ const make = Effect.gen(function* () {
         });
       }
       const parentNodeId = parentRun.rootNodeId;
-      const { target } = input;
+      const { target, baseRef, startFromOrigin } = input;
+      if (baseRef !== undefined && input.isolation !== "worktree") {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "baseRef needs isolation 'worktree'",
+        });
+      }
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
@@ -364,7 +372,9 @@ const make = Effect.gen(function* () {
       // the forwarder scopes the launch's, and the record's names it.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
-      const title = input.title ?? parent.thread.title;
+      const title =
+        input.title ??
+        subagentThreadTitle({ parentTitle: parent.thread.title, prompt: input.task, ordinal: 1 });
       const launched = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
           projectId,
@@ -372,9 +382,19 @@ const make = Effect.gen(function* () {
           modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
-          // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
+          // With no explicit base, the peer uses its project's default branch.
           ...(input.isolation === "worktree"
-            ? { workspaceStrategy: { type: "worktree" as const, startFromOrigin: true } }
+            ? {
+                workspaceStrategy: {
+                  type: "worktree" as const,
+                  ...(baseRef === undefined ? {} : { baseRef }),
+                  ...(baseRef === undefined
+                    ? { startFromOrigin: startFromOrigin ?? true }
+                    : startFromOrigin === undefined
+                      ? {}
+                      : { startFromOrigin }),
+                },
+              }
             : {}),
           message: task,
           ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
@@ -387,18 +407,29 @@ const make = Effect.gen(function* () {
           },
         })
         .pipe(
-          Effect.catchIf(
-            (error) =>
-              input.isolation === "worktree" &&
-              error.code === "invalid_request" &&
-              error.message.includes("baseRef"),
-            () =>
-              new OrchestratorMcpFailure({
+          Effect.mapError((error) => {
+            if (input.isolation !== "worktree" || error.code !== "invalid_request") return error;
+            if (baseRef === undefined && error.message.includes("baseRef")) {
+              return new OrchestratorMcpFailure({
                 code: "invalid_request",
                 message:
-                  'This linked environment does not yet support isolation "worktree" on delegate_task. Update the peer, omit isolation, or use t3_thread_launch with environmentId and an explicit workspaceStrategy.baseRef.',
-              }),
-          ),
+                  'This linked environment does not yet support isolation "worktree" without a baseRef. Update the peer, pass an explicit baseRef, or omit isolation.',
+              });
+            }
+            // The peer returns direct-launch hints as plain text.
+            const message = error.message
+              .replace(
+                "Pass a branch, tag, or commit that exists there, or set startFromOrigin:true if it exists only on a remote.",
+                "Pass a baseRef that exists on the linked host, or pass a pushed remote/branch with startFromOrigin set to true.",
+              )
+              .replace(
+                'Use workspaceStrategy: {type: "root"}, or pass the projectId of a Git repository.',
+                'Use isolation "shared", or pass the target.projectId of a Git repository.',
+              );
+            return message === error.message
+              ? error
+              : new OrchestratorMcpFailure({ code: error.code, message });
+          }),
         );
       const link = yield* links.get(target.environmentId).pipe(
         Effect.map(Option.getOrUndefined),
@@ -422,7 +453,7 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId,
           task,
-          ...(input.title === undefined ? {} : { title: input.title }),
+          title,
           // The driver runs there; this side only labels the task with it.
           driver: ProviderDriverKind.make("remote"),
           modelSelection: launched.modelSelection,
@@ -820,35 +851,6 @@ const make = Effect.gen(function* () {
       }
       known.delete(id);
     }
-    if (!pending.some((id) => !known.has(id))) return;
-    const { thread, task } = yield* readTask(parentThreadId, taskId);
-    const remote = task?.remoteChild;
-    if (remote === undefined || task?.result !== null) return;
-    for (const id of pending) {
-      if (known.has(id)) continue;
-      if (thread.archivedAt !== null || thread.deletedAt !== null) {
-        known.add(id);
-        continue;
-      }
-      yield* threads.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`server:${prefix}${id}`),
-        threadId: parentThreadId,
-        messageId: MessageId.make(`message:${prefix}${id}`),
-        text: remoteQuestionNotice(taskId, remote.environmentId, remote.threadId, id),
-        notification: {
-          source: { kind: "delegated_task", taskIds: [taskId] },
-          ...(task.runId === null ? {} : { sourceRunId: task.runId }),
-          outcome: "updated",
-          summary: "Delegated task has a question",
-        },
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "server",
-      });
-      known.add(id);
-    }
   });
 
   /**
@@ -997,16 +999,36 @@ const make = Effect.gen(function* () {
           // tasks to wake it for the answer, which a task here waits for too.
           // An older peer ignores this and reports the run alone.
           untilDelegatedWorkSettled: true,
+          knownPendingQuestions: remote.pendingQuestions ?? [],
         },
-        canonicalJsonDigest([...questions].toSorted()),
+        canonicalJsonDigest(
+          (remote.pendingQuestions ?? [])
+            .filter(({ blocking }) => blocking)
+            .map(({ id }) => id)
+            .toSorted(),
+        ),
       )
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
-    if (waited.pendingQuestionRequestIds !== undefined) {
-      yield* syncQuestions(parentThreadId, taskId, questions, waited.pendingQuestionRequestIds);
+    const pendingQuestions =
+      waited.pendingQuestions ??
+      waited.pendingQuestionRequestIds?.map((id) => ({ id, blocking: true }));
+    if (pendingQuestions !== undefined) {
+      // Upgrading while an old wake is queued must not leave two wakes for one request.
+      if (questions.size > 0) yield* syncQuestions(parentThreadId, taskId, questions, []);
+      yield* threads.dispatch({
+        type: "delegated_task.remote.questions",
+        commandId: CommandId.make(
+          `command:remote-task-questions:${taskId}:${yield* random.uuidV4()}`,
+        ),
+        parentThreadId,
+        taskId,
+        pendingQuestions,
+      });
+      return false;
     }
-    if (waited.timedOut || waited.pendingQuestionRequestIds !== undefined) {
+    if (waited.timedOut) {
       if (pending && waited.status !== "queued") {
         yield* threads
           .dispatch({
