@@ -1,4 +1,5 @@
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
+export { layer as layerManagedLaunchRoutes } from "./managedLaunch/http.ts";
 import * as Mime from "effect/http/Mime";
 import {
   AUTO_POOL_HINTS_HTTP_PATH,

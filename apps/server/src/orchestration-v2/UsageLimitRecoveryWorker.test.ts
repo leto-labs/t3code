@@ -1,5 +1,6 @@
 import { assert, describe, expect, it } from "@effect/vitest";
 import {
+  ProjectId,
   RunId,
   ThreadId,
   type OrchestrationV2DomainEvent,
@@ -106,6 +107,26 @@ const failedThread = (failedAgoMs: number, resetAgoMs: number) => {
 };
 
 describe("limitRecoveryCommand arming", () => {
+  it.each(["daemon", "manual"] as const)("does not arm a grant-backed %s launch", (launchPath) => {
+    const thread = failedThread(HOUR_MS, 0);
+    assert.isNull(
+      limitRecoveryCommand(
+        {
+          ...thread,
+          managedLaunch: {
+            launchPath,
+            beadId: "example-bead",
+            dispatchRequestId: "example-dispatch",
+            projectId: ProjectId.make("example-project"),
+          },
+        },
+        true,
+        nowMs,
+        true,
+      ),
+    );
+  });
+
   it("does not freshly arm a failure whose reset passed days ago", () => {
     const thread = failedThread(5 * 24 * HOUR_MS, 4 * 24 * HOUR_MS);
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
@@ -138,6 +159,8 @@ describe("limitRecoveryCommand arming", () => {
     const thread = failedThread(6 * HOUR_MS, HOUR_MS);
     const arm = limitRecoveryCommand(thread, true, nowMs);
     assert.equal(arm?.type, "thread.metadata.update");
+    const sealed = { ...thread, delegationSealedAt: DateTime.makeUnsafe(nowMs) };
+    assert.isNull(limitRecoveryCommand(sealed, true, nowMs));
   });
 });
 

@@ -1,3 +1,4 @@
+import { isGrantBackedManagedThread } from "../managedLaunch/threadStamp.ts";
 import {
   CommandId,
   type OrchestrationV2AppThread,
@@ -67,6 +68,7 @@ export function isSafeguardsContinuationEligible(input: {
     | "providerInstanceId"
     | "modelSelection"
     | "activeProviderThreadId"
+    | "managedLaunch"
   >;
   readonly source: OrchestrationV2Run | undefined;
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
@@ -80,6 +82,7 @@ export function isSafeguardsContinuationEligible(input: {
   if (source === undefined || source.status !== "failed") return false;
   if (source.safeguardsContinuationOfRunId !== undefined) return false;
   if (
+    isGrantBackedManagedThread(thread) ||
     thread.archivedAt !== null ||
     thread.deletedAt !== null ||
     thread.settledOverride === "settled"

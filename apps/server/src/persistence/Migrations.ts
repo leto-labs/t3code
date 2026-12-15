@@ -172,6 +172,7 @@ import MessageAndRunOrigins from "./ForkMigrations/001_MessageAndRunOrigins.ts";
 import TurnItemsUpdatedAtIndex from "./ForkMigrations/002_TurnItemsUpdatedAtIndex.ts";
 import DelegatedBeadProjection from "./ForkMigrations/003_DelegatedBeadProjection.ts";
 import DelegationExitFence from "./ForkMigrations/004_DelegationExitFence.ts";
+import ManagedLaunch from "./ForkMigrations/005_ManagedLaunch.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -317,6 +318,7 @@ const forkMigrations = {
   TurnItemsUpdatedAtIndex,
   DelegatedBeadProjection,
   DelegationExitFence,
+  ManagedLaunch,
 };
 const forkMigrationEntries = forkMigrationManifest.map(
   ([id, name]) => [id, name, forkMigrations[name]] as const,
@@ -405,6 +407,16 @@ const readMigrationState = Effect.fn("readMigrationState")(function* (
     forkHead,
     reconcilePreview: preview !== recorded.upstream,
   };
+});
+
+export const hasManagedLaunchTables = Effect.fn("hasManagedLaunchTables")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT 1 FROM sqlite_schema
+    WHERE type = 'table' AND name GLOB 'managed_launch_*'
+    LIMIT 1
+  `;
+  return tables.length > 0;
 });
 
 export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {

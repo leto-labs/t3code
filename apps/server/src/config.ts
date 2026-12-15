@@ -1,3 +1,4 @@
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -8,9 +9,10 @@ import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-import type { OtlpEndpointSource } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type OtlpEndpointSource } from "@t3tools/contracts";
 import { sweepStalePendingAttachments } from "./attachmentStore.ts";
 import { markNoCopyOnWrite } from "./noCopyOnWrite.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   DEFAULT_SIGNAL_EXPORT,
   nodeProcessRuntimeAttributes,
@@ -26,6 +28,28 @@ import packageJson from "../package.json" with { type: "json" };
 declare const __T3CODE_TELEMETRY_CHANNEL__: ReleaseChannel | undefined;
 export const telemetryChannel: ReleaseChannel =
   typeof __T3CODE_TELEMETRY_CHANNEL__ === "undefined" ? "dev" : __T3CODE_TELEMETRY_CHANNEL__;
+
+const ControlThreads = Schema.Array(
+  Schema.Struct({
+    projectId: ProjectId,
+    threadId: ThreadId,
+    environmentId: Schema.optionalKey(EnvironmentId),
+  }),
+);
+const controlThreadsEnvKey = "T3_ORCHESTRATION_CONTROL_THREADS";
+const decodeControlThreadsEnv = Schema.decodeUnknownEffect(
+  Schema.Struct({ [controlThreadsEnvKey]: Schema.fromJsonString(ControlThreads) }),
+  { onExcessProperty: "error" },
+);
+
+export const orchestrationControlThreadsConfig = HostProcess.Environment.pipe(
+  Effect.flatMap((env) =>
+    decodeControlThreadsEnv({ [controlThreadsEnvKey]: env[controlThreadsEnvKey] ?? "[]" }).pipe(
+      Effect.map((decoded) => decoded[controlThreadsEnvKey]),
+      Effect.mapError((cause) => new Config.ConfigError(cause)),
+    ),
+  ),
+);
 
 export const DEFAULT_PORT = 3773;
 
@@ -85,6 +109,12 @@ export class ServerConfig extends Context.Service<
     readonly otlpLogsSource?: OtlpEndpointSource;
     readonly otlpLogsVariable?: string;
     readonly otelEnvironment: OtelEnvironment.OtelEnvironment;
+    readonly orchestrationControlThreads?: typeof ControlThreads.Type;
+    readonly managedLaunchStoreEpochFile?: string | undefined;
+    readonly managedLaunchPolicyFile?: string | undefined;
+    readonly managedLaunchPubkeysFile?: string | undefined;
+    readonly managedLaunchClaimKeyFile?: string | undefined;
+    readonly managedLaunchClaimKeyId?: string | undefined;
     readonly mode: RuntimeMode;
     readonly port: number;
     readonly host: string | undefined;

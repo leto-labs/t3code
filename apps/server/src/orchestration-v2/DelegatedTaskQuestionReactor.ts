@@ -40,7 +40,7 @@ const make = Effect.gen(function* () {
     task: OrchestrationV2Subagent,
     request: OrchestrationV2RuntimeRequest,
   ) {
-    if (task.childThreadId === null) return;
+    if (task.childThreadId === null || task.fleetManaged === true) return;
     yield* engine
       .dispatch(delegatedTaskQuestionWake(task, delegatedTaskQuestion(request)))
       .pipe(Effect.catchTags({ OrchestratorDelegationFenceError: () => Effect.void }));
@@ -92,6 +92,7 @@ const make = Effect.gen(function* () {
         for (const task of parent.subagents) {
           if (
             task.origin !== "app_owned" ||
+            task.fleetManaged === true ||
             task.runId !== event.payload.id ||
             task.completionWake !== "settled_only" ||
             task.completionDelivery?.state === "disposed" ||
@@ -128,6 +129,7 @@ const make = Effect.gen(function* () {
         const task = event.payload;
         if (
           task.origin !== "app_owned" ||
+          task.fleetManaged === true ||
           task.childThreadId === null ||
           !["completed", "failed", "cancelled", "interrupted"].includes(task.status)
         ) {
@@ -193,6 +195,7 @@ const make = Effect.gen(function* () {
       );
       if (
         task === undefined ||
+        task.fleetManaged === true ||
         parent.thread.delegationSealedAt != null ||
         parent.thread.archivedAt !== null ||
         parent.thread.deletedAt !== null

@@ -109,6 +109,8 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         delegationSealedAt: _delegationSealedAt,
         beadId: _beadId,
         dispatchRequestId: _dispatchRequestId,
+        managedLaunch: _managedLaunch,
+        launchedBy: _launchedBy,
         delegatedBaseRef: _delegatedBaseRef,
         workflowRun: _workflowRun,
         handoff: _handoff,

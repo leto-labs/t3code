@@ -7,6 +7,7 @@ import {
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
+  type OrchestratorMcpManagedSubagentRegisterInput,
   type OrchestratorMcpTaskCancelResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
@@ -39,7 +40,7 @@ import {
   withExecutedModelNote,
 } from "@t3tools/provider-core/server/subagentProjection";
 
-import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import {
   providerOptionDescriptors,
@@ -98,6 +99,10 @@ const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 export class RemoteDelegation extends Context.Service<
   RemoteDelegation,
   {
+    readonly registerManagedSubagent: (
+      scope: McpInvocationContext.McpInvocationScope,
+      input: OrchestratorMcpManagedSubagentRegisterInput,
+    ) => Effect.Effect<{ readonly taskId: NodeId }, OrchestratorMcpFailure>;
     readonly delegate: (
       scope: ThreadScope,
       input: OrchestratorMcpDelegateTaskInput & {
@@ -293,7 +298,7 @@ const make = Effect.gen(function* () {
         const recorded = yield* readTask(scope.thread.threadId, taskId).pipe(
           Effect.orElseSucceed(() => undefined),
         );
-        if (recorded?.task?.remoteChild !== undefined) {
+        if (recorded?.task?.remoteChild !== undefined && input.startGrant === undefined) {
           yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
           return { taskId };
         }
@@ -412,17 +417,44 @@ const make = Effect.gen(function* () {
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
           ...(baseRef === undefined
-            ? {}
+            ? input.startGrant === undefined
+              ? {}
+              : { workspaceStrategy: { type: "root" as const } }
             : {
                 workspaceStrategy: {
                   type: "worktree",
                   baseRef,
-                  ...(startFromOrigin === undefined ? {} : { startFromOrigin }),
+                  ...(input.startGrant === undefined && startFromOrigin === undefined
+                    ? {}
+                    : { startFromOrigin: startFromOrigin ?? false }),
                 },
               }),
           message: task,
           ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
+          ...(input.beadId === undefined ||
+          (input.startGrant === undefined && input.startDeadline === undefined)
+            ? {}
+            : {
+                managedDelegation: {
+                  task: input.task,
+                  ...(input.target === undefined ? {} : { target: input.target }),
+                  ...(input.isolation === undefined ? {} : { isolation: input.isolation }),
+                  ...(input.baseRef === undefined ? {} : { baseRef: input.baseRef }),
+                  ...(input.startFromOrigin === undefined
+                    ? {}
+                    : { startFromOrigin: input.startFromOrigin }),
+                  ...(input.runtimeMode === undefined ? {} : { runtimeMode: input.runtimeMode }),
+                  ...(input.interactionMode === undefined
+                    ? {}
+                    : { interactionMode: input.interactionMode }),
+                  ...(input.role === undefined ? {} : { role: input.role }),
+                  ...(input.startGrant === undefined ? {} : { startGrant: input.startGrant }),
+                  ...(input.startDeadline === undefined
+                    ? {}
+                    : { startDeadline: input.startDeadline }),
+                },
+              }),
           // The thread there shows it is this thread's subagent, with a way back.
           delegatedFrom: {
             ...metadata,
@@ -527,6 +559,109 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const registerManagedSubagent: RemoteDelegation["Service"]["registerManagedSubagent"] = Effect.fn(
+    "RemoteDelegation.registerManagedSubagent",
+  )(function* (scope, input) {
+    const sender = McpInvocationContext.authenticatedThread(scope);
+    if (
+      scope.client?.linked !== true ||
+      sender?.environmentId === undefined ||
+      sender.threadId !== input.childThreadId
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Managed subagent registration requires an authenticated linked child.",
+      });
+    }
+    const { environmentId } = sender;
+    const { parentThreadId } = input;
+    const parent = yield* threads
+      .getThreadShell(parentThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (parent === null || parent.deletedAt !== null) {
+      return yield* new OrchestratorMcpFailure({
+        code: "thread_not_found",
+        message: "The managed subagent parent thread was not found.",
+      });
+    }
+    const { link } = yield* links.resolve(environmentId).pipe(
+      Effect.tapError((cause) =>
+        Effect.logDebug("Managed subagent return link unavailable", { environmentId, cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message:
+              "Managed subagent registration requires a usable return link to the child environment.",
+          }),
+      ),
+    );
+    const commandId = CommandId.make(
+      `command:fleet-managed-remote:${encodeURIComponent(environmentId)}:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(input.dispatchRequestId)}`,
+    );
+    const taskId = derive.delegatedTaskNode({ commandId });
+    yield* threads
+      .dispatch({
+        type: "delegated_task.fleet.register",
+        commandId,
+        parentThreadId,
+        task: input.title,
+        title: input.title,
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection: input.modelSelection,
+        beadId: input.beadId,
+        dispatchRequestId: input.dispatchRequestId,
+        remoteChild: {
+          environmentId,
+          threadId: input.childThreadId,
+          runId: input.runId,
+          label: link.label,
+          title: input.title,
+        },
+      })
+      .pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("Managed subagent registration dispatch failed", {
+            parentThreadId,
+            cause,
+          }),
+        ),
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Unable to record the managed subagent.",
+            }),
+        ),
+      );
+    const { task } = yield* readTask(parentThreadId, taskId).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Managed subagent registration read failed", { parentThreadId, cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Unable to read the managed subagent.",
+          }),
+      ),
+    );
+    if (
+      task?.fleetManaged !== true ||
+      task.remoteChild?.threadId !== input.childThreadId ||
+      task.remoteChild.runId !== input.runId
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "The managed dispatch is already bound to another child or run.",
+      });
+    }
+    if (task.result === null)
+      yield* followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers));
+    return { taskId };
+  });
+
   const followUp: RemoteDelegation["Service"]["followUp"] = Effect.fn("RemoteDelegation.followUp")(
     function* (scope, environmentId, request, sent) {
       // A steer joins a run that is already some task's, or no one's.
@@ -542,55 +677,67 @@ const make = Effect.gen(function* () {
       const finished = parent?.subagents.find((task) => isThere(task) && task.result !== null);
       // Bound as a follow-up here is: a background caller's foreground run may have ended.
       const parentRun = parent === undefined ? null : followUpOwnerRun(parent.runs);
-      if (
-        finished?.remoteChild === undefined ||
-        finished.model === null ||
-        parentRun === null ||
-        parentRun.rootNodeId === null
-      )
-        return sent;
+      if (finished?.remoteChild === undefined || finished.model === null) return sent;
       // The message id there is the send's, so a retry that reached the same send records once.
       const commandId = CommandId.make(
         `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}`,
       );
-      const recorded = yield* threads
-        .dispatch({
-          type: "delegated_task.remote.request",
-          commandId,
-          parentThreadId,
-          parentRunId: parentRun.id,
-          parentNodeId: parentRun.rootNodeId,
-          task: request.message,
-          ...(finished.title === null ? {} : { title: finished.title }),
-          driver: finished.driver,
-          modelSelection: { instanceId: finished.providerInstanceId, model: finished.model },
-          remoteChild: {
-            environmentId,
-            threadId: sent.threadId,
-            label: finished.remoteChild.label,
-            runId: sent.runId,
-          },
-          completionWake: "always",
-          ...(sent.delivery === "queued" ? { queued: true } : {}),
-        })
-        .pipe(
-          Effect.tapError((cause) =>
-            Effect.logWarning("remote-delegation.followup-record-failed", {
-              parentThreadId,
-              cause,
+      const remoteChild = {
+        environmentId,
+        threadId: sent.threadId,
+        label: finished.remoteChild.label,
+        ...(finished.remoteChild.title === undefined ? {} : { title: finished.remoteChild.title }),
+        runId: sent.runId,
+      };
+      const common = {
+        commandId,
+        parentThreadId,
+        task: request.message,
+        driver: finished.driver,
+        modelSelection: { instanceId: finished.providerInstanceId, model: finished.model },
+        remoteChild,
+        ...(sent.delivery === "queued" ? { queued: true } : {}),
+      } as const;
+      const dispatch =
+        finished.fleetManaged === true
+          ? threads.dispatch({
+              ...common,
+              type: "delegated_task.fleet.register",
+              title: finished.title ?? finished.remoteChild.title ?? sent.threadId,
+              ...(finished.beadId === undefined ? {} : { beadId: finished.beadId }),
+              ...(finished.dispatchRequestId === undefined
+                ? {}
+                : { dispatchRequestId: finished.dispatchRequestId }),
+            })
+          : parentRun === null || parentRun.rootNodeId === null
+            ? undefined
+            : threads.dispatch({
+                ...common,
+                type: "delegated_task.remote.request",
+                parentRunId: parentRun.id,
+                parentNodeId: parentRun.rootNodeId,
+                ...(finished.title === null ? {} : { title: finished.title }),
+                completionWake: "always",
+              });
+      if (dispatch === undefined) return sent;
+      const recorded = yield* dispatch.pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("remote-delegation.followup-record-failed", {
+            parentThreadId,
+            cause,
+          }),
+        ),
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message:
+                request.clientRequestId === undefined
+                  ? "The message was sent, but its task was not recorded; read the thread for its answer instead of sending it again."
+                  : "The message was sent, but its task was not recorded; send it again with the same clientRequestId to record it.",
             }),
-          ),
-          Effect.mapError(
-            () =>
-              new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message:
-                  request.clientRequestId === undefined
-                    ? "The message was sent, but its task was not recorded; read the thread for its answer instead of sending it again."
-                    : "The message was sent, but its task was not recorded; send it again with the same clientRequestId to record it.",
-              }),
-          ),
-        );
+        ),
+      );
       const taskEvent = recorded.storedEvents.find(
         (stored) => stored.event.type === "subagent.updated",
       );
@@ -1268,7 +1415,14 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start });
+  return RemoteDelegation.of({
+    delegate,
+    registerManagedSubagent,
+    followUp,
+    cancel,
+    runStatus,
+    start,
+  });
 });
 
 /** A defect, logged, as a failure, so a retry covers it. */

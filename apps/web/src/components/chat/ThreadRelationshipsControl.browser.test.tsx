@@ -146,6 +146,42 @@ function setup() {
   };
 }
 
+it("names a trimmed local managed parent and prefers its live title when loaded", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const parentThreadId = ThreadId.make("mcp:local-epic");
+  state.projection = {
+    ...projection,
+    thread: {
+      ...projection.thread,
+      id: threadId,
+      lineage: {
+        rootThreadId: parentThreadId,
+        parentThreadId,
+        relationshipToParent: "subagent",
+      },
+      managedParent: { threadId: parentThreadId, title: "Local epic at launch" },
+    },
+  };
+  const panel = (
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats={false}
+    />
+  );
+  await using screen = await render(panel, { router: "/environment/fork" });
+  await expect.element(screen.getByText("Local epic at launch", { exact: true })).toBeVisible();
+  expect(screen.container.textContent).not.toContain(parentThreadId);
+  state.relatedShells = [{ ...projection.thread, id: parentThreadId, title: "Renamed local epic" }];
+  await screen.rerender(<div>{panel}</div>);
+  await expect.element(screen.getByText("Renamed local epic", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByText("Local epic at launch", { exact: true }))
+    .not.toBeInTheDocument();
+});
+
 it.each([["merge", "Could not merge back"]])(
   "clears the previous %s error after a successful retry",
   async (action, title) => {

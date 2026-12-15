@@ -1,4 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- workflow fixtures use files and the fake Claude CLI uses Node streams
+import { HttpServer } from "effect/http";
+import * as NetAddress from "effect/net/NetAddress";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -3635,20 +3639,39 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
   const openWith = (
     cli: ReturnType<typeof makeFakeClaudeCli>,
     native?: ProviderEventLoggers.EventNdjsonLogger,
+    managed?: { readonly resume: boolean },
   ) =>
     Effect.gen(function* () {
       const runner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
       return yield* runner.open({
         threadId: ThreadId.make("thread-claude-mcp-channel"),
         providerSessionId: ProviderSessionId.make("provider-session-claude-mcp-channel"),
+        ...(managed === undefined
+          ? {}
+          : {
+              delegation: { beadId: "example-bead", dispatchRequestId: "example-dispatch" },
+              claimEnvironment: {
+                T3CODE_CLAIM_CREDENTIAL: "test-claim",
+                T3CODE_IDENTITY_ASSERTION_URL:
+                  "http://127.0.0.1/api/managed-launches/identity-assertion",
+                T3CODE_IDENTITY_ASSERTION_TOKEN: "test-identity",
+              },
+              ...(managed.resume ? { resume: true as const } : {}),
+            }),
         options: {
           ...ClaudeAdapterV2.makeClaudeQueryOptions({
             modelSelection: CLAUDE_TEST_MODEL_SELECTION,
             nativeThreadId: "native-thread-claude-mcp-channel",
             title: "Existing T3 title",
-            resume: false,
+            resume: managed?.resume ?? false,
             cwd: null,
-            environment: { PATH: "/usr/bin" },
+            environment: {
+              PATH: "/usr/bin",
+              T3CODE_CLAIM_CREDENTIAL: "inherited-test-claim",
+              T3CODE_IDENTITY_ASSERTION_URL:
+                "http://127.0.0.1/api/managed-launches/identity-assertion",
+              T3CODE_IDENTITY_ASSERTION_TOKEN: "inherited-test-identity",
+            },
             mcpServers: { "t3-code": t3McpServer },
           }),
           pathToClaudeCodeExecutable: "/opt/claude/cli.js",
@@ -3682,7 +3705,27 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
       assert.notInclude(spawned, "--title");
       assert.notInclude(spawned, "--mcp-config");
       assert.notInclude(spawned, "dummy-mcp-credential");
+      assert.notInclude(spawned, "inherited-test-claim");
+      assert.notInclude(spawned, "inherited-test-identity");
+      assert.notInclude(spawned, "T3CODE_IDENTITY_ASSERTION_URL");
     }),
+  );
+  it.effect.each([false, true])(
+    "passes the thread credential through the CLI spawn (resume: %s)",
+    (resume) =>
+      Effect.gen(function* () {
+        const cli = makeFakeClaudeCli();
+        const session = yield* openWith(cli, undefined, { resume });
+        yield* session.close;
+        assert.deepInclude(cli.spawns[0]?.env, {
+          T3CODE_THREAD_ID: "thread-claude-mcp-channel",
+          T3CODE_BEAD_ID: "example-bead",
+          T3CODE_DISPATCH_REQUEST_ID: "example-dispatch",
+          T3CODE_CLAIM_CREDENTIAL: "test-claim",
+          T3CODE_IDENTITY_ASSERTION_URL: "http://127.0.0.1/api/managed-launches/identity-assertion",
+          T3CODE_IDENTITY_ASSERTION_TOKEN: "test-identity",
+        });
+      }),
   );
 });
 
@@ -4093,6 +4136,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly settings?: ClaudeSettings;
     readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
     readonly freshQueueOnReopen?: boolean;
+    readonly onOpenQuery?: (
+      input: ClaudeAdapterV2.ClaudeAgentSdkQueryOpenInput,
+    ) => Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
     readonly forkSession?: ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerShape["forkSession"];
     readonly allocateSessionId?: Effect.Effect<string>;
     readonly offer?: (message: SDKUserMessage) => Effect.Effect<void>;
@@ -4179,6 +4225,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             Effect.succeed(options?.nativeSessionId ?? WAKE_NATIVE_SESSION),
           open: (input) =>
             Effect.gen(function* () {
+              yield* options?.onOpenQuery?.(input) ?? Effect.void;
               openedOptions = input.options;
               const processMessages =
                 options?.freshQueueOnReopen === true && processQueues.length > 0
@@ -4375,7 +4422,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     });
   const makeWakeHarness = makeWakeHarnessWithOptions();
 
-  describe("ClaudeAdapterV2 session title sync", () => {
+  describe("ClaudeAdapterV2 live query", () => {
     type TitleSyncHarness = Effect.Success<ReturnType<typeof makeWakeHarnessWithOptions>>;
     const startTurn = Effect.fnUntraced(function* (
       harness: TitleSyncHarness,
@@ -4407,6 +4454,88 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       yield* Queue.take(harness.terminalReceipts);
     });
+
+    it.effect("relaunches with a valid identity token after MCP credentials rotate", () =>
+      Effect.gen(function* () {
+        const registry = yield* McpSessionRegistry.__testing.make().pipe(
+          Effect.provideService(HttpServer.HttpServer, {
+            address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+            serve: () => Effect.die("unused"),
+          }),
+          Effect.provideService(ServerEnvironment.ServerEnvironment, {
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("claude-identity-test")),
+            getDescriptor: Effect.die("unused"),
+          }),
+        );
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const runner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
+        const cli = makeFakeClaudeCli();
+        const harness = yield* makeWakeHarnessWithOptions({
+          freshQueueOnReopen: true,
+          onOpenQuery: (input) =>
+            runner
+              .open({
+                ...input,
+                options: {
+                  ...input.options,
+                  pathToClaudeCodeExecutable: "/opt/claude/cli.js",
+                  spawnClaudeCodeProcess: cli.spawn,
+                },
+              })
+              .pipe(Effect.flatMap((session) => session.close)),
+        });
+        const issue = (browserToolsAvailable: boolean) =>
+          registry.issue({
+            threadId: harness.threadId,
+            providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+            browserToolsAvailable,
+            identityAssertion: true,
+          });
+        const first = (yield* issue(true)).config;
+        yield* mcpSessions.set(first);
+        yield* startTurn(harness, "Identity token rotation", 1);
+        const firstEnvironment = cli.spawns[0]?.env;
+        const oldToken = firstEnvironment?.T3CODE_IDENTITY_ASSERTION_TOKEN;
+        assert.isDefined(oldToken);
+        assert.equal(oldToken, first.identityAssertion?.token);
+        assert.equal(
+          (yield* registry.resolveIdentityAssertion(oldToken))?.thread.threadId,
+          harness.threadId,
+        );
+        yield* finishTurn(harness, 1);
+
+        yield* registry.revokeThread(harness.threadId);
+        const rotated = (yield* issue(false)).config;
+        yield* mcpSessions.set(rotated);
+        yield* startTurn(harness, "Identity token rotation", 2, true);
+        assert.lengthOf(cli.spawns, 2);
+        const relaunched = cli.spawns[1]?.env;
+        const token = relaunched?.T3CODE_IDENTITY_ASSERTION_TOKEN;
+        assert.isDefined(token);
+        assert.match(token, /^t3id_/);
+        assert.notEqual(token, oldToken);
+        assert.equal(relaunched?.T3CODE_IDENTITY_ASSERTION_URL, rotated.identityAssertion?.url);
+        assert.equal(
+          (yield* registry.resolveIdentityAssertion(token))?.thread.providerSessionId,
+          rotated.providerSessionId,
+        );
+        assert.isUndefined(yield* registry.resolveIdentityAssertion(oldToken));
+        yield* finishTurn(harness, 2);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            ClaudeAdapterV2.layerQueryRunner.pipe(Layer.provide(PortScanner.layerTest)),
+          ),
+        ),
+        Effect.provideService(
+          ProviderEventLoggers.ProviderEventLoggers,
+          ProviderEventLoggers.NoOpProviderEventLoggers,
+        ),
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    );
 
     it.effect("renames the native session only when the thread title changed", () =>
       Effect.gen(function* () {

@@ -1,3 +1,5 @@
+import { ServerConfig } from "../config.ts";
+import { ManagedLaunchService } from "../managedLaunch/ManagedLaunchService.ts";
 import {
   CommandId,
   ProviderDriverKind,
@@ -6,6 +8,7 @@ import {
   isProviderAvailable,
   MessageId,
   type ModelSelection,
+  type ProviderInstanceId,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
@@ -141,6 +144,7 @@ import {
   requireThreadScope,
   threadLinkFor,
 } from "./McpInvocationContext.ts";
+import { ThreadLaunchCreation } from "../orchestration-v2/Orchestrator.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import {
@@ -1300,7 +1304,12 @@ function threadDetail(
     creationSource: projection.thread.creationSource,
     status: threadStatus(
       shell,
-      remoteQuestions.some((question) => question.blocking),
+      projection.subagents.some(
+        (task) =>
+          task.fleetManaged !== true &&
+          task.result === null &&
+          task.remoteChild?.pendingQuestions?.some((question) => question.blocking) === true,
+      ),
     ),
     latestRunId: shell.latestRunId,
     activeRunId,
@@ -1646,7 +1655,11 @@ function timelineItemsWithinBudget(
     : { items, start: 0 };
 }
 
+const isManagedAdmissionFailure = Schema.is(OrchestratorMcpFailure);
+
 const make = Effect.gen(function* () {
+  const managedLaunch = yield* Effect.serviceOption(ManagedLaunchService);
+  const config = yield* Effect.serviceOption(ServerConfig);
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -3401,6 +3414,41 @@ const make = Effect.gen(function* () {
               requestKey: dispatchRequestId,
               operation: "delegate-task",
             });
+      const admit = <A, E, R>(
+        commandId: CommandId,
+        launch: Effect.Effect<A, E, R>,
+        replaying = false,
+        check: ReturnType<typeof threadLaunch.checkWorktreeBase> = Effect.void,
+        providerInstanceId?: ProviderInstanceId,
+      ) =>
+        Option.isNone(managedLaunch)
+          ? input.beadId !== undefined &&
+            !replaying &&
+            Option.getOrUndefined(config)?.managedLaunchPolicyFile !== undefined
+            ? Effect.fail(
+                failure("orchestration_error", "Managed launch admission is unavailable."),
+              )
+            : Effect.andThen(
+                check.pipe(Effect.mapError((error) => failure("invalid_request", error.message))),
+                launch,
+              )
+          : managedLaunch.value
+              .withManualAdmission(
+                input,
+                parent.thread.projectId,
+                derive.delegatedTaskThread({ commandId }),
+                launch,
+                replaying,
+                { check, describe: (error) => failure("invalid_request", error.message) },
+                providerInstanceId,
+              )
+              .pipe(
+                Effect.mapError((cause) =>
+                  isManagedAdmissionFailure(cause)
+                    ? cause
+                    : failure("orchestration_error", "Managed launch admission failed."),
+                ),
+              );
       const hasDispatchReceipt =
         dispatchCommandId !== undefined && (yield* threadManagement.hasReceipt(dispatchCommandId));
       if (
@@ -3413,6 +3461,7 @@ const make = Effect.gen(function* () {
           (task) => task.id === taskId,
         );
         if (task !== undefined) {
+          yield* admit(dispatchCommandId, Effect.void, true);
           return yield* input.mode === "wait"
             ? awaitTask(scope, taskId, dispatchRequestId, input.timeoutMs)
             : readTask(scope, taskId, false, true);
@@ -3461,6 +3510,7 @@ const make = Effect.gen(function* () {
         parent.thread.interactionMode,
         input.interactionMode,
       );
+      let checkRequestedBase: ReturnType<typeof threadLaunch.checkWorktreeBase> = Effect.void;
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       let delegatedBaseRef: string | undefined;
       if (
@@ -3473,9 +3523,10 @@ const make = Effect.gen(function* () {
           baseRef: input.baseRef,
           startFromOrigin: input.startFromOrigin ?? false,
         };
-        yield* threadLaunch
-          .checkWorktreeBase({ projectId: parent.thread.projectId, workspaceStrategy })
-          .pipe(Effect.mapError((error) => failure("invalid_request", error.message)));
+        checkRequestedBase = threadLaunch.checkWorktreeBase({
+          projectId: parent.thread.projectId,
+          workspaceStrategy,
+        });
       } else if (
         input.isolation === "worktree" &&
         !isRetryOfAcceptedDelegation &&
@@ -3551,70 +3602,75 @@ const make = Effect.gen(function* () {
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          // ThreadManagementService.dispatch is the chokepoint for this command
-          // type's own enablement check, using the same command id and its
-          // receipt-replay exemption, so no separate assert runs here.
-          const result = yield* threadManagement
-            .dispatch({
-              type: "delegated_task.request",
-              ...metadata,
-              ...(delegatedBaseRef === undefined ? {} : { delegatedBaseRef }),
-              ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
-              createdBy: "agent",
-              creationSource: "mcp",
-              commandId,
-              parentThreadId: scope.thread.threadId,
-              parentRunId: parentRun.id,
-              parentNodeId,
-              task: taskPrompt(input),
-              ...(title === undefined ? {} : { title }),
-              modelSelection: target.modelSelection,
-              runtimeMode,
-              interactionMode,
-              ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-              // Async delegations wake the parent on every child terminal; wait
-              // delegations deliver through the blocking tool call until `awaitTask`
-              // gives up the wait (timeout, cancelled call) and upgrades the wake.
-              completionWake: input.mode === "wait" ? "settled_only" : "always",
-            })
-            .pipe(
-              Effect.mapError((error) =>
-                error._tag === "ThreadManagementProviderInstanceDisabledError"
-                  ? threadManagementFailure(error)
-                  : failure(
-                      "orchestration_error",
-                      `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                    ),
-              ),
-            );
-          const taskEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "subagent.updated" &&
-              stored.event.payload.origin === "app_owned",
+          const { taskId, preparation } = yield* admit(
+            commandId,
+            Effect.gen(function* () {
+              // ThreadManagementService.dispatch is the chokepoint for this command
+              // type's own enablement check, using the same command id and its
+              // receipt-replay exemption, so no separate assert runs here.
+              const result = yield* threadManagement
+                .dispatch({
+                  type: "delegated_task.request",
+                  ...metadata,
+                  ...(delegatedBaseRef === undefined ? {} : { delegatedBaseRef }),
+                  ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  commandId,
+                  parentThreadId: scope.thread.threadId,
+                  parentRunId: parentRun.id,
+                  parentNodeId,
+                  task: taskPrompt(input),
+                  ...(title === undefined ? {} : { title }),
+                  modelSelection: target.modelSelection,
+                  runtimeMode,
+                  interactionMode,
+                  ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+                  // Async delegations wake the parent on every child terminal; wait
+                  // delegations deliver through the blocking tool call until `awaitTask`
+                  // gives up the wait (timeout, cancelled call) and upgrades the wake.
+                  completionWake: input.mode === "wait" ? "settled_only" : "always",
+                })
+                .pipe(
+                  Effect.mapError((error) =>
+                    error._tag === "ThreadManagementProviderInstanceDisabledError"
+                      ? threadManagementFailure(error)
+                      : failure(
+                          "orchestration_error",
+                          `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                        ),
+                  ),
+                );
+              const taskEvent = result.storedEvents.find(
+                (stored) =>
+                  stored.event.type === "subagent.updated" &&
+                  stored.event.payload.origin === "app_owned",
+              );
+              if (taskEvent?.event.type !== "subagent.updated") {
+                return yield* failure(
+                  "orchestration_error",
+                  "Delegated task command did not produce a task projection.",
+                );
+              }
+              const taskId = taskEvent.event.payload.id;
+              const childThreadId = taskEvent.event.payload.childThreadId;
+              const childRunEvent = result.storedEvents.find(
+                (stored) =>
+                  stored.event.type === "run.created" && stored.event.threadId === childThreadId,
+              );
+              const preparation =
+                childThreadId !== null &&
+                childRunEvent?.event.type === "run.created" &&
+                childRunEvent.event.payload.workspacePreparation !== undefined
+                  ? { commandId, threadId: childThreadId, runId: childRunEvent.event.payload.id }
+                  : undefined;
+              return { taskId, preparation };
+            }),
+            isRetryOfAcceptedDelegation,
+            restore(checkRequestedBase),
+            target.modelSelection.instanceId,
           );
-          if (taskEvent?.event.type !== "subagent.updated") {
-            return yield* failure(
-              "orchestration_error",
-              "Delegated task command did not produce a task projection.",
-            );
-          }
-          const taskId = taskEvent.event.payload.id;
-          const childThreadId = taskEvent.event.payload.childThreadId;
-          const childRunEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "run.created" && stored.event.threadId === childThreadId,
-          );
-          if (
-            childThreadId !== null &&
-            childRunEvent?.event.type === "run.created" &&
-            childRunEvent.event.payload.workspacePreparation !== undefined
-          ) {
-            yield* threadLaunch.prepareRun({
-              commandId,
-              threadId: childThreadId,
-              runId: childRunEvent.event.payload.id,
-            });
-          }
+          if (preparation !== undefined) yield* threadLaunch.prepareRun(preparation);
           return yield* input.mode === "wait"
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));
@@ -3953,6 +4009,10 @@ const make = Effect.gen(function* () {
                   ...(initialMessage === undefined ? {} : { initialMessage }),
                 })
                 .pipe(
+                  Effect.provideService(ThreadLaunchCreation, {
+                    threadId,
+                    launchedBy: { threadId: scope.thread.threadId },
+                  }),
                   Effect.mapError((error) =>
                     failure(
                       "orchestration_error",
