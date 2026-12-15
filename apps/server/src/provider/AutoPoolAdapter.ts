@@ -1,4 +1,5 @@
 import {
+  ProviderSetupError,
   type ModelSelection,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderFailure,
@@ -6,6 +7,7 @@ import {
   type ProjectId,
   type ProviderDriverKind,
   type ProviderInstanceId,
+  type ProviderSessionId,
   type ProviderTurnId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -24,6 +26,7 @@ import {
   type AutoPoolReservation,
   type AutoPoolRouter,
 } from "./AutoPoolRouter.ts";
+import { AutoPoolRoutingHintsStore } from "./AutoPoolRoutingHintsStore.ts";
 import { autoPoolAccountKey, autoPoolExhausted } from "./autoPoolPolicy.ts";
 
 type Runtime = ProviderAdapter.ProviderAdapterSessionRuntime;
@@ -86,6 +89,7 @@ export const makeAutoPoolAdapter = (input: {
   readonly prepareResume?: (
     member: AutoPoolMember,
     providerThread: OrchestrationV2ProviderThread,
+    providerSessionId: ProviderSessionId,
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterError>;
 }) => {
   const { driver, label } = input;
@@ -119,6 +123,14 @@ export const makeAutoPoolAdapter = (input: {
     openSession: Effect.fn("AutoPoolAdapter.openSession")(function* (sessionInput) {
       const sessionScope = yield* Scope.Scope;
       const threadId = sessionInput.threadId;
+      const threadClass = sessionInput.autoPoolThreadClass ?? "long_lived";
+      const hintsStore = yield* AutoPoolRoutingHintsStore;
+      const recordQuotaFailure = Effect.fn("AutoPoolAdapter.recordQuotaFailure")(function* (
+        member: AutoPoolMember,
+      ) {
+        if (hintsStore !== undefined)
+          hintsStore.recordQuotaFailure(accountOf(member), yield* Clock.currentTimeMillis);
+      });
       // Serializes account switches against every call that uses the current native runtime.
       const lock = yield* Semaphore.make(1);
       const output = yield* Queue.unbounded<
@@ -155,7 +167,7 @@ export const makeAutoPoolAdapter = (input: {
         exclude?: ReadonlySet<string>,
       ) =>
         input.router
-          .reserve(threadId, selection, projectId, exclude)
+          .reserve(threadId, selection, projectId, exclude, threadClass)
           .pipe(Effect.mapError(setupError));
 
       const interruptLatest = (request: ProviderAdapter.ProviderAdapterInterruptInput) =>
@@ -229,6 +241,7 @@ export const makeAutoPoolAdapter = (input: {
                     input.isQuotaPause?.(event) === true
                   ) {
                     turn.quotaPaused = true;
+                    yield* recordQuotaFailure(current.member);
                     yield* current.runtime
                       .interruptTurn({ providerThread, providerTurnId })
                       .pipe(Effect.ignore, Effect.forkIn(sessionScope));
@@ -271,7 +284,10 @@ export const makeAutoPoolAdapter = (input: {
                   break;
                 let quotaTerminal: FailedTerminal | undefined;
                 if (event.status === "failed") {
-                  if (input.quotaFailure(event.failure) !== undefined) quotaTerminal = event;
+                  const quotaFailure = input.quotaFailure(event.failure);
+                  if (quotaFailure !== undefined) quotaTerminal = event;
+                  if (quotaFailure === "confirmed" && !turn.quotaPaused && native === current)
+                    yield* recordQuotaFailure(current.member);
                 } else if (turn.quotaPaused && event.status !== "completed") {
                   quotaTerminal = {
                     ...event,
@@ -343,6 +359,7 @@ export const makeAutoPoolAdapter = (input: {
       });
 
       const route = Effect.fn("AutoPoolAdapter.route")(function* (
+        providerThread: OrchestrationV2ProviderThread,
         selection: ModelSelection,
         projectId: ProjectId | undefined,
         runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
@@ -354,10 +371,26 @@ export const makeAutoPoolAdapter = (input: {
           accountOf(chosen) === accountOf(native.member)
         )
           return;
-        if (native !== undefined && !(yield* safeToSwitch(native)))
-          return yield* setupError(
-            `Resolve pending provider work before switching ${label} accounts.`,
-          );
+        if (native !== undefined && !(yield* safeToSwitch(native))) {
+          const retained = yield* input.router
+            .reserveCurrent(threadId, selection, projectId, native.member)
+            .pipe(Effect.result);
+          if (retained._tag === "Success" && retained.success) return;
+          return yield* new ProviderAdapter.ProviderAdapterResumeThreadError({
+            driver,
+            providerSessionId: sessionInput.providerSessionId,
+            providerThreadId: providerThread.id,
+            preserveNativeThread: true,
+            cause:
+              retained._tag === "Failure"
+                ? retained.failure
+                : new ProviderSetupError({
+                    instanceId: input.instanceId,
+                    operation: "session",
+                    detail: `Resolve pending provider work before switching ${label} accounts.`,
+                  }),
+          });
+        }
         yield* switchTo(chosen, runtimePolicy);
       });
 
@@ -367,7 +400,7 @@ export const makeAutoPoolAdapter = (input: {
         runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
       ) {
         if (current.loaded || !thread?.nativeThreadRef) return;
-        yield* prepareResume(current.member, thread);
+        yield* prepareResume(current.member, thread, sessionInput.providerSessionId);
         thread = stamp(
           yield* current.runtime.resumeThread({
             providerThread: thread,
@@ -404,8 +437,9 @@ export const makeAutoPoolAdapter = (input: {
             .pipe(Effect.mapError(setupError));
           const result = yield* operation(current, modelSelection).pipe(Effect.result);
           if (result._tag === "Success") return result.success;
-          if (!admissionQuota(result.failure) || turn?.stop !== undefined)
-            return yield* result.failure;
+          if (!admissionQuota(result.failure)) return yield* result.failure;
+          yield* recordQuotaFailure(current.member);
+          if (turn?.stop !== undefined) return yield* result.failure;
           rejected.add(accountOf(current.member));
           yield* input.router.refreshUsage(current.member);
           yield* switchTo(yield* reserve(modelSelection, projectId, rejected), runtimePolicy);
@@ -455,7 +489,10 @@ export const makeAutoPoolAdapter = (input: {
         current: Native,
         state: RootTurn,
       ): Effect.fn.Return<void> {
+        const confirmFromUsage =
+          !state.quotaPaused && input.quotaFailure(terminal.failure) === "unconfirmed";
         const confirmed = yield* quotaConfirmed(terminal, current, state);
+        if (confirmFromUsage && confirmed) yield* recordQuotaFailure(current.member);
         const outcome = yield* lock
           .withPermit(
             Effect.gen(function* () {
@@ -474,6 +511,7 @@ export const makeAutoPoolAdapter = (input: {
                 state.input.modelSelection,
                 state.input.appThread.projectId,
                 state.attempted,
+                threadClass,
               );
               if (state.stop !== undefined) return {};
               const goal = thread.goal;
@@ -553,7 +591,7 @@ export const makeAutoPoolAdapter = (input: {
           const selection = request.modelSelection ?? sessionInput.modelSelection;
           const policy = request.runtimePolicy ?? sessionInput.runtimePolicy;
           const previous = native;
-          yield* route(selection, sessionInput.projectId, policy);
+          yield* route(request.providerThread, selection, sessionInput.projectId, policy);
           if (alreadyLoaded && previous?.loaded && native === previous)
             return request.providerThread;
           return yield* admitted(
@@ -561,7 +599,11 @@ export const makeAutoPoolAdapter = (input: {
             policy,
             sessionInput.projectId,
             (current, modelSelection) =>
-              prepareResume(current.member, request.providerThread).pipe(
+              prepareResume(
+                current.member,
+                request.providerThread,
+                sessionInput.providerSessionId,
+              ).pipe(
                 Effect.andThen(current.runtime.resumeThread({ ...request, modelSelection })),
                 Effect.map((resumed) => {
                   current.loaded = true;
@@ -571,8 +613,7 @@ export const makeAutoPoolAdapter = (input: {
               ),
           );
         },
-        (effect) =>
-          lock.withPermit(effect).pipe(Effect.onError(() => input.router.release(threadId))),
+        (effect) => lock.withPermit(effect.pipe(Effect.ensuring(input.router.release(threadId)))),
       );
 
       const first = yield* open(
@@ -637,6 +678,7 @@ export const makeAutoPoolAdapter = (input: {
                 };
                 turn = state;
                 yield* route(
+                  turnInput.providerThread,
                   turnInput.modelSelection,
                   turnInput.appThread.projectId,
                   turnInput.runtimePolicy,

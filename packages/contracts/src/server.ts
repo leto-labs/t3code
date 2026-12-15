@@ -1514,6 +1514,7 @@ export const ServerProviderUpdatedPayload = Schema.Struct({
 export type ServerProviderUpdatedPayload = typeof ServerProviderUpdatedPayload.Type;
 
 export const ServerProviderUpdateInput = Schema.Struct({
+  includeAutoPoolMembers: Schema.optional(Schema.Boolean),
   provider: ProviderDriverKind,
   targetVersion: Schema.optionalKey(TrimmedNonEmptyString),
   instanceId: Schema.optionalKey(ProviderInstanceId),

@@ -1,5 +1,7 @@
 import type {
   AutoPoolConfig,
+  AutoPoolPoolHints,
+  AutoPoolRoutingHintsEnvelope,
   ProviderUsageReport,
   ProviderUsageReportPoolMember,
   ServerProvider,
@@ -9,12 +11,15 @@ import * as Duration from "effect/Duration";
 import {
   AUTO_POOL_USAGE_REFRESH_INTERVAL_MS,
   autoPoolAccountKey,
-  autoPoolCompare,
   autoPoolCurrentWindow,
+  autoPoolEffectiveScore,
+  autoPoolHintFor,
   autoPoolSubscriptionEligible,
   autoPoolUsageIsStale,
   autoPoolHeadroom,
   autoPoolNote,
+  autoPoolRank,
+  autoPoolRankWithHints,
   autoPoolWindowGroup,
 } from "./autoPoolPolicy.ts";
 
@@ -63,6 +68,7 @@ function poolEntry(
   nowMs: number,
   maxAgeMs: number,
   runningTurns: (accountKey: string) => number,
+  activeHints?: AutoPoolRoutingHintsEnvelope["pools"],
 ): ReportEntry {
   const eligible = members.filter(
     (member) => autoPoolSubscriptionEligible(member) && autoPoolAccountKey(member) !== undefined,
@@ -74,12 +80,21 @@ function poolEntry(
     const key = autoPoolAccountKey(member);
     return key === undefined ? 0 : runningTurns(key);
   };
-  const ranked = eligible
-    .flatMap((member, order) => {
-      const headroom = autoPoolHeadroom(member, undefined, nowMs);
-      return headroom === undefined ? [] : [{ member, headroom, running: running(member), order }];
-    })
-    .toSorted(autoPoolCompare(pool.maxRunningTurns));
+  const poolHints: AutoPoolPoolHints | undefined = autoPoolHintFor(activeHints, pool.instanceId);
+  const candidates = eligible.flatMap((member, order) => {
+    const headroom = autoPoolHeadroom(member, undefined, nowMs);
+    return headroom === undefined
+      ? []
+      : [{ member, memberId: member.instanceId, headroom, running: running(member), order }];
+  });
+  const ranked =
+    poolHints === undefined
+      ? autoPoolRank(candidates, pool.maxRunningTurns)
+      : autoPoolRankWithHints(candidates, {
+          maxRunningTurns: pool.maxRunningTurns,
+          threadClass: "long_lived",
+          poolHints,
+        });
   const groups = new Map<string, PoolGroup>();
   for (const member of eligible) {
     const limits = member.usageLimits;
@@ -121,12 +136,35 @@ function poolEntry(
   const rows = eligible.map((member) => usageEntry(member, nowMs, maxAgeMs));
   const memberRows = members.map((member): ProviderUsageReportPoolMember => {
     const rank = ranked.findIndex((candidate) => candidate.member === member);
+    const hint = autoPoolHintFor(poolHints?.accounts, member.instanceId);
+    const quarantinedNote =
+      poolHints !== undefined && hint?.quarantined === true
+        ? "quarantined (routing sidelined)"
+        : undefined;
+    const baseNote = !eligible.includes(member)
+      ? "Not used: disabled, signed out, or unavailable."
+      : autoPoolNote(
+          ranked[rank],
+          rank,
+          pool.maxRunningTurns,
+          poolHints === undefined
+            ? undefined
+            : {
+                hinted: true,
+                drain: hint?.drain,
+                quarantined: hint?.quarantined,
+                floorPercent: hint?.floorPercent,
+                effectiveScore: autoPoolEffectiveScore(hint, "long_lived"),
+              },
+        );
+    const note =
+      quarantinedNote !== undefined && !baseNote.includes(quarantinedNote)
+        ? `${baseNote.replace(/\.$/, "")}; ${quarantinedNote}.`
+        : baseNote;
     return {
       ...usageEntry(member, nowMs, maxAgeMs),
       runningTurns: running(member),
-      note: !eligible.includes(member)
-        ? "Not used: disabled, signed out, or unavailable."
-        : autoPoolNote(ranked[rank], rank, pool.maxRunningTurns),
+      note,
     };
   });
   const latest = (values: ReadonlyArray<string | null>) =>
@@ -160,6 +198,7 @@ export function providerUsageReport(
     readonly healthRefreshIntervalMs?: number;
     readonly pools?: readonly AutoPoolConfig[];
     readonly runningTurns?: (accountKey: string) => number;
+    readonly activeHints?: AutoPoolRoutingHintsEnvelope["pools"];
   } = {},
 ): ProviderUsageReport {
   const pools = options.pools ?? [];
@@ -183,6 +222,7 @@ export function providerUsageReport(
               nowMs,
               AUTO_POOL_USAGE_REFRESH_INTERVAL_MS,
               options.runningTurns ?? (() => 0),
+              options.activeHints,
             );
       }),
   };

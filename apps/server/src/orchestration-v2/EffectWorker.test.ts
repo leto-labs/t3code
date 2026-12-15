@@ -3,6 +3,7 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  ProjectId,
   ProviderInstanceId,
   ProviderThreadId,
   RunAttemptId,
@@ -27,6 +28,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { CODEX_AUTO_MODEL, codexAutoFixture } from "../provider/testUtils/codexAuto.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -184,6 +186,69 @@ it.effect(
         DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
       ),
     ),
+);
+
+it.effect("uses pool allowance before slowing delegated launches after a member retry", () =>
+  Effect.gen(function* () {
+    const pool = codexAutoFixture("codex-auto-admission").instance;
+    const projectId = ProjectId.make("project:auto-admission");
+    const layerInstances = Layer.effect(
+      ProviderInstanceRegistry.ProviderInstanceRegistry,
+      Effect.map(ProviderInstanceRegistry.ProviderInstanceRegistry, (base) => ({
+        ...base,
+        getInstance: (instanceId) =>
+          Effect.succeed(
+            instanceId === pool.instanceId
+              ? {
+                  ...pool,
+                  orchestrationAdapter: {
+                    ...pool.orchestrationAdapter,
+                    hasUsageAllowance: (selection, project) =>
+                      Effect.succeed(selection.model === CODEX_AUTO_MODEL && project === projectId),
+                  },
+                }
+              : undefined,
+          ),
+      })),
+    ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty));
+
+    yield* Effect.gen(function* () {
+      const launches = yield* DelegateLaunches.DelegateLaunches;
+      const now = yield* DateTime.now;
+      yield* launches.observe(
+        pool.instanceId,
+        {
+          id: TurnItemId.make("pool-member-retry"),
+          providerThreadId,
+          startedAt: now,
+          updatedAt: now,
+          status: "running",
+          failure: {
+            class: "transport_error",
+            code: "429",
+            message: "Too Many Requests",
+            retryable: true,
+          },
+          retry: { attempt: 1, maxAttempts: null, retryDelayMs: 10_000 },
+        },
+        { model: CODEX_AUTO_MODEL, projectId, timedRetries: new Map() },
+      );
+
+      const admitted = yield* launches
+        .acquire(
+          pool.instanceId,
+          threadId,
+          RunAttemptId.make("pool-delegate"),
+          { capacity: 1, release: Effect.void },
+          CODEX_AUTO_MODEL,
+        )
+        .pipe(
+          Effect.flatMap(({ valid }) => valid),
+          Effect.scoped,
+        );
+      assert.isTrue(admitted);
+    }).pipe(Effect.provide(DelegateLaunches.layer.pipe(Layer.provide(layerInstances))));
+  }),
 );
 
 const lockedIndexMessage =

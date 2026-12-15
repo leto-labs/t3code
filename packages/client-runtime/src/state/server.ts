@@ -1878,6 +1878,7 @@ export function createServerEnvironmentAtoms<R, E>(
           : undefined;
         const result = yield* requestGuarded(WS_METHODS.serverRefreshProviders, {
           ...input,
+          includeAutoPoolMembers: true,
           workspaceSnapshotsOnDemand: true,
           ...(subscription.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
           ...(subscription.providerCatalogsOnDemand === true
@@ -1919,6 +1920,8 @@ export function createServerEnvironmentAtoms<R, E>(
     updateProvider: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:update-provider",
       tag: WS_METHODS.serverUpdateProvider,
+      execute: (input) =>
+        requestGuarded(WS_METHODS.serverUpdateProvider, { ...input, includeAutoPoolMembers: true }),
     }),
     updateServer,
     stageServerUpdate: createEnvironmentRpcCommand(runtime, {

@@ -89,6 +89,7 @@ import * as OrchestrationHttp from "../src/orchestration-v2/http.ts";
 import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import * as ProcessRunner from "../src/processRunner.ts";
+import * as ProviderMaintenanceRunner from "../src/provider/providerMaintenanceRunner.ts";
 import * as PullRequestHttp from "../src/pullRequest/http.ts";
 import * as ServerLifecycleEvents from "../src/serverLifecycleEvents.ts";
 import * as TerminalManager from "../src/terminal/Manager.ts";
@@ -179,6 +180,7 @@ const CLIENT_SHELL_SUBSCRIPTION = {
   >
 >;
 const CLIENT_SERVER_CONFIG_OPT_INS = {
+  includeAutoPoolMembers: true,
   omitKeybindings: false,
   keybindingsOverridesOnly: true,
   keybindingsDefaultsDigest: KEYBINDINGS_DEFAULTS_DIGEST,
@@ -988,7 +990,14 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
                 currentSession: connection.session,
                 settingsClient: connection.settingsClient,
                 directFileAttachments: connection.directFileAttachments,
-              }),
+              }).pipe(
+                Layer.provide(
+                  Layer.succeed(ProviderMaintenanceRunner.ProviderMaintenanceRunner, {
+                    updateProvider: () =>
+                      Effect.die("Unexpected provider update in wire benchmark"),
+                  }),
+                ),
+              ),
               Ws.layerServerLifecycleAndTelemetryWsRpc(connection.session.sessionId),
               Ws.layerOrchestrationReadWsRpc,
               Ws.layerOrchestrationDispatchWsRpc({

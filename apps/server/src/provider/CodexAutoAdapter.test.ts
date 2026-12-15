@@ -1,3 +1,10 @@
+import { AutoPoolAccountLoad } from "./AutoPoolAccountLoad.ts";
+import {
+  AutoPoolRoutingHintsStore,
+  makeAutoPoolRoutingHintsStore,
+} from "./AutoPoolRoutingHintsStore.ts";
+import * as Clock from "effect/Clock";
+import { autoPoolAccountKey } from "./autoPoolPolicy.ts";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -59,6 +66,17 @@ const runtimePolicy = {
   interactionMode: "default" as const,
 };
 
+const setUsage = (account: ReturnType<typeof codexAutoFixture>, usedPercent = 100) => {
+  const snapshot = account.read();
+  account.set({
+    ...snapshot,
+    usageLimits: {
+      ...snapshot.usageLimits!,
+      windows: snapshot.usageLimits!.windows.map((window) => ({ ...window, usedPercent })),
+    },
+  });
+};
+
 const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
   mode:
     | "recover"
@@ -67,6 +85,7 @@ const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
     | "tool"
     | "transport"
     | "identity"
+    | "busy-resume"
     | "rate-current"
     | "rate-stale"
     | "resume-failure"
@@ -87,6 +106,9 @@ const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
   const now = yield* DateTime.now;
   const iso = DateTime.formatIso(now);
   const accounts = [codexAutoFixture("a", iso), codexAutoFixture("b", iso)];
+  const load = yield* AutoPoolAccountLoad;
+  const hints = makeAutoPoolRoutingHintsStore();
+  const loadsAtStart: number[] = [];
   const sharedHome = path.join(stateDir, ".codex");
   const overlays = new Map<string, string>();
   for (const account of accounts) {
@@ -191,6 +213,8 @@ const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
         );
         const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
           isReusable: Ref.get(nativeReusable),
+          hasPendingBackgroundWorkForThread: () =>
+            Effect.succeed(mode === "busy-resume" && id === "a"),
           instanceId: poolId,
           driver,
           providerSessionId: session.providerSessionId,
@@ -261,6 +285,7 @@ const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
               );
               const history: readonly string[] = JSON.parse(yield* fs.readFileString(sessionFile));
               starts.push({ account: id, input, history });
+              loadsAtStart.push(load.count(autoPoolAccountKey(member.snapshot)!, ""));
               log.push(`start:${id}`);
               nativeStarts++;
               if (id === "b" && mode === "stop-race") {
@@ -329,7 +354,12 @@ const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
                   >["providerTurn"],
                 });
               }
-              if (nativeStarts === 1 && mode !== "identity" && !mode.startsWith("admission")) {
+              if (
+                nativeStarts === 1 &&
+                mode !== "identity" &&
+                mode !== "busy-resume" &&
+                !mode.startsWith("admission")
+              ) {
                 if (mode === "pending")
                   yield* Queue.offer(nativeEvents, {
                     type: "runtime_request.updated",
@@ -481,13 +511,15 @@ const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
         return runtime;
       }),
   });
-  const runtime = yield* adapter.openSession({
-    threadId,
-    projectId: ProjectId.make("project-auto"),
-    providerSessionId: providerThread.providerSessionId!,
-    modelSelection: requestedSelection,
-    runtimePolicy,
-  });
+  const runtime = yield* adapter
+    .openSession({
+      threadId,
+      projectId: ProjectId.make("project-auto"),
+      providerSessionId: providerThread.providerSessionId!,
+      modelSelection: requestedSelection,
+      runtimePolicy,
+    })
+    .pipe(Effect.provideService(AutoPoolRoutingHintsStore, hints));
   yield* runtime.ensureThread({ threadId, modelSelection: requestedSelection, runtimePolicy });
   const turn: ProviderAdapter.ProviderAdapterTurnInput = {
     appThread: { projectId: ProjectId.make("project-auto") } as OrchestrationV2AppThread,
@@ -525,7 +557,10 @@ const harness = Effect.fn("CodexAutoAdapter.test.harness")(function* (
     );
   return {
     adapter,
+    hints,
+    router,
     accounts,
+    loadsAtStart,
     runtime,
     turn,
     starts,
@@ -670,6 +705,10 @@ it.layer(NodeServices.layer)("Codex Auto native recovery", (it) => {
         "resume:b",
         "start:b",
       ]);
+      const account = autoPoolAccountKey(h.accounts[0]!.read())!;
+      expect(h.hints.recentQuotaFailureCount(account, yield* Clock.currentTimeMillis)).toBe(1);
+      yield* TestClock.adjust("901 seconds");
+      expect(h.hints.recentQuotaFailureCount(account, yield* Clock.currentTimeMillis)).toBe(0);
       expect(h.starts[1]!.input).toMatchObject({
         runId: h.turn.runId,
         providerTurnOrdinal: h.turn.providerTurnOrdinal + 1,
@@ -694,15 +733,7 @@ it.layer(NodeServices.layer)("Codex Auto native recovery", (it) => {
   it.effect("resumes the conversation on the available member before handoff probes", () =>
     Effect.gen(function* () {
       const h = yield* harness("identity");
-      const spent = h.accounts[0]!;
-      const snapshot = spent.read();
-      spent.set({
-        ...snapshot,
-        usageLimits: {
-          ...snapshot.usageLimits!,
-          windows: snapshot.usageLimits!.windows.map((window) => ({ ...window, usedPercent: 100 })),
-        },
-      });
+      setUsage(h.accounts[0]!);
       const resumed = yield* h.runtime.resumeThread({
         threadId: h.turn.appThread.id,
         providerThread: h.turn.providerThread,
@@ -710,7 +741,53 @@ it.layer(NodeServices.layer)("Codex Auto native recovery", (it) => {
         runtimePolicy: h.turn.runtimePolicy,
       });
       expect(resumed.nativeMetadata?.executionInstanceId).toBe("b");
+      const load = yield* AutoPoolAccountLoad;
+      expect(load.count(autoPoolAccountKey(h.accounts[1]!.read())!, "")).toBe(0);
     }),
+  );
+
+  it.effect("preserves a loaded conversation when background work blocks the switch", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("busy-resume");
+      setUsage(h.accounts[0]!);
+      const refused = yield* h.runtime.resumeLoadedThread!({
+        threadId: h.turn.threadId,
+        providerThread: h.turn.providerThread,
+        modelSelection: h.turn.modelSelection,
+        runtimePolicy: h.turn.runtimePolicy,
+      }).pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        _tag: "ProviderAdapterResumeThreadError",
+        preserveNativeThread: true,
+      });
+      expect(h.opens).toEqual(["a"]);
+      expect(h.closes).toEqual([]);
+      expect(h.turn.providerThread.nativeThreadRef?.nativeId).toBe("native-shared-history");
+    }),
+  );
+
+  it.effect(
+    "keeps serving the sticky member with allowance while a voluntary switch is blocked",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness("busy-resume");
+        setUsage(h.accounts[0]!, 96);
+        yield* h.runtime.resumeLoadedThread!({
+          threadId: h.turn.threadId,
+          providerThread: h.turn.providerThread,
+          modelSelection: h.turn.modelSelection,
+          runtimePolicy: h.turn.runtimePolicy,
+        });
+        yield* h.runtime.startTurn(h.turn);
+        expect((yield* h.readTerminal())[0]).toMatchObject({ status: "completed" });
+        expect(h.starts.map((turn) => turn.account)).toEqual(["a"]);
+        expect(h.loadsAtStart).toEqual([1]);
+        setUsage(h.accounts[0]!, 80);
+        const reserved = yield* h.router.reserve(h.turn.threadId, h.turn.modelSelection);
+        expect(reserved.instance.instanceId).toBe("a");
+        expect(h.opens).toEqual(["a"]);
+        expect(h.closes).toEqual([]);
+      }),
   );
 
   it.effect("hands off quota-limited turns with a queued child", () =>
@@ -743,6 +820,12 @@ it.layer(NodeServices.layer)("Codex Auto native recovery", (it) => {
           status: mode === "rate-current" ? "completed" : "failed",
         });
         expect(h.opens).toHaveLength(mode === "rate-current" ? 2 : 1);
+        expect(
+          h.hints.recentQuotaFailureCount(
+            autoPoolAccountKey(h.accounts[0]!.read())!,
+            yield* Clock.currentTimeMillis,
+          ),
+        ).toBe(mode === "rate-current" ? 1 : 0);
       }),
   );
 
@@ -781,6 +864,12 @@ it.layer(NodeServices.layer)("Codex Auto native recovery", (it) => {
         expect(h.starts).toHaveLength(1);
         expect(h.starts[0]!.account).toBe("b");
         expect(h.starts[0]!.input.message.text).toBe(h.turn.message.text);
+        expect(
+          h.hints.recentQuotaFailureCount(
+            autoPoolAccountKey(h.accounts[0]!.read())!,
+            yield* Clock.currentTimeMillis,
+          ),
+        ).toBe(1);
       }),
   );
 

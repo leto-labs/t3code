@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
 import {
   type AgentFeedbackMode,
+  type AutoPoolThreadClass,
   ChatAttachment,
   CheckpointId,
   MessageId,
@@ -352,6 +353,8 @@ export class ProviderAdapterResumeThreadError extends Schema.TaggedError<Provide
     driver: ProviderDriverKind,
     providerSessionId: ProviderSessionId,
     providerThreadId: ProviderThreadId,
+    /** The native conversation must remain bound for a later retry. */
+    preserveNativeThread: Schema.optional(Schema.Literal(true)),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -623,6 +626,7 @@ export type ProviderAdapterError = typeof ProviderAdapterError.Type;
 
 export interface ProviderAdapterOpenSessionInput {
   readonly threadId: ThreadId;
+  readonly autoPoolThreadClass?: AutoPoolThreadClass | undefined;
   readonly projectId?: ProjectId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;
@@ -1113,7 +1117,7 @@ export class ProviderAdapter extends Context.Service<
     /** Cached subscription allowance for recovery scheduling, without opening a session. */
     readonly hasUsageAllowance?: (
       selection: ModelSelection,
-      projectId: ProjectId,
+      projectId?: ProjectId,
       observedAfter?: number,
     ) => Effect.Effect<boolean>;
     readonly planSelectionTransition: (

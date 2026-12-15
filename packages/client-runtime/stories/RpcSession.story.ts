@@ -127,6 +127,7 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
             expect(socket.url).toContain("ackWindow=");
             expect(splitPartCount).toBeGreaterThan(4);
             const configReq = socket.sentRequests(WS_METHODS.subscribeServerConfig)[0]!;
+            expect(configReq.payload).toMatchObject({ includeAutoPoolMembers: true });
             expect(socket.sentAcks(configReq.id)).toHaveLength(0);
           },
         ),

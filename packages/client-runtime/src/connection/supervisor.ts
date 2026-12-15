@@ -741,7 +741,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       lease.applyReportedEndpoints !== undefined &&
       typeof lease.session.client[WS_METHODS.serverGetConfig] === "function"
     ) {
-      const refreshed = yield* lease.session.client[WS_METHODS.serverGetConfig]({}).pipe(
+      const refreshed = yield* lease.session.client[WS_METHODS.serverGetConfig]({
+        includeAutoPoolMembers: true,
+      }).pipe(
         Effect.map((config) => config.directEndpoints),
         Effect.timeoutOption(HTTP_ORIGIN_CONFIG_REFRESH_TIMEOUT),
         Effect.catchCause(() => Effect.succeedNone),

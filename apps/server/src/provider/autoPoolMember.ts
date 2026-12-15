@@ -2,11 +2,13 @@ import {
   autoPoolMemberRejection,
   autoPoolOwnerId,
   defaultInstanceIdForDriver,
+  resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
   readAutoPools,
   type ProviderDriverKind,
   type ProviderInstanceConfigMap,
   type ProviderInstanceId,
+  type ServerSettings,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -60,6 +62,24 @@ export const reserveAutoPoolMember = Effect.fn("reserveAutoPoolMember")(function
       ),
   } satisfies ProviderAdapter.ProviderAdapter["Service"];
 });
+
+/**
+ * Whether `instanceId` is enabled in the provider registry: either globally enabled, or
+ * explicitly enabled in at least one project override (matching `deriveProviderInstanceConfigMap`).
+ */
+export function isAutoPoolMemberEnabledInRegistry(
+  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
+  instanceId: ProviderInstanceId,
+): boolean {
+  const entry = Object.hasOwn(settings.providerInstances, instanceId)
+    ? settings.providerInstances[instanceId]
+    : undefined;
+  if (resolveProjectProviderInstanceEnabled(settings, null, instanceId)) return true;
+  if (entry?.driver === "grok") return false;
+  return Object.values(settings.projectSettingsOverrides).some(
+    (overrides) => overrides?.providerInstances?.[instanceId]?.enabled === true,
+  );
+}
 
 export function currentAutoPool(
   instances: ProviderInstanceConfigMap,

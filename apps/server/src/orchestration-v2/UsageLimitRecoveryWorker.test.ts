@@ -10,6 +10,7 @@ import {
   ThreadId,
   TurnItemId,
   type OrchestrationV2DomainEvent,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -28,6 +29,7 @@ import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
@@ -79,9 +81,18 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
       }),
     ).pipe(Layer.provide(baseRuntime));
 
+    const providers = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
+    const providerChanges = Layer.effect(
+      ProviderRegistry.ProviderRegistry,
+      Effect.map(ProviderRegistry.ProviderRegistry, (base) => ({
+        ...base,
+        streamChanges: Stream.fromQueue(providers),
+      })),
+    ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
     const workerDeps = Layer.mergeAll(
       baseRuntime,
       observedProjectionStore,
+      providerChanges,
       Scheduler.layer,
       ServerSettings.layerTest(settings),
     );
@@ -167,6 +178,9 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
       yield* TestClock.adjust("5 seconds");
       // A streaming item does not wake the worker; the failed run does on the 95s tick.
       assert.equal(yield* Queue.take(queries), 95_000);
+      yield* Queue.offer(providers, []);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal(yield* Queue.take(queries), 100_000);
     }).pipe(Effect.provide(workerDeps));
   }),
 );
@@ -199,6 +213,28 @@ describe("limitRecoveryCommand arming", () => {
     const thread = failedThread(5 * 24 * HOUR_MS, 4 * 24 * HOUR_MS);
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
     assert.isNull(limitRecoveryCommand(thread, true, nowMs, true));
+  });
+
+  it("does not revive old pool failures even after headroom returns", () => {
+    const old = { ...failedThread(9 * 24 * HOUR_MS, 8 * 24 * HOUR_MS), usageLimitResetAt: null };
+    const recent = failedThread(7 * 24 * HOUR_MS, 6 * 24 * HOUR_MS);
+    assert.isNull(limitRecoveryCommand(old, true, nowMs, false, undefined, { hasHeadroom: true }));
+    assert.equal(
+      limitRecoveryCommand(recent, true, nowMs, false, undefined, { hasHeadroom: true })?.type,
+      "thread.metadata.update",
+    );
+  });
+
+  it("keeps pool recovery eligible through eight days after a reported reset", () => {
+    const thread = failedThread(20 * 24 * HOUR_MS, 7 * 24 * HOUR_MS);
+    const availability = { hasHeadroom: false };
+    assert.equal(
+      limitRecoveryCommand(thread, true, nowMs, false, undefined, availability)?.type,
+      "thread.metadata.update",
+    );
+    assert.isNull(
+      limitRecoveryCommand(thread, true, nowMs + 2 * 24 * HOUR_MS, false, undefined, availability),
+    );
   });
 
   it("still arms a failure whose reset only just passed", () => {
@@ -491,6 +527,30 @@ it.each([undefined, "paused", "blocked", "complete", "budget_limited"] as const)
     );
   },
 );
+
+it("resumes an armed pool failure early when a member regains headroom", () => {
+  expect(
+    limitRecoveryCommand(candidate, true, Date.parse(resetAt) - 1, false, undefined, {
+      hasHeadroom: true,
+    }),
+  ).toMatchObject({
+    type: "message.dispatch",
+    commandId: `limit-resume:${candidate.id}:${runId}:${Date.parse(resetAt)}:legacy`,
+    usageLimitContinuationOfRunId: runId,
+  });
+});
+
+it("arms a pool failure without a reported reset only when headroom returns", () => {
+  const thread = { ...candidate, usageLimitResetAt: null, limitRecovery: null };
+  expect(
+    limitRecoveryCommand(thread, true, nowMs, false, undefined, { hasHeadroom: false }),
+  ).toBeNull();
+  const arm = limitRecoveryCommand(thread, true, nowMs, false, undefined, { hasHeadroom: true });
+  expect(arm).toMatchObject({
+    type: "thread.metadata.update",
+    limitRecovery: { runId, autoResume: true, snooze: false },
+  });
+});
 
 it("does not resume a goal before reset or after cancellation", () => {
   expect(
