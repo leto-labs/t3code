@@ -13,6 +13,7 @@
       "locked": true
     },
     "backgroundActivityProfile": { "value": "balanced", "locked": true },
+    "backgroundPullRequestRefreshEnabled": { "value": true, "locked": true },
     "backgroundCompactionEnabled": { "value": false, "locked": true },
     "branchNameInstructions": { "value": "", "locked": true },
     "branchNamePrefix": { "value": "corp", "locked": false },

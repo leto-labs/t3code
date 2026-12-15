@@ -13,12 +13,14 @@ import {
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2StoredEvent,
+  isDelegatedAppThread,
   isListedThreadLineage,
   isLiveSubagentShell,
   isMovedThreadId,
   isOlderSettledThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { turnItemCanChangeUserWait } from "@t3tools/shared/agentAwareness";
+import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a synchronous digest of a few project rows.
 import * as NodeCrypto from "node:crypto";
@@ -219,7 +221,10 @@ function buildActiveShellSnapshot(input: {
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
   "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
-> & { readonly hasRemoteTasks?: boolean };
+> & {
+  readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
+  readonly hasRemoteTasks?: boolean;
+};
 
 /**
  * What a subscriber's trims read across every active row. Computed from full shells or from the
@@ -264,6 +269,8 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
     if (row.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(row.id);
       if (row.lineage.parentThreadId) subagentParentIds.add(row.lineage.parentThreadId);
+    } else if (row.delegatedFrom != null) {
+      subagentThreadIds.add(row.id);
     }
   }
   const olderSettledBeforeMs = newestSettledCutMs(rows);
@@ -627,7 +634,11 @@ const ACKNOWLEDGED_THREAD_EVENTS: ReadonlySet<string> = new Set<
 export function isSubagentTranscriptEvent(event: OrchestrationV2StoredEvent["event"]): boolean {
   switch (event.type) {
     case "turn-item.updated":
-      return !turnItemCanChangeUserWait(event.payload);
+      return !(
+        turnItemCanChangeUserWait(event.payload) ||
+        (typeof event.payload.status === "string" &&
+          turnItemUpdateCanEndBackgroundWork(event.payload))
+      );
     // A provider-native subagent's runless root turn is its shell activity.
     case "node.updated":
       return event.payload.kind !== "root_turn" || event.payload.runId !== null;
@@ -647,7 +658,7 @@ export function shouldPublishShellApplicationEvent(
   if ("aggregateKind" in stored) return true;
   const { event } = stored;
   if (event.type === "thread.created") {
-    if (event.payload.lineage.relationshipToParent === "subagent") {
+    if (isDelegatedAppThread(event.payload)) {
       subagentThreadIds.add(event.threadId);
     }
     return true;

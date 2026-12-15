@@ -64,6 +64,13 @@ import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import {
+  isDelegatedAppThread,
+  OrchestrationV2SearchThreadError,
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2DispatchCommandError,
+  OrchestrationV2GetShellSnapshotError,
+  OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2ThreadLaunchError,
   type OrchestrationV2Command,
   type OrchestrationV2SearchThreadInput,
   type OrchestrationV2ThreadProjection,
@@ -71,12 +78,6 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadStreamItem,
-  OrchestrationV2SearchThreadError,
-  ORCHESTRATION_V2_WS_METHODS,
-  OrchestrationV2DispatchCommandError,
-  OrchestrationV2GetShellSnapshotError,
-  OrchestrationV2GetThreadProjectionError,
-  OrchestrationV2ThreadLaunchError,
 } from "@t3tools/contracts/orchestrationV2";
 import type { DiscoveredLocalServerList } from "@t3tools/contracts/preview";
 import {
@@ -1949,6 +1950,10 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
               return yield* projectItem(stored);
             }
             const shell = yield* shellReads.get(stored.event)!;
+            // Register older-settled or unarchived delegated threads once they emit a lifecycle event.
+            if (shell !== null && shell.lineage !== undefined && isDelegatedAppThread(shell)) {
+              subagentThreadIds.add(shell.id);
+            }
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
         { concurrency: 8 },

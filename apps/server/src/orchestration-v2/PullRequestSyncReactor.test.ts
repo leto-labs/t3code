@@ -1,3 +1,4 @@
+import * as ServerSettings from "../serverSettings.ts";
 import {
   EventId,
   MessageId,
@@ -261,6 +262,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
   ).pipe(Layer.provide(baseRuntime));
 
   const layerDependencies = Layer.mergeAll(
+    ServerSettings.layerTest(),
     baseRuntime,
     decoratedProjections,
     decoratedOrchestrator,

@@ -125,6 +125,8 @@ const makeLayerSetup = <E, R>(
         yield* sql`PRAGMA journal_mode = WAL;`;
         // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
         yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
+        // Avoid thrashing SQLite's 2 MB default page cache on multi-gigabyte databases.
+        yield* sql`PRAGMA cache_size = -32768;`;
         // PASSIVE checkpoints retain peak WAL size until the last connection closes.
         yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
         if (pendingMigrations) {

@@ -227,7 +227,8 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
-  if (workerData.readOnly) next.exec("PRAGMA cache_size = -${READER_CACHE_KIB};");
+  next.exec("PRAGMA temp_store = MEMORY;");
+  next.exec("PRAGMA cache_size = " + (workerData.readOnly ? "-${READER_CACHE_KIB}" : "-32768") + ";");
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.

@@ -1515,7 +1515,11 @@ it.effect(
       }
       assert.strictEqual(opening.item.turnItemsOmitLocalVisible, true);
       assert.strictEqual(opening.item.idTable, true);
-      assert.strictEqual(opening.item.projection.turnItems.length, 0);
+      // Live work outside the window stays; rows the window already shows do not repeat.
+      assert.deepStrictEqual(
+        opening.item.projection.turnItems.map((item) => item.title),
+        ["Preparing workspace"],
+      );
       assert.notInclude(
         opening.item.projection.visibleTurnItems.map((row) => row.sourceItemId),
         TurnItemId.make("item:older-image"),

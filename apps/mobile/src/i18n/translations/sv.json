@@ -7559,6 +7559,8 @@
   "35191466396e93e0": ["+", ["percent"], " % nu"],
   "eb1790e015a8b351": ["+", ["percent"], " % Återställs strax"],
   "8e371011c030c973": ["+", ["percent"], " % om ", ["duration"]],
+  "3184012ad84549b2": "Background pull request refresh",
+  "5c414d4b1d2af585": "Discover and refresh pull requests in the background. Turn off to reduce server and network activity. Manual PR commands remain available.",
   "76d971e4bb0bb02c": "T3 Connect-inloggningen lästes inte in.",
   "55253b2649fa3c7a": "Den här enhetens T3 Connect-inloggning lästes inte in",
   "c2ab471c74abf17c": "Läs in igen eller starta om T3 Code på den här enheten.",

@@ -29,6 +29,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
@@ -90,6 +91,7 @@ const layerTest = Layer.mergeAll(
   ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
   layerProjectionReplayTest,
   AgentPullRequestEnds.layer,
+  ServerSettings.layerTest(),
 ).pipe(Layer.provide(NodeCrypto.layer));
 
 const layerWatchSource = (
@@ -544,6 +546,11 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
           ),
         ),
       );
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ backgroundPullRequestRefreshEnabled: false });
+      yield* reactor.sweep;
+      assert.isDefined((yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch);
+      yield* settings.updateSettings({ backgroundPullRequestRefreshEnabled: true });
       yield* reactor.sweep;
       yield* TestClock.adjust("10 minutes");
       yield* reactor.sweep;

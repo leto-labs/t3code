@@ -339,7 +339,11 @@ it.live("negotiates compact guest SSE snapshots and history pages on the wire", 
         return assert.fail("Expected a thread snapshot event.");
       }
       assert.strictEqual(decodedEvent.item.turnItemsOmitLocalVisible, true);
-      assert.strictEqual(decodedEvent.item.projection.turnItems.length, 0);
+      // Live work outside the window stays; rows the window already shows do not repeat.
+      assert.deepStrictEqual(
+        decodedEvent.item.projection.turnItems.map((item) => item.title),
+        ["Preparing workspace"],
+      );
       assert.isTrue(
         decodedEvent.item.projection.visibleTurnItems.some((row) => row.item.id === latestItemId),
       );

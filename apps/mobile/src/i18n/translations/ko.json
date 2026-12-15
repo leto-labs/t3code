@@ -7079,6 +7079,8 @@
   "35191466396e93e0": ["지금 +", ["percent"], "%"],
   "eb1790e015a8b351": ["+", ["percent"], "% 곧 초기화됨"],
   "8e371011c030c973": [["duration"], " 후 +", ["percent"], "%"],
+  "3184012ad84549b2": "Background pull request refresh",
+  "5c414d4b1d2af585": "Discover and refresh pull requests in the background. Turn off to reduce server and network activity. Manual PR commands remain available.",
   "76d971e4bb0bb02c": "T3 Connect 로그인을 불러오지 못했습니다.",
   "55253b2649fa3c7a": "이 기기에서 T3 Connect 로그인을 불러오지 못했습니다",
   "c2ab471c74abf17c": "이 기기에서 T3 Code를 새로 고치거나 다시 시작하세요.",
