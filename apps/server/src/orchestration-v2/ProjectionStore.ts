@@ -1,3 +1,4 @@
+import { autoPoolRecoveryCutoff } from "./limitRecoveryTiming.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
   type PlanId,
@@ -268,6 +269,13 @@ export type ProjectionLimitRecoveryCandidate = Pick<
 > & {
   /** Set when the latest run is a continuation the provider refused with no later reset. */
   readonly refusedContinuationOfRunId?: RunId;
+  readonly autoPool?: {
+    readonly selection: OrchestrationV2AppThread["modelSelection"];
+    readonly projectId: ProjectId;
+    readonly failedAt: DateTime.Utc;
+    readonly canRetryEarly?: boolean;
+    readonly observedAfter?: number;
+  };
 };
 
 type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunModel: string };
@@ -1075,6 +1083,10 @@ export interface ProjectionStoreV2Shape {
   readonly findThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread | null, ProjectionStoreV2Error>;
+  readonly canRetryAutoPoolBeforeReset: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly getLimitRecoveryCandidates: (options: {
     readonly threadId?: ThreadId;
     readonly includePendingResumes?: boolean;
@@ -1082,6 +1094,7 @@ export interface ProjectionStoreV2Shape {
     readonly now: DateTime.Utc;
     readonly autoResume: boolean;
     readonly snooze: boolean;
+    readonly autoPoolInstanceIds?: readonly ProviderInstanceId[];
   }) => Effect.Effect<ReadonlyArray<LimitRecoveryRow>, ProjectionStoreV2Error>;
   /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
   readonly getLimitRecoveryWakeAt: (
@@ -7644,9 +7657,52 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           LIMIT 1
         ), 0)`;
     };
+    const canRetryAutoPoolBeforeReset = Effect.fn("ProjectionStore.canRetryAutoPoolBeforeReset")(
+      function* (threadId: ThreadId, runId: RunId) {
+        const maxEarlyRetries = 2;
+        const [row] = yield* sql<{ readonly failed_retries: number }>`
+          WITH RECURSIVE chain(run_id, previous_id, depth) AS (
+            SELECT run_id, json_extract(payload_json, '$.usageLimitContinuationOfRunId'), 1
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id = ${threadId} AND run_id = ${runId} AND status = 'failed'
+            UNION ALL
+            SELECT run.run_id, json_extract(run.payload_json, '$.usageLimitContinuationOfRunId'), chain.depth + 1
+            FROM chain
+            JOIN orchestration_v2_projection_runs run ON run.run_id = chain.previous_id
+            WHERE run.thread_id = ${threadId} AND run.status = 'failed' AND chain.depth < ${maxEarlyRetries}
+          )
+          SELECT COUNT(*) AS failed_retries FROM chain
+          WHERE previous_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_run_attempts attempt
+            JOIN orchestration_v2_projection_provider_turns turn ON turn.run_attempt_id = attempt.attempt_id
+            WHERE attempt.thread_id = ${threadId} AND attempt.run_id = chain.run_id
+              AND turn.thread_id = ${threadId} AND turn.status = 'completed'
+          )
+        `;
+        return (row?.failed_retries ?? 0) < maxEarlyRetries;
+      },
+      (effect, threadId) =>
+        effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
+    );
 
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
+        const poolIds = options.autoPoolInstanceIds ?? [];
+        const poolCutoff = DateTime.formatIso(
+          DateTime.makeUnsafe(autoPoolRecoveryCutoff(DateTime.toEpochMillis(options.now))),
+        );
+        const isPool =
+          poolIds.length === 0
+            ? sql`0`
+            : sql`COALESCE(t.provider_instance_id IN ${sql.in(poolIds)} AND t.provider_instance_id = r.provider_instance_id, 0)`;
+        const sameRecovery = sql`
+          json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id
+          AND (
+            (${isPool})
+            OR json_extract(t.payload_json, '$.limitRecovery.resetAt') IS json_extract(item.payload_json, '$.failure.resetAt')
+            OR NOT ${laterReset}
+          )
+        `;
         const rows = yield* sql<{
           readonly payload_json: string;
           readonly updated_at: string;
@@ -7658,8 +7714,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly refusals: number;
           readonly run_model: string;
           readonly last_error: string | null;
+          readonly is_pool: number;
+          readonly is_recovery_run: number;
         }>`
           SELECT t.payload_json, t.updated_at, r.run_id, r.completed_at, r.requested_at,
+            (${isPool}) AS is_pool,
+            json_type(r.payload_json, '$.usageLimitContinuationOfRunId') IS NOT NULL AS is_recovery_run,
             json_extract(r.payload_json, '$.modelSelection.model') AS run_model,
             item.payload_json AS failure_payload_json,
             json_extract(r.payload_json, '$.usageLimitContinuationOfRunId') AS continuation_of_run_id,
@@ -7725,20 +7785,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ? sql`(julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)})
                   OR (json_extract(item.payload_json, '$.failure.resetAt') IS NULL
                       AND julianday(r.completed_at) > julianday(${DateTime.formatIso(options.now)}, '-7 days')))`
-                : sql`(${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL))
+                : sql`CASE WHEN ${isPool} THEN
+              julianday(COALESCE(r.completed_at, r.requested_at)) >= julianday(${poolCutoff})
+              OR julianday(json_extract(item.payload_json, '$.failure.resetAt')) >= julianday(${poolCutoff})
+            ELSE ${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL) END
             AND t.archived_at IS NULL
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
             AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
             AND (
               (
-                json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id
-                AND (
-                  json_extract(t.payload_json, '$.limitRecovery.resetAt') IS json_extract(item.payload_json, '$.failure.resetAt')
-                  OR NOT ${laterReset}
-                )
+                (${sameRecovery})
                 AND json_extract(t.payload_json, '$.limitRecovery.autoResume') = 1
                 AND (
                   ${booleanInt(options.includePendingResumes === true)}
+                  OR (${isPool})
                   OR (
                     julianday(json_extract(t.payload_json, '$.limitRecovery.resetAt')) <= julianday(${DateTime.formatIso(options.now)})
                     AND (
@@ -7749,19 +7809,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
               )
               OR (
-                (
-                  json_extract(t.payload_json, '$.limitRecovery.runId') IS NOT r.run_id
-                  OR (
-                    json_extract(t.payload_json, '$.limitRecovery.resetAt') IS NOT json_extract(item.payload_json, '$.failure.resetAt')
-                    AND ${laterReset}
-                  )
-                )
+                NOT (${sameRecovery})
                 AND (
                   ${booleanInt(options.autoResume)}
                   OR (${booleanInt(options.snooze)} AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)}))
                   -- A per-thread resume of the run a refused continuation retries carries over.
                   OR (
-                    ${refusedContinuation}
+                    NOT (${isPool})
+                    AND ${refusedContinuation}
                     AND json_extract(t.payload_json, '$.limitRecovery.runId') IS json_extract(r.payload_json, '$.usageLimitContinuationOfRunId')
                     AND json_extract(t.payload_json, '$.limitRecovery.autoResume') = 1
                   )
@@ -7795,8 +7850,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             row.last_error,
           );
           if (summary.lastErrorClass !== "usage_limit") continue;
+          // A pool retries on headroom instead of the refused continuation's backoff.
           const refusedSource =
-            !options.activeLimitsOnly && row.refusals > 0 ? row.continuation_of_run_id : null;
+            !options.activeLimitsOnly && !row.is_pool && row.refusals > 0
+              ? row.continuation_of_run_id
+              : null;
+          const latestRunCompletedAt =
+            row.completed_at === null ? null : DateTime.makeUnsafe(row.completed_at);
+          const runId = RunId.make(row.run_id);
+          const failedAt = latestRunCompletedAt ?? DateTime.makeUnsafe(row.requested_at);
+          const retry =
+            row.is_pool && row.is_recovery_run
+              ? {
+                  canRetryEarly: yield* canRetryAutoPoolBeforeReset(thread.id, runId),
+                  observedAfter: DateTime.toEpochMillis(failedAt),
+                }
+              : {};
           candidates.push({
             id: thread.id,
             providerInstanceId: thread.providerInstanceId,
@@ -7804,21 +7873,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             lastErrorClass: summary.lastErrorClass,
             usageLimitResetAt:
               refusedSource !== null
-                ? refusedContinuationRetryAt(
-                    DateTime.makeUnsafe(row.completed_at ?? row.requested_at),
-                    row.refusals,
-                  )
+                ? refusedContinuationRetryAt(failedAt, row.refusals)
                 : summary.usageLimitResetAt,
             ...(refusedSource === null
               ? {}
               : { refusedContinuationOfRunId: RunId.make(refusedSource) }),
-            latestRunId: RunId.make(row.run_id),
-            ...(row.completed_at === null
-              ? { latestRunRequestedAt: DateTime.makeUnsafe(row.requested_at) }
+            latestRunId: runId,
+            latestRunCompletedAt,
+            ...(row.completed_at === null ? { latestRunRequestedAt: failedAt } : {}),
+            ...(row.is_pool
+              ? {
+                  autoPool: {
+                    selection: thread.modelSelection,
+                    projectId: thread.projectId,
+                    failedAt,
+                    ...retry,
+                  },
+                }
               : {}),
             latestRunModel: row.run_model,
-            latestRunCompletedAt:
-              row.completed_at === null ? null : DateTime.makeUnsafe(row.completed_at),
             updatedAt: thread.updatedAt,
             archivedAt: thread.archivedAt,
             settledOverride: thread.settledOverride,
@@ -15263,6 +15336,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
+      canRetryAutoPoolBeforeReset: readOnReader(canRetryAutoPoolBeforeReset),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       endDeletedThreadProviderWork,

@@ -93,7 +93,7 @@ import {
   ProjectMutationError,
 } from "@t3tools/contracts/project";
 import { ProviderUploadFeedbackError } from "@t3tools/contracts/provider";
-import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
 import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
@@ -123,6 +123,7 @@ import {
   SERVER_SETTINGS_DEFAULTS_DIGEST,
   diffServerSettingsWire,
   encodeSparseServerSettings,
+  readAutoPools,
   type ServerSettings as ContractServerSettings,
 } from "@t3tools/contracts/settings";
 import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
@@ -263,6 +264,7 @@ import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
+import { deriveProviderInstanceConfigMap } from "./provider/ProviderInstanceRegistryHydration.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
@@ -430,7 +432,7 @@ const resolveEditorConfig = Effect.fn("ws.resolveEditorConfig")(function* <E, R>
   };
 });
 
-const withLateConfigDiscovery = <E, R>(
+const serverConfigEvents = <E, R>(
   config: ClientServerConfig,
   liveUpdates: Stream.Stream<ServerConfigStreamEvent, E, R>,
   launcher: EditorDiscovery,
@@ -438,9 +440,24 @@ const withLateConfigDiscovery = <E, R>(
   directEndpoints: Pick<DirectEndpoints.DirectEndpoints["Service"], "resolve">,
   environmentLabel: Effect.Effect<string>,
   scratchRoot: Effect.Effect<Option.Option<string>>,
-  options?: { readonly discoveryDeltas?: boolean },
+  options: { readonly discoveryDeltas: boolean; readonly includeAutoPoolMembers: boolean },
 ) => {
-  const discoveryDeltas = options?.discoveryDeltas === true;
+  const { discoveryDeltas, includeAutoPoolMembers } = options;
+  const projectProvidersFor = (settings: ContractServerSettings) =>
+    includeAutoPoolMembers
+      ? (providers: ReadonlyArray<ServerProvider>) => providers
+      : stockProviderProjection(settings);
+  const projectProviders = projectProvidersFor(config.settings);
+  const initial = {
+    config,
+    projectProviders,
+    visibleProviders: projectProviders(config.providers),
+  };
+  const snapshot = ({ config, visibleProviders }: typeof initial) => ({
+    version: 1 as const,
+    type: "snapshot" as const,
+    config: { ...config, providers: visibleProviders },
+  });
   // A settings change can rename the environment; its label rides along to the accumulator.
   const labelledUpdates = liveUpdates.pipe(
     Stream.mapEffect(
@@ -504,7 +521,7 @@ const withLateConfigDiscovery = <E, R>(
         )
       : Stream.empty;
 
-  return Stream.merge(
+  const updates = Stream.merge(
     labelledUpdates,
     Stream.merge(
       lateEditorConfig,
@@ -512,8 +529,9 @@ const withLateConfigDiscovery = <E, R>(
     ),
   ).pipe(
     Stream.mapAccum(
-      (): ClientServerConfig => config,
-      (current, event): readonly [ClientServerConfig, ReadonlyArray<ServerConfigStreamEvent>] => {
+      () => initial,
+      (state, event): readonly [typeof initial, ReadonlyArray<ServerConfigStreamEvent>] => {
+        const current = state.config;
         switch (event.type) {
           case "editorsResolved": {
             const {
@@ -522,18 +540,18 @@ const withLateConfigDiscovery = <E, R>(
               shellRevealInFileManagerKind: _revealKind,
               ...rest
             } = current;
-            const next = { ...rest, ...event.editorConfig };
+            const next = { ...state, config: { ...rest, ...event.editorConfig } };
             return [
               next,
               [
                 discoveryDeltas
                   ? { version: 1, type: "discoveryUpdated", payload: event.editorConfig }
-                  : { version: 1, type: "snapshot", config: next },
+                  : snapshot(next),
               ],
             ];
           }
           case "remoteOpenTargetsResolved": {
-            const next = { ...current, remoteOpenTargets: event.targets };
+            const next = { ...state, config: { ...current, remoteOpenTargets: event.targets } };
             return [
               next,
               [
@@ -543,15 +561,15 @@ const withLateConfigDiscovery = <E, R>(
                       type: "discoveryUpdated",
                       payload: { remoteOpenTargets: event.targets },
                     }
-                  : { version: 1, type: "snapshot", config: next },
+                  : snapshot(next),
               ],
             ];
           }
           case "directEndpointsResolved": {
             if (JSON.stringify(current.directEndpoints ?? []) === JSON.stringify(event.endpoints)) {
-              return [current, []];
+              return [state, []];
             }
-            const next = { ...current, directEndpoints: event.endpoints };
+            const next = { ...state, config: { ...current, directEndpoints: event.endpoints } };
             return [
               next,
               [
@@ -561,40 +579,66 @@ const withLateConfigDiscovery = <E, R>(
                       type: "discoveryUpdated",
                       payload: { directEndpoints: event.endpoints },
                     }
-                  : { version: 1, type: "snapshot", config: next },
+                  : snapshot(next),
               ],
             ];
           }
           case "scratchRootResolved": {
-            const next = { ...current, scratchWorkspaceRoot: event.root };
-            return [next, [{ version: 1, type: "snapshot", config: next }]];
+            const next = { ...state, config: { ...current, scratchWorkspaceRoot: event.root } };
+            return [next, [snapshot(next)]];
           }
           case "keybindingsUpdated":
-            return [{ ...current, ...event.payload }, [event]];
-          case "providerStatuses":
-            return [{ ...current, providers: event.payload.providers }, [event]];
+            return [{ ...state, config: { ...current, ...event.payload } }, [event]];
+          case "providerStatuses": {
+            const { providers } = event.payload;
+            const visibleProviders = state.projectProviders(providers);
+            const next = {
+              ...state,
+              config: { ...current, providers },
+              visibleProviders,
+            };
+            return [
+              next,
+              !includeAutoPoolMembers && sameJsonValue(state.visibleProviders, visibleProviders)
+                ? []
+                : [{ ...event, payload: { providers: visibleProviders } }],
+            ];
+          }
           case "settingsUpdatedWithLabel": {
             const { settings, ...telemetryStatus } = event.event.payload;
-            const updated = {
-              ...current,
-              settings,
-              observability: { ...current.observability, ...telemetryStatus },
-            };
-            if (event.label === current.environment.label) return [updated, [event.event]];
-            // Clients read the environment's label from snapshots, so a rename resends one.
+            const projectProviders = projectProvidersFor(settings);
+            const visibleProviders = projectProviders(current.providers);
+            const visibilityChanged =
+              visibleProviders.length !== state.visibleProviders.length ||
+              visibleProviders.some(
+                (provider, index) => provider !== state.visibleProviders[index],
+              );
             const next = {
-              ...updated,
-              environment: { ...current.environment, label: event.label },
+              config: {
+                ...current,
+                settings,
+                observability: { ...current.observability, ...telemetryStatus },
+                environment: { ...current.environment, label: event.label },
+              },
+              projectProviders,
+              visibleProviders,
             };
-            return [next, [{ version: 1, type: "snapshot", config: next }]];
+            // Settings and provider visibility must change in the same event for older clients.
+            return [
+              next,
+              visibilityChanged || event.label !== current.environment.label
+                ? [snapshot(next)]
+                : [event.event],
+            ];
           }
           // Themes and usage-limit sources survive snapshots because snapshots never include them.
           default:
-            return [current, [event]];
+            return [state, [event]];
         }
       },
     ),
   );
+  return { sentConfig: snapshot(initial).config, updates };
 };
 
 // Discoveries run side by side so the slowest one, not their sum, bounds the
@@ -697,6 +741,34 @@ function withoutWorkspaceSnapshots(
         }
       : { ...provider, ...machineCatalogNames(provider) };
   });
+}
+
+function autoPoolMemberIds(
+  pools: ReturnType<typeof readAutoPools>,
+): ReadonlySet<ProviderInstanceId> {
+  return new Set(pools.flatMap((pool) => pool.memberIds));
+}
+
+function withoutAutoPoolMembers(
+  providers: ReadonlyArray<ServerProvider>,
+  members: ReadonlySet<ProviderInstanceId>,
+  configured?: ReturnType<typeof deriveProviderInstanceConfigMap>,
+): ReadonlyArray<ServerProvider> {
+  return members.size === 0 && configured === undefined
+    ? providers
+    : providers.filter(
+        ({ instanceId }) =>
+          !members.has(instanceId) &&
+          (configured === undefined || Object.hasOwn(configured, instanceId)),
+      );
+}
+
+function stockProviderProjection(settings: ContractServerSettings) {
+  // Registry reconciliation can lag settings, including when a client reconnects.
+  const configured = deriveProviderInstanceConfigMap(settings);
+  const members = autoPoolMemberIds(readAutoPools(settings.providerInstances));
+  return (providers: ReadonlyArray<ServerProvider>) =>
+    withoutAutoPoolMembers(providers, members, configured);
 }
 
 // A probe that finds nothing new still restamps `checkedAt`. Clients that opt into deltas without
@@ -1275,6 +1347,7 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.serverUpsertKeybinding,
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
+  WS_METHODS.serverUpdateProvider,
 ] as const;
 export const ServerConfigWsRpcGroup = pickServerWsRpcGroup(SERVER_CONFIG_WS_RPC_TAGS);
 
@@ -2295,6 +2368,7 @@ export const layerServerConfigWsRpc = (options: {
       const remoteOpenTargets = yield* RemoteOpenTargets.RemoteOpenTargets;
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+      const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -2487,13 +2561,42 @@ export const layerServerConfigWsRpc = (options: {
         };
       });
 
+      const projectRefreshedProviders = (
+        providers: ReadonlyArray<ServerProvider>,
+        includeAutoPoolMembers: boolean | undefined,
+      ) =>
+        includeAutoPoolMembers === true || providers.length === 0
+          ? Effect.succeed(providers)
+          : serverSettings.getCachedAutoPools.pipe(
+              Effect.map((pools) => withoutAutoPoolMembers(providers, autoPoolMemberIds(pools))),
+            );
+
       return ServerConfigWsRpcGroup.of({
-        [WS_METHODS.serverGetConfig]: (_input) =>
+        [WS_METHODS.serverGetConfig]: (input) =>
           loadServerConfig({
             usageLimitsCommand: false,
             workspaceSnapshotsOnDemand: false,
             deferOpenDiscovery: false,
-          }),
+          }).pipe(
+            Effect.map((config) =>
+              input.includeAutoPoolMembers === true
+                ? config
+                : {
+                    ...config,
+                    providers: stockProviderProjection(config.settings)(config.providers),
+                  },
+            ),
+          ),
+        [WS_METHODS.serverUpdateProvider]: (input) =>
+          providerMaintenanceRunner
+            .updateProvider(input)
+            .pipe(
+              Effect.flatMap((result) =>
+                projectRefreshedProviders(result.providers, input.includeAutoPoolMembers).pipe(
+                  Effect.map((providers) => ({ ...result, providers })),
+                ),
+              ),
+            ),
         [WS_METHODS.serverGetSettings]: (_input) =>
           Effect.map(serverSettings.getSettings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
@@ -2622,6 +2725,7 @@ export const layerServerConfigWsRpc = (options: {
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
+            providers = yield* projectRefreshedProviders(providers, input.includeAutoPoolMembers);
             if (input.workspaceSnapshotsOnDemand !== true) return { providers };
             const commandProviders =
               input.usageLimitsCommand === true
@@ -2861,7 +2965,7 @@ export const layerServerConfigWsRpc = (options: {
                   ? { remoteOpenTargets: remoteResult.value }
                   : {}),
               };
-              const updates = withLateConfigDiscovery(
+              const { sentConfig, updates } = serverConfigEvents(
                 initialConfig,
                 liveUpdates,
                 {
@@ -2874,19 +2978,22 @@ export const layerServerConfigWsRpc = (options: {
                 { resolve: () => directDiscovery.settled },
                 serverEnvironment.getDescriptor.pipe(Effect.map((descriptor) => descriptor.label)),
                 managedFolders.settledScratchRoot,
-                { discoveryDeltas: input.discoveryDeltas === true },
+                {
+                  discoveryDeltas: input.discoveryDeltas === true,
+                  includeAutoPoolMembers: input.includeAutoPoolMembers === true,
+                },
               );
               const knownConfigMatched =
                 input.knownConfigDigest !== undefined &&
-                input.knownConfigDigest === serverConfigSnapshotDigest(initialConfig);
+                input.knownConfigDigest === serverConfigSnapshotDigest(sentConfig);
               const initialEvent: ServerConfigStreamEvent = knownConfigMatched
-                ? serverConfigSnapshotUnchangedEvent(initialConfig)
-                : { version: 1 as const, type: "snapshot" as const, config: initialConfig };
+                ? serverConfigSnapshotUnchangedEvent(sentConfig)
+                : { version: 1 as const, type: "snapshot" as const, config: sentConfig };
               const events = Stream.concat(
                 rpcInitialItems([initialEvent]),
                 input.providerStatusDeltas === true || input.checkStampDeltas === true
                   ? updates.pipe(
-                      withConfigDeltas(initialConfig.providers, {
+                      withConfigDeltas(sentConfig.providers, {
                         providerStatusDeltas: input.providerStatusDeltas === true,
                         checkStampDeltas: input.checkStampDeltas === true,
                       }),
@@ -2899,7 +3006,7 @@ export const layerServerConfigWsRpc = (options: {
                       keybindingsOverridesOnly,
                       modelCapabilityProfiles,
                       sparseSettings,
-                      ...(knownConfigMatched ? { initialSettings: initialConfig.settings } : {}),
+                      ...(knownConfigMatched ? { initialSettings: sentConfig.settings } : {}),
                     }),
                   )
                 : events;
@@ -3518,8 +3625,6 @@ const layerWsRpc = (
         const acpRegistryRuntimeCoordinator =
           yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
         const acpRegistrySessions = yield* AcpRegistrySessions.AcpRegistrySessions;
-        const providerMaintenanceRunner =
-          yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
         const providerAuth = yield* ProviderAuthService.ProviderAuthService;
         const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
         const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
@@ -4298,8 +4403,6 @@ const layerWsRpc = (
                   ),
                 ),
             ),
-          [WS_METHODS.serverUpdateProvider]: (input) =>
-            providerMaintenanceRunner.updateProvider(input),
           [WS_METHODS.providerConsumeResetCredit]:
             /* Request instrumentation already owns the span; keep this helper in that context. */
             Effect.fnUntraced(function* (input) {

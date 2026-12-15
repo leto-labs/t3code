@@ -15,6 +15,7 @@ import {
 import type { SecretReference } from "@t3tools/contracts/secretReference";
 import {
   DEFAULT_SERVER_SETTINGS,
+  readAutoPools,
   keepUnknownOverrideKeys,
   ProjectSettingsOverrides,
   resolveProviderInstanceEnabled,
@@ -23,6 +24,7 @@ import {
   ServerSettingsError,
   globalIdleCompaction,
   withIdleCompaction,
+  type AutoPoolConfig,
   type ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
 import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
@@ -408,6 +410,8 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    readonly getCachedAutoPools: Effect.Effect<readonly AutoPoolConfig[]>;
+
     readonly updateSettings: (
       patch: ServerSettingsPatch,
       guard?: (current: ServerSettings) => boolean,
@@ -498,6 +502,9 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
+    getCachedAutoPools: Effect.map(getSettings, (settings) =>
+      readAutoPools(settings.providerInstances),
+    ),
     updateSettings: (patch, guard) =>
       updateTestSettings(
         (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
@@ -2019,6 +2026,14 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    getCachedAutoPools: Cache.getSuccess(settingsCache, cacheKey).pipe(
+      Effect.map((cached) =>
+        readAutoPools(
+          (Option.isSome(cached) ? toEffective(cached.value.settings) : materialized?.value)
+            ?.providerInstances ?? {},
+        ),
+      ),
+    ),
     updateSettings: (patch, guard) =>
       updateAndPersistSettings(
         patch,

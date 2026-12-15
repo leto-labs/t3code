@@ -1,4 +1,4 @@
-import type { RunAttemptId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectId, RunAttemptId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
@@ -373,6 +373,7 @@ export class DelegateLaunches extends Context.Service<
           | ((retryLogin?: ServerProvider["auth"]) => boolean)
           | undefined;
         readonly model?: string;
+        readonly projectId?: ProjectId;
         readonly rateLimited?: boolean;
         readonly modelCooldown?:
           | {
@@ -882,7 +883,7 @@ const make = Effect.gen(function* () {
         : timing.reset;
       const now = yield* Clock.currentTimeMillis;
       const restoring = "resetAt" in item;
-      const instance = restoring ? yield* instances.getInstance(instanceId) : undefined;
+      const instance = yield* instances.getInstance(instanceId);
       // Claude can report a known account limit alongside an undated model limit.
       if (restoring && !item.resetAt && instance?.driverKind !== "claudeAgent") return;
       const checkQuota =
@@ -890,6 +891,17 @@ const make = Effect.gen(function* () {
         reset > now ||
         modelCooldown?.accountResetAt === null ||
         (!modelCooldown && "failure" in item && item.failure.class === "usage_limit");
+      const poolAllowance = instance?.orchestrationAdapter.hasUsageAllowance;
+      const model = restoring ? item.model : context?.model;
+      if (poolAllowance) {
+        // The router and recovery worker own pooled quota. A member reset is not a pool deadline.
+        if (checkQuota || modelCooldown) return;
+        if (
+          model !== undefined &&
+          (yield* poolAllowance({ instanceId, model }, context?.projectId))
+        )
+          return;
+      }
       const snapshots = providers ? yield* providers.getProviders : [];
       const { latest, sources } = yield* accountSnapshots(snapshots);
       const source = sources.get(instanceId) ?? (yield* accountKey(instanceId));

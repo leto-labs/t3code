@@ -9,6 +9,7 @@ import {
   isIntermediateCheckpointBaseline,
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
+  isDelegatedAppThread,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import { VcsProcessExitError } from "@t3tools/contracts/vcs";
@@ -451,6 +452,7 @@ export const layer: Layer.Layer<
       const existingSession = context.providerSession;
       const session = yield* sessions.open({
         threadId: input.threadId,
+        autoPoolThreadClass: isDelegatedAppThread(context.thread) ? "ephemeral" : "long_lived",
         projectId: context.thread.projectId,
         providerSessionId: providerThread.providerSessionId,
         modelSelection,

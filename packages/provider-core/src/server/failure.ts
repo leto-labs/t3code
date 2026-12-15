@@ -200,6 +200,7 @@ function curatedCauseMessages(cause: unknown): {
         case "ClaudeCodeRootRefusalError":
         case "ClaudeCodeStartupExitError":
         case "ClaudeConversationNotFoundError":
+        case "ClaudeAutoTranscriptMissingError":
         case "CursorModelUnavailableError":
         case "CursorSandboxUnavailableError":
         case "CopilotSdkError":

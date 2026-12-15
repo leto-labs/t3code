@@ -34,7 +34,6 @@ interface ProviderSnapshotState {
   readonly enrichmentGeneration: number;
   // null preserves an explicitly cleared plan across probes and enrichment.
   readonly usageAuthLabel: string | null | undefined;
-  readonly checked: boolean;
   // False while an explicit refresh holds publication for its one-shot enrichment.
   readonly published: boolean;
 }
@@ -148,11 +147,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   );
   const initialSettings = yield* input.getSettings;
   const initialSnapshot = yield* input.initialSnapshot(initialSettings);
+  const firstCheckRecorded = yield* Deferred.make<void>();
   const snapshotStateRef = yield* Ref.make<ProviderSnapshotState>({
     snapshot: initialSnapshot,
     enrichmentGeneration: 0,
     usageAuthLabel: undefined,
-    checked: false,
     published: true,
   });
   const settingsRef = yield* Ref.make(initialSettings);
@@ -401,11 +400,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               snapshot: next,
               enrichmentGeneration: nextGeneration,
               usageAuthLabel,
-              checked: true,
               published: !deferPublish,
             },
           ] as const;
         });
+        yield* Deferred.succeed(firstCheckRecorded, undefined);
         yield* Ref.set(settingsRef, nextSettings);
         if (input.retryCheckSoon !== undefined) {
           const retry = input.retryCheckSoon(snapshot);
@@ -765,7 +764,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   return {
     resolveMaintenance: input.resolveMaintenance,
     getSnapshot: Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot)),
-    isAwaitingFirstCheck: Ref.get(snapshotStateRef).pipe(Effect.map((state) => !state.checked)),
+    isAwaitingFirstCheck: Deferred.isDone(firstCheckRecorded).pipe(
+      Effect.map((checked) => !checked),
+    ),
+    awaitFirstCheck: Deferred.await(firstCheckRecorded),
     refresh: Ref.get(snapshotStateRef).pipe(
       // Resolving can contact the vendor or spawn its CLI, which a disabled instance must not do.
       Effect.flatMap(({ snapshot }) =>

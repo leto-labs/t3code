@@ -7,7 +7,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig } from "@t3tools/contracts/server";
-import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
+import { autoPoolOwnerId, resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 
 export type ModelOption = {
@@ -36,6 +36,10 @@ export type ProviderGroup = {
 };
 
 type Provider = ServerConfig["providers"][number];
+
+function isAutoPoolMember(config: ServerConfig | null, instanceId: ModelSelection["instanceId"]) {
+  return autoPoolOwnerId(config?.settings?.providerInstances ?? {}, instanceId) !== undefined;
+}
 
 /** A saved selection can name a model by an alias, such as Antigravity's default. */
 function findSelectedModel(provider: Provider | undefined, model: string) {
@@ -119,6 +123,7 @@ function computeModelOptions(
 ): ReadonlyArray<ModelOption> {
   const options = new Map<string, ModelOption>();
   const usable = (provider: Provider) =>
+    !isAutoPoolMember(config, provider.instanceId) &&
     (!isProviderDriverKind(provider.driver) ||
       isManagedDriverAllowed(config?.managedPolicy, provider.driver)) &&
     (config?.settings
@@ -221,6 +226,7 @@ export function isModelSelectionUnavailable(
   projectId: ProjectId | null,
 ): boolean {
   if (!config || !selection) return false;
+  if (isAutoPoolMember(config, selection.instanceId)) return true;
   const provider = config.providers.find(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
