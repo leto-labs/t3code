@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
 import type * as NodeOS from "node:os";
 import * as AgentScope from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -9,6 +10,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
@@ -16,6 +18,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import * as Config from "../config.ts";
+import * as Settings from "../serverSettings.ts";
 import * as HostResources from "./HostResources.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 
@@ -103,6 +106,7 @@ const setup = (busy = 0) => {
 };
 
 const layerConfig = Config.layerTest(process.cwd(), { prefix: "host-resources-" }).pipe(
+  Layer.provideMerge(Path.layer),
   Layer.provide(NodeServices.layer),
 );
 
@@ -276,6 +280,54 @@ describe("HostResources.layer", () => {
         { mount: "/", freeBytes: 20 * GiB, totalBytes: 100 * GiB },
       ]);
     }).pipe(Effect.provide(layerConfig)),
+  );
+
+  it.effect(
+    "prefers the configured worktree disk and falls back to the default and state disks",
+    () =>
+      Effect.gen(function* () {
+        setup();
+        const { worktreesDir, stateDir } = yield* Config.ServerConfig;
+        const disk = (bavail: number) => ({ bavail, blocks: 12, bsize: GiB });
+        const unavailable = { ...disk(0), blocks: -1 };
+        host.disksByPath = {
+          "/custom/worktrees": disk(9),
+          [worktreesDir]: disk(6),
+          [stateDir]: disk(3),
+        };
+        yield* Effect.gen(function* () {
+          const resources = yield* HostResources.HostResources;
+          const readSample = Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(resources.readWithWorktreeDisk);
+            yield* TestClock.adjust("200 millis");
+            return yield* Fiber.join(fiber);
+          });
+          const configured = yield* readSample;
+          expect(configured.worktreeFreeBytes).toBe(9 * GiB);
+          expect(yield* resources.read).toBe(configured.snapshot);
+
+          host.disksByPath["/custom/worktrees"] = unavailable;
+          yield* TestClock.adjust("6 seconds");
+          expect((yield* readSample).worktreeFreeBytes).toBe(6 * GiB);
+
+          host.disksByPath[worktreesDir] = unavailable;
+          yield* TestClock.adjust("6 seconds");
+          expect((yield* readSample).worktreeFreeBytes).toBe(3 * GiB);
+        }).pipe(
+          Effect.provide(
+            linuxHost(unlimitedCgroup).pipe(
+              Layer.provide(
+                Layer.mock(Settings.ServerSettingsService)({
+                  getSettings: Effect.succeed({
+                    ...DEFAULT_SERVER_SETTINGS,
+                    worktreesDirectory: "/custom/worktrees",
+                  }),
+                }),
+              ),
+            ),
+          ),
+        );
+      }).pipe(Effect.provide(layerConfig)),
   );
 
   it.effect("bounds total in-flight native FS probes when realpath and statfs stall", () =>

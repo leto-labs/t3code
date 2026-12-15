@@ -1,5 +1,6 @@
 import {
   CommandId,
+  mergeOrchestrationV2SubagentTelemetry,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -475,11 +476,32 @@ const layerBase: Layer.Layer<
             : [],
         ),
       );
+      const latestSubagents = new Map<NodeId, OrchestrationV2Subagent>();
       return Effect.forEach(
         events,
         (input) =>
           Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
             const event = yield* keepRecordedAnswer(input);
+            if (event.type === "subagent.updated") {
+              let previous = latestSubagents.get(event.payload.id);
+              if (previous === undefined && !latestSubagents.has(event.payload.id)) {
+                const rows = yield* sql<{ readonly payload_json: string }>`
+                  SELECT payload_json
+                  FROM orchestration_v2_projection_subagents
+                  WHERE subagent_id = ${event.payload.id}
+                  LIMIT 1
+                `;
+                previous =
+                  rows[0] === undefined
+                    ? undefined
+                    : yield* ProjectionStore.decodeSubagentPayload(rows[0].payload_json).pipe(
+                        Effect.orElseSucceed(() => undefined),
+                      );
+              }
+              const merged = mergeOrchestrationV2SubagentTelemetry(event.payload, previous);
+              latestSubagents.set(event.payload.id, merged);
+              return merged === event.payload ? event : { ...event, payload: merged };
+            }
             if (event.type !== "turn-item.updated") return event;
             const payload = yield* turnItemPositions.normalize(
               event.payload,
@@ -760,12 +782,20 @@ const layerBase: Layer.Layer<
       readStoredPayload: Effect.Effect<ReadonlyArray<{ readonly payload_json: string }>, E>,
       expectedJson: string,
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      canonicalizeStoredPayload?: (raw: string) => Effect.Effect<string | null>,
     ) =>
       commitThenPublish(
         projectedThreadIds(events),
         Effect.gen(function* () {
           const rows = yield* readStoredPayload;
-          if (rows[0]?.payload_json !== expectedJson) {
+          const rawStored = rows[0]?.payload_json;
+          const storedJson =
+            rawStored === undefined ||
+            rawStored === expectedJson ||
+            canonicalizeStoredPayload === undefined
+              ? rawStored
+              : yield* canonicalizeStoredPayload(rawStored);
+          if (storedJson !== expectedJson) {
             return {
               committed: false as const,
               storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -840,6 +870,12 @@ const layerBase: Layer.Layer<
         `,
         expectedJson,
         input.events,
+        // Legacy json_set/json_patch rows can carry keys out of schema order; compare canonically.
+        (raw) =>
+          ProjectionStore.decodeSubagentPayload(raw).pipe(
+            Effect.flatMap(ProjectionStore.encodeSubagentPayload),
+            Effect.orElseSucceed(() => null),
+          ),
       );
     });
 

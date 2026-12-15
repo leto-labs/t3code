@@ -23,6 +23,8 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -30,12 +32,21 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Config from "../config.ts";
+import * as Settings from "../serverSettings.ts";
+import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
+
+export interface HostResourceSample {
+  readonly snapshot: HostResourcesSnapshot;
+  readonly worktreeFreeBytes: number | null;
+  readonly hostAvailableMemoryBytes: number;
+}
 
 export class HostResources extends Context.Service<
   HostResources,
   {
     readonly read: Effect.Effect<HostResourcesSnapshot>;
+    readonly readWithWorktreeDisk: Effect.Effect<HostResourceSample>;
     /** Changes only; samples while someone listens. */
     readonly pressure: Stream.Stream<HostPressure>;
     /** The latest pressure, sampling once when nobody listens. */
@@ -617,6 +628,8 @@ const make = Effect.fn("makeHostResources")(function* () {
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const config = yield* Config.ServerConfig;
+  const path = yield* Path.Path;
+  const settings = yield* Effect.serviceOption(Settings.ServerSettingsService);
   const scope = yield* Scope.Scope;
   const levels = yield* Ref.make(CALM);
   const severeSince = yield* Ref.make<HostPressureSevereSince>({});
@@ -886,10 +899,33 @@ const make = Effect.fn("makeHostResources")(function* () {
     });
     const disk = pickWorstDiskSpace(previous, primaryStats);
     const statsByPath = new Map(t3DiskDirs.map((dir, index) => [dir, primaryStats[index] ?? null]));
+    const worktreesSetting = Option.isSome(settings)
+      ? yield* settings.value.getSettings.pipe(
+          Effect.map((current) => current.worktreesDirectory),
+          Effect.orElseSucceed(() => ""),
+        )
+      : "";
+    const configured = resolveWorktreesDirectory(
+      worktreesSetting,
+      config.worktreesDir,
+      path,
+      NodeOS.homedir(),
+    );
+    const routingDirs = new Set([
+      configured === config.stateDir ? config.worktreesDir : (configured ?? config.worktreesDir),
+      config.worktreesDir,
+      config.stateDir,
+    ]);
     let mounts: ReadonlyArray<DiscoveredMount> = [];
     // Reserve primary slots strictly for `t3DiskDirs`; run all optional discovery and mount probes
     // (T3-first) under one shared deadline so slow drives never starve pressure checks or the 5 s RPC.
     yield* Effect.gen(function* () {
+      for (const dir of routingDirs) {
+        if (!statsByPath.has(dir)) {
+          statsByPath.set(dir, yield* readDiskSpace(dir, { optional: true }));
+        }
+        if (statsByPath.get(dir) != null) break;
+      }
       const discovered = yield* discoverMounts;
       mounts = [
         ...discovered.filter((entry) => entry.isT3Storage),
@@ -929,7 +965,10 @@ const make = Effect.fn("makeHostResources")(function* () {
       if (right.totalBytes !== left.totalBytes) return right.totalBytes - left.totalBytes;
       return left.mount.localeCompare(right.mount);
     });
-    return { disk, disks };
+    const worktreeDisk = [...routingDirs]
+      .map((dir) => statsByPath.get(dir))
+      .find((stats) => stats != null);
+    return { disk, disks, worktreeFreeBytes: worktreeDisk?.free ?? null };
   });
 
   // Untraced: it runs every few seconds while a client listens.
@@ -1145,7 +1184,9 @@ const make = Effect.fn("makeHostResources")(function* () {
       const meminfo = yield* readFile("/proc/meminfo");
       const available = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
       if (available) availableMemoryBytes = Number(available) * 1024;
-    } else if (platform === "darwin") {
+    }
+    const hostAvailableMemoryBytes = availableMemoryBytes;
+    if (platform === "darwin") {
       const output = yield* spawner
         .string(ChildProcess.make("/usr/bin/vm_stat", [], { stdin: "ignore", stderr: "ignore" }))
         .pipe(
@@ -1177,17 +1218,21 @@ const make = Effect.fn("makeHostResources")(function* () {
         memoryMax - (memoryCurrent - reclaimable),
       );
     }
-    const { disk, disks } = yield* sampleDisks;
+    const { disk, disks, worktreeFreeBytes } = yield* sampleDisks;
     return {
-      sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
-      cpuUtilization,
-      cpuCount,
-      availableMemoryBytes: Math.min(totalMemoryBytes, Math.max(0, availableMemoryBytes)),
-      totalMemoryBytes,
-      diskFreeBytes: disk?.free ?? null,
-      diskTotalBytes: disk?.total ?? null,
-      ...(disks.length > 0 ? { disks } : {}),
-    };
+      snapshot: {
+        sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
+        cpuUtilization,
+        cpuCount,
+        availableMemoryBytes: Math.min(totalMemoryBytes, Math.max(0, availableMemoryBytes)),
+        totalMemoryBytes,
+        diskFreeBytes: disk?.free ?? null,
+        diskTotalBytes: disk?.total ?? null,
+        ...(disks.length > 0 ? { disks } : {}),
+      },
+      worktreeFreeBytes,
+      hostAvailableMemoryBytes,
+    } satisfies HostResourceSample;
   });
 
   const cache = yield* Cache.make({
@@ -1205,7 +1250,13 @@ const make = Effect.fn("makeHostResources")(function* () {
   const readPressure = Stream.runHead(pressure).pipe(
     Effect.map((latest) => (latest._tag === "Some" ? latest.value : CALM_HOST_PRESSURE)),
   );
-  return HostResources.of({ read: Cache.get(cache, "host"), pressure, readPressure });
+  const readWithWorktreeDisk = Cache.get(cache, "host");
+  return HostResources.of({
+    read: readWithWorktreeDisk.pipe(Effect.map(({ snapshot }) => snapshot)),
+    readWithWorktreeDisk,
+    pressure,
+    readPressure,
+  });
 });
 
 export const layer = Layer.effect(HostResources, make());

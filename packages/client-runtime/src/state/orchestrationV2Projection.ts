@@ -3,6 +3,7 @@ import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import {
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
+  mergeOrchestrationV2SubagentTelemetry,
   preserveDelegationMetadata,
 } from "@t3tools/contracts";
 import type {
@@ -429,17 +430,17 @@ export function applyOrchestrationV2ProjectionEvent(
         ...base,
         nodes: upsertEntity(base.nodes, event.payload, preserveDelegationMetadata),
       };
-    case "subagent.updated":
+    case "subagent.updated": {
+      const current = base.subagents.find((subagent) => subagent.id === event.payload.id);
+      const next = restoreSubagentBodies(event.payload, current);
       return {
         ...base,
         subagents: upsertEntity(
           base.subagents,
-          restoreSubagentBodies(
-            event.payload,
-            base.subagents.find((subagent) => subagent.id === event.payload.id),
-          ),
+          mergeOrchestrationV2SubagentTelemetry(next, current),
         ),
       };
+    }
     // Session lifecycle is not activity, as on the server.
     case "provider-session.attached":
     case "provider-session.updated":
