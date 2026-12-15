@@ -299,6 +299,7 @@ const CLIENT_SHELL_SUBSCRIPTION = {
   >
 >;
 const CLIENT_SERVER_CONFIG_OPT_INS = {
+  includeAutoPoolMembers: true,
   omitKeybindings: false,
   keybindingsOverridesOnly: true,
   keybindingsDefaultsDigest: KEYBINDINGS_DEFAULTS_DIGEST,

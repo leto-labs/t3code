@@ -289,6 +289,7 @@ const completeInitialConfig = Effect.fn("TestRpcSessionFactory.completeInitialCo
     tag: WS_METHODS.subscribeServerConfig,
     payload,
   });
+  expect(request.payload).toMatchObject({ includeAutoPoolMembers: true });
   socket.serverMessage(
     encodeJson({
       _tag: "Chunk",

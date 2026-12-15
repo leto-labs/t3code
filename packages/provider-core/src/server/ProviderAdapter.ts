@@ -1,6 +1,7 @@
 import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
 import {
   type AgentFeedbackMode,
+  type AutoPoolThreadClass,
   ChatAttachment,
   CheckpointId,
   MessageId,
@@ -299,6 +300,8 @@ export class ProviderAdapterResumeThreadError extends Schema.TaggedError<Provide
     driver: ProviderDriverKind,
     providerSessionId: ProviderSessionId,
     providerThreadId: ProviderThreadId,
+    /** The native conversation must remain bound for a later retry. */
+    preserveNativeThread: Schema.optional(Schema.Literal(true)),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -570,6 +573,7 @@ export type ProviderAdapterV2Error = typeof ProviderAdapterV2Error.Type;
 
 export interface ProviderAdapterV2OpenSessionInput {
   readonly threadId: ThreadId;
+  readonly autoPoolThreadClass?: AutoPoolThreadClass | undefined;
   readonly projectId?: ProjectId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;

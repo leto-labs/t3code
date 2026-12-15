@@ -810,13 +810,16 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
 });
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({
+    includeAutoPoolMembers: Schema.optional(Schema.Boolean),
+  }),
   success: ServerConfig,
   error: Schema.Union([KeybindingsConfigError, ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
 export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, {
   payload: Schema.Struct({
+    includeAutoPoolMembers: Schema.optional(Schema.Boolean),
     instanceId: Schema.optional(ProviderInstanceId),
     cwd: Schema.optional(TrimmedNonEmptyString),
     fresh: Schema.optional(Schema.Boolean),
@@ -2494,6 +2497,8 @@ const WsSubscribeTerminalMetadataRpc = Rpc.make(WS_METHODS.subscribeTerminalMeta
 
 export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerConfig, {
   payload: Schema.Struct({
+    /** Include reserved accounts so the client can show their live status in pool settings. */
+    includeAutoPoolMembers: Schema.optional(Schema.Boolean),
     /** Skip keybinding rules and updates for clients without a keybinding UI. */
     omitKeybindings: Schema.optional(Schema.Boolean),
     /** Send only keybinding rules that differ from defaults when `keybindingsDefaultsDigest` matches. */

@@ -2518,6 +2518,279 @@ it.effect("access changes made while the snapshot loads reach the client after i
   ),
 );
 
+it.effect.each([
+  { clientName: "legacy" },
+  { clientName: "stock v0.1.16 Web", stockWeb: true },
+  { clientName: "pool-aware", includeAutoPoolMembers: true },
+])(
+  "projects Auto pool members on config RPCs ($clientName)",
+  ({ includeAutoPoolMembers, stockWeb }) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const codexAuto = ProviderInstanceId.make("codex_auto");
+      const codexMember = ProviderInstanceId.make("codex_work");
+      const claudeAuto = ProviderInstanceId.make("claude_auto");
+      const claudeMember = ProviderInstanceId.make("claude_work");
+      const standalone = ProviderInstanceId.make("codex_personal");
+      const codex = ProviderDriverKind.make("codex");
+      const claude = ProviderDriverKind.make("claudeAgent");
+      const codexDefault = ProviderInstanceId.make("codex");
+      const setCodexMembers = (
+        memberIds: ReadonlyArray<ProviderInstanceId>,
+        deleteMember = false,
+      ) =>
+        settings.updateSettings({
+          providerInstances: {
+            [codexAuto]: { driver: codex, config: { autoPoolMemberIds: memberIds } },
+            ...(deleteMember ? {} : { [codexMember]: { driver: codex } }),
+            [claudeAuto]: { driver: claude, config: { autoPoolMemberIds: [claudeMember] } },
+            [claudeMember]: { driver: claude },
+            [standalone]: { driver: codex },
+          },
+        });
+      const initialMembers = [codexMember, codexDefault];
+      const saved = yield* setCodexMembers(initialMembers);
+      const allIds = [codexAuto, codexMember, codexDefault, claudeAuto, claudeMember, standalone];
+      const visibleIds = includeAutoPoolMembers ? allIds : [codexAuto, claudeAuto, standalone];
+      const providerIds = (providers: ReadonlyArray<ServerProvider>) =>
+        providers.map(({ instanceId }) => instanceId);
+      let providers: ReadonlyArray<ServerProvider> = allIds.map((instanceId) => ({
+        instanceId,
+        driver: instanceId === claudeAuto || instanceId === claudeMember ? claude : codex,
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-10-25T00:00:00.000Z",
+        models: [],
+        slashCommands: [{ name: "test-command", description: "Initial description" }],
+        skills: [],
+      }));
+      const providerChanges = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
+      const pulled = yield* Queue.unbounded<void>();
+      const getProviders = Effect.sync(() => providers);
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(ExternalLauncher.ExternalLauncher)({
+          resolveAvailableEditors: () => Effect.succeed([]),
+          resolveSettledAvailableEditors: () => Effect.succeed([]),
+          resolveFileManagerRevealKind: () => Effect.undefined,
+          resolveSettledFileManagerRevealKind: () => Effect.undefined,
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders,
+          refresh: () => getProviders,
+          streamChanges: Stream.fromQueue(providerChanges).pipe(
+            Stream.tap(() => Queue.offer(pulled, undefined)),
+          ),
+        }),
+        Layer.mock(ProviderMaintenanceRunner.ProviderMaintenanceRunner)({
+          updateProvider: () => Effect.map(getProviders, (providers) => ({ providers })),
+        }),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed(
+            allIds.map(
+              (instanceId) =>
+                ({
+                  instanceId,
+                  snapshotForCwd: () => Effect.undefined,
+                }) as unknown as ProviderInstance,
+            ),
+          ),
+        }),
+        Layer.mock(EnvironmentTheme.EnvironmentThemeService)({ streamChanges: Stream.empty }),
+        Layer.mock(HostResources.HostResources)({ pressure: Stream.empty }),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({
+          current: Effect.succeed([]),
+          streamChanges: Stream.make([]),
+          refresh: Effect.void,
+        }),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
+          resolveTargets: () => Effect.succeed([]),
+          resolveSettledTargets: () => Effect.succeed([]),
+        }),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({
+          resolve: () => Effect.succeed([]),
+          resolveAvailable: () => Effect.succeed([]),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          scratchRoot: Effect.succeedNone,
+          namedProjectsRoot: process.cwd(),
+        }),
+        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getDescriptor: Effect.succeed({
+            environmentId: EnvironmentId.make("config-test"),
+            label: "Config test",
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "1.0.0",
+            capabilities: { repositoryIdentity: false },
+          }),
+        }),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          getDescriptor: () =>
+            Effect.succeed({
+              policy: "loopback-browser",
+              bootstrapMethods: [],
+              sessionMethods: ["browser-session-cookie"],
+              sessionCookieName: "config-test-session",
+            }),
+        }),
+      );
+      const scopes = [AuthOrchestrationReadScope, AuthProvidersManageScope];
+      const client = yield* RpcTest.makeClient(WsRpcGroup).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("config-test"),
+              subject: "config-test",
+              method: "browser-session-cookie",
+              scopes,
+            },
+            {},
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+        ),
+      );
+      const capability = includeAutoPoolMembers ? { includeAutoPoolMembers: true } : {};
+      const config = yield* client[WS_METHODS.serverGetConfig](capability);
+      assert.deepEqual(providerIds(config.providers), visibleIds);
+      assert.deepEqual(config.settings.providerInstances, saved.providerInstances);
+      const refreshed = yield* client[WS_METHODS.serverRefreshProviders](capability);
+      assert.deepEqual(providerIds(refreshed.providers), visibleIds);
+      const updated = yield* client[WS_METHODS.serverUpdateProvider]({
+        ...capability,
+        provider: codex,
+      });
+      assert.deepEqual(providerIds(updated.providers), visibleIds);
+
+      const events = yield* Queue.unbounded<ServerConfigStreamEvent>();
+      const providerStatusDeltas = stockWeb || includeAutoPoolMembers || false;
+      yield* client[WS_METHODS.subscribeServerConfig]({
+        ...capability,
+        providerStatusDeltas,
+        ...(stockWeb
+          ? {
+              keybindingsOverridesOnly: true,
+              keybindingsDefaultsDigest: KEYBINDINGS_DEFAULTS_DIGEST,
+              sparseSettings: true,
+              // Stock v0.1.16 uses this digest before the fork added settings.
+              settingsDefaultsDigest: "c2cc792785c64e5b",
+              environmentThemes: true,
+              usageLimitSources: true,
+              hostPressure: true,
+              usageLimitsCommand: true,
+              workspaceSnapshotsOnDemand: true,
+              providerCatalogsOnDemand: true,
+              providerCatalogDigests: true,
+              checkStampDeltas: true,
+              discoveryDeltas: true,
+              modelCapabilityProfiles: true,
+            }
+          : {}),
+      }).pipe(
+        Stream.filter((event) => event.type !== "usageLimitSourcesUpdated"),
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      const nextSnapshot = Effect.gen(function* () {
+        const event = yield* Queue.take(events);
+        if (event.type === "snapshot") return event.config;
+        if (event.type === "compactSnapshot") {
+          if (stockWeb) assert.isUndefined(event.config.sparseSettings);
+          return expandCompactServerConfig(event.config);
+        }
+        return yield* Effect.die(`Expected a snapshot, received ${event.type}`);
+      });
+      const publishProviders = Effect.gen(function* () {
+        yield* Queue.offer(providerChanges, providers);
+        yield* Queue.take(pulled);
+        yield* TestClock.adjust("1 second");
+      });
+      const initial = yield* nextSnapshot;
+      assert.deepEqual(providerIds(initial.providers), visibleIds);
+      assert.deepEqual(initial.settings.providerInstances, saved.providerInstances);
+      if (stockWeb) {
+        assert.isDefined(initial.providers[0]?.catalogDigest);
+        assert.deepEqual(initial.providers[0]?.slashCommands, []);
+      }
+
+      providers = providers.map((provider) => ({ ...provider, status: "warning" }));
+      yield* publishProviders;
+      const live = yield* Queue.take(events);
+      if (providerStatusDeltas) {
+        if (live.type !== "providerStatusDeltas")
+          return yield* Effect.die("Missing provider deltas");
+        const updated = applyServerProviderDeltas(initial.providers, live.payload.providers);
+        assert.deepEqual(
+          updated,
+          initial.providers.map((provider) => ({ ...provider, status: "warning" })),
+        );
+      } else {
+        if (live.type !== "providerStatuses") return yield* Effect.die("Missing provider statuses");
+        assert.deepEqual(providerIds(live.payload.providers), visibleIds);
+        assert.isTrue(live.payload.providers.every((provider) => provider.status === "warning"));
+      }
+
+      const added = yield* setCodexMembers([...initialMembers, standalone]);
+      if (includeAutoPoolMembers) {
+        const event = yield* Queue.take(events);
+        if (event.type !== "settingsUpdated") return yield* Effect.die("Missing settings update");
+        assert.deepEqual(event.payload.settings.providerInstances, added.providerInstances);
+        return;
+      }
+
+      const reserved = yield* nextSnapshot;
+      assert.deepEqual(reserved.settings.providerInstances, added.providerInstances);
+      assert.deepEqual(providerIds(reserved.providers), [codexAuto, claudeAuto]);
+
+      const removed = yield* setCodexMembers([], true);
+      const released = yield* nextSnapshot;
+      assert.deepEqual(released.settings.providerInstances, removed.providerInstances);
+      assert.isUndefined(released.settings.providerInstances[codexMember]);
+      assert.isUndefined(released.settings.providerInstances[codexDefault]);
+      const releasedIds = [codexAuto, codexDefault, claudeAuto, standalone];
+      assert.deepEqual(providerIds(released.providers), releasedIds);
+
+      // Simulate a queued probe that still includes the deleted instance.
+      providers = providers.map((provider) => ({
+        ...provider,
+        status: "ready",
+        slashCommands: [{ name: "test-command", description: "Updated description" }],
+      }));
+      yield* publishProviders;
+      const probe = yield* Queue.take(events);
+      if (stockWeb) {
+        if (probe.type !== "providerStatusDeltas")
+          return yield* Effect.die("Missing provider deltas");
+        const updated = applyServerProviderDeltas(released.providers, probe.payload.providers);
+        assert.deepEqual(providerIds(updated), releasedIds);
+        assert.isTrue(updated.every((provider) => provider.status === "ready"));
+        for (const [index, provider] of updated.entries()) {
+          assert.isDefined(provider.catalogDigest);
+          assert.notEqual(provider.catalogDigest, released.providers[index]?.catalogDigest);
+          assert.deepEqual(provider.slashCommands, []);
+        }
+      } else {
+        if (probe.type !== "providerStatuses")
+          return yield* Effect.die("Missing provider statuses");
+        assert.deepEqual(providerIds(probe.payload.providers), releasedIds);
+      }
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.fresh(layerConfigSources),
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+      Effect.scoped,
+    ),
+);
+
 it.effect("on-demand clients get provider config without workspace snapshots", () =>
   Effect.gen(function* () {
     const instanceId = ProviderInstanceId.make("claudeAgent");

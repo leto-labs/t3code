@@ -2351,6 +2351,7 @@ export function createServerEnvironmentAtoms<R, E>(
                 ?.providers.find((candidate) => candidate.instanceId === instanceId);
         return requestGuarded(WS_METHODS.serverRefreshProviders, {
           ...input,
+          includeAutoPoolMembers: true,
           workspaceSnapshotsOnDemand: true,
           ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
           ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
@@ -2405,6 +2406,8 @@ export function createServerEnvironmentAtoms<R, E>(
     updateProvider: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:update-provider",
       tag: WS_METHODS.serverUpdateProvider,
+      execute: (input) =>
+        requestGuarded(WS_METHODS.serverUpdateProvider, { ...input, includeAutoPoolMembers: true }),
     }),
     updateServer,
     stageServerUpdate: createEnvironmentRpcCommand(runtime, {
