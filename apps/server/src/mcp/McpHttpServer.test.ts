@@ -46,6 +46,8 @@ import * as Feedback from "../feedback/FeedbackService.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as ServerHttp from "../http.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
@@ -1147,18 +1149,19 @@ it.effect("admits provider and OAuth client credentials and points only clients 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+const layerClientSessions = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
+  Layer.provideMerge(layerEnvironment),
+  Layer.provideMerge(Sqlite.layerMemory),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(ManagedPolicy.layerTest()),
+  Layer.provideMerge(ServerEnvironment.layerIdentity),
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-client-test-" })),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
 it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected credentials", () => {
   const messages: Array<unknown> = [];
   const logger = Logger.make(({ message }) => messages.push(message));
-  const layerAuth = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
-    Layer.provideMerge(layerEnvironment),
-    Layer.provideMerge(Sqlite.layerMemory),
-    Layer.provide(ServerSecretStore.layer),
-    Layer.provide(ManagedPolicy.layerTest()),
-    Layer.provideMerge(ServerEnvironment.layerIdentity),
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-auth-header-test-" })),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
   return Effect.scoped(
     Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -1235,13 +1238,180 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
     }),
   ).pipe(
     Effect.provide(
-      layerAuth.pipe(
+      layerClientSessions.pipe(
         Layer.provideMerge(NodeHttpServer.layerTest),
         Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
       ),
     ),
   );
 });
+
+it.effect("enforces issued MCP client access on stateless thread calls", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const auth = yield* EnvironmentAuth.EnvironmentAuth;
+      const issue = (access: "full-access" | "read-only") =>
+        auth.issueMcpClientSession({
+          access,
+          label: "Stateless MCP client",
+          peerLink: false,
+          client: { deviceType: "bot" },
+        });
+      const full = yield* issue("full-access");
+      const readOnly = yield* issue("read-only");
+      const launches: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const projectId = ProjectId.make("project:stateless");
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const support = McpToolkitSupport.makeMcpTestBaseLayer({
+        prefix: "t3-mcp-client-tools-",
+        environmentDescriptor,
+        settings: { newWorktreesStartFromOrigin: true },
+      });
+      const context = yield* Layer.build(support);
+      yield* Context.get(context, ProjectStore.ProjectStoreV2).apply({
+        sequence: 1,
+        eventId: EventId.make("seed:project:stateless"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: now,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        type: "project.created",
+        payload: {
+          projectId,
+          title: "Stateless project",
+          workspaceRoot: "/project",
+          defaultModelSelection: modelSelection,
+          scripts: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      const launch = Context.get(context, ThreadLaunch.ThreadLaunchService);
+      const layerLaunch = Layer.succeed(ThreadLaunch.ThreadLaunchService, {
+        ...launch,
+        checkWorktreeBase: () => Effect.void,
+        launch: (input) =>
+          Effect.sync(() => {
+            launches.push(input);
+            const id = input.threadId ?? threadId;
+            return {
+              threadId: id,
+              resumed: false,
+              projection: McpToolAccessTestkit.idleThreadProjection({
+                ...McpToolAccessTestkit.liveThreadShell(id),
+                projectId: input.projectId,
+                title: input.title,
+                modelSelection: input.modelSelection,
+              }),
+            };
+          }),
+      });
+      const layerTools = Layer.mergeAll(
+        McpHttpServer.layerOrchestratorToolkit,
+        McpHttpServer.layerProjectRegistration,
+      ).pipe(
+        Layer.provide(layerLaunch),
+        Layer.provide(DocumentText.layer),
+        Layer.provide(Layer.succeedContext(context)),
+      );
+      yield* HttpRouter.serve(
+        McpHttpServer.layerMcpTransport(layerTools).pipe(
+          Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+          Layer.provide(ServerSettings.layerTest({ newWorktreesStartFromOrigin: true })),
+        ),
+        { disableListenLog: true, disableLogger: true },
+      ).pipe(Layer.build);
+
+      const httpClient = yield* HttpClient.HttpClient;
+      const rpc = (
+        token: string,
+        method: "tools/list" | "tools/call",
+        params: object,
+        name?: string,
+      ) =>
+        Effect.gen(function* () {
+          const response = yield* httpClient.post("/mcp", {
+            headers: {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              "mcp-protocol-version": "2026-07-28",
+              "mcp-method": method,
+              ...(name === undefined ? {} : { "mcp-name": name }),
+            },
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method,
+                params: {
+                  ...params,
+                  _meta: {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                  },
+                },
+              }),
+              "application/json",
+            ),
+          });
+          expect(response.status).toBe(200);
+          expect(response.headers["mcp-session-id"]).toBeUndefined();
+          return yield* response.json;
+        });
+      const call = (token: string, name: string, args: object) =>
+        rpc(token, "tools/call", { name, arguments: args }, name);
+      expect(yield* rpc(full.token, "tools/list", {})).toMatchObject({
+        result: {
+          tools: expect.arrayContaining(
+            ["t3_thread_list", "t3_thread_launch"].map((name) => expect.objectContaining({ name })),
+          ),
+        },
+      });
+      for (const token of [full.token, readOnly.token]) {
+        expect(yield* call(token, "t3_thread_list", { allProjects: true })).toMatchObject({
+          result: { structuredContent: { threads: [], total: 0 } },
+        });
+      }
+
+      const workspaceStrategy = {
+        type: "worktree",
+        baseRef: "0123456789abcdef0123456789abcdef01234567",
+        startFromOrigin: false,
+      } as const;
+      const args = {
+        projectId,
+        title: "Stateless launch",
+        message: "Start work.",
+        clientTag: "  launch-tag  ",
+        modelSelection,
+        workspaceStrategy,
+        runtimeMode: "full-access",
+      };
+      expect(yield* call(full.token, "t3_thread_launch", args)).toMatchObject({
+        result: { structuredContent: { projectId, modelSelection, threadId: expect.any(String) } },
+      });
+      expect(yield* call(readOnly.token, "t3_thread_launch", args)).toMatchObject({
+        result: { isError: true, content: [{ text: expect.stringContaining("read-only access") }] },
+      });
+      expect(launches).toHaveLength(1);
+      expect(launches[0]?.workspaceStrategy).toEqual(workspaceStrategy);
+      expect(launches[0]?.runtimeMode).toBe("full-access");
+      expect(launches[0]?.initialMessage).toMatchObject({
+        origin: "mcp_launch",
+        clientTag: "launch-tag",
+      });
+      for (const clientTag of ["   ", "a".repeat(129)]) {
+        const rejected = yield* call(full.token, "t3_thread_launch", { ...args, clientTag });
+        expect(rejected).toMatchObject({ result: { isError: true } });
+      }
+      expect(launches).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(layerClientSessions.pipe(Layer.provideMerge(NodeHttpServer.layerTest)))),
+);
 
 it.effect("gives outside clients an upload URL on the origin their request reached", () =>
   Effect.scoped(
