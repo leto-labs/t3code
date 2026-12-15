@@ -29,6 +29,7 @@ import {
   ProviderInstanceId,
   ProviderMcpSignInError,
   PositiveInt,
+  ProjectId,
   ProviderUserInputAnswers,
   ProviderSessionId,
   ProviderThreadId,
@@ -622,6 +623,7 @@ export type ProviderAdapterError = typeof ProviderAdapterError.Type;
 
 export interface ProviderAdapterOpenSessionInput {
   readonly threadId: ThreadId;
+  readonly projectId?: ProjectId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
@@ -855,6 +857,8 @@ export type ProviderAdapterSubagentOutcome = {
 };
 
 export interface ProviderAdapterSessionRuntime {
+  /** False after an internal process replacement failed; reopen rather than reuse that runtime. */
+  readonly isReusable?: Effect.Effect<boolean>;
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly providerSessionId: ProviderSessionId;
@@ -1100,6 +1104,10 @@ export class ProviderAdapter extends Context.Service<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterError
     >;
+    readonly validateModelSelection?: (
+      selection: ModelSelection,
+      projectId?: ProjectId,
+    ) => Effect.Effect<void, ProviderAdapterError>;
     readonly planSelectionTransition: (
       input: ProviderSelectionTransitionInput,
     ) => Effect.Effect<ProviderSelectionTransitionPlan, ProviderAdapterError>;

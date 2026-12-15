@@ -1034,6 +1034,31 @@ export const ProviderEvents = {
       }),
     ),
 
+  turnRunningAfterAccountSwitch: (threadId: ThreadId) =>
+    builder(
+      threadId,
+      "superseded native turn from another account",
+      Effect.fn("Story.Provider.turnRunningAfterAccountSwitch")(function* (turn) {
+        const current = providerTurn({ ...turn, ordinal: turn.ordinal + 1 }, "running", null);
+        const previous = providerTurn(turn, "failed", yield* DateTime.now);
+        const id = ProviderTurnId.make(`superseded:${turn.providerTurnId}`);
+        return {
+          events: [
+            {
+              ...previous,
+              providerTurn: {
+                ...previous.providerTurn,
+                id,
+                nativeTurnRef: { driver: turn.driver, nativeId: id, strength: "strong" },
+              },
+            },
+            current,
+          ],
+          ingested: providerTurnIs(turn, "running"),
+        };
+      }),
+    ),
+
   /**
    * The provider rewound its native thread: only the turns of the runs at `keepRuns` ordinals
    * remain in its history, as after a native `/rewind`.
@@ -1054,11 +1079,13 @@ export const ProviderEvents = {
         }
         const retainedNativeTurnIds = projection.runs
           .filter((run) => input.keepRuns.includes(run.ordinal))
-          .flatMap(
-            (run) =>
-              projection.providerTurns.find((pt) => pt.runAttemptId === run.activeAttemptId)
-                ?.nativeTurnRef?.nativeId ?? [],
-          );
+          .flatMap((run) => {
+            const attempt = projection.attempts.find((item) => item.id === run.activeAttemptId);
+            const currentTurn =
+              projection.providerTurns.find((pt) => pt.id === attempt?.providerTurnId) ??
+              projection.providerTurns.findLast((pt) => pt.runAttemptId === run.activeAttemptId);
+            return currentTurn?.nativeTurnRef?.nativeId ?? [];
+          });
         const now = yield* DateTime.now;
         return {
           events: [

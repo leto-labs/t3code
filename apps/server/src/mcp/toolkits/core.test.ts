@@ -49,6 +49,8 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
@@ -110,6 +112,10 @@ const client = McpSchema.McpServerClient.of({
 });
 
 interface CoreSupportOptions {
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly wrapProviderRegistry?: (
+    real: ProviderRegistry.ProviderRegistry["Service"],
+  ) => ProviderRegistry.ProviderRegistry["Service"];
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly prefix?: string;
   readonly seedThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
@@ -167,6 +173,7 @@ const seedThreadsLayer = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) =>
 
 const layerCoreSupport = (options: CoreSupportOptions = {}) => {
   const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
+    ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.adapterRegistry ? { adapterRegistry: options.adapterRegistry } : {}),
     prefix: options.prefix ?? "t3-mcp-core-",
     name: "mcp-core",
@@ -224,6 +231,14 @@ const layerThreadServer = (options: CoreSupportOptions = {}) =>
 const layerOrchestratorServer = (options: CoreSupportOptions = {}) =>
   McpHttpServer.layerOrchestratorToolkit.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(
+      options.wrapProviderRegistry === undefined
+        ? ProviderRegistry.layerEmpty
+        : Layer.effect(
+            ProviderRegistry.ProviderRegistry,
+            Effect.map(ProviderRegistry.ProviderRegistry, options.wrapProviderRegistry),
+          ).pipe(Layer.provide(ProviderRegistry.layerEmpty)),
+    ),
     Layer.provide(layerCoreSupport(options)),
   );
 
@@ -755,6 +770,79 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
     ),
   );
 });
+
+it.effect(
+  "exposes provider allowance as a read-only tool using the backend snapshot service",
+  () => {
+    const calls: Array<unknown> = [];
+    const report = {
+      observedAt: "2026-10-17T12:00:00.000Z",
+      instances: [
+        {
+          instanceId: ProviderInstanceId.make("codex_personal"),
+          driver: ProviderDriverKind.make("codex"),
+          displayName: "Personal",
+          checkedAt: "2026-10-17T12:00:00.000Z",
+          lastAttemptAt: "2026-10-17T12:00:00.000Z",
+          stale: false,
+          status: "available" as const,
+          windows: [
+            {
+              id: "primary",
+              kind: "session" as const,
+              label: "Session",
+              usedPercent: 25,
+              remainingPercent: 75,
+              resetsAt: "2026-10-17T23:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const result = yield* server
+        .callTool({
+          name: "provider_usage_limits",
+          arguments: { instanceIds: ["codex_personal", "codex_pool"], refresh: true },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("auto")),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toEqual(report);
+      // Members stay requestable; the report folds them into their Auto entry.
+      expect(calls).toEqual([
+        {
+          input: { instanceIds: ["codex_personal", "codex_pool"], refresh: true },
+          pools: [{ instanceId: "codex_auto", memberIds: ["codex_pool"], maxRunningTurns: 3 }],
+        },
+      ]);
+    }).pipe(
+      Effect.provide(
+        layerOrchestratorServer({
+          settings: {
+            providerInstances: {
+              [ProviderInstanceId.make("codex_auto")]: {
+                driver: ProviderDriverKind.make("codex"),
+                config: { autoPoolMemberIds: ["codex_pool"] },
+              },
+            },
+          },
+          wrapProviderRegistry: (real) => ({
+            ...real,
+            usageReport: (input, pools) =>
+              Effect.sync(() => {
+                calls.push({ input, pools });
+                return report;
+              }),
+          }),
+        }),
+      ),
+    );
+  },
+);
 
 it.effect("hides act-as-caller tools from a client caller", () =>
   Effect.gen(function* () {

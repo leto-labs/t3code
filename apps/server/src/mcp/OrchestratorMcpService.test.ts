@@ -2960,6 +2960,55 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       ),
   );
 
+  it.effect("offers Auto pool members to agents only through their Auto instance", () =>
+    Effect.gen(function* () {
+      const autoId = ProviderInstanceId.make("codex_auto");
+      const memberId = ProviderInstanceId.make("codex_member");
+      const instances = [codexInstanceId, autoId, memberId];
+      const layerTest = layerOrchestratorMcp({
+        settings: {
+          providerInstances: {
+            [autoId]: {
+              driver: ProviderDriverKind.make("codex"),
+              config: { autoPoolMemberIds: [memberId] },
+            },
+            [memberId]: { driver: ProviderDriverKind.make("codex") },
+          },
+        },
+        providers: instances.map((instanceId) =>
+          providerSnapshot({
+            instanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+        ),
+        adapterInstanceIds: instances,
+        wrapThreads: (real) => ({
+          ...real,
+          getThreadRecords: () => Effect.succeed(parentProjection([])),
+        }),
+      }).pipe(Layer.provide(layerMcpSupportBase));
+
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const capabilities = yield* service.capabilities(scope);
+        assert.deepEqual(
+          capabilities.providers.map((provider) => provider.providerInstanceId),
+          [codexInstanceId, autoId],
+        );
+        const error = yield* service
+          .delegateTask(scope, {
+            task: "Summarize the diff.",
+            target: { providerInstanceId: memberId },
+            mode: "async",
+            clientRequestId: "delegate-pool-member",
+          })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "invalid_request");
+        assert.include(error.message, "reserved for the codex_auto Auto pool. Select codex_auto");
+      }).pipe(Effect.provide(layerTest));
+    }),
+  );
   it.effect("driver-only delegation skips an instance the project turned off", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");

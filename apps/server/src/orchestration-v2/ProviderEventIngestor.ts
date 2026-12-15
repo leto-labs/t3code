@@ -168,25 +168,20 @@ function runsOffNativeBranch(input: {
   for (const attempt of attempts) {
     if (!attemptById.has(attempt.id)) attemptById.set(attempt.id, attempt);
   }
-  const turnIndexById = new Map<string, number>();
-  const turnIndexByAttemptId = new Map<string, number>();
-  providerTurns.forEach((turn, index) => {
-    if (!turnIndexById.has(turn.id)) turnIndexById.set(turn.id, index);
-    if (turn.runAttemptId !== null && !turnIndexByAttemptId.has(turn.runAttemptId)) {
-      turnIndexByAttemptId.set(turn.runAttemptId, index);
-    }
-  });
+  const turnById = new Map<string, (typeof providerTurns)[number]>();
+  const lastTurnByAttemptId = new Map<string, (typeof providerTurns)[number]>();
+  for (const turn of providerTurns) {
+    if (!turnById.has(turn.id)) turnById.set(turn.id, turn);
+    if (turn.runAttemptId !== null) lastTurnByAttemptId.set(turn.runAttemptId, turn);
+  }
   const nativeTurnId = (run: OrchestrationV2Run) => {
     if (run.activeAttemptId === null) return null;
     const attempt = attemptById.get(run.activeAttemptId);
     if (attempt === undefined) return null;
-    // Earliest turn matching either key, as a single list scan would pick.
-    const index = Math.min(
-      (attempt.providerTurnId === null ? undefined : turnIndexById.get(attempt.providerTurnId)) ??
-        Infinity,
-      turnIndexByAttemptId.get(attempt.id) ?? Infinity,
-    );
-    const ref = providerTurns[index]?.nativeTurnRef;
+    const ref = (
+      (attempt.providerTurnId === null ? undefined : turnById.get(attempt.providerTurnId)) ??
+      lastTurnByAttemptId.get(attempt.id)
+    )?.nativeTurnRef;
     return ref?.strength === "strong" ? ref.nativeId : null;
   };
   const settled = runs.flatMap((run) =>

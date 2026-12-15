@@ -1,14 +1,25 @@
-import { CommandId, MessageId, type OrchestrationV2Command } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Command,
+  type OrchestrationV2ProviderGoalStatus,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
+
+export const limitRecoveryText = (goalStatus: OrchestrationV2ProviderGoalStatus | undefined) =>
+  goalStatus === "active" || goalStatus === "usage_limited"
+    ? "/goal resume"
+    : "Continue where you left off.";
 
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
   autoResume: boolean,
   nowMs: number,
   snooze = false,
+  goalStatus?: OrchestrationV2ProviderGoalStatus,
 ): OrchestrationV2Command | null {
   if (
     thread.status !== "failed" ||
@@ -61,7 +72,7 @@ export function limitRecoveryCommand(
     ...(recovery.requestId === undefined
       ? {}
       : { usageLimitRecoveryRequestId: recovery.requestId }),
-    text: "Continue where you left off.",
+    text: limitRecoveryText(goalStatus),
     attachments: [],
     dispatchMode: { type: "start_immediately" },
     createdBy: "agent",

@@ -11,7 +11,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand, limitRecoveryText } from "./usageLimitRecovery.ts";
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
@@ -47,15 +47,23 @@ const makeSweep = Effect.gen(function* () {
     });
     let acted = false;
     for (const thread of candidates) {
-      const command = limitRecoveryCommand(
+      const planned = limitRecoveryCommand(
         thread,
         preferences.autoResumeLimitedThreads,
         nowMs,
         preferences.snoozeLimitedThreads,
       );
-      if (command === null) continue;
+      if (planned === null) continue;
       acted = true;
       yield* Effect.gen(function* () {
+        let command = planned;
+        if (command.type === "message.dispatch") {
+          const current = yield* threads.getThreadRecords(thread.id, ["providerThreads"]);
+          const goal = current.providerThreads.find(
+            (providerThread) => providerThread.id === current.thread.activeProviderThreadId,
+          )?.goal;
+          command = { ...command, text: limitRecoveryText(goal?.status) };
+        }
         if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
           yield* orchestrator.autoArmLimitRecovery({
             commandId: command.commandId,

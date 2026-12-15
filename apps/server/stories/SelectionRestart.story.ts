@@ -35,10 +35,10 @@ describe("Spec: Selection Restart & Account Switches", () => {
       Story.succeed(Provider.openSession),
       Story.turnStarts(t1, "first", { model: modelA.model }),
 
-      // Restart active turn on model B: old turn interrupts, first replacement open fails,
-      // outbox retry opens the replacement session cleanly and completes the run.
       Story.when(Thread.restart(t1, "second", { modelSelection: modelB })),
       Story.turnInterrupts(t1),
+      Story.call(Provider.unloadThread, { threadId: t1 }),
+      Story.succeed(Provider.unloadThread),
       Story.call(Provider.openSession, { threadId: t1, model: modelB.model }),
       Story.fail(Provider.openSession, Provider.openSessionError("simulated open failure")),
       Story.advance("10 seconds"),

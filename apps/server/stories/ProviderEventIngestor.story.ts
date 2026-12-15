@@ -264,6 +264,72 @@ describe("Regressions: Provider Event Ingestion", () => {
     );
   });
 
+  it.effect("rewinds against the active native turn after an account switch", () => {
+    const thread = Thread.ref("rewind-after-account-switch");
+    return story(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "Retained after switching accounts")),
+      Story.call(Provider.startTurn, { threadId: thread }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunningAfterAccountSwitch(thread)),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.send(thread, "Abandoned")),
+      Story.turnStarts(thread, "Abandoned"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.send(thread, "/rewind")),
+      Story.turnStarts(thread, "/rewind"),
+      Story.emit(Provider.threadRewound(thread, { keepRuns: [1] })),
+      Story.runs(thread, ["completed", "rolled_back", "running"]),
+      Story.emit(Provider.turnCompleted(thread)),
+    );
+  });
+
+  it.effect("persists durations for duplicate and replaced plan steps", () => {
+    const thread = Thread.ref("plan-durations");
+    type Status = "running" | "pending" | "completed";
+    const plan = (
+      first: Status,
+      second: Status,
+      third: Status,
+      firstText = "Verify",
+      thirdText = "Report",
+    ) =>
+      Story.emit(
+        Provider.plan(thread, {
+          id: "timed-plan",
+          kind: "todo_list",
+          steps: [
+            { id: "duplicate-a", text: firstText, status: first },
+            { id: "duplicate-b", text: "Verify", status: second },
+            { id: "fallback", text: thirdText, status: third },
+          ],
+        }),
+      );
+    const durations = (expected: Array<number | undefined>) =>
+      Story.projection(thread, ({ plans }) => {
+        const todo = plans.find((plan) => plan.kind === "todo_list");
+        assert.deepEqual(
+          todo?.steps.map(({ durationMs }) => durationMs),
+          expected,
+        );
+      });
+    return story(
+      Story.runningTurn(thread, "Track the plan"),
+      plan("running", "pending", "pending"),
+      Story.advance("3 seconds"),
+      plan("completed", "pending", "pending"),
+      Story.advance("4 seconds"),
+      plan("completed", "completed", "pending"),
+      Story.advance("5 seconds"),
+      plan("completed", "completed", "completed"),
+      durations([3000, 4000, 5000]),
+      plan("running", "completed", "completed", "Inserted task", "Different completed task"),
+      Story.advance("2 seconds"),
+      plan("completed", "completed", "completed", "Inserted task", "Different completed task"),
+      durations([2000, 4000, undefined]),
+    );
+  });
+
   it.effect(
     "[#16647] stores tool image bytes only where a tool-output-image asset serves them",
     () => {

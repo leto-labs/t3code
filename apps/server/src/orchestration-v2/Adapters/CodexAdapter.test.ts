@@ -182,6 +182,22 @@ describe("CodexAdapter assistant message streaming", () => {
 });
 
 describe("CodexAdapter runtime policy", () => {
+  it("overrides the inherited native service tier on thread resume", () => {
+    const params = CodexAdapter.codexThreadRuntimeParams({
+      threadId: null,
+      mcpSession: undefined,
+      modelSelection: {
+        model: "gpt-test",
+        options: [{ id: "serviceTier", value: "default" }],
+      },
+      reasoningEffort: "low",
+      backgroundCompaction: false,
+      lateBackgroundCompaction: false,
+    });
+    assert.equal(params.config.service_tier, "default");
+    assert.equal(params.config.model_reasoning_effort, "low");
+  });
+
   it.effect.each([false, true])(
     "selects native collaboration modes without prompt overrides with hasT3Mcp=%s",
     (hasT3Mcp) =>
@@ -653,6 +669,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly windowsShellThreads?: Effect.Effect<ReadonlyArray<string>>;
     readonly compatibility?: CodexAdapter.CodexAdapterOptions["compatibility"];
     readonly onUsageLimits?: CodexAdapter.CodexAdapterOptions["onUsageLimits"];
+    readonly validateSubscription?: CodexAdapter.CodexAdapterOptions["validateSubscription"];
     readonly models?: CodexAdapter.CodexAdapterOptions["models"];
     readonly sampleUsage?: CodexAdapter.CodexAdapterOptions["sampleUsage"];
     readonly promptSuggestions?: Effect.Effect<boolean>;
@@ -688,6 +705,9 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     },
     ...(options.compatibility === undefined ? {} : { compatibility: options.compatibility }),
     ...(options.onUsageLimits === undefined ? {} : { onUsageLimits: options.onUsageLimits }),
+    ...(options.validateSubscription === undefined
+      ? {}
+      : { validateSubscription: options.validateSubscription }),
     ...(options.models === undefined ? {} : { models: options.models }),
     digest: yield* Digest.Digest,
     fileSystem: yield* FileSystem.FileSystem,
@@ -767,6 +787,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
       });
       const { terminal } = yield* thread.turn("work");
       assert.equal(terminal.status, "completed");
+      assert.isTrue(yield* harness.session.isReusable!);
 
       yield* controller.crash(
         new CodexError.CodexAppServerProcessExitedError({ code: 17, pid: 52 }),
@@ -777,7 +798,54 @@ describe("CodexAdapter session lifecycle & initialize", () => {
           isProviderAdapterEventStreamError(Cause.squash(streamExit.cause)),
         "the session manager must receive process death so it can retire the shared process",
       );
+      assert.isFalse(yield* harness.session.isReusable!);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([true, false])(
+    "verifies the native account and allowance before creating a thread (allowed=%s)",
+    (allowed) =>
+      Effect.gen(function* () {
+        const { harness, controller } = yield* openCodexHarness({
+          ensureThread: false,
+          client: {
+            onRequest: (method, _params, _controller, fallback) => {
+              if (method === "account/read") {
+                return Effect.succeed({
+                  account: { type: "chatgpt", email: "alice@example.test", planType: "pro" },
+                  requiresOpenaiAuth: true,
+                });
+              }
+              if (method === "account/rateLimits/read") {
+                return Effect.succeed({
+                  accountId: "workspace-a",
+                  rateLimits: { credits: { hasCredits: false, unlimited: false } },
+                });
+              }
+              return fallback();
+            },
+          },
+          validateSubscription: ({ account, rateLimits }) =>
+            Effect.gen(function* () {
+              assert.equal(account.account?.type, "chatgpt");
+              assert.equal(rateLimits.accountId, "workspace-a");
+              assert.equal(rateLimits.rateLimits.credits?.hasCredits, false);
+              if (!allowed) {
+                return yield* new ProviderSetupError({
+                  instanceId: CODEX_DEFAULT_INSTANCE_ID,
+                  operation: "session",
+                  detail: "Unsafe subscription",
+                });
+              }
+            }),
+        });
+        const result = yield* harness.ensureThread().pipe(Effect.result);
+        assert.equal(result._tag, allowed ? "Success" : "Failure");
+        const methods = controller.requests().map(({ method }) => method);
+        assert.include(methods, "account/read");
+        assert.include(methods, "account/rateLimits/read");
+        assert.equal(methods.includes("thread/start"), allowed);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("sends one initialize when two threads start on a fresh session at once", () =>
