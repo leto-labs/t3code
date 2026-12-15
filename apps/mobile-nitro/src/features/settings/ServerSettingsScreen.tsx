@@ -870,6 +870,17 @@ export function ServerSettingsScreen() {
               <SourceControlSections target={firstTarget} canWrite={canWrite} />
             ) : null}
             <GroupedSection title={m(msg("Pull requests"))}>
+              {!projectSelected
+                ? toggle(
+                    "backgroundPullRequestRefreshEnabled",
+                    m(msg("Background pull request refresh")),
+                    m(
+                      msg(
+                        "Discover and refresh pull requests in the background. Turn off to reduce server and network activity. Manual PR commands remain available.",
+                      ),
+                    ),
+                  )
+                : null}
               {toggle(
                 "removeAgentCreditsOnMerge",
                 m(msg("Remove agent credits when merging")),

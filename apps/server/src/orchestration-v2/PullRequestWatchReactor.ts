@@ -46,6 +46,7 @@ import {
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
@@ -315,6 +316,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const random = yield* SecureRandom.SecureRandom;
+  const settingsService = yield* ServerSettings.ServerSettingsService;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
 
@@ -941,6 +943,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 
   // Each trigger names its own span.
   const pass = Effect.fnUntraced(function* (trigger: "sweep" | "checks" | { pullRequest: string }) {
+    if (!(yield* ServerSettings.backgroundPullRequestRefreshEnabled(settingsService))) {
+      if (trigger === "sweep") currentGroups = [];
+      return;
+    }
     if (
       trigger === "checks" &&
       !lastReads.values().some((read) => read.pendingChecks !== undefined)
@@ -1166,6 +1172,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     // One feed per pull request: the host keeps one subscription per pull request and account.
     const feeds = yield* FiberMap.make<string>();
     const follow = Effect.gen(function* () {
+      if (!(yield* ServerSettings.backgroundPullRequestRefreshEnabled(settingsService))) {
+        return yield* FiberMap.clear(feeds);
+      }
       const wanted = new Map(currentGroups.map((group) => [pullRequestOf(group), group]));
       const stale = Array.from(feeds, ([pullRequest]) => pullRequest).filter(
         (pullRequest) => !wanted.has(pullRequest),

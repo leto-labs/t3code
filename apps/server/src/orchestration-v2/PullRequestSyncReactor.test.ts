@@ -1,3 +1,4 @@
+import * as ServerSettings from "../serverSettings.ts";
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import * as Stream from "effect/Stream";
 import {
@@ -306,6 +307,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
   ).pipe(Layer.provide(baseRuntime));
 
   const layerDependencies = Layer.mergeAll(
+    ServerSettings.layerTest(),
     baseRuntime,
     decoratedProjections,
     decoratedOrchestrator,

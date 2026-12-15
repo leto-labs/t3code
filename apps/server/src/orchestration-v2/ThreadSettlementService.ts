@@ -520,6 +520,7 @@ export const make = Effect.gen(function* () {
           thread.linkedPullRequest != null ||
           thread.branchPullRequest != null,
       );
+    if (!settings.backgroundPullRequestRefreshEnabled) return;
     const [lookup] = lookupCandidates;
     if (threadId !== undefined && lookup !== undefined) {
       // The checkout belongs to the thread, but its pull request can belong to another project.

@@ -14395,5 +14395,7 @@
   "1200e62a6d540c14": [["hop"], " · Inte kontrollerad"],
   "35191466396e93e0": ["+", ["percent"], " % nu"],
   "eb1790e015a8b351": ["+", ["percent"], " % Återställs strax"],
-  "8e371011c030c973": ["+", ["percent"], " % om ", ["duration"]]
+  "8e371011c030c973": ["+", ["percent"], " % om ", ["duration"]],
+  "3184012ad84549b2": "Background pull request refresh",
+  "5c414d4b1d2af585": "Discover and refresh pull requests in the background. Turn off to reduce server and network activity. Manual PR commands remain available."
 }

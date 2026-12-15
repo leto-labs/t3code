@@ -523,6 +523,21 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 )}
                 {projectSelected ? null : <IssueTrackerSection environments={selectedTargets} />}
                 <SettingsSection title={gt`Pull requests`}>
+                  {!projectSelected ? (
+                    <SettingsSwitchRow
+                      icon={PullRequestGlyph.merged}
+                      label={gt`Background pull request refresh`}
+                      subtitle={managedSubtitle(
+                        "backgroundPullRequestRefreshEnabled",
+                        gt`Discover and refresh pull requests in the background. Turn off to reduce server and network activity. Manual PR commands remain available.`,
+                      )}
+                      value={uniform("backgroundPullRequestRefreshEnabled")}
+                      disabled={disabledFor("backgroundPullRequestRefreshEnabled")}
+                      onValueChange={(value) =>
+                        write({ backgroundPullRequestRefreshEnabled: value })
+                      }
+                    />
+                  ) : null}
                   <SettingsSwitchRow
                     icon={PullRequestGlyph.merged}
                     label={gt`Remove agent credits when merging`}

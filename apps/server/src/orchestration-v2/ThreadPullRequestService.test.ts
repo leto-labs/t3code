@@ -36,6 +36,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -280,6 +281,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       pullRequestServiceTestLayer(options.pullRequestService),
       repositoryIdentityResolverTestLayer(options.resolveRepositoryIdentity),
       backgroundPolicyTestLayer(options.backgroundPolicy),
+      ServerSettings.layerTest(),
       Layer.succeed(ServerActivation.ServerActivation, options.activation ?? Effect.void),
       Layer.succeed(SecureRandom.SecureRandom, testCrypto),
       FileSystem.layerNoop(options.fileSystem ?? {}),
@@ -319,8 +321,15 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       });
       yield* Effect.gen(function* () {
         const service = yield* ThreadPullRequestService.make;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({ backgroundPullRequestRefreshEnabled: false });
         yield* service.start();
         yield* Deferred.succeed(activation, undefined);
+
+        yield* TestClock.adjust("10 minutes");
+        yield* service.drain;
+        expect(lookups).toEqual([]);
+        yield* settings.updateSettings({ backgroundPullRequestRefreshEnabled: true });
 
         // A finished turn still discovers the pull request for its branch.
         yield* Queue.offer(domainEvents, checkpointCapturedEvent(thread.id));
