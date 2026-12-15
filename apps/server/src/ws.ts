@@ -2214,8 +2214,10 @@ export const layerWsRpc = (
       const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
       const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
       const terminalManager = yield* TerminalManager.TerminalManager;
-      const prepareTerminalLaunch = yield* makePrepareTerminalLaunch(
-        threadManagement.getThreadShell,
+      const prepareTerminalLaunch = yield* makePrepareTerminalLaunch((threadId) =>
+        orchestrationEngine
+          .getThreadRecords(threadId, [])
+          .pipe(Effect.map(({ thread }) => (thread.deletedAt === null ? thread : null))),
       );
       const previewManager = yield* PreviewManager.PreviewManager;
       const portDiscovery = yield* PortScanner.PortDiscovery;
@@ -2838,6 +2840,9 @@ export const layerWsRpc = (
                       commandType: command.type,
                       message: detail ?? "Failed to dispatch orchestration V2 command",
                       ...(detail === undefined ? {} : { detail }),
+                      ...(cause._tag === "OrchestratorDelegationFenceError"
+                        ? { code: cause.code }
+                        : {}),
                       cause,
                     });
                   }),

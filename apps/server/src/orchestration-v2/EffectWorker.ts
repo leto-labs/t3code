@@ -159,8 +159,8 @@ export const layerExecutor: Layer.Layer<
             ),
         ),
       );
-    return OrchestrationEffectExecutorV2.of({
-      execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
+    const executor = OrchestrationEffectExecutorV2.of({
+      execute: Effect.fn("OrchestrationEffectExecutorV2.runEffect")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
         switch (effect.request.type) {
           case "provider-runtime.continue": {
@@ -767,6 +767,39 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+        }
+      }),
+    });
+    return OrchestrationEffectExecutorV2.of({
+      execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
+        switch (effect.request.type) {
+          case "provider-thread.rollback":
+          case "provider-turn.start":
+          case "provider-turn.steer":
+          case "provider-turn.restart":
+          case "runtime-request.respond":
+          case "provider-runtime.continue":
+            return projectionStore.isDelegationSealed(effect.threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+              Effect.flatMap((sealed) =>
+                sealed
+                  ? Effect.logInfo("Skipping effect on sealed delegated thread", {
+                      threadId: effect.threadId,
+                      effectId: effect.id,
+                      effectType: effect.request.type,
+                    })
+                  : executor.execute(effect, options),
+              ),
+            );
+          default:
+            return executor.execute(effect, options);
         }
       }),
     });

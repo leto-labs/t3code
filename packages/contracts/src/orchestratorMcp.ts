@@ -39,6 +39,9 @@ import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTi
 import {
   ThreadGroup,
   OrchestrationV2Actor,
+  OrchestrationV2BeadId,
+  OrchestrationV2DispatchRequestId,
+  OrchestrationV2DelegatedCompletionOutcome,
   OrchestrationV2ClientTag,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
@@ -192,6 +195,8 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
   clientTag: Schema.optional(OrchestrationV2ClientTag),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
@@ -279,6 +284,10 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
 });
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  sealedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(Schema.NullOr(OrchestrationV2DispatchRequestId)),
+  completionOutcome: Schema.optional(Schema.NullOr(OrchestrationV2DelegatedCompletionOutcome)),
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
   childThreadId: Schema.NullOr(ThreadId),
@@ -529,6 +538,7 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
 export type OrchestratorMcpThreadReadInput = typeof OrchestratorMcpThreadReadInput.Type;
 
 export const OrchestratorMcpThreadDetail = Schema.Struct({
+  delegationSealedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   threadId: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
@@ -687,6 +697,7 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
 export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInput.Type;
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
+  completionOutcome: Schema.optional(Schema.NullOr(OrchestrationV2DelegatedCompletionOutcome)),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,
@@ -1204,6 +1215,9 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "thread_not_sendable",
       "thread_not_interruptible",
       "invalid_request",
+      "delegation_sealed",
+      "thread_busy",
+      "not_delegated",
       "orchestration_error",
       "thread_credential_required",
       "target_required",
