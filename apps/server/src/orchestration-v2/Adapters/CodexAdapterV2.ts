@@ -1882,6 +1882,7 @@ export function codexThreadRuntimeParams(input: {
   readonly mcpServerNames?: CodexMcpServerNames;
   readonly modelSelection?: Pick<ModelSelection, "model" | "options">;
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly delegation?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId"> | undefined;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
 }): {
@@ -1890,6 +1891,13 @@ export function codexThreadRuntimeParams(input: {
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession } = input;
+  const threadEnv =
+    input.threadId === null
+      ? {}
+      : {
+          [PortScanner.AGENT_THREAD_ENV]: input.threadId,
+          ...ProviderAdapter.delegatedProcessEnvironment(input.delegation ?? input.runtimePolicy),
+        };
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -1905,7 +1913,7 @@ export function codexThreadRuntimeParams(input: {
       : {
           // Override only T3's servers so launch-argument MCP servers survive;
           // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, input.threadId),
+          ...codexUserMcpServers(tools.servers, threadEnv),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -1939,21 +1947,15 @@ export function codexThreadRuntimeParams(input: {
         ? {}
         : { model_reasoning_effort: input.reasoningEffort }),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
-      ...(input.threadId === null
-        ? {}
-        : {
-            [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
-            // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
-            ...Object.fromEntries(
-              (input.mcpServerNames?.stdio ?? [])
-                // Codex can apply overlapping parent and child overrides in either order.
-                .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
-                .map((name) => [
-                  `mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`,
-                  input.threadId,
-                ]),
-            ),
-          }),
+      ...Object.fromEntries(
+        Object.entries(threadEnv).flatMap(([key, value]) => [
+          [`shell_environment_policy.set.${key}`, value],
+          // Codex can apply overlapping parent and child overrides in either order.
+          ...(input.mcpServerNames?.stdio ?? [])
+            .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
+            .map((name) => [`mcp_servers.${name}.env.${key}`, value]),
+        ]),
+      ),
       ...mcpServerConfig,
       // A partial entry for a server Codex has no definition of fails the thread, so only the
       // names its config defines are switched off.
@@ -1982,7 +1984,7 @@ export function codexThreadRuntimeParams(input: {
 /** The user's MCP servers as `mcp_servers.<name>` keys, which leave other servers alone. */
 function codexUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
-  threadId: ThreadId | null,
+  threadEnv: Readonly<Record<string, string>>,
 ): Record<string, Schema.Json> {
   return Object.fromEntries(
     servers.map((server) => [
@@ -1993,7 +1995,7 @@ function codexUserMcpServers(
             args: [...server.transport.args],
             env: {
               ...mcpServerVariableRecord(server.transport.env),
-              ...(threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
+              ...threadEnv,
             },
           }
         : {
@@ -2250,7 +2252,9 @@ export const layerAppServerClientFactory: Layer.Layer<
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
         const scope = yield* Scope.Scope;
         const environment = {
-          ...codexAppServerEnvironment(input.environment),
+          ...ProviderAdapter.withoutDelegatedProcessEnvironment(
+            codexAppServerEnvironment(input.environment),
+          ),
           ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
         };
         const binaryPath = input.settings.binaryPath || "codex";
@@ -2264,6 +2268,7 @@ export const layerAppServerClientFactory: Layer.Layer<
           command: binaryPath,
           args,
           env: environment,
+          extendEnv: false,
           threadId: input.threadId,
         }).pipe(Effect.provideService(AgentScope, agentScope));
         // Finalizers run in reverse order: reap detached work after terminating the app-server.
@@ -8882,6 +8887,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...codexThreadRuntimeParams({
                   backgroundCompaction: asyncCompaction,
                   threadId: turnInput.threadId,
+                  delegation: turnInput.appThread,
                   mcpSession,
                   mcpServerNames,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
@@ -9326,6 +9332,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ...codexThreadRuntimeParams({
                       backgroundCompaction,
                       threadId: providerThread.appThreadId,
+                      delegation:
+                        providerThread.appThreadId === input.threadId
+                          ? input.runtimePolicy
+                          : undefined,
                       mcpSession,
                       mcpServerNames,
                     }),
@@ -10828,6 +10838,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ...codexThreadRuntimeParams({
                     backgroundCompaction: asyncCompaction,
                     threadId: threadInput.providerThread.appThreadId,
+                    delegation:
+                      threadInput.providerThread.appThreadId === input.threadId
+                        ? input.runtimePolicy
+                        : undefined,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     mcpServerNames,
                   }),

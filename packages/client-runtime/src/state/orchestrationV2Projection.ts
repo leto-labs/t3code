@@ -1,7 +1,9 @@
+import { preserveThreadDelegationSeal } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import {
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
+  preserveDelegationMetadata,
 } from "@t3tools/contracts";
 import type {
   MessageId,
@@ -63,11 +65,12 @@ function replaceProjectionArrayItem<T>(
 function upsertEntity<T extends { readonly id: unknown }>(
   items: ReadonlyArray<T>,
   item: T,
+  merge?: (next: T, previous: T) => T,
 ): ReadonlyArray<T> {
   const index = items.findIndex((candidate) => candidate.id === item.id);
   if (index === -1) return [...items, item];
   const next = [...items];
-  next[index] = item;
+  next[index] = merge === undefined ? item : merge(item, items[index]!);
   return next;
 }
 
@@ -338,6 +341,7 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.deleted":
     case "thread.settled":
     case "thread.unsettled":
+    case "thread.delegation-sealed":
     case "thread.snoozed":
     case "thread.unsnoozed":
     case "thread.auto-settle-set":
@@ -350,18 +354,25 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.model-selection-updated":
     case "thread.provider-switched":
     case "thread.guest-share-updated":
-      return { ...base, thread: event.payload };
+      return { ...base, thread: preserveThreadDelegationSeal(projection.thread, event.payload) };
     // Reordering and PR refreshes keep the orchestrator's activity time, as the server does.
     case "thread.active-reordered":
     case "thread.pull-request-synced":
     case "thread.issue-synced":
-      return { ...base, thread: event.payload, updatedAt: event.payload.updatedAt };
+      return {
+        ...base,
+        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
+        updatedAt: event.payload.updatedAt,
+      };
     // Visited tracking, tags and tool overrides are not activity: skip the updatedAt bump.
     case "thread.visited":
     case "thread.tags-updated":
     case "thread.tool-overrides-updated":
     case "thread.marked-unread":
-      return { ...projection, thread: event.payload };
+      return {
+        ...projection,
+        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
+      };
     case "thread.visit-recorded":
       return {
         ...projection,
@@ -414,7 +425,10 @@ export function applyOrchestrationV2ProjectionEvent(
       return { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
     }
     case "node.updated":
-      return { ...base, nodes: upsertEntity(base.nodes, event.payload) };
+      return {
+        ...base,
+        nodes: upsertEntity(base.nodes, event.payload, preserveDelegationMetadata),
+      };
     case "subagent.updated":
       return {
         ...base,
@@ -721,4 +735,10 @@ export function applyOrchestrationV2ThreadTextDelta(
       );
     }
   }
+}
+
+export function isThreadDelegationSealed(
+  thread: { readonly delegationSealedAt?: unknown } | null | undefined,
+): boolean {
+  return thread?.delegationSealedAt != null;
 }

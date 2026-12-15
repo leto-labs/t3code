@@ -73,6 +73,12 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       reason: "Unexpected v0.1.15 fork migration history",
     },
     {
+      label: "combined fork gap",
+      upstreamHead: 135,
+      combined: forkMigrationManifest.filter(([id]) => id !== 2),
+      reason: "Unexpected combined v0.1.16 fork migration history",
+    },
+    {
       label: "combined fork missing upstream prerequisite",
       upstreamHead: 134,
       combinedBase: 135,
@@ -91,6 +97,12 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       upstreamHead: 135,
       split: [[1, "WrongMigration"]],
       reason: "found fork:1_WrongMigration",
+    },
+    {
+      label: "split fork gap",
+      upstreamHead: 135,
+      split: forkMigrationManifest.slice(1),
+      reason: "expected fork:1_MessageAndRunOrigins",
     },
     {
       label: "future fork migration",
@@ -135,7 +147,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       } else {
         expect(result.status).toBe("ready");
       }
-      expect(databaseMigrationHead(databasePath)).toBe(fixture.compatibility ?? 137);
+      expect(databaseMigrationHead(databasePath)).toBe(fixture.compatibility ?? 139);
       expect(yield* fs.readFile(databasePath)).toEqual(before);
     }),
   );
@@ -156,7 +168,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
 
       expect(preflight().status).toBe("ready");
-      expect(databaseMigrationHead(databasePath)).toBe(137);
+      expect(databaseMigrationHead(databasePath)).toBe(139);
 
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
         "ForkMigration",
@@ -223,7 +235,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       ).toBe("blocked");
       // A missing database is a fresh install.
       const missing = path.join(path.dirname(databasePath), "missing.sqlite");
-      expect(databaseMigrationHead(missing)).toBe(137);
+      expect(databaseMigrationHead(missing)).toBe(139);
       expect(recordedMigrations(missing)).toMatchObject({ upstream: [], fork: [] });
       expect(yield* fs.exists(missing)).toBe(false);
     }),

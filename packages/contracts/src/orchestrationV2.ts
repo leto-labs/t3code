@@ -170,11 +170,45 @@ export const linkOriginIsFenced = (origin: OrchestrationV2LinkOrigin) =>
 /** Whether a thread arrived here through a move from a linked environment. */
 export const isMovedThreadId = (threadId: string) => threadId.startsWith("thread:import:");
 
+export const OrchestrationV2BeadId = TrimmedNonEmptyString.check(
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+);
+export const OrchestrationV2DispatchRequestId = TrimmedNonEmptyString.check(
+  Schema.isPattern(/^[A-Za-z0-9._:/-]{1,128}$/),
+);
+export const OrchestrationV2DelegatedCompletionOutcomeStatus = Schema.Literals([
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "superseded",
+]);
+export const OrchestrationV2DelegatedCompletionOutcome = Schema.Struct({
+  status: OrchestrationV2DelegatedCompletionOutcomeStatus,
+  completedAt: IsoDateTime,
+  childThreadId: ThreadId,
+  beadId: OrchestrationV2BeadId,
+  dispatchRequestId: Schema.NullOr(OrchestrationV2DispatchRequestId),
+  worktreePath: Schema.NullOr(Schema.String),
+  branch: Schema.NullOr(Schema.String),
+  baseRef: Schema.NullOr(Schema.String),
+  headCommitSha: Schema.NullOr(Schema.String),
+  commitsProduced: Schema.NullOr(NonNegativeInt),
+  changedFilesCount: Schema.NullOr(NonNegativeInt),
+  dirtyWorktree: Schema.NullOr(Schema.Boolean),
+  errorCode: Schema.NullOr(Schema.String),
+});
+export type OrchestrationV2DelegatedCompletionOutcome =
+  typeof OrchestrationV2DelegatedCompletionOutcome.Type;
+
 /**
  * The thread in a linked environment that delegated this one, when it did:
  * this thread is that parent's subagent, run here instead of there.
  */
 export const OrchestrationV2DelegatedFrom = Schema.Struct({
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+  baseRef: Schema.optional(TrimmedNonEmptyString),
   environmentId: EnvironmentId,
   threadId: ThreadId,
   title: Schema.String,
@@ -606,6 +640,9 @@ export const ThreadGroup = Schema.Struct({
 export type ThreadGroup = typeof ThreadGroup.Type;
 
 export const OrchestrationV2AppThread = Schema.Struct({
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+  delegatedBaseRef: Schema.optional(TrimmedNonEmptyString),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -651,6 +688,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  delegationSealedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -1035,6 +1073,9 @@ export const OrchestrationV2RunAttempt = Schema.Struct({
 export type OrchestrationV2RunAttempt = typeof OrchestrationV2RunAttempt.Type;
 
 export const OrchestrationV2ExecutionNode = Schema.Struct({
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+  completionOutcome: Schema.optional(OrchestrationV2DelegatedCompletionOutcome),
   id: NodeId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
@@ -1176,7 +1217,36 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+export function preserveDelegationMetadata<
+  T extends Pick<
+    OrchestrationV2ExecutionNode,
+    "beadId" | "dispatchRequestId" | "completionOutcome"
+  >,
+>(next: T, previous: T | undefined): T {
+  if (previous === undefined) return next;
+  const { beadId, dispatchRequestId, completionOutcome } = previous;
+  if (
+    (beadId === undefined || next.beadId !== undefined) &&
+    (dispatchRequestId === undefined || next.dispatchRequestId !== undefined) &&
+    (completionOutcome === undefined || next.completionOutcome !== undefined)
+  )
+    return next;
+  return {
+    ...next,
+    ...(next.beadId === undefined && beadId !== undefined ? { beadId } : {}),
+    ...(next.dispatchRequestId === undefined && dispatchRequestId !== undefined
+      ? { dispatchRequestId }
+      : {}),
+    ...(next.completionOutcome === undefined && completionOutcome !== undefined
+      ? { completionOutcome }
+      : {}),
+  };
+}
+
 export const OrchestrationV2Subagent = Schema.Struct({
+  beadId: Schema.optional(OrchestrationV2BeadId),
+  dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+  completionOutcome: Schema.optional(OrchestrationV2DelegatedCompletionOutcome),
   id: NodeId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
@@ -2528,6 +2598,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.deleted",
       "thread.settled",
       "thread.unsettled",
+      "thread.delegation-sealed",
       "thread.snoozed",
       "thread.unsnoozed",
       "thread.pinned",
@@ -2804,6 +2875,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   settledOverride: Schema.NullOr(Schema.Literals(["settled", "active"])),
   settledAt: Schema.NullOr(Schema.DateTimeUtc),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  delegationSealedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
@@ -2895,6 +2967,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   settledOverride: Schema.optionalKey(OrchestrationV2ThreadShell.fields.settledOverride),
   settledAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.settledAt),
   unsettledAt: OrchestrationV2ThreadShell.fields.unsettledAt,
+  delegationSealedAt: OrchestrationV2ThreadShell.fields.delegationSealedAt,
   snoozedUntil: OrchestrationV2ThreadShell.fields.snoozedUntil,
   snoozedAt: OrchestrationV2ThreadShell.fields.snoozedAt,
   limitRecovery: OrchestrationV2ThreadShell.fields.limitRecovery,
@@ -3123,6 +3196,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  delegationSealedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -3595,6 +3669,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   settledAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  delegationSealedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -3649,6 +3724,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
       "thread.deleted",
       "thread.settled",
       "thread.unsettled",
+      "thread.delegation-sealed",
       "thread.snoozed",
       "thread.unsnoozed",
       "thread.pinned",
@@ -3808,6 +3884,9 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.create"),
+    beadId: Schema.optional(OrchestrationV2BeadId),
+    dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+    delegatedBaseRef: Schema.optional(TrimmedNonEmptyString),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     threadId: ThreadId,
@@ -4308,6 +4387,9 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    beadId: Schema.optional(OrchestrationV2BeadId),
+    dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+    delegatedBaseRef: Schema.optional(TrimmedNonEmptyString),
     clientTag: Schema.optional(OrchestrationV2ClientTag),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
@@ -4365,6 +4447,11 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("thread.delegation.seal"),
+    commandId: CommandId,
+    threadId: ThreadId,
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),
@@ -4493,6 +4580,9 @@ const OrchestrationV2InternalCommand = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("delegated_task.remote.request"),
+    beadId: Schema.optional(OrchestrationV2BeadId),
+    dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+    baseRef: Schema.optional(TrimmedNonEmptyString),
     commandId: CommandId,
     parentThreadId: ThreadId,
     parentRunId: RunId,
@@ -4521,6 +4611,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("delegated_task.remote.complete"),
+    completionOutcome: Schema.optional(OrchestrationV2DelegatedCompletionOutcome),
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
@@ -4690,9 +4781,13 @@ type ThreadMetadataUpdate = Extract<
 
 export type OrchestrationV2ServerCommand =
   | Exclude<OrchestrationV2Command, ThreadMetadataUpdate>
-  | (ThreadMetadataUpdate & { readonly exclusiveWorktree?: undefined })
+  | (ThreadMetadataUpdate & {
+      readonly exclusiveWorktree?: undefined;
+      readonly delegatedBaseRef?: string;
+    })
   | (ThreadMetadataUpdate & {
       readonly worktreePath: string;
+      readonly delegatedBaseRef?: string;
       readonly exclusiveWorktree: { readonly projectId: ProjectId };
     })
   | OrchestrationV2InternalCommand;
@@ -5192,6 +5287,12 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
 );
 export type OrchestrationV2ThreadStreamItem = typeof OrchestrationV2ThreadStreamItem.Type;
 
+export const OrchestrationV2DelegationFenceCode = Schema.Literals([
+  "delegation_sealed",
+  "thread_busy",
+  "not_delegated",
+]);
+
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(
   "OrchestrationV2DispatchCommandError",
   {
@@ -5199,6 +5300,7 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     commandType: Schema.String,
     message: Schema.String,
     detail: Schema.optional(Schema.String),
+    code: Schema.optional(OrchestrationV2DelegationFenceCode),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}
@@ -5637,3 +5739,11 @@ export const ProviderReplayNdjsonRecord = Schema.Union([
   ProviderReplayEntry,
 ]);
 export type ProviderReplayNdjsonRecord = typeof ProviderReplayNdjsonRecord.Type;
+
+export function preserveThreadDelegationSeal<
+  T extends { readonly delegationSealedAt?: DateTime.Utc | null | undefined },
+>(previous: T, next: T): T {
+  return previous.delegationSealedAt == null
+    ? next
+    : { ...next, delegationSealedAt: previous.delegationSealedAt };
+}

@@ -1,3 +1,4 @@
+import { preserveThreadDelegationSeal } from "@t3tools/contracts";
 import { autoPoolRecoveryCutoff } from "./limitRecoveryTiming.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
@@ -68,6 +69,7 @@ import {
   idleCompactionOf,
   isProviderNativeSubagentThread,
   isQueuedProviderThreadPlaceholder,
+  preserveDelegationMetadata,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
   OrchestrationV2CheckpointJson as OrchestrationV2CheckpointJsonSchema,
   OrchestrationV2CheckpointScopeJson as OrchestrationV2CheckpointScopeJsonSchema,
@@ -232,6 +234,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "lastErrorClass"
   | "latestRunId"
   | "usageLimitResetAt"
+  | "delegationSealedAt"
   | "archivedAt"
   | "settledOverride"
   | "pendingRuntimeRequest"
@@ -845,6 +848,12 @@ export interface ProjectionStoreV2Shape {
   readonly findGuestShareThreadId: (
     shareId: GuestShareId,
   ) => Effect.Effect<ThreadId | null, ProjectionStoreV2Error>;
+  readonly isDelegationSealed: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionStoreReadError>;
+  readonly hasPendingDelegationExitWork: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionStoreReadError>;
   readonly getThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread, ProjectionStoreV2Error>;
@@ -1139,14 +1148,18 @@ export const writeThreadTouches = Effect.fnUntraced(function* (
 
 export const ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION = 2;
 
-function upsertById<T extends { readonly id: string }>(items: ReadonlyArray<T>, next: T): Array<T> {
+function upsertById<T extends { readonly id: string }>(
+  items: ReadonlyArray<T>,
+  next: T,
+  merge?: (next: T, previous: T) => T,
+): Array<T> {
   const index = items.findIndex((item) => item.id === next.id);
   if (index === -1) {
     return [...items, next];
   }
 
   const updated = [...items];
-  updated[index] = next;
+  updated[index] = merge === undefined ? next : merge(next, items[index]!);
   return updated;
 }
 
@@ -1226,10 +1239,11 @@ function preserveCompletionDelivery(
   current: OrchestrationV2Subagent | undefined,
   next: OrchestrationV2Subagent,
 ): OrchestrationV2Subagent {
-  if (next.completionDelivery !== undefined || current?.completionDelivery === undefined) {
-    return next;
-  }
-  return { ...next, completionDelivery: current.completionDelivery };
+  if (current === undefined) return next;
+  return {
+    ...preserveDelegationMetadata(next, current),
+    completionDelivery: next.completionDelivery ?? current.completionDelivery,
+  };
 }
 
 export function emptyProjection<
@@ -1288,6 +1302,7 @@ export function applyToProjection(
     case "thread.deleted":
     case "thread.settled":
     case "thread.unsettled":
+    case "thread.delegation-sealed":
     case "thread.snoozed":
     case "thread.unsnoozed":
     case "thread.auto-settle-set":
@@ -1302,7 +1317,7 @@ export function applyToProjection(
     case "thread.guest-share-updated":
       return {
         ...base,
-        thread: event.payload,
+        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
       };
     // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
@@ -1312,14 +1327,14 @@ export function applyToProjection(
     case "thread.issue-synced":
       return {
         ...base,
-        thread: event.payload,
+        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
         updatedAt: event.payload.updatedAt,
       };
     case "thread.visited":
     case "thread.marked-unread":
       return {
         ...projection,
-        thread: event.payload,
+        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
       };
     case "thread.visit-recorded":
       return {
@@ -1366,7 +1381,7 @@ export function applyToProjection(
     case "node.updated":
       return {
         ...base,
-        nodes: upsertById(base.nodes, event.payload),
+        nodes: upsertById(base.nodes, event.payload, preserveDelegationMetadata),
       };
     case "subagent.updated":
       return {
@@ -2336,6 +2351,9 @@ export function threadShellFromProjection(
     settledOverride: projection.thread.settledOverride,
     settledAt: projection.thread.settledAt,
     unsettledAt: projection.thread.unsettledAt ?? null,
+    ...(projection.thread.delegationSealedAt == null
+      ? {}
+      : { delegationSealedAt: projection.thread.delegationSealedAt }),
     snoozedUntil: projection.thread.snoozedUntil ?? null,
     snoozedAt: projection.thread.snoozedAt ?? null,
     pinnedAt: projection.thread.pinnedAt ?? null,
@@ -2656,6 +2674,9 @@ function shellFromState(input: {
     settledOverride: input.state.thread.settledOverride,
     settledAt: input.state.thread.settledAt,
     unsettledAt: input.state.thread.unsettledAt ?? null,
+    ...(input.state.thread.delegationSealedAt == null
+      ? {}
+      : { delegationSealedAt: input.state.thread.delegationSealedAt }),
     snoozedUntil: input.state.thread.snoozedUntil ?? null,
     snoozedAt: input.state.thread.snoozedAt ?? null,
     pinnedAt: input.state.thread.pinnedAt ?? null,
@@ -2774,6 +2795,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         CASE
           WHEN json_type(excluded.payload_json, ${path}) IS NULL AND (${recordedValue}) IS NOT NULL
           THEN json_set(${payload}, ${path}, json(${recordedValue}))
+          ELSE ${payload}
+        END
+      `;
+    };
+    const keepRecordedNodeField = (payload: Statement.Fragment, field: string) => {
+      const path = `$.${field}`;
+      const recorded = sql`orchestration_v2_projection_nodes.payload_json -> ${path}`;
+      return sql`
+        CASE
+          WHEN json_type(excluded.payload_json, ${path}) IS NULL AND (${recorded}) IS NOT NULL
+          THEN json_set(${payload}, ${path}, json(${recorded}))
           ELSE ${payload}
         END
       `;
@@ -2945,6 +2977,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "thread.deleted":
             case "thread.settled":
             case "thread.unsettled":
+            case "thread.delegation-sealed":
             case "thread.snoozed":
             case "thread.unsnoozed":
             case "thread.auto-settle-set":
@@ -3000,6 +3033,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 updated_at,
                 archived_at,
                 deleted_at,
+                delegation_sealed_at,
                 payload_json
               )
               VALUES (
@@ -3015,6 +3049,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${stringField(payload, "updatedAt")},
                 ${nullableStringField(payload, "archivedAt")},
                 ${nullableStringField(payload, "deletedAt")},
+                ${nullableStringField(payload, "delegationSealedAt")},
                 ${payloadJson}
               )
               ON CONFLICT(thread_id)
@@ -3030,7 +3065,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = excluded.payload_json
+                delegation_sealed_at = COALESCE(
+                  orchestration_v2_projection_threads.delegation_sealed_at,
+                  excluded.delegation_sealed_at
+                ),
+                payload_json = CASE
+                  WHEN orchestration_v2_projection_threads.delegation_sealed_at IS NOT NULL
+                  THEN json_set(
+                    excluded.payload_json,
+                    '$.delegationSealedAt',
+                    orchestration_v2_projection_threads.delegation_sealed_at
+                  )
+                  ELSE excluded.payload_json
+                END
             `;
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
@@ -3191,7 +3238,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "node.updated": {
               const payloadJson = yield* encodeNodePayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
-              yield* sql`
+              const rows = yield* sql<{ readonly payload_json: string }>`
               INSERT INTO orchestration_v2_projection_nodes (
                 node_id,
                 thread_id,
@@ -3204,6 +3251,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 provider_turn_id,
                 started_at,
                 completed_at,
+                bead_id,
+                dispatch_request_id,
                 payload_json
               )
               VALUES (
@@ -3218,6 +3267,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.providerTurnId},
                 ${nullableStringField(payload, "startedAt")},
                 ${nullableStringField(payload, "completedAt")},
+                ${event.payload.beadId ?? null},
+                ${event.payload.dispatchRequestId ?? null},
                 ${payloadJson}
               )
               ON CONFLICT(node_id)
@@ -3232,9 +3283,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 provider_turn_id = excluded.provider_turn_id,
                 started_at = excluded.started_at,
                 completed_at = excluded.completed_at,
-                payload_json = excluded.payload_json
+                bead_id = COALESCE(excluded.bead_id, bead_id),
+                dispatch_request_id = COALESCE(excluded.dispatch_request_id, dispatch_request_id),
+                payload_json = CASE
+                  WHEN bead_id IS NULL AND dispatch_request_id IS NULL THEN excluded.payload_json
+                  ELSE ${keepRecordedNodeField(
+                    keepRecordedNodeField(
+                      keepRecordedNodeField(sql`excluded.payload_json`, "beadId"),
+                      "dispatchRequestId",
+                    ),
+                    "completionOutcome",
+                  )}
+                END
+              RETURNING payload_json
             `;
-              batch?.nodeReads.set(event.payload.id, payloadJson);
+              batch?.nodeReads.set(event.payload.id, rows[0]?.payload_json);
               break;
             }
             case "subagent.updated": {
@@ -3869,6 +3932,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             event.type !== "thread.deleted" &&
             event.type !== "thread.settled" &&
             event.type !== "thread.unsettled" &&
+            event.type !== "thread.delegation-sealed" &&
             event.type !== "thread.snoozed" &&
             event.type !== "thread.unsnoozed" &&
             event.type !== "thread.auto-settle-set" &&
@@ -6298,6 +6362,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             LIMIT 1
           )
           WHERE t.deleted_at IS NULL
+            AND t.delegation_sealed_at IS NULL
             AND ${options.threadId === undefined ? sql`1` : sql`t.thread_id = ${options.threadId}`}
             AND t.provider_instance_id = r.provider_instance_id
             -- The sweep runs every scheduler tick. Without this list the latest-run
@@ -6432,7 +6497,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             SELECT json_extract(payload_json, '$.limitRecovery.resetAt') AS reset_at,
               json_extract(payload_json, '$.snoozedUntil') AS snoozed_until
             FROM orchestration_v2_projection_threads
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL AND delegation_sealed_at IS NULL
               AND json_extract(payload_json, '$.limitRecovery.autoResume') = 1
           )
         `;
@@ -12524,8 +12589,49 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       (...args: Args): Effect.Effect<A, E, R> =>
         method(...args).pipe(NodeSqliteClient.readOnly);
 
+    const isDelegationSealed = Effect.fn("ProjectionStore.isDelegationSealed")(
+      function* (threadId: ThreadId) {
+        const [row] = yield* sql`
+        SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId} AND delegation_sealed_at IS NOT NULL
+      `;
+        return row !== undefined;
+      },
+      (effect, threadId) =>
+        effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
+    );
+
+    const hasPendingDelegationExitWork = Effect.fn("ProjectionStore.hasPendingDelegationExitWork")(
+      function* (threadId: ThreadId) {
+        const [row] = yield* sql<{ readonly busy: number }>`
+          SELECT EXISTS (
+            SELECT 1 FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
+              AND effect_type NOT IN (
+                'scheduled-tasks.cleanup', 'terminal.cleanup', 'preview.cleanup', 'attachment.cleanup',
+                'thread-content.purge', 'thread-title.generate', 'provider-session.apply-thread-title',
+                'provider-session.detach'
+              )
+            UNION ALL
+            SELECT 1 FROM scheduled_tasks
+            WHERE thread_id = ${threadId} AND enabled = 1
+              AND CASE
+                WHEN NOT json_valid(schedule_json) THEN 1
+                WHEN json_extract(schedule_json, '$.type') = 'webhook' THEN 1
+                ELSE COALESCE(next_run_at, '') <> '' OR last_run_status = 'running'
+              END
+          ) AS busy
+        `;
+        return row?.busy === 1;
+      },
+      (effect, threadId) =>
+        effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
+    );
+
     return {
       apply,
+      hasPendingDelegationExitWork,
+      isDelegationSealed: readOnReader(isDelegationSealed),
       getAgentAwarenessSnapshot: readOnReader(getAgentAwarenessSnapshot),
       getShellSnapshot: readOnReader(getShellSnapshot),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),

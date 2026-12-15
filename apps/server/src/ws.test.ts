@@ -3272,6 +3272,10 @@ it.effect(
     ),
 );
 
+const isWebSocketDispatchPayload = Schema.is(
+  WsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.dispatchCommand)!.payloadSchema,
+);
+
 it.effect("stamps WebSocket launch, send, and response provenance at intake", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:provenance");
@@ -3368,6 +3372,14 @@ it.effect("stamps WebSocket launch, send, and response provenance at intake", ()
       creationSource: "mcp",
       answers: { choice: "Continue" },
     });
+
+    assert.isFalse(
+      isWebSocketDispatchPayload({
+        type: "thread.delegation.seal",
+        commandId: CommandId.make("command:spoof-seal"),
+        threadId,
+      }),
+    );
 
     assert.include(launches[0], { createdBy: "user", creationSource: "mobile" });
     assert.include(launches[0]?.initialMessage, {
