@@ -6103,6 +6103,142 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("waits for the native writer to exit before an Auto handoff", () =>
+    Effect.gen(function* () {
+      const closeRequested = yield* Deferred.make<void>();
+      const h = yield* makeClaudeHarness({
+        query: {
+          closeEndsStream: false,
+          onClose: () => Deferred.succeed(closeRequested, undefined).pipe(Effect.asVoid),
+        },
+      });
+      yield* h.startTurn("Work on it.");
+      const unload = yield* h.runtime.unloadThread!({
+        providerThread: h.providerThread,
+        awaitClosed: true,
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(closeRequested);
+      assert.isUndefined(unload.pollUnsafe());
+      yield* h.claude.endStream;
+      yield* Fiber.join(unload);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "restores the saved model ledger and separates cache reads and writes across restart",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const environment = yield* savedClaudeHome(NATIVE_SESSION);
+        const first = yield* makeClaudeHarness({ environment });
+        const replyUuid = "00000000-0000-4000-8000-000000001001";
+        const main = CLAUDE_TEST_MODEL_SELECTION.model;
+        const modelUsage = (
+          inputTokens: number,
+          outputTokens: number,
+          cacheReadInputTokens: number,
+          cacheCreationInputTokens: number,
+        ) => ({
+          inputTokens,
+          outputTokens,
+          cacheReadInputTokens,
+          cacheCreationInputTokens,
+          costUSD: 0,
+          webSearchRequests: 0,
+          contextWindow: 200_000,
+          maxOutputTokens: 32_000,
+        });
+        yield* first.startTurn("Establish the baseline.");
+        yield* first.claude.emitInit({ claude_code_version: "2.1.332" });
+        yield* first.claude.emit(F.assistantText("Baseline.", { uuid: replyUuid }));
+        yield* first.claude.emit(
+          F.result({
+            usage: {
+              input_tokens: 12,
+              output_tokens: 30,
+              cache_read_input_tokens: 90,
+              cache_creation_input_tokens: 21,
+            },
+            modelUsage: { [main]: modelUsage(12, 30, 90, 21) },
+          }),
+        );
+        yield* first.awaitTerminal(1);
+        const saved = first.lastProviderThread();
+        assert.equal(saved.nativeMetadata?.claudeModelLedger?.turnOrdinal, 1);
+        assert.equal(saved.nativeMetadata?.claudeModelLedger?.lastMessageUuid, replyUuid);
+        yield* first.runtime.unloadThread!({ providerThread: saved, awaitClosed: true });
+        yield* fileSystem.writeFileString(
+          path.join(
+            environment.CLAUDE_CONFIG_DIR,
+            "projects",
+            "-workspace",
+            `${NATIVE_SESSION}.jsonl`,
+          ),
+          `${JSON.stringify({
+            type: "assistant",
+            uuid: replyUuid,
+            sessionId: NATIVE_SESSION,
+            message: { role: "assistant", content: [{ type: "text", text: "Baseline." }] },
+          })}\n${JSON.stringify({
+            type: "cost-state",
+            sessionId: NATIVE_SESSION,
+            totalCostUSD: 0,
+            totalAPIDuration: 0,
+            totalAPIDurationWithoutRetries: 0,
+            totalToolDuration: 0,
+            totalLinesAdded: 0,
+            totalLinesRemoved: 0,
+            totalDuration: 0,
+            startTime: 0,
+            modelUsage: { [main]: modelUsage(12, 30, 90, 21) },
+          })}
+`,
+          { flag: "a" },
+        );
+
+        const reopened = yield* makeClaudeHarness({ environment });
+        const providerThread = yield* reopened.runtime.resumeThread({ providerThread: saved });
+        yield* reopened.startTurn("Resume after restart.", {
+          providerThread,
+          providerTurnOrdinal: 2,
+          nativeThreadHasTurns: true,
+        });
+        yield* reopened.claude.emitInit({ claude_code_version: "2.1.332" });
+        yield* reopened.claude.emit(
+          F.result({
+            usage: {
+              input_tokens: 8,
+              output_tokens: 20,
+              output_tokens_details: { thinking_tokens: 7 },
+              cache_read_input_tokens: 40,
+              cache_creation_input_tokens: 6,
+            },
+            modelUsage: {
+              [main]: modelUsage(20, 50, 130, 27),
+              "claude-haiku-4-5": modelUsage(3, 5, 14, 11),
+            },
+          }),
+        );
+        yield* reopened.awaitTerminal(1);
+        assert.include(reopened.lastProviderTurn().turnTokenUsage ?? {}, {
+          inputTokens: 54,
+          outputTokens: 20,
+          reasoningTokens: 7,
+        });
+        assert.deepEqual(reopened.lastProviderTurn().turnTokenUsage?.otherUsage, {
+          inputTokens: 28,
+          outputTokens: 5,
+          cachedInputTokens: 14,
+          cacheCreationTokens: 11,
+        });
+        assert.equal(
+          reopened.lastProviderThread().nativeMetadata?.claudeModelLedger?.scope,
+          "cumulative",
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each(["reopened", "new runtime", "no anchor", "fresh", "per-process"] as const)(
     "a resumed process's first result charges only its own growth (%s)",
     (scenario) =>
@@ -6182,7 +6318,14 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         });
         assert.deepEqual(
           completed.providerTurn.turnTokenUsage?.otherUsage,
-          scenario === "no anchor" ? undefined : { inputTokens: 90_000, outputTokens: 3000 },
+          scenario === "no anchor"
+            ? undefined
+            : {
+                inputTokens: 90_000,
+                outputTokens: 3000,
+                cachedInputTokens: 0,
+                cacheCreationTokens: 0,
+              },
         );
       }).pipe(Effect.provide(layerAdapterTest)),
   );
@@ -6372,7 +6515,12 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
           outputTokens: 1,
           cachedInputTokens: 0,
           cacheCreationTokens: 0,
-          otherUsage: { inputTokens: 0, outputTokens: 0 },
+          otherUsage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+          },
         });
       }).pipe(Effect.provide(layerAdapterTest)),
   );

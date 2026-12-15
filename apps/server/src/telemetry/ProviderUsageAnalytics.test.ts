@@ -64,7 +64,7 @@ const complete = (
   ...extra,
 });
 
-const turn = (id: string, usage: TurnTokenUsage): OrchestrationV2ProviderTurn => ({
+const turn = (id: string, usage: TurnTokenUsage | undefined): OrchestrationV2ProviderTurn => ({
   id: ProviderTurnId.make(id),
   providerThreadId: ProviderThreadId.make("provider-thread"),
   nodeId: NodeId.make(`node:${id}`),
@@ -74,7 +74,7 @@ const turn = (id: string, usage: TurnTokenUsage): OrchestrationV2ProviderTurn =>
   status: "completed",
   startedAt: at(1_000),
   completedAt: at(4_000),
-  turnTokenUsage: usage,
+  ...(usage === undefined ? {} : { turnTokenUsage: usage }),
 });
 
 const context = (runId: string, segment: ProviderTurnSegment): ProviderTurnAnalyticsContext => ({
@@ -199,6 +199,46 @@ describe("provider usage reporting", () => {
       }).pipe(Effect.provide(layerTest));
     },
   );
+
+  it("keeps zero, absent, local-command, and ledger usage distinct", () => {
+    const properties = (usage: TurnTokenUsage | undefined) =>
+      providerTurnProperties(
+        { driver: "claudeAgent", context: context("z", "initial"), providerTurn: turn("t", usage) },
+        label,
+      );
+    expect(properties(complete(0, 0))).toMatchObject({
+      usageStatus: "complete",
+      usageReported: true,
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+    const absent = properties(undefined);
+    expect(absent).toMatchObject({ usageStatus: "unavailable", usageReported: false });
+    expect(absent).not.toHaveProperty("outputTokens");
+    expect(
+      properties(
+        complete(0, 0, {
+          localCommand: true,
+          otherUsage: {
+            inputTokens: 900,
+            outputTokens: 80,
+            cachedInputTokens: 700,
+            cacheCreationTokens: 150,
+          },
+        }),
+      ),
+    ).toMatchObject({
+      localCommand: true,
+      otherInputTokens: 900,
+      otherOutputTokens: 80,
+      otherCachedInputTokens: 700,
+      otherCacheCreationTokens: 150,
+    });
+    expect(properties(complete(74_167, 236, { reasoningTokens: 30 }))).toMatchObject({
+      outputTokens: 236,
+      reasoningTokens: 30,
+    });
+  });
 
   it("reports catalog models by slug, custom models by driver, and closed efforts only", () => {
     const routed = (model: string, variant: string) =>

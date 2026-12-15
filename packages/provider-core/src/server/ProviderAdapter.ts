@@ -933,6 +933,8 @@ export interface ProviderAdapterSessionRuntime {
     readonly runId: RunId;
     readonly retryRunId: RunId;
   }) => Effect.Effect<void>;
+  /** Called when a cached thread binding may need to move to another native runtime. */
+  readonly resumeLoadedThread?: ProviderAdapterSessionRuntime["resumeThread"];
   /** False means the native protocol explicitly does not support history injection. */
   readonly injectHistory?: (
     input: ProviderAdapterHistoricalContext & {
@@ -1108,6 +1110,12 @@ export class ProviderAdapter extends Context.Service<
       selection: ModelSelection,
       projectId?: ProjectId,
     ) => Effect.Effect<void, ProviderAdapterError>;
+    /** Cached subscription allowance for recovery scheduling, without opening a session. */
+    readonly hasUsageAllowance?: (
+      selection: ModelSelection,
+      projectId: ProjectId,
+      observedAfter?: number,
+    ) => Effect.Effect<boolean>;
     readonly planSelectionTransition: (
       input: ProviderSelectionTransitionInput,
     ) => Effect.Effect<ProviderSelectionTransitionPlan, ProviderAdapterError>;

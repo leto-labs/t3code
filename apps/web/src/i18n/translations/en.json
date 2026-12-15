@@ -23480,5 +23480,11 @@
   "c7635e4dd561aa19": "Supported models",
   "cb41f4d2a66421ed": "This account is currently disabled. Enable it before using the pool.",
   "dcd097f4eef32612": "Codex Auto accounts",
-  "e4ecd840bae6f429": "This selected account is missing or is no longer a direct Codex subscription. Remove it to repair the pool."
+  "e4ecd840bae6f429": "This selected account is missing or is no longer a direct Codex subscription. Remove it to repair the pool.",
+  "2ccddc78db4651b9": ["Include ", ["name"], " in Claude Auto"],
+  "2e807d8e304f1f17": "Claude Auto accounts",
+  "45766dce5ddd3271": "Auto offers only models and options supported by every selected account. Manage model visibility and favorites in Models below.",
+  "6f5221c14546c678": "Choose the accounts Auto may use. Selected accounts are hidden from the composer and direct agent access. Each keeps its own Claude home; Auto copies a thread's conversation to the account that runs its next turn.",
+  "bfa201fb422e86c2": ["Remove ", ["name"], " from Claude Auto"],
+  "e08e3bad90ac410c": "This selected account is missing or is no longer a direct Claude subscription. Remove it to repair the pool."
 }
