@@ -1,4 +1,5 @@
 import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
+import { resolveThreadParent } from "@t3tools/client-runtime/state/models";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
@@ -1080,11 +1081,21 @@ export default function ChatView(props: ChatViewProps) {
     serverProjection !== null &&
     !delegationSealed &&
     canResumeThread(serverProjection, resumableRunId, hasHeldQueuedRuns);
-  const parentSubagentThreadId =
-    activeThread?.lineage.relationshipToParent === "subagent"
-      ? activeThread.lineage.parentThreadId
-      : null;
   const parentSubagentEnvironmentId = activeThread?.environmentId ?? null;
+  const delegatedFrom = activeThread?.delegatedFrom ?? serverProjection?.thread.delegatedFrom;
+  const parent =
+    parentSubagentEnvironmentId === null
+      ? null
+      : resolveThreadParent(parentSubagentEnvironmentId, serverThread, serverProjection?.thread);
+  const parentSubagentThreadId =
+    (activeThread?.lineage.relationshipToParent === "subagent"
+      ? activeThread.lineage.parentThreadId
+      : null) ??
+    (delegatedFrom == null &&
+    parent !== null &&
+    parent.environmentId === parentSubagentEnvironmentId
+      ? parent.threadId
+      : null);
   const parentSubagentThreadRef = (() => {
     if (parentSubagentEnvironmentId === null || parentSubagentThreadId === null) {
       return null;
@@ -1092,6 +1103,14 @@ export default function ChatView(props: ChatViewProps) {
     return scopeThreadRef(parentSubagentEnvironmentId, parentSubagentThreadId);
   })();
   const parentSubagentThread = useQuietThreadShell(parentSubagentThreadRef);
+  const localParentTitle =
+    parentSubagentThread?.title ??
+    (parent !== null &&
+    parent.environmentId === parentSubagentEnvironmentId &&
+    parent.threadId === parentSubagentThreadId
+      ? parent.title
+      : undefined) ??
+    gt`Parent thread`;
   // Workflow threads open with a script; their replacement plan lives on the parent's coordinator row.
   const workflowOpeningParentId =
     serverProjection === null
@@ -1116,14 +1135,12 @@ export default function ChatView(props: ChatViewProps) {
           },
           messages,
         );
-  // A linked environment's agent may have delegated this thread from there.
-  const delegatedFrom = activeThread?.delegatedFrom ?? null;
-  const delegatedFromEnvironment = useEnvironment(delegatedFrom?.environmentId ?? null);
   const delegatedFromRef =
-    delegatedFrom === null
-      ? null
-      : scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
-  // The title it had at delegation, until this client sees the parent itself.
+    parent !== null &&
+    (delegatedFrom != null || parent.environmentId !== parentSubagentEnvironmentId)
+      ? parent
+      : null;
+  const delegatedFromEnvironment = useEnvironment(delegatedFromRef?.environmentId ?? null);
   const delegatedFromThread = useQuietThreadShell(delegatedFromRef);
   const sideChatParentRef =
     activeThread?.lineage.sideChat === true && activeThread.lineage.parentThreadId !== null
@@ -1147,7 +1164,7 @@ export default function ChatView(props: ChatViewProps) {
       };
     }
     if (parentSubagentThreadRef !== null) {
-      const title = parentSubagentThread?.title ?? gt`Parent thread`;
+      const title = localParentTitle;
       // Embedded in its parent's panel, the parent is the view around it.
       if (
         parentPanel !== undefined &&
@@ -1185,10 +1202,10 @@ export default function ChatView(props: ChatViewProps) {
         },
       };
     }
-    if (delegatedFrom === null || delegatedFromRef === null) return null;
+    if (delegatedFromRef === null) return null;
     const parentRef = delegatedFromRef;
     return {
-      title: delegatedFromThread?.title ?? delegatedFrom.title,
+      title: delegatedFromThread?.title ?? delegatedFromRef.title ?? gt`Parent thread`,
       environmentLabel: delegatedFromEnvironment?.label ?? activeThread?.linkOrigin?.label ?? "",
       // Only an environment this client is connected to can open the parent.
       ...(delegatedFromEnvironment === null
@@ -1209,7 +1226,7 @@ export default function ChatView(props: ChatViewProps) {
       ? null
       : {
           threadId: parentSubagentThreadRef.threadId,
-          title: parentSubagentThread?.title ?? gt`Parent thread`,
+          title: localParentTitle,
         };
   const { threadError, sessionDismissal: threadErrorSessionDismissal } = resolveThreadErrorBanner({
     isServerThread,
@@ -3359,7 +3376,7 @@ export default function ChatView(props: ChatViewProps) {
   usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
   // A delegated task is a remote thread's subagent.
   const isSubagentThread =
-    activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
+    activeThread?.lineage.relationshipToParent === "subagent" || delegatedFromRef !== null;
   // Side chats do not nest or start from subagents, and older servers would fork a listed thread.
   const sideChatsOffered =
     !embedded &&

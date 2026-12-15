@@ -11,6 +11,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   isListedThreadLineage,
+  isLiveSubagentShell,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -1022,6 +1023,65 @@ export function createEnvironmentThreadShellAtoms(input: {
     return next;
   }).pipe(Atom.withLabel("environment-quiet-thread-shell-list"));
 
+  const childAgentThreadsAtomFamily = Atom.family((key: string) => {
+    const parent = parseThreadKey(key);
+    let previous: ReadonlyArray<{
+      environmentId: EnvironmentId;
+      threadId: ThreadId;
+      title: string;
+      active: boolean;
+    }> = [];
+    return Atom.make((get) => {
+      const hidden = get(hiddenThreadKeysAtom);
+      const movedCopies = get(movedCopyKeysAtom);
+      const next = [...enabledEnvironmentIds(get(input.catalogValueAtom))].flatMap(
+        (environmentId) => {
+          if (
+            environmentId !== parent.environmentId &&
+            get(input.connectionPhaseAtom(environmentId)) !== "connected"
+          )
+            return [];
+          return get(environmentThreadsAtom(environmentId)).flatMap((thread) => {
+            const ref = { environmentId, threadId: thread.id };
+            const key = threadKey(ref);
+            if (thread.archivedAt !== null || hidden.has(key) || movedCopies.has(key)) return [];
+            const localChild =
+              environmentId === parent.environmentId &&
+              thread.lineage.parentThreadId === parent.threadId &&
+              thread.lineage.relationshipToParent === "subagent" &&
+              thread.lineage.sideChat !== true;
+            const delegated = thread.delegatedFrom;
+            const linkedChild =
+              delegated?.environmentId === parent.environmentId &&
+              delegated?.threadId === parent.threadId;
+            return localChild || linkedChild
+              ? [
+                  {
+                    ...ref,
+                    title: thread.title,
+                    active: thread.managedChild === true || isLiveSubagentShell(thread),
+                  },
+                ]
+              : [];
+          });
+        },
+      );
+      if (
+        next.length === previous.length &&
+        next.every(
+          (child, index) =>
+            child.environmentId === previous[index]?.environmentId &&
+            child.threadId === previous[index]?.threadId &&
+            child.title === previous[index]?.title &&
+            child.active === previous[index]?.active,
+        )
+      )
+        return previous;
+      previous = next;
+      return next;
+    });
+  });
+
   let previousDelegatedUnderParent: ReadonlySet<string> = new Set();
   const delegatedUnderParentAtom = Atom.make((get) => {
     const environmentIds = new Set(enabledEnvironmentIds(get(input.catalogValueAtom)));
@@ -1189,6 +1249,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     liveNavigationThreadShellsAtom,
     navigationThreadShellsAtom,
     delegatedUnderParentAtom,
+    childAgentThreadsAtom: (ref: ScopedThreadRef) => childAgentThreadsAtomFamily(threadKey(ref)),
     pendingSubagentRequestsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),

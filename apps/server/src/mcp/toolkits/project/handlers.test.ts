@@ -24,8 +24,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import { manualAdmissionFixture } from "../../../managedLaunch/manualAdmission.testkit.ts";
+import { sha256Prefixed } from "../../../managedLaunch/Signing.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
-import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorRuntimeModeAboveCeilingError,
+  ThreadLaunchCreation,
+} from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -56,6 +61,7 @@ const clientLaunchHarness = (input: {
   readonly overrideScripts?: readonly ProjectScript[];
   readonly defaultAutoPull?: boolean;
   readonly launched: Array<ThreadLaunch.ThreadLaunchInput>;
+  readonly origins?: Array<typeof ThreadLaunchCreation.Service>;
   readonly workspaceRoot?: string;
   readonly checkWorktreeBase?: ThreadLaunch.ThreadLaunchService["Service"]["checkWorktreeBase"];
   readonly hostedAppUrl?: string;
@@ -147,26 +153,26 @@ const clientLaunchHarness = (input: {
     }),
     Layer.mock(ThreadLaunch.ThreadLaunchService)({
       checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
-      launch: (launch) => {
+      launch: Effect.fn("ProjectHandlersTest.launch")(function* (launch) {
         input.launched.push(launch);
+        const origin = yield* ThreadLaunchCreation;
+        input.origins?.push(origin);
         if (input.refusedByCeiling) {
-          return Effect.fail(
-            new ThreadLaunch.ThreadLaunchError({
-              operation: "create-thread",
+          return yield* new ThreadLaunch.ThreadLaunchError({
+            operation: "create-thread",
+            commandId: launch.commandId,
+            projectId: launch.projectId,
+            cause: new OrchestratorRuntimeModeAboveCeilingError({
               commandId: launch.commandId,
-              projectId: launch.projectId,
-              cause: new OrchestratorRuntimeModeAboveCeilingError({
-                commandId: launch.commandId,
-                threadId: launch.threadId ?? ThreadId.make("thread:refused"),
-                refused: "mode",
-                runtimeMode: launch.runtimeMode,
-                maxRuntimeMode: "approval-required",
-                organization: "Example Corp",
-              }),
+              threadId: launch.threadId ?? ThreadId.make("thread:refused"),
+              refused: "mode",
+              runtimeMode: launch.runtimeMode,
+              maxRuntimeMode: "approval-required",
+              organization: "Example Corp",
             }),
-          );
+          });
         }
-        return Effect.succeed({
+        return {
           threadId: launch.threadId,
           projection: {
             thread: {
@@ -178,8 +184,8 @@ const clientLaunchHarness = (input: {
             runs: [],
           },
           resumed: false,
-        } as unknown as ThreadLaunch.ThreadLaunchResult);
-      },
+        } as unknown as ThreadLaunch.ThreadLaunchResult;
+      }),
     }),
     Layer.mock(Project.ProjectService)({
       getById: (id) =>
@@ -407,15 +413,18 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
   }),
 );
 
-it.effect("a worker launched by a thread starts with that thread's tool overrides", () =>
+it.effect("keyed and unkeyed worker launches get the caller's provenance and tool overrides", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
     const toolOverrides = { mcpServers: { github: true }, skills: { "grill-me": false } };
+    const origins: Array<typeof ThreadLaunchCreation.Service> = [];
+    const callerId = ThreadId.make("thread:bot");
     const { projectId, modelSelection, dependencies } = clientLaunchHarness({
       runtimeModeCeiling: "full-access",
       launched,
+      origins,
       callerThread: {
-        id: ThreadId.make("thread:bot"),
+        id: callerId,
         projectId: ProjectId.make("project:client-target"),
         modelSelection: {
           instanceId: ProviderInstanceId.make("claudeAgent"),
@@ -435,11 +444,25 @@ it.effect("a worker launched by a thread starts with that thread's tool override
         McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
       ),
     );
-    yield* toolkit
-      .handle("t3_thread_launch", { projectId, title: "Worker", modelSelection })
-      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
-
-    expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
+    for (const clientRequestId of [undefined, "worker"]) {
+      yield* toolkit
+        .handle("t3_thread_launch", {
+          projectId,
+          title: "Worker",
+          modelSelection,
+          ...(clientRequestId === undefined ? {} : { clientRequestId }),
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    }
+    expect(launched.map((launch) => launch.toolOverrides)).toEqual([toolOverrides, toolOverrides]);
+    expect(launched[0]?.threadId).toMatch(/^mcp:(?!launch:)/);
+    expect(launched[1]?.threadId).toMatch(/^mcp:launch:/);
+    expect(origins).toEqual(
+      launched.map(({ threadId }) => ({
+        threadId,
+        launchedBy: { threadId: callerId },
+      })),
+    );
   }),
 );
 
@@ -650,6 +673,77 @@ it.effect("a launch retried with the same clientRequestId replays the first one"
     expect(ids[2]).not.toEqual(ids[0]);
     // Without a key every launch is new.
     expect(ids[3]).not.toEqual(ids[4]);
+  }),
+);
+
+it.effect("enforces signed fields on linked-host managed delegation", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      linked: true,
+      launched,
+      newWorktreesStartFromOrigin: true,
+      checkWorktreeBase: () => Effect.void,
+    });
+    const admission = yield* manualAdmissionFixture(projectId, EnvironmentId.make("environment"));
+    const services = Layer.merge(dependencies, admission.layer);
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(services)),
+      ),
+    );
+    const task = "Run the focused checks.";
+    const beadId = "linked-managed-bead";
+    const dispatchRequestId = "linked-managed-dispatch";
+    const baseRef = "main";
+    const options = [{ id: "effort", value: "high" }];
+    const target = { options };
+    const envelope = admission.sign({
+      beadId,
+      dispatchRequestId,
+      taskSha256: sha256Prefixed(task),
+      isolation: "worktree",
+      baseRef,
+      target,
+    });
+    const args = {
+      projectId,
+      title: "Managed worker",
+      modelSelection: { ...modelSelection, options },
+      workspaceStrategy: { type: "worktree", baseRef, startFromOrigin: false } as const,
+      message: task,
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("calling-environment"),
+        threadId: ThreadId.make("calling-thread"),
+        title: "Parent",
+        beadId,
+        dispatchRequestId,
+      },
+      managedDelegation: { task, target, isolation: "worktree", baseRef, ...envelope } as const,
+    };
+    const call = (input: typeof args) =>
+      toolkit
+        .handle("t3_thread_launch", input)
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(services));
+    for (const invalid of [
+      { ...args, managedDelegation: { task, target, isolation: "worktree" as const, baseRef } },
+      { ...args, workspaceStrategy: { ...args.workspaceStrategy, startFromOrigin: true } },
+      { ...args, managedDelegation: { ...args.managedDelegation, isolation: "shared" as const } },
+      { ...args, modelSelection: { ...modelSelection, options: [{ id: "effort", value: "low" }] } },
+    ]) {
+      const results = yield* toolkit
+        .handle("t3_thread_launch", invalid)
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(services));
+      expect(results.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: "grant_invalid",
+      });
+    }
+    expect(launched).toHaveLength(0);
+    expect((yield* call(args)).at(-1)?.result).toMatchObject({ projectId });
+    expect(launched).toHaveLength(1);
+    expect(launched[0]?.workspaceStrategy).toEqual(args.workspaceStrategy);
   }),
 );
 

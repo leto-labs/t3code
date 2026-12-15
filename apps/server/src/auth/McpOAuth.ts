@@ -14,6 +14,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   managedCapabilityDenial,
+  EnvironmentId,
   MCP_PEER_LINK_SOFTWARE_ID,
   mcpClientScopes,
   parseMcpApprovalCode,
@@ -153,6 +154,7 @@ const ClientIdPayload = Schema.Struct({
   r: Schema.Array(Schema.String),
   /** Registered as another T3 Code environment's peer link. */
   p: Schema.optionalKey(Schema.Literal(1)),
+  e: Schema.optionalKey(EnvironmentId),
 });
 const decodeClientIdPayload = Schema.decodeUnknownOption(Schema.fromJsonString(ClientIdPayload));
 
@@ -161,6 +163,7 @@ export interface McpOAuthClient {
   readonly name: string;
   readonly redirectUris: ReadonlyArray<string>;
   readonly peerLink: boolean;
+  readonly peerEnvironmentId?: EnvironmentId;
 }
 
 export class McpOAuthPageError extends Schema.TaggedError<McpOAuthPageError>()(
@@ -195,6 +198,7 @@ interface PendingCode {
   readonly clientId: string;
   readonly clientName: string;
   readonly peerLink: boolean;
+  readonly peerEnvironmentId?: EnvironmentId;
   readonly redirectUri: string;
   readonly codeChallenge: string;
   readonly resource: string;
@@ -277,9 +281,19 @@ const make = Effect.gen(function* () {
 
   const sign = (domain: string, payload: string) => signer.sign(`${domain}.${payload}`);
 
-  const signClientId = (name: string, redirectUris: ReadonlyArray<string>, peerLink: boolean) => {
+  const signClientId = (
+    name: string,
+    redirectUris: ReadonlyArray<string>,
+    peerLink: boolean,
+    peerEnvironmentId: EnvironmentId | undefined,
+  ) => {
     const body = base64UrlEncode(
-      JSON.stringify({ v: 1, n: name, r: redirectUris, ...(peerLink ? { p: 1 } : {}) }),
+      JSON.stringify({
+        v: 1,
+        n: name,
+        r: redirectUris,
+        ...(peerLink ? { p: 1, e: peerEnvironmentId } : {}),
+      }),
     );
     return sign("mcp-client-id", body).pipe(Effect.map((signature) => `${body}.${signature}`));
   };
@@ -301,6 +315,7 @@ const make = Effect.gen(function* () {
           name: payload.n,
           redirectUris: payload.r,
           peerLink: payload.p === 1,
+          ...(payload.p === 1 && payload.e !== undefined ? { peerEnvironmentId: payload.e } : {}),
         })),
       ),
     );
@@ -354,7 +369,8 @@ const make = Effect.gen(function* () {
           error_description: linksDisabled,
         });
       }
-      const clientId = yield* signClientId(name, redirectUris, peerLink);
+      const peerEnvironmentId = peerLink ? metadata.t3_peer_environment_id : undefined;
+      const clientId = yield* signClientId(name, redirectUris, peerLink, peerEnvironmentId);
       if (
         redirectUris.length > MAX_UNBOUNDED_CLIENT_ID_REDIRECT_URIS &&
         clientId.length > MAX_CLIENT_ID_LENGTH
@@ -369,6 +385,7 @@ const make = Effect.gen(function* () {
         name,
         redirectUris,
         peerLink,
+        ...(peerEnvironmentId === undefined ? {} : { peerEnvironmentId }),
       };
     },
   );
@@ -448,6 +465,7 @@ const make = Effect.gen(function* () {
     authorization: AuthorizationRequest,
     access: AuthMcpClientAccess,
     approvedAtRevocationCount: number,
+    peerEnvironmentId: EnvironmentId | undefined,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const code = Buffer.from(yield* random.randomBytes(32)).toString("base64url");
@@ -457,6 +475,7 @@ const make = Effect.gen(function* () {
         clientId: authorization.client.clientId,
         clientName: authorization.client.name,
         peerLink: authorization.client.peerLink,
+        ...(peerEnvironmentId === undefined ? {} : { peerEnvironmentId }),
         redirectUri: authorization.redirectUri,
         codeChallenge: authorization.codeChallenge,
         resource: authorization.resource,
@@ -512,7 +531,12 @@ const make = Effect.gen(function* () {
         });
       }
     }
-    const code = yield* mintCode(input.authorization, access, approvedAtRevocationCount);
+    const code = yield* mintCode(
+      input.authorization,
+      access,
+      approvedAtRevocationCount,
+      decision._tag === "pairing-code" ? input.authorization.client.peerEnvironmentId : undefined,
+    );
     yield* Effect.logInfo("Approved an MCP client sign-in.", {
       client: input.authorization.client.name,
       access,
@@ -577,6 +601,9 @@ const make = Effect.gen(function* () {
           label: pending.clientName,
           access: pending.access,
           peerLink: pending.peerLink,
+          ...(pending.peerEnvironmentId === undefined
+            ? {}
+            : { peerEnvironmentId: pending.peerEnvironmentId }),
           client: deriveAuthClientMetadata({ request }),
           approvedAtRevocationCount: pending.approvedAtRevocationCount,
         })
@@ -646,6 +673,7 @@ export const layerMcpClientAuthenticator = Layer.effect(
                   label: client.label,
                   access: client.access,
                   linked: client.peerLink,
+                  peerEnvironmentId: client.peerEnvironmentId,
                   linkExpiresAt: client.linkExpiresAt,
                   ...(client.peerLink ? {} : { hostedAppUrl }),
                 },

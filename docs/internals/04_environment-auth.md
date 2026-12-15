@@ -61,6 +61,12 @@ model.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
+- **Project control threads can seal eligible work in their project.** Set
+  `T3_ORCHESTRATION_CONTROL_THREADS` on the server to a JSON array of
+  `{ "projectId": "...", "threadId": "...", "environmentId": "..." }` objects. Omit
+  `environmentId` for a local control thread. The default is an empty array, and malformed
+  configuration fails startup. Seal requests refuse a configured local control thread even
+  while it is unpinned.
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.

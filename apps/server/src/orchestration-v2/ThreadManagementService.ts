@@ -575,10 +575,9 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly runId: RunId;
   }) => Effect.Effect<void, ThreadManagementFailure>;
-  readonly sealDelegation: (input: {
-    readonly commandId: CommandId;
-    readonly threadId: ThreadId;
-  }) => Effect.Effect<
+  readonly sealDelegation: (
+    input: Omit<Extract<OrchestrationV2ServerCommand, { type: "thread.delegation.seal" }>, "type">,
+  ) => Effect.Effect<
     { readonly threadId: ThreadId; readonly sealedAt: string },
     Orchestrator.OrchestratorV2Error
   >;

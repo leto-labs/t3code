@@ -40,6 +40,10 @@ import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import type { ProjectionTimelinePageOptions } from "../orchestration-v2/ProjectionStore.ts";
+import {
+  OrchestratorDelegationFenceError,
+  ThreadLaunchCreation,
+} from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
@@ -65,7 +69,7 @@ import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
-const box = descriptorOf("environment-box", "Box");
+const box = descriptorOf("environment-box", "Box", { linkedDelegationSeal: true });
 const boxProject = ProjectId.make("project:box");
 const boxThread = ThreadId.make("thread:box-auto");
 const boxRun = RunId.make("run:box-auto");
@@ -81,6 +85,8 @@ interface Seen {
   /** Commands dispatched and delegated-task stops, as `<type> <threadId>`. */
   readonly stops: ReadonlyArray<string>;
   readonly seals: ReadonlyArray<ThreadId>;
+  readonly pinned: boolean;
+  readonly launchOrigins: ReadonlyArray<typeof ThreadLaunchCreation.Service>;
 }
 const nothingSeen: Seen = {
   sends: [],
@@ -91,6 +97,8 @@ const nothingSeen: Seen = {
   clones: [],
   stops: [],
   seals: [],
+  pinned: false,
+  launchOrigins: [],
 };
 
 /** The box user's own thread, which no link started. */
@@ -147,10 +155,19 @@ const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
       Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
         Effect.as({ run: run("running"), delivery: "started" } as never),
       ),
-    sealDelegation: ({ threadId }) =>
-      Ref.update(seen, (current) => ({ ...current, seals: [...current.seals, threadId] })).pipe(
-        Effect.as({ threadId, sealedAt: "2026-01-01T00:00:00.000Z" }),
-      ),
+    sealDelegation: Effect.fn("PeerForwardingTest.seal")(function* ({ threadId, mcpCaller }) {
+      if (
+        mcpCaller?.threadId !== "thread:laptop-full" ||
+        mcpCaller.environmentId !== laptop.environmentId
+      ) {
+        return yield* new OrchestratorDelegationFenceError({ threadId, code: "capability_denied" });
+      }
+      if ((yield* Ref.get(seen)).pinned) {
+        return yield* new OrchestratorDelegationFenceError({ threadId, code: "pinned" });
+      }
+      yield* Ref.update(seen, (current) => ({ ...current, seals: [...current.seals, threadId] }));
+      return { threadId, sealedAt: "2026-01-01T00:00:00.000Z" };
+    }),
     dispatch: (command) =>
       Ref.update(seen, (current) => ({
         ...current,
@@ -194,20 +211,26 @@ const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
 const boxLaunches = (seen: Ref.Ref<Seen>) =>
   Layer.mock(ThreadLaunch.ThreadLaunchService)({
     launch: (input) =>
-      Ref.update(seen, (current) => ({ ...current, launches: [...current.launches, input] })).pipe(
-        Effect.as({
-          threadId: input.threadId,
-          projection: {
-            thread: {
-              id: input.threadId,
-              projectId: input.projectId,
-              modelSelection: input.modelSelection,
-              title: input.title,
+      Effect.flatMap(ThreadLaunchCreation, (origin) =>
+        Ref.update(seen, (current) => ({
+          ...current,
+          launches: [...current.launches, input],
+          launchOrigins: [...current.launchOrigins, origin],
+        })).pipe(
+          Effect.as({
+            threadId: input.threadId,
+            projection: {
+              thread: {
+                id: input.threadId,
+                projectId: input.projectId,
+                modelSelection: input.modelSelection,
+                title: input.title,
+              },
+              runs: [],
             },
-            runs: [],
-          },
-          resumed: false,
-        } as unknown as ThreadLaunch.ThreadLaunchResult),
+            resumed: false,
+          } as unknown as ThreadLaunch.ThreadLaunchResult),
+        ),
       ),
   });
 
@@ -442,6 +465,7 @@ const makeLaptop = Effect.gen(function* () {
     );
   return {
     links: Context.get(linking, PeerLinks.PeerLinks),
+    peers: Context.get(linking, PeerMcpClient.PeerMcpClient),
     sql: Context.get(linking, SqlClient.SqlClient),
     call,
     callAsClient,
@@ -822,6 +846,12 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
       // link's full access, and a retry asks for the same thread.
       expect(launched).toMatchObject({ runtimeMode: "full-access", interactionMode: "plan" });
       expect(relaunched?.threadId).toBe(launched?.threadId);
+      expect((yield* Ref.get(seen)).launchOrigins).toEqual(
+        [launched, relaunched].map((input) => ({
+          threadId: input?.threadId,
+          launchedBy: { environmentId: laptop.environmentId, threadId: "thread:laptop-plan" },
+        })),
+      );
       expect(retried.structuredContent).toEqual(first.structuredContent);
 
       // An escalation past the caller's own modes is refused here.
@@ -946,7 +976,7 @@ it.effect("runs any tool that takes a linked environment there", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.live("returns the linked seal receipt and fails when the peer is unreachable", () =>
+it.live("binds a linked seal to its caller and preserves typed refusals", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const seen = yield* Ref.make<Seen>(nothingSeen);
@@ -955,12 +985,35 @@ it.live("returns the linked seal receipt and fails when the peer is unreachable"
       const a = yield* makeLaptop;
       yield* linkTo(a.links, b, "auto");
       yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
-      const seal = () =>
-        a.call("thread:laptop-full", "t3_thread_organize", {
-          environmentId: box.environmentId,
-          threadId: boxThread,
-          action: "seal",
-        });
+      const args = { threadId: boxThread, action: "seal" };
+      const seal = (caller = "thread:laptop-full") =>
+        a.call(caller, "t3_thread_organize", { ...args, environmentId: box.environmentId });
+      expect(failureOf(yield* seal("thread:laptop-worker"))).toMatchObject({
+        code: "capability_denied",
+      });
+      for (const sender of [
+        undefined,
+        {
+          threadId: ThreadId.make("thread:laptop-full"),
+          environmentId: EnvironmentId.make("environment:impostor"),
+          title: "Caller",
+        },
+      ]) {
+        const refused = yield* a.peers
+          .call({
+            environmentId: box.environmentId,
+            tool: "t3_thread_organize",
+            arguments: args,
+            limits: { runtimeMode: "full-access", interactionMode: "default" },
+            ...(sender === undefined ? {} : { sender }),
+            success: Schema.Struct({ threadId: ThreadId, sealedAt: Schema.String }),
+          })
+          .pipe(Effect.flip);
+        expect(refused.code).toBe("capability_denied");
+      }
+      yield* Ref.update(seen, (state) => ({ ...state, pinned: true }));
+      expect(failureOf(yield* seal())).toMatchObject({ code: "pinned" });
+      yield* Ref.update(seen, (state) => ({ ...state, pinned: false }));
       const result = yield* seal();
       expect(result.isError).toBe(false);
       expect(result.structuredContent).toEqual({
@@ -968,6 +1021,12 @@ it.live("returns the linked seal receipt and fails when the peer is unreachable"
         sealedAt: "2026-01-01T00:00:00.000Z",
       });
       expect((yield* Ref.get(seen)).seals).toEqual([boxThread]);
+      yield* Ref.set(b.descriptor, {
+        ...box,
+        capabilities: { ...box.capabilities, linkedDelegationSeal: false },
+      });
+      expect(failureOf(yield* seal())).toMatchObject({ code: "capability_denied" });
+      yield* Ref.set(b.descriptor, box);
       yield* a.sql`
         UPDATE peer_environment_links SET urls_json = ${JSON.stringify(["http://127.0.0.1:1"])}
         WHERE environment_id = ${box.environmentId}

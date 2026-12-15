@@ -140,6 +140,11 @@ const DEFAULT_OPEN_ROWS = 30;
 // The tmux/screen/Zellij keys name the multiplexer pane that launched the server,
 // so inheriting them points multiplexer-aware tools at that unrelated pane.
 const TERMINAL_ENV_BLOCKLIST = new Set([
+  "T3_STORE_EPOCH_FILE",
+  "T3_MANAGED_LAUNCH_POLICY_FILE",
+  "T3_MANAGED_LAUNCH_PUBKEYS_FILE",
+  "T3_MANAGED_LAUNCH_CLAIM_KEY_FILE",
+  "T3_MANAGED_LAUNCH_CLAIM_KEY_ID",
   "PORT",
   "ELECTRON_RENDERER_PORT",
   "ELECTRON_RUN_AS_NODE",
@@ -1916,7 +1921,12 @@ function toSessionKey(threadId: string, terminalId: string): string {
 
 function shouldExcludeTerminalEnvKey(key: string): boolean {
   const normalizedKey = key.toUpperCase();
-  if (normalizedKey.startsWith("T3CODE_")) {
+  if (
+    normalizedKey.startsWith("T3CODE_") ||
+    normalizedKey === "T3_ORCHESTRATION_CONTROL_THREADS" ||
+    normalizedKey.startsWith("T3_MANAGED_LAUNCH_") ||
+    normalizedKey === "T3_STORE_EPOCH_FILE"
+  ) {
     return true;
   }
   if (normalizedKey.startsWith("VITE_")) {
@@ -1963,6 +1973,16 @@ function createTerminalSpawnEnv(
   spawnEnv.TERM_PROGRAM_VERSION = packageJson.version;
   if (runtimeEnv) {
     for (const [key, value] of Object.entries(runtimeEnv)) {
+      const name = key.toUpperCase();
+      if (
+        name === "T3CODE_CLAIM_CREDENTIAL" ||
+        name === "T3CODE_IDENTITY_ASSERTION_URL" ||
+        name === "T3CODE_IDENTITY_ASSERTION_TOKEN" ||
+        name === "T3_STORE_EPOCH_FILE" ||
+        name === "T3_ORCHESTRATION_CONTROL_THREADS" ||
+        name.startsWith("T3_MANAGED_LAUNCH_")
+      )
+        continue;
       const existingKey =
         platform === "win32"
           ? Object.keys(spawnEnv).find((candidate) => candidate.toLowerCase() === key.toLowerCase())

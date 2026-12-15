@@ -312,6 +312,7 @@ export class ThreadLaunchService extends Context.Service<
   }
 >()("t3/orchestration-v2/ThreadLaunchService") {}
 
+const isPinnedBase = (ref: string) => /^[0-9a-f]{40}$/i.test(ref);
 const isThreadLaunchError = Schema.is(ThreadLaunchError);
 
 function failureDetail(error: unknown): string {
@@ -526,6 +527,7 @@ const make = Effect.gen(function* () {
         : new ThreadLaunchNotRepositoryError(attributes);
     }
     const resolvesIn = Effect.fnUntraced(function* (repository: string) {
+      if (isPinnedBase(baseRef)) return false;
       if (strategy.startFromOrigin === true) {
         const remote = yield* git.resolveWorktreeBaseRemote({ cwd: repository, refName: baseRef });
         // The remote may have deleted the branch; ask it rather than trusting the name.
@@ -803,7 +805,9 @@ const make = Effect.gen(function* () {
         let startRef = requestedBaseRef;
         let baseRefName = requestedBaseRef;
         const remote =
-          input.workspaceStrategy.startFromOrigin === true && projectIsRepository
+          !isPinnedBase(requestedBaseRef) &&
+          input.workspaceStrategy.startFromOrigin === true &&
+          projectIsRepository
             ? yield* git
                 .resolveWorktreeBaseRemote({
                   cwd: project.workspaceRoot,
@@ -842,6 +846,20 @@ const make = Effect.gen(function* () {
               refName: startRef === "-" ? "@{-1}" : startRef,
             })
             .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId))));
+        if (!recordedBaseResolves && isPinnedBase(requestedBaseRef)) {
+          return yield* mapError(
+            input,
+            "provision-worktree",
+            threadId,
+          )(
+            new ThreadLaunchBaseRefError({
+              projectId: project.id,
+              projectTitle: project.title,
+              workspaceRoot: project.workspaceRoot,
+              baseRef: requestedBaseRef,
+            }),
+          );
+        }
         if (!recordedBaseResolves) {
           const remoteName =
             remote?.remoteName ??
@@ -1018,7 +1036,11 @@ const make = Effect.gen(function* () {
           input.beadId !== undefined &&
           input.workspaceStrategy.type === "worktree" &&
           worktreePath !== null
-            ? yield* Effect.promise((signal) => resolveDelegatedWorktreeHead(worktreePath, signal))
+            ? isPinnedBase(input.workspaceStrategy.baseRef)
+              ? input.workspaceStrategy.baseRef
+              : yield* Effect.promise((signal) =>
+                  resolveDelegatedWorktreeHead(worktreePath, signal),
+                )
             : undefined;
         yield* threads
           .dispatch({

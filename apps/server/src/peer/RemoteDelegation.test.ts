@@ -53,6 +53,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { ThreadLaunchCreation } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
@@ -118,6 +119,7 @@ interface BoxThread {
   readonly linkOrigin: Ref.Ref<{ readonly sessionId: string; readonly label: string } | null>;
   /** The parent the launch names, so the thread there can link back to it. */
   readonly delegatedFrom: Ref.Ref<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>;
+  readonly launchOrigin: Ref.Ref<typeof ThreadLaunchCreation.Service>;
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
   /** The first message the thread there was launched with. */
@@ -186,6 +188,7 @@ const makeBoxThread = Effect.gen(function* () {
       null,
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
+    launchOrigin: yield* Ref.make<typeof ThreadLaunchCreation.Service>(undefined),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
     message: yield* Ref.make<ThreadLaunch.ThreadLaunchInitialMessage | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
@@ -709,7 +712,9 @@ const boxToolkitLayer = (thread: BoxThread) => {
       return Effect.void;
     },
     launch: (input) =>
-      Ref.get(thread.runless).pipe(
+      ThreadLaunchCreation.pipe(
+        Effect.tap((origin) => Ref.set(thread.launchOrigin, origin)),
+        Effect.andThen(Ref.get(thread.runless)),
         Effect.flatMap((runless) =>
           Ref.set(thread.launched, input.threadId!).pipe(
             Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
@@ -1200,6 +1205,10 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
       // The box launched it in the project with the same repository.
       expect(yield* Ref.get(thread.launched)).toBe(delegated.remoteChild.threadId);
+      expect(yield* Ref.get(thread.launchOrigin)).toEqual({
+        threadId: delegated.remoteChild.threadId,
+        launchedBy: { environmentId: laptop.environmentId, threadId: parentThreadId },
+      });
       expect(yield* Ref.get(thread.message)).toMatchObject({
         origin: "delegated_task",
         clientTag: "remote-task-tag",

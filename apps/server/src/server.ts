@@ -1,4 +1,6 @@
+import * as ManagedLaunch from "./managedLaunch/ManagedLaunchService.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as StoreEpoch from "./managedLaunch/StoreEpoch.ts";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
 import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
 import * as Random from "effect/Random";
@@ -690,6 +692,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(ServerEnvironment.layerIdentity),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -697,6 +700,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
       Layer.provide(RuntimeLayer.layerProjectService),
     ),
   ),
+  Layer.provide(PeerMcpClient.layer.pipe(Layer.provide(PeerLinks.layer))),
   Layer.provide(UsageLimitSources.layerResetFallback),
   Layer.provide(layerTaskFolders),
   Layer.provide(layerScheduledTaskWebhookOrigin),
@@ -994,6 +998,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerAutoPoolHintsRoutes,
+    ServerHttp.layerManagedLaunchRoutes,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
@@ -1431,6 +1436,16 @@ const layerMakeServer = Layer.unwrap(
     );
 
     return layerServerApplication.pipe(
+      Layer.provideMerge(
+        ManagedLaunch.layer.pipe(
+          Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+          Layer.provide(layerServerSettings),
+          Layer.provide(GitVcsDriver.layer),
+          Layer.provide(ProjectionStoreV2.layer),
+          Layer.provide(RuntimeLayer.layerProjectService),
+          Layer.provide(ServerEnvironment.layerIdentity),
+        ),
+      ),
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
       Layer.provideMerge(layerRuntimeServices),
       // One gateway for the sessions that route through it and the /mcp/up route that serves them.
@@ -1446,7 +1461,14 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(
         RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
       ),
-      Layer.provideMerge(layerHttpServer),
+      ServerRuntimeStartup.provideStartupShell(
+        layerHttpServer,
+        ServerRuntimeStartup.layerReconcileStoreEpoch.pipe(
+          Layer.provideMerge(StoreEpoch.layer),
+          Layer.provide(layerPersistence),
+          Layer.provide(ServerEnvironment.layerIdentity),
+        ),
+      ),
       Layer.provide(DatabaseMigrationProgress.layer),
       Layer.provide(layerApplicationObservability),
       Layer.provideMerge(FetchHttpClient.layer),

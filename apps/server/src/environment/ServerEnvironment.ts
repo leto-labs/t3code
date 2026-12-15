@@ -308,6 +308,7 @@ export const make = Effect.gen(function* () {
       peerLinks: true,
       threadGroups: true,
       passiveMetricsProbe: true,
+      linkedDelegationSeal: true,
       mcpModeLimitHeader: true,
       linkFence: true,
       linkThreadStream: true,

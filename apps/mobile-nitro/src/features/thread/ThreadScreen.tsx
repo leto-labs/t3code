@@ -1,6 +1,7 @@
 import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
+  resolveThreadParent,
   resolveThreadWorkingStartedAt,
   threadRuntimeCanArchive,
 } from "@t3tools/client-runtime/state/models";
@@ -56,7 +57,7 @@ import {
 import { formatModelSlugName } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, part, plural } from "gt-i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
@@ -290,6 +291,7 @@ const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
   (left.length === right.length && left.every((id, index) => id === right[index]));
 
 const NO_EXPANDED_ROWS: ReadonlyArray<string> = [];
+const NO_PARENT_SHELL = Atom.make(null);
 
 /** A new thread's first message as its feed row, until the server lists the real one. */
 function pendingMessageEntry(
@@ -408,6 +410,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const thread = useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef));
   const syncingMessages = useSyncingMessages(threadRef, thread !== null);
   const shell = useAtomValue(environmentThreadShells.threadShellAtom(threadRef));
+  const parentRef = resolveThreadParent(environmentId, shell, thread?.projection.thread);
+  const parent = useAtomValue(
+    parentRef === null ? NO_PARENT_SHELL : environmentThreadShells.quietThreadShellAtom(parentRef),
+  );
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const windowsHost =
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.platform.os ===
@@ -667,6 +673,12 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     else navigation.push("ThreadAgents", threadRef);
   };
   const m = useMessages();
+  const parentLabel =
+    parentRef === null
+      ? null
+      : m(
+          msg`Subagent of ${{ title: parent?.title ?? parentRef.title ?? m(msg("Untitled thread")) }}`,
+        );
   const hasDevin = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.availableEditors.includes("devin") === true,
@@ -1520,9 +1532,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                 gitMenu.busy ??
                 (syncingMessages
                   ? m(msg("Syncing messages…"))
-                  : environmentLabel !== undefined
-                    ? `${projectTitle} · ${environmentLabel}`
-                    : projectTitle),
+                  : [parentLabel, projectTitle, environmentLabel].filter(Boolean).join(" · ")),
             }}
             {...(inspectorPreview !== undefined
               ? {}

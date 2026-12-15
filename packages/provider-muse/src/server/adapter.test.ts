@@ -392,14 +392,50 @@ describe("MuseAdapterV2", () => {
         providerInstanceId: INSTANCE_ID,
         endpoint: "http://127.0.0.1:43210/mcp",
         authorizationHeader: "Bearer thread-scoped-test-token",
+        identityAssertion: {
+          url: "http://127.0.0.1/api/managed-launches/identity-assertion",
+          token: "test-identity",
+        },
         browserToolsAvailable: true,
       };
-      for (const nativeId of [undefined, "saved-native-session"]) {
+      for (const [nativeId, owner] of [
+        [undefined, THREAD_ID],
+        ["saved-native-session", THREAD_ID],
+        [undefined, ThreadId.make("unrelated")],
+      ] as const) {
         const browser = nativeId === undefined;
         yield* sessions.set({ ...config, capabilities: new Set(browser ? ["preview"] : []) });
         const fake = yield* makeFakeMuse();
         fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
-        const harness = yield* makeHarness(fake, INSTANCE_ID, nativeId);
+        const harness = yield* makeHarness(
+          fake,
+          INSTANCE_ID,
+          nativeId,
+          undefined,
+          undefined,
+          runtimePolicy,
+          {
+            createHost: async (options) => {
+              assert.equal(
+                options.environment?.T3CODE_CLAIM_CREDENTIAL,
+                owner === THREAD_ID ? "test-claim" : undefined,
+              );
+              assert.include(options.environment, {
+                T3CODE_IDENTITY_ASSERTION_URL:
+                  "http://127.0.0.1/api/managed-launches/identity-assertion",
+                T3CODE_IDENTITY_ASSERTION_TOKEN: "test-identity",
+              });
+              assert.equal(options.environment?.T3CODE_THREAD_ID, THREAD_ID);
+              fake.observeProcessExit(options.onProcessExit);
+              return fake.host;
+            },
+          },
+        ).pipe(
+          Effect.provideService(ProviderAdapter.ClaimProcessEnvironment, {
+            threadId: owner,
+            T3CODE_CLAIM_CREDENTIAL: "test-claim",
+          }),
+        );
         const call = yield* fake.takeCall(nativeId ? "session/resume" : "session/start");
         assert.deepStrictEqual(call.params.config, {
           mcpServers: {

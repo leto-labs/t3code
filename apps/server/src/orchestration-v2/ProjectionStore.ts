@@ -5,6 +5,7 @@ import {
   isIntermediateCheckpointBaseline,
   findProviderHandoffAtRewindBoundary,
   applyOrchestrationV2ThreadVisit,
+  getManagedLaunchParent,
   pendingGuestMessageCount,
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
@@ -243,15 +244,16 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "updatedAt"
   | "limitRecovery"
   | "snoozedUntil"
-> & {
-  readonly autoPool?: {
-    readonly selection: OrchestrationV2AppThread["modelSelection"];
-    readonly projectId: ProjectId;
-    readonly failedAt: DateTime.Utc;
-    readonly canRetryEarly?: boolean;
-    readonly observedAfter?: number;
+> &
+  Pick<OrchestrationV2AppThread, "managedLaunch"> & {
+    readonly autoPool?: {
+      readonly selection: OrchestrationV2AppThread["modelSelection"];
+      readonly projectId: ProjectId;
+      readonly failedAt: DateTime.Utc;
+      readonly canRetryEarly?: boolean;
+      readonly observedAfter?: number;
+    };
   };
-};
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
@@ -670,6 +672,8 @@ export interface ActiveShellIndexEntry extends Pick<
   | "id"
   | "projectId"
   | "lineage"
+  | "managedChild"
+  | "managedParent"
   | "delegatedFrom"
   | "settledOverride"
   | "settledAt"
@@ -1321,7 +1325,15 @@ export function applyToProjection(
     case "thread.guest-share-updated":
       return {
         ...base,
-        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
+        thread: preserveThreadDelegationSeal(projection.thread, {
+          ...event.payload,
+          launchedBy:
+            projection.thread.launchedBy ??
+            (event.type === "thread.created" ? event.payload.launchedBy : undefined),
+          ...(projection.thread.managedLaunch === undefined
+            ? {}
+            : { managedLaunch: projection.thread.managedLaunch }),
+        }),
       };
     // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
@@ -1331,14 +1343,26 @@ export function applyToProjection(
     case "thread.issue-synced":
       return {
         ...base,
-        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
+        thread: preserveThreadDelegationSeal(projection.thread, {
+          ...event.payload,
+          launchedBy: projection.thread.launchedBy,
+          ...(projection.thread.managedLaunch === undefined
+            ? {}
+            : { managedLaunch: projection.thread.managedLaunch }),
+        }),
         updatedAt: event.payload.updatedAt,
       };
     case "thread.visited":
     case "thread.marked-unread":
       return {
         ...projection,
-        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
+        thread: preserveThreadDelegationSeal(projection.thread, {
+          ...event.payload,
+          launchedBy: projection.thread.launchedBy,
+          ...(projection.thread.managedLaunch === undefined
+            ? {}
+            : { managedLaunch: projection.thread.managedLaunch }),
+        }),
       };
     case "thread.visit-recorded":
       return {
@@ -2109,6 +2133,18 @@ function pendingRuntimeRequestSummary(
   };
 }
 
+function managedHierarchyShellFields(thread: OrchestrationV2AppThread) {
+  const managedParent = getManagedLaunchParent(thread);
+  return {
+    ...(managedParent === undefined ? {} : { managedParent }),
+    ...(thread.managedLaunch !== undefined &&
+    thread.delegationSealedAt == null &&
+    (thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom != null)
+      ? { managedChild: true as const }
+      : {}),
+  };
+}
+
 function secretRequestAsPendingInput(
   item: OrchestrationV2TurnItem | null,
 ): OrchestrationV2PendingRuntimeRequestSummary | null {
@@ -2282,6 +2318,7 @@ export function threadShellFromProjection(
       ? {}
       : { activeOrderAt: projection.thread.activeOrderAt ?? null }),
     lineage: projection.thread.lineage,
+    ...managedHierarchyShellFields(projection.thread),
     forkedFrom: projection.thread.forkedFrom,
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     ...(projection.thread.historyOrigin === undefined
@@ -2626,6 +2663,7 @@ function shellFromState(input: {
       ? {}
       : { activeOrderAt: input.state.thread.activeOrderAt ?? null }),
     lineage: input.state.thread.lineage,
+    ...managedHierarchyShellFields(input.state.thread),
     forkedFrom: input.state.thread.forkedFrom,
     activeProviderThreadId: input.state.thread.activeProviderThreadId,
     ...(input.state.thread.historyOrigin === undefined
@@ -3038,6 +3076,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 archived_at,
                 deleted_at,
                 delegation_sealed_at,
+                managed_launch_json,
                 payload_json
               )
               VALUES (
@@ -3054,6 +3093,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${nullableStringField(payload, "archivedAt")},
                 ${nullableStringField(payload, "deletedAt")},
                 ${nullableStringField(payload, "delegationSealedAt")},
+                json_extract(${payloadJson}, '$.managedLaunch'),
                 ${payloadJson}
               )
               ON CONFLICT(thread_id)
@@ -3073,7 +3113,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   orchestration_v2_projection_threads.delegation_sealed_at,
                   excluded.delegation_sealed_at
                 ),
-                payload_json = CASE
+                managed_launch_json = COALESCE(
+                  orchestration_v2_projection_threads.managed_launch_json,
+                  excluded.managed_launch_json
+                ),
+                payload_json = json_patch(json_remove(CASE
+                  WHEN orchestration_v2_projection_threads.managed_launch_json IS NOT NULL
+                  THEN json_set(
+                    CASE
+                      WHEN orchestration_v2_projection_threads.delegation_sealed_at IS NULL
+                      THEN excluded.payload_json
+                      ELSE json_set(excluded.payload_json, '$.delegationSealedAt', orchestration_v2_projection_threads.delegation_sealed_at)
+                    END,
+                    '$.managedLaunch',
+                    json(orchestration_v2_projection_threads.managed_launch_json)
+                  )
                   WHEN orchestration_v2_projection_threads.delegation_sealed_at IS NOT NULL
                   THEN json_set(
                     excluded.payload_json,
@@ -3081,7 +3135,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     orchestration_v2_projection_threads.delegation_sealed_at
                   )
                   ELSE excluded.payload_json
-                END
+                END, '$.launchedBy'), json_object('launchedBy',
+                  json_extract(orchestration_v2_projection_threads.payload_json, '$.launchedBy')
+                ))
             `;
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
@@ -6483,6 +6539,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               : {}),
             updatedAt: thread.updatedAt,
             archivedAt: thread.archivedAt,
+            ...(thread.managedLaunch === undefined ? {} : { managedLaunch: thread.managedLaunch }),
             settledOverride: thread.settledOverride,
             pendingRuntimeRequest: null,
             limitRecovery: thread.limitRecovery ?? null,
@@ -6646,6 +6703,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.queueHeld') IS NOT 1
                     ELSE 1 END
+                UNION
+                SELECT t.thread_id FROM orchestration_v2_projection_threads AS t
+                WHERE t.managed_launch_json IS NOT NULL AND (
+                  EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs AS r
+                    WHERE r.thread_id = t.thread_id AND r.status = 'queued'
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM orchestration_v2_effect_outbox AS e
+                    WHERE e.thread_id = t.thread_id
+                      AND e.effect_type = 'provider-runtime.continue'
+                      AND e.status IN ('pending', 'running')
+                  )
+                )
                 UNION
                 SELECT thread_id FROM orchestration_v2_projection_runtime_requests
                 WHERE status = 'pending'
@@ -12290,6 +12361,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly pinned_at: string | null;
         readonly pin_order_key: string | null;
         readonly snoozed_until: string | null;
+        readonly managed_child: number;
+        readonly is_managed: number;
+        readonly managed_parent_thread_id: string | null;
+        readonly managed_parent_environment_id: string | null;
+        readonly managed_parent_title: string | null;
         readonly may_be_live: number;
         readonly has_remote_tasks: number;
       }>`
@@ -12308,6 +12384,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${indexedField("$.pinnedAt")} AS pinned_at,
           ${indexedField("$.pinOrderKey")} AS pin_order_key,
           ${indexedField("$.snoozedUntil")} AS snoozed_until,
+          (t.managed_launch_json IS NOT NULL AND t.delegation_sealed_at IS NULL AND (
+            ${indexedField("$.lineage.relationshipToParent")} IS 'subagent'
+            OR ${indexedField("$.delegatedFrom.threadId")} IS NOT NULL
+          )) AS managed_child,
+          (t.managed_launch_json IS NOT NULL) AS is_managed,
+          json_extract(t.managed_launch_json, '$.parentThreadId') AS managed_parent_thread_id,
+          json_extract(t.managed_launch_json, '$.parentEnvironmentId') AS managed_parent_environment_id,
+          json_extract(t.managed_launch_json, '$.parentTitle') AS managed_parent_title,
           -- A superset of isLiveSubagentShell: the sources of its run status, pending request,
           -- and pending background work. Each source is one list for the whole read, found
           -- through its partial index, so finished threads cost no lookups.
@@ -12325,30 +12409,55 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND t.archived_at IS NULL
         ORDER BY t.updated_at ASC, t.thread_id ASC
       `;
-      return rows.map((row): ActiveShellIndexEntry => ({
-        id: ThreadId.make(row.thread_id),
-        projectId: ProjectId.make(row.project_id),
-        lineage: shellIndexLineage(row),
-        ...(row.delegated_from_environment_id === null || row.delegated_from_thread_id === null
-          ? {}
-          : {
-              delegatedFrom: {
+      return rows.map((row): ActiveShellIndexEntry => {
+        const lineage = shellIndexLineage(row);
+        const delegatedFrom =
+          row.delegated_from_environment_id === null || row.delegated_from_thread_id === null
+            ? undefined
+            : {
                 environmentId: EnvironmentId.make(row.delegated_from_environment_id),
                 threadId: ThreadId.make(row.delegated_from_thread_id),
                 title: row.delegated_from_title ?? "",
-              },
-            }),
-        settledOverride:
-          row.settled_override === "settled" || row.settled_override === "active"
-            ? row.settled_override
-            : null,
-        settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
-        pinnedAt: row.pinned_at === null ? null : DateTime.makeUnsafe(row.pinned_at),
-        pinOrderKey: row.pin_order_key,
-        snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
-        mayBeLive: row.may_be_live === 1,
-        hasRemoteTasks: row.has_remote_tasks === 1,
-      }));
+              };
+        const managedParent =
+          row.is_managed === 1
+            ? getManagedLaunchParent({
+                lineage,
+                delegatedFrom,
+                managedLaunch: {
+                  ...(row.managed_parent_thread_id === null
+                    ? {}
+                    : { parentThreadId: ThreadId.make(row.managed_parent_thread_id) }),
+                  ...(row.managed_parent_environment_id === null
+                    ? {}
+                    : {
+                        parentEnvironmentId: EnvironmentId.make(row.managed_parent_environment_id),
+                      }),
+                  ...(row.managed_parent_title === null
+                    ? {}
+                    : { parentTitle: row.managed_parent_title }),
+                },
+              })
+            : undefined;
+        return {
+          id: ThreadId.make(row.thread_id),
+          projectId: ProjectId.make(row.project_id),
+          lineage,
+          ...(delegatedFrom === undefined ? {} : { delegatedFrom }),
+          ...(managedParent === undefined ? {} : { managedParent }),
+          settledOverride:
+            row.settled_override === "settled" || row.settled_override === "active"
+              ? row.settled_override
+              : null,
+          settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
+          pinnedAt: row.pinned_at === null ? null : DateTime.makeUnsafe(row.pinned_at),
+          pinOrderKey: row.pin_order_key,
+          snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
+          ...(row.managed_child === 1 ? { managedChild: true as const } : {}),
+          mayBeLive: row.may_be_live === 1,
+          hasRemoteTasks: row.has_remote_tasks === 1,
+        };
+      });
     }, Effect.mapError(shellSnapshotReadError));
 
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (

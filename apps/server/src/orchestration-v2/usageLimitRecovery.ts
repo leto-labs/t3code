@@ -4,6 +4,7 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ProviderGoalStatus,
 } from "@t3tools/contracts";
+import { isGrantBackedManagedThread } from "../managedLaunch/threadStamp.ts";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
 import {
@@ -31,6 +32,7 @@ export function limitRecoveryCommand(
     thread.status !== "failed" ||
     thread.lastErrorClass !== "usage_limit" ||
     !thread.latestRunId ||
+    isGrantBackedManagedThread(thread) ||
     thread.delegationSealedAt != null ||
     thread.archivedAt !== null ||
     thread.settledOverride === "settled" ||

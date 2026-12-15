@@ -330,8 +330,13 @@ it("sameProvidersIgnoringCheckedAt ignores volatile check stamps but catches rea
     ),
   );
 });
-const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
+const layerTestEnvironmentIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+  getEnvironmentId: Effect.succeed(EnvironmentId.make("ws-test")),
+});
+
+const ReplayTestLayer = Layer.merge(
+  OrchestrationEventStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+  layerTestEnvironmentIdentity,
 );
 
 const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
@@ -1611,6 +1616,7 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
 
 // Build the production RPC layer; unrelated capabilities fail if this test calls them.
 const layerUnusedConfigRpcServices = Layer.mergeAll(
+  layerTestEnvironmentIdentity,
   Layer.mock(BuiltInDrivers.SourceControlDrivers)({ kinds: [], loaded: () => [] }),
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
@@ -4481,7 +4487,16 @@ it.effect.each(["thread", "shell"] as const)(
         Effect.forkChild,
       );
       const fiber = yield* subscription;
-      yield* Deferred.await(readStarted);
+      yield* Effect.raceFirst(
+        Deferred.await(readStarted),
+        Fiber.join(fiber).pipe(
+          Effect.flatMap((exit) =>
+            Exit.isFailure(exit)
+              ? Effect.failCause(exit.cause)
+              : Effect.die("Replay finished before its paged read"),
+          ),
+        ),
+      );
       // A pass publishes its boundary, then deletes the rows it covers.
       yield* sql`
         INSERT INTO orchestration_v2_projection_metadata (

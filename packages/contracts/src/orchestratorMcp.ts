@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { ManagedLaunchStartGrant, ManagedLaunchUtcTimestamp } from "./managedLaunch.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { EnvironmentHostMetrics } from "./environment.ts";
 import {
@@ -196,6 +197,8 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  startGrant: Schema.optional(ManagedLaunchStartGrant),
+  startDeadline: Schema.optional(ManagedLaunchUtcTimestamp),
   beadId: Schema.optional(OrchestrationV2BeadId),
   dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
   clientTag: Schema.optional(OrchestrationV2ClientTag),
@@ -1223,6 +1226,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "delegation_sealed",
       "thread_busy",
       "not_delegated",
+      "pinned",
       "orchestration_error",
       "thread_credential_required",
       "target_required",
