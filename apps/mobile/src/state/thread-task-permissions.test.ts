@@ -334,6 +334,7 @@ describe("mobile task permissions", () => {
         requestId: "approval",
         decision: "decline",
         feedback: "Keep my draft",
+        creationSource: "mobile",
       },
     });
     expect(state.enqueue).not.toHaveBeenCalled();
@@ -632,7 +633,12 @@ describe("mobile task permissions", () => {
     await requests.onRespondToApproval(RuntimeRequestId.make("approval"), "accept");
     expect(state.approve).toHaveBeenCalledWith({
       environmentId: "secondary",
-      input: { threadId: "thread", requestId: "approval", decision: "accept" },
+      input: {
+        threadId: "thread",
+        requestId: "approval",
+        decision: "accept",
+        creationSource: "mobile",
+      },
     });
   });
 
@@ -699,7 +705,12 @@ describe("mobile task permissions", () => {
       await useSelectedThreadRequests().onSubmitUserInput();
       expect(state.answer).toHaveBeenCalledWith({
         environmentId: "secondary",
-        input: { threadId: "thread", requestId: "input", answers: { language: "TypeScript" } },
+        input: {
+          threadId: "thread",
+          requestId: "input",
+          answers: { language: "TypeScript" },
+          creationSource: "mobile",
+        },
       });
     },
   );
@@ -837,7 +848,12 @@ describe("mobile task permissions", () => {
     await requests.onSubmitUserInput();
     expect(state.answer).toHaveBeenCalledWith({
       environmentId: "secondary",
-      input: { threadId: "thread", requestId: "input", answers: { language: "TypeScript" } },
+      input: {
+        threadId: "thread",
+        requestId: "input",
+        answers: { language: "TypeScript" },
+        creationSource: "mobile",
+      },
     });
   });
 });

@@ -396,6 +396,7 @@ export function useSelectedThreadRequests() {
       environmentId: selectedThreadShell.environmentId,
       input: {
         threadId: selectedThreadShell.id,
+        creationSource: "mobile",
         requestId,
         decision,
         ...(feedback === undefined ? {} : { feedback }),
@@ -469,6 +470,7 @@ export function useSelectedThreadRequests() {
       environmentId: selectedThreadShell.environmentId,
       input: {
         threadId: selectedThreadShell.id,
+        creationSource: "mobile",
         requestId: activePendingUserInput.requestId,
         answers: activePendingUserInputAnswers,
         ...questionAnswerModel(activePendingUserInput, selectedThreadShell.modelSelection, pick),

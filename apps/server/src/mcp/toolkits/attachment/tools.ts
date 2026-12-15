@@ -5,7 +5,10 @@ import {
   AttachmentDeleteInput,
 } from "@t3tools/contracts/assets";
 import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestrationV2RunStatus,
+  OrchestrationV2ClientTag,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
@@ -59,6 +62,7 @@ const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
     threadId: Schema.optional(ThreadId),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     message: Schema.optional(Schema.String.check(Schema.isMaxLength(120000))),
+    clientTag: Schema.optional(OrchestrationV2ClientTag),
     attachments: Schema.Array(McpAttachmentInput).check(
       Schema.isMinLength(1),
       Schema.isMaxLength(8),

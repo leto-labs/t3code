@@ -4,6 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { forkMigrationManifest } from "./migrationBuild.ts";
+import { readMigrationLedgers } from "./migrationLedgers.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import RemoveRedundantProjectionIndexes from "./Migrations/056_RemoveRedundantProjectionIndexes.ts";
@@ -32,18 +34,22 @@ describe("V2 preview upgrade", () => {
       yield* seedPreview;
       const imports = yield* sql`SELECT * FROM orchestration_v2_legacy_imports`;
       // The preview ran V2 as migration 53. The upgrade renumbers it to 55 and runs the rest.
-      assert.deepStrictEqual(
-        yield* runMigrations(),
-        migrationManifest.filter(([id]) => id >= 53 && id !== 55),
-      );
+      assert.deepStrictEqual(yield* runMigrations(), [
+        ...migrationManifest
+          .filter(([id]) => id >= 53 && id !== 55)
+          .map(([id, name]) => ["upstream", id, name] as const),
+        ...forkMigrationManifest.map(([id, name]) => ["fork", id, name] as const),
+      ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
-      const history = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-        SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
-      `;
+      const { upstream, fork } = yield* readMigrationLedgers();
       assert.deepStrictEqual(
-        history.map((row) => [row.migration_id, row.name] as const),
+        upstream.map(({ id, name }) => [id, name] as const),
         migrationManifest,
+      );
+      assert.deepStrictEqual(
+        fork.map(({ id, name }) => [id, name] as const),
+        [...forkMigrationManifest],
       );
       assert.deepStrictEqual(
         yield* sql`SELECT created_at FROM effect_sql_migrations WHERE migration_id = 55`,
@@ -73,13 +79,14 @@ describe("V2 preview upgrade", () => {
       });
       yield* runMigrations();
       assert.deepStrictEqual(yield* runMigrations(), []);
-      const history = yield* sql<{
-        readonly migration_id: number;
-        readonly name: string;
-      }>`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
+      const { upstream, fork } = yield* readMigrationLedgers();
       assert.deepStrictEqual(
-        history.map((row) => [row.migration_id, row.name] as const),
+        upstream.map(({ id, name }) => [id, name] as const),
         migrationManifest,
+      );
+      assert.deepStrictEqual(
+        fork.map(({ id, name }) => [id, name] as const),
+        [...forkMigrationManifest],
       );
       const columns = yield* sql<{
         readonly name: string;

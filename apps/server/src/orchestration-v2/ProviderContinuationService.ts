@@ -200,6 +200,7 @@ export const layer = Layer.effectDiscard(
           yield* threads
             .dispatch({
               type: "message.dispatch",
+              origin: "wake",
               commandId,
               threadId: request.threadId,
               messageId: delivery.messageId,
@@ -264,6 +265,7 @@ export const layer = Layer.effectDiscard(
         const dispatch = threads
           .dispatch({
             type: "message.dispatch",
+            origin: "wake",
             commandId,
             threadId: request.threadId,
             messageId,

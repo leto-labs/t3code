@@ -154,6 +154,8 @@ export const layer = McpToolAccess.toLayer(
                 ? { linkedSender: scope.client.senderThread }
                 : {}),
               text: input.message ?? "",
+              origin: "mcp_send",
+              ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
               attachments,
               mode: "auto",
               createdBy: "agent",

@@ -154,7 +154,14 @@ export function withCreationProvenance(
       } = command;
       return { ...rest, ...provenance };
     }
-    case "message.dispatch":
+    case "message.dispatch": {
+      const { scheduledTaskId: _scheduledTaskId, ...rest } = command;
+      return {
+        ...rest,
+        ...provenance,
+        origin: provenance.creationSource === "mobile" ? "human_mobile" : "human_web",
+      };
+    }
     case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":
@@ -208,6 +215,8 @@ export type ThreadManagementTerminalRunStatus = Extract<
 >;
 
 export interface ThreadManagementSendInput {
+  readonly origin?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2MessageOrigin;
+  readonly clientTag?: import("@t3tools/contracts/orchestrationV2").OrchestrationV2ClientTag;
   readonly projectId: ProjectId;
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
@@ -1132,6 +1141,8 @@ const make = Effect.gen(function* () {
       commandId: input.commandId,
       threadId: input.threadId,
       messageId: input.messageId,
+      ...(input.origin === undefined ? {} : { origin: input.origin }),
+      ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),

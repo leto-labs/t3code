@@ -524,7 +524,10 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
       startedAt: null,
       completedAt: null,
     });
-    const requeued = apply(accepted, [event("run.updated", queuedRun), queuedSteer]);
+    const requeued = apply(accepted, [
+      event("run.updated", { ...queuedRun, triggerOrigin: "human_web", clientTag: "steer-tag" }),
+      queuedSteer,
+    ]);
     expect(visibleIds(requeued)).toEqual([reply.id]);
 
     // Servers publish the start's user item and run update in either order.
@@ -535,7 +538,12 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
       inputIntent: "queued_turn",
     });
     expect(visibleIds(apply(requeued, [dispatchedSteer, starting]))).toEqual([steer.id, reply.id]);
-    expect(visibleIds(apply(requeued, [starting, dispatchedSteer]))).toEqual([steer.id, reply.id]);
+    const started = apply(requeued, [starting, dispatchedSteer]);
+    expect(visibleIds(started)).toEqual([steer.id, reply.id]);
+    expect(started?.runs.find((run) => run.id === queuedRunId)).toMatchObject({
+      triggerOrigin: "human_web",
+      clientTag: "steer-tag",
+    });
     const delivered = apply(requeued, [dispatchedSteer, starting])!;
     expect(restoreCachedProjectionVisibility(delivered)).toBe(delivered);
     const stale = {

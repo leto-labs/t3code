@@ -12,9 +12,10 @@ import packageJson from "../../package.json" with { type: "json" };
 import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
 import {
   BUILD_MIGRATION_HEAD,
-  checkMigrationHistory,
+  checkMigrationLedgers,
   LATEST_DEADLINE_BREAKING_MIGRATION_ID,
 } from "../persistence/Migrations.ts";
+import { BUILD_FORK_MIGRATION_HEAD } from "../persistence/migrationBuild.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { bootServiceUnitPath } from "./bootService.ts";
 import {
@@ -155,10 +156,14 @@ export function runServicePreflight(input: {
     };
   }
   if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
-  const { reason, latest = 0 } = checkMigrationHistory(recorded);
-  if (reason) return { status: "blocked", version, reason };
+  const checked = checkMigrationLedgers(recorded);
+  if (checked.reason !== undefined) return { status: "blocked", version, reason: checked.reason };
+  const { latest, forkHead } = checked;
 
-  if (trial === undefined || latest >= BUILD_MIGRATION_HEAD) {
+  if (
+    trial === undefined ||
+    (latest >= BUILD_MIGRATION_HEAD && forkHead >= BUILD_FORK_MIGRATION_HEAD)
+  ) {
     return { status: "ready", version, launcherProtocol };
   }
   const { launcherVersion, lastUpdate, liveBytes } = trial;

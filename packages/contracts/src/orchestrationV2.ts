@@ -113,6 +113,33 @@ export const OrchestrationV2CreationSource = Schema.Literals([
 ]);
 export type OrchestrationV2CreationSource = typeof OrchestrationV2CreationSource.Type;
 
+export const OrchestrationV2MessageOrigin = Schema.Literals([
+  "human_web",
+  "human_mobile",
+  "human_async_answer",
+  "mcp_async_answer",
+  "mcp_send",
+  "mcp_launch",
+  "delegated_task",
+  "scheduled_task",
+  "wake",
+  "recovery",
+  "workflow",
+  "system",
+]);
+export type OrchestrationV2MessageOrigin = typeof OrchestrationV2MessageOrigin.Type;
+
+const ORCHESTRATION_V2_CLIENT_TAG_MAX_LENGTH = 128;
+export const OrchestrationV2ClientTag = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(ORCHESTRATION_V2_CLIENT_TAG_MAX_LENGTH),
+);
+export type OrchestrationV2ClientTag = typeof OrchestrationV2ClientTag.Type;
+
+const MessageOriginFields = {
+  origin: Schema.optional(OrchestrationV2MessageOrigin),
+  clientTag: Schema.optional(OrchestrationV2ClientTag),
+} as const;
+
 export const OrchestrationV2ThreadHistoryOrigin = Schema.Literals(["native", "v1_import"]);
 export type OrchestrationV2ThreadHistoryOrigin = typeof OrchestrationV2ThreadHistoryOrigin.Type;
 
@@ -971,6 +998,8 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
+  triggerOrigin: Schema.optional(OrchestrationV2MessageOrigin),
+  clientTag: Schema.optional(OrchestrationV2ClientTag),
   id: RunId,
   threadId: ThreadId,
   ordinal: PositiveInt,
@@ -1791,6 +1820,7 @@ export const OrchestrationV2MessageMediaSizes = Schema.Record(Schema.String, Ass
 export type OrchestrationV2MessageMediaSizes = typeof OrchestrationV2MessageMediaSizes.Type;
 
 export const OrchestrationV2ConversationMessage = Schema.Struct({
+  ...MessageOriginFields,
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -2279,6 +2309,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       ...base,
       ...OrchestrationV2CreationFields,
       type: Schema.Literal("user_message"),
+      ...MessageOriginFields,
       messageId: MessageId,
       scheduledTaskId: Schema.optional(ScheduledTaskId),
       senderThreadId: Schema.optional(ThreadId),
@@ -3699,6 +3730,7 @@ export const OrchestrationV2Command = Schema.Union([
      */
     initialMessage: Schema.optional(
       Schema.Struct({
+        ...MessageOriginFields,
         messageId: MessageId,
         text: Schema.String,
         attachments: Schema.Array(ChatAttachment),
@@ -3975,6 +4007,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
+    ...MessageOriginFields,
     notification: Schema.optional(OrchestrationV2Notification),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
@@ -4116,6 +4149,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
+    clientTag: Schema.optional(OrchestrationV2ClientTag),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
@@ -4166,6 +4200,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    clientTag: Schema.optional(OrchestrationV2ClientTag),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     parentThreadId: ThreadId,
@@ -4655,6 +4690,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
   initialMessage: Schema.optional(
     Schema.Struct({
+      clientTag: Schema.optional(OrchestrationV2ClientTag),
       messageId: Schema.optional(MessageId),
       text: Schema.String,
       context: Schema.optional(OrchestrationMessageContext),
