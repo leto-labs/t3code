@@ -54,7 +54,10 @@ describe("Spec: Delegated Completion Delivery", () => {
         Story.emit(Provider.assistantMessage(first, "RESULT_ONE")),
         Story.emit(Provider.turnCompleted(first)),
         Story.call(Provider.steerTurn, { threadId: parent }),
-        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.fail(Provider.steerTurn, (call) => {
+          assert.isTrue(call.raw.isDelegatedCompletion);
+          return Provider.steerDeclined()(call);
+        }),
 
         // Second child finishes while wake is queued -> batched into the same queued wake.
         Story.emit(Provider.assistantMessage(second, "RESULT_TWO")),

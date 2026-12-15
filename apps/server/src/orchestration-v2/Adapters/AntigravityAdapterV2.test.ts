@@ -27,6 +27,7 @@ import {
   sentMessageFromToolItem,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
+import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -57,13 +58,18 @@ import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravity
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerConfig from "../../config.ts";
+import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import * as CommandOutputHub from "../CommandOutputHub.ts";
 import * as EventSink from "../EventSink.ts";
 import * as EventStore from "../EventStore.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
+import * as ProviderSessionManager from "../ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
 import { makeTurnInput } from "./AcpAdapterV2.testkit.ts";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -2042,6 +2048,11 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
       readonly release: Deferred.Deferred<void>;
       readonly reconcileChecked: Deferred.Deferred<void>;
     };
+    readonly holdPromptUntilCancelled?: boolean;
+    readonly holdCancelUntilReleased?: boolean;
+    readonly holdThirdPrompt?: boolean;
+    readonly omitInitialUsage?: boolean;
+    readonly secondPromptFailsOnCancel?: EffectAcpSchema.SessionUpdate;
   },
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -2064,12 +2075,16 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     rawInput: { CommandLine: "node fetch_throughput.mjs", ...commandInput },
   } as const;
   let cancels = 0;
+  const cancelRequested = yield* Deferred.make<void>();
+  const releaseCancel = yield* Deferred.make<void>();
+  const cancelled = yield* Deferred.make<void>();
   const prompts: Array<{
     readonly prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>;
     readonly released: Deferred.Deferred<void> | undefined;
   }> = [];
   const steered = yield* Deferred.make<void>();
   const releaseSteer = yield* Deferred.make<void>();
+  const releaseThirdPrompt = yield* Deferred.make<void>();
   let terminate: AntigravityAdapterV2RuntimeInput["onTermination"];
   const usage = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
   const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
@@ -2103,8 +2118,13 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         Effect.provideService(SecureRandom.SecureRandom, crypto),
         Effect.map((runtime): RuntimeService => ({
           ...runtime,
-          cancel: Effect.sync(() => {
+          cancel: Effect.gen(function* () {
             cancels += 1;
+            yield* Deferred.succeed(cancelRequested, undefined);
+            if (options?.holdCancelUntilReleased === true) {
+              yield* Deferred.await(releaseCancel);
+            }
+            yield* Deferred.succeed(cancelled, undefined);
           }),
           handleSessionUpdate: (handler) =>
             Effect.sync(() => {
@@ -2125,6 +2145,19 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                 yield* Deferred.succeed(promptOptions.dispatched, undefined);
               }
               if (prompts.length > 1) {
+                if (options?.secondPromptFailsOnCancel !== undefined) {
+                  yield* send(options.secondPromptFailsOnCancel);
+                  yield* send({
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Waiting on a second schedule." },
+                  });
+                  yield* send(usage);
+                  yield* Deferred.await(cancelled);
+                  return yield* new EffectAcpErrors.AcpTransportError({
+                    detail: "cancel timed out and killed process",
+                    cause: "cancel-timeout",
+                  });
+                }
                 yield* Deferred.succeed(steered, undefined);
                 if (options?.onSteerPrompt !== undefined) {
                   const handled = yield* options.onSteerPrompt({
@@ -2134,7 +2167,11 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                   });
                   if (handled !== undefined) return handled;
                 }
-                yield* Deferred.await(releaseSteer);
+                if (options?.holdThirdPrompt === true && prompts.length >= 3) {
+                  yield* Deferred.await(releaseThirdPrompt);
+                } else {
+                  yield* Deferred.await(releaseSteer);
+                }
                 return { stopReason: "end_turn" as const };
               }
               if (options?.initialToolCalls !== undefined) {
@@ -2161,7 +2198,13 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                   content: { type: "text", text: "I'll render once the fetch finishes." },
                 });
               }
-              if (options?.skipInitialUsage !== true) yield* send(usage);
+              if (options?.skipInitialUsage !== true && options?.omitInitialUsage !== true) {
+                yield* send(usage);
+              }
+              if (options?.holdPromptUntilCancelled === true) {
+                yield* Deferred.await(cancelled);
+                return { stopReason: "cancelled" as const };
+              }
               if (steering?.holdsFirstPrompt === true) yield* Deferred.await(steered);
               return { stopReason: "end_turn" as const };
             }),
@@ -2174,88 +2217,79 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   };
   const finalizeGate = options?.finalizeGate;
   const trailingTranscriptGate = options?.trailingTranscriptGate;
-  const baseFlavor =
-    options === undefined
-      ? undefined
-      : makeAntigravityAcpAdapterFlavor({
-          ...adapterOptions,
-          random: crypto,
-          fileSystem: yield* FileSystem.FileSystem,
-          path,
-          host: yield* ProviderHost.ProviderHost,
-        });
-  const adapter =
-    baseFlavor === undefined
-      ? yield* makeAntigravityAdapterV2(adapterOptions)
-      : yield* makeAcpAdapterV2({
-          instanceId,
-          flavor: {
-            ...baseFlavor,
-            ...(options?.hasPendingReply === undefined
-              ? {}
-              : { hasPendingReply: () => options.hasPendingReply!() }),
-            ...(finalizeGate === undefined
+  const baseFlavor = makeAntigravityAcpAdapterFlavor({
+    ...adapterOptions,
+    random: crypto,
+    fileSystem: yield* FileSystem.FileSystem,
+    path,
+    host: yield* ProviderHost.ProviderHost,
+  });
+  const adapter = yield* makeAcpAdapterV2({
+    instanceId,
+    flavor: {
+      ...baseFlavor,
+      ...(options?.hasPendingReply === undefined
+        ? {}
+        : { hasPendingReply: () => options.hasPendingReply!() }),
+      ...(finalizeGate === undefined
+        ? {}
+        : {
+            executedModel: () =>
+              Deferred.succeed(finalizeGate.reached, undefined).pipe(
+                Effect.andThen(Deferred.await(finalizeGate.release)),
+                Effect.as(undefined),
+              ),
+          }),
+      ...(trailingTranscriptGate === undefined
+        ? {}
+        : {
+            ...(baseFlavor.readSubagentTranscript === undefined
               ? {}
               : {
-                  executedModel: () =>
-                    Deferred.succeed(finalizeGate.reached, undefined).pipe(
-                      Effect.andThen(Deferred.await(finalizeGate.release)),
-                      Effect.as(undefined),
+                  readSubagentTranscript: (readInput) =>
+                    Effect.gen(function* () {
+                      if (readInput.finalize && (yield* Ref.get(trailingTranscriptGate.armed))) {
+                        yield* Ref.set(trailingTranscriptGate.armed, false);
+                        yield* Deferred.succeed(trailingTranscriptGate.reached, undefined);
+                        yield* Deferred.await(trailingTranscriptGate.release);
+                      }
+                      return yield* baseFlavor.readSubagentTranscript!(readInput);
+                    }),
+                }),
+            ...(baseFlavor.subagentsOutlivingPrompt === undefined
+              ? {}
+              : {
+                  subagentsOutlivingPrompt: (queryInput) =>
+                    baseFlavor.subagentsOutlivingPrompt!(queryInput).pipe(
+                      Effect.tap((working) =>
+                        Effect.gen(function* () {
+                          if (
+                            working.length > 0 &&
+                            (yield* Deferred.isDone(trailingTranscriptGate.reached))
+                          ) {
+                            yield* Deferred.succeed(
+                              trailingTranscriptGate.reconcileChecked,
+                              undefined,
+                            );
+                          }
+                        }),
+                      ),
                     ),
                 }),
-            ...(trailingTranscriptGate === undefined
-              ? {}
-              : {
-                  ...(baseFlavor.readSubagentTranscript === undefined
-                    ? {}
-                    : {
-                        readSubagentTranscript: (readInput) =>
-                          Effect.gen(function* () {
-                            if (
-                              readInput.finalize &&
-                              (yield* Ref.get(trailingTranscriptGate.armed))
-                            ) {
-                              yield* Ref.set(trailingTranscriptGate.armed, false);
-                              yield* Deferred.succeed(trailingTranscriptGate.reached, undefined);
-                              yield* Deferred.await(trailingTranscriptGate.release);
-                            }
-                            return yield* baseFlavor.readSubagentTranscript!(readInput);
-                          }),
-                      }),
-                  ...(baseFlavor.subagentsOutlivingPrompt === undefined
-                    ? {}
-                    : {
-                        subagentsOutlivingPrompt: (queryInput) =>
-                          baseFlavor.subagentsOutlivingPrompt!(queryInput).pipe(
-                            Effect.tap((working) =>
-                              Effect.gen(function* () {
-                                if (
-                                  working.length > 0 &&
-                                  (yield* Deferred.isDone(trailingTranscriptGate.reached))
-                                ) {
-                                  yield* Deferred.succeed(
-                                    trailingTranscriptGate.reconcileChecked,
-                                    undefined,
-                                  );
-                                }
-                              }),
-                            ),
-                          ),
-                      }),
-                }),
-          },
-          selfInvocation,
-          ...(adapterOptions.continuationRequests === undefined
-            ? {}
-            : { continuationRequests: adapterOptions.continuationRequests }),
-          testHooks: {
-            afterPromptCallback: () => Queue.offer(promptCallbacks, undefined),
-            onDeferredFinalizeScheduled: (debounce) => Queue.offer(scheduledFinalizes, debounce),
-            afterPromptSettledWithBackgroundWork: () =>
-              Queue.offer(promptSettledWithBackgroundWork, undefined),
-            onPromptInactivityCheck: (outcome) => Queue.offer(inactivityChecks, outcome),
-          },
-        });
+          }),
+    },
+    selfInvocation,
+    ...(adapterOptions.continuationRequests === undefined
+      ? {}
+      : { continuationRequests: adapterOptions.continuationRequests }),
+    testHooks: {
+      afterPromptCallback: () => Queue.offer(promptCallbacks, undefined),
+      onDeferredFinalizeScheduled: (debounce) => Queue.offer(scheduledFinalizes, debounce),
+      afterPromptSettledWithBackgroundWork: () =>
+        Queue.offer(promptSettledWithBackgroundWork, undefined),
+      onPromptInactivityCheck: (outcome) => Queue.offer(inactivityChecks, outcome),
+    },
+  });
   const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
     runtimeMode: options?.runtimeMode ?? "full-access",
     interactionMode: "default",
@@ -2333,9 +2367,13 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     });
 
   return {
+    adapter,
     session,
+    events,
     providerThread,
     threadId,
+    modelSelection,
+    runtimePolicy,
     command,
     usage,
     offers,
@@ -2344,24 +2382,36 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     promptCallbacks,
     inactivityChecks,
     send,
-    events,
     startTurn,
     until,
     throughTerminal: until((event) => event.type === "turn.terminal"),
-    // The reply before end_turn closes when the prompt settles, held open or not.
-    throughPromptSettled: until(
-      (event) =>
-        event.type === "turn_item.updated" &&
-        event.turnItem.type === "assistant_message" &&
-        event.turnItem.status === "completed",
-    ),
+    // Wait for the actual prompt settlement callback, not just the earlier usage_update close.
+    throughPromptSettled: Effect.gen(function* () {
+      const before = yield* until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "assistant_message" &&
+          event.turnItem.status === "completed",
+      );
+      yield* Queue.take(promptCallbacks);
+      const rest = yield* Queue.takeAll(events);
+      const terminalIndex = rest.findIndex((event) => event.type === "turn.terminal");
+      if (terminalIndex === -1) return [...before, ...rest];
+      for (const deferred of rest.slice(terminalIndex)) {
+        yield* Queue.offer(events, deferred);
+      }
+      return [...before, ...rest.slice(0, terminalIndex)];
+    }),
     requestPermission: (...args: Parameters<NonNullable<typeof requestPermission>>) =>
       requestPermission === undefined
         ? Effect.die("the adapter must handle permission requests")
         : requestPermission(...args),
     cancels: () => cancels,
+    awaitCancel: Deferred.await(cancelRequested),
+    releaseCancel: Deferred.succeed(releaseCancel, undefined),
     prompts,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
+    releaseThirdPrompt: Deferred.succeed(releaseThirdPrompt, undefined),
     runtimeDies: Effect.suspend(
       () =>
         terminate?.(
@@ -2514,6 +2564,981 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         commandItem?.type === "turn_item.updated" && commandItem.turnItem.status === "completed",
         "the silent command is no longer left as live activity on a settled run",
       );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "does not keep a 3-hour Run schedule open, lets queued turns run, preserves tool ownership, and wakes a continuation run when it fires",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          initialToolCalls: [
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_schedule_3h",
+              kind: "other",
+              title: "Run schedule",
+              status: "in_progress",
+              rawInput: { DurationSeconds: 10800, Prompt: "3-hour timer fired" },
+            },
+          ],
+        });
+        const { session, usage, offers, send, startTurn, until, throughTerminal } = opened;
+
+        yield* startTurn(1, false);
+        const firstRun = yield* throughTerminal;
+        const firstTerminal = firstRun.at(-1);
+        assert.equal(
+          firstTerminal?.type === "turn.terminal" && firstTerminal.status,
+          "completed",
+          "a 3-hour Run schedule must finalize its run immediately once the prompt settles",
+        );
+        assert.lengthOf(offers, 0);
+        assert.isTrue(
+          yield* session.hasPendingBackgroundWork!,
+          "the detached 3-hour schedule must keep the session pinned against idle release",
+        );
+
+        // A queued message (such as an hourly heartbeat) must run without waiting on the 3h timer.
+        yield* opened.releaseSteer;
+        yield* startTurn(2, false);
+        const secondRun = yield* throughTerminal;
+        const secondTerminal = secondRun.at(-1);
+        assert.equal(
+          secondTerminal?.type === "turn.terminal" && secondTerminal.status,
+          "completed",
+          "queued messages must not be starved by a 3-hour Run schedule",
+        );
+        assert.lengthOf(opened.prompts, 2);
+        assert.isTrue(
+          yield* session.hasPendingBackgroundWork!,
+          "a later turn finishing must not drop the earlier detached schedule pin",
+        );
+
+        // When the 3-hour timer fires later, its status-only update stays on run 1 while
+        // post-settle continuation wakes a fresh run for the reply.
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_3h",
+          status: "completed",
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Three-hour timer fired." },
+        });
+        yield* send(usage);
+        assert.lengthOf(offers, 1, "the fired 3-hour schedule must offer a continuation run");
+        yield* offers[0]!.dispatchIfCurrent!(Effect.void);
+
+        yield* startTurn(3, true);
+        yield* TestClock.adjust("3 seconds");
+        const wakeRun = yield* until((event) => event.type === "turn.terminal");
+        const wakeTerminal = wakeRun.at(-1);
+        assert.equal(wakeTerminal?.type === "turn.terminal" && wakeTerminal.status, "completed");
+        assert.include(
+          JSON.stringify(wakeRun),
+          "Three-hour timer fired.",
+          "the continuation run carries the timer wake reply",
+        );
+        const scheduleUpdates = wakeRun.filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_3h",
+        );
+        assert.isAtLeast(scheduleUpdates.length, 1);
+        for (const event of scheduleUpdates) {
+          assert.equal(
+            event.type === "turn_item.updated" && event.turnItem.runId,
+            RunId.make("run-antigravity-wake-1"),
+            "the late schedule update must stay attached to its originating run",
+          );
+          assert.equal(event.type === "turn_item.updated" && event.turnItem.title, "Run schedule");
+          assert.include(
+            JSON.stringify(event),
+            "10800",
+            "the late status-only update must preserve the original schedule input",
+          );
+        }
+        assert.isFalse(
+          yield* session.hasPendingBackgroundWork!,
+          "once the detached schedule completes and wakes, the session may idle-release",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "keeps a detached timer continuation open for a delayed first reply and ignores repeated terminal updates",
+    () =>
+      Effect.gen(function* () {
+        const { session, events, usage, offers, send, startTurn, until } =
+          yield* openSessionWithRunningCommand({}, undefined, undefined, {
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_3h_delayed",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 10800, Prompt: "Delayed wake reply" },
+              },
+            ],
+          });
+
+        yield* startTurn(1, false);
+        const firstRun = yield* until((event) => event.type === "turn.terminal");
+        assert.equal(firstRun.at(-1)?.type, "turn.terminal");
+
+        // Timer completes before the agent starts streaming its wake reply.
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_3h_delayed",
+          status: "completed",
+        });
+        assert.lengthOf(
+          offers,
+          1,
+          "transitioning from live to completed must offer one continuation",
+        );
+        yield* offers[0]!.dispatchIfCurrent!(Effect.void);
+
+        // Continuation starts immediately, before the first reply chunk arrives.
+        yield* startTurn(2, true);
+        yield* TestClock.adjust("10 seconds");
+        const beforeReply = yield* Queue.clear(events);
+        assert.isFalse(
+          beforeReply.some((event) => event.type === "turn.terminal"),
+          "a detached timer continuation must stay open past the 3s debounce while awaiting its first reply",
+        );
+
+        // Delayed first reply arrives 10s later and closes cleanly after usage_update.
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Delayed 3h wake reply." },
+        });
+        yield* send(usage);
+        yield* TestClock.adjust("3 seconds");
+        const wakeRun = yield* until((event) => event.type === "turn.terminal");
+        const wakeTerminal = wakeRun.at(-1);
+        assert.equal(wakeTerminal?.type === "turn.terminal" && wakeTerminal.status, "completed");
+        assert.include(JSON.stringify(wakeRun), "Delayed 3h wake reply.");
+
+        // A repeated terminal update on the already-completed timer must not queue a second continuation.
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_3h_delayed",
+          status: "completed",
+        });
+        assert.lengthOf(
+          offers,
+          1,
+          "repeated terminal updates on a detached timer must not queue a second continuation",
+        );
+        assert.isFalse(yield* session.hasPendingBackgroundWork!);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "keeps a 3-hour Run schedule alive across ProviderSessionManager idle release and delivers its wake",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          initialToolCalls: [
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_schedule_3h_psm",
+              kind: "other",
+              title: "Run schedule",
+              status: "in_progress",
+              rawInput: { DurationSeconds: 10800, Prompt: "3-hour PSM timer fired" },
+            },
+          ],
+        });
+        const { adapter, modelSelection, runtimePolicy, usage, offers, send } = opened;
+        const threadId = ThreadId.make("thread-antigravity-wake-psm");
+        const sessionId = ProviderSessionId.make("provider-session-antigravity-wake-psm");
+        const managerLayer = ProviderSessionManager.layerWithOptions({
+          idleTimeoutMs: 2 * 60 * 1000,
+          maxIdlePinMs: 4 * 60 * 60 * 1000,
+        }).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              ProviderAdapterRegistry.layerSingle(adapter),
+              Layer.mock(CommandOutputHub.CommandOutputHub)({}),
+              ThreadCommandExecutor.layer,
+              Layer.mock(EventSink.EventSinkV2)({ write: () => Effect.succeed([]) }),
+              IdAllocator.layer,
+              Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+                ingestNormalized: () => Effect.succeed([]),
+              }),
+              Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+                issue: () =>
+                  Effect.succeed({
+                    config: {
+                      endpointUrl: "http://127.0.0.1:0/mcp",
+                      authorization: "Bearer test-token",
+                    },
+                  } as never),
+                revokeProviderSession: () => Effect.void,
+                revokeThread: () => Effect.void,
+              }),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                findThread: () =>
+                  Effect.succeed({
+                    id: threadId,
+                    deletedAt: null,
+                    lineage: {
+                      parentThreadId: null,
+                      relationshipToParent: null,
+                      rootThreadId: threadId,
+                    },
+                  } as never),
+                getThread: () =>
+                  Effect.succeed({
+                    id: threadId,
+                    lineage: {
+                      parentThreadId: null,
+                      relationshipToParent: null,
+                      rootThreadId: threadId,
+                    },
+                  } as never),
+                getThreadShell: () =>
+                  Effect.succeed({
+                    id: threadId,
+                    lineage: {
+                      parentThreadId: null,
+                      relationshipToParent: null,
+                      rootThreadId: threadId,
+                    },
+                  } as never),
+                getThreadRecords: () =>
+                  Effect.succeed({
+                    thread: null,
+                    runs: [],
+                    attempts: [],
+                    nodes: [],
+                    messages: [],
+                    providerThreads: [],
+                    providerTurns: [],
+                    turnItems: [],
+                    subagents: [],
+                    runtimeRequests: [],
+                    plans: [],
+                    checkpoints: [],
+                    contextTransfers: [],
+                  } as never),
+              }),
+              ProviderInstallationGate.layer,
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const managedSession = yield* manager.open({
+            threadId,
+            providerSessionId: sessionId,
+            modelSelection,
+            runtimePolicy,
+          });
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          yield* managedSession.events.pipe(
+            Stream.runForEach((event) => Queue.offer(events, event)),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          const providerThread = yield* managedSession.ensureThread({
+            threadId,
+            modelSelection,
+            runtimePolicy,
+          });
+          const now = yield* DateTime.now;
+          yield* managedSession.startTurn({
+            appThread: {
+              createdBy: "user",
+              creationSource: "web",
+              id: threadId,
+              projectId: ProjectId.make("project-antigravity-wake"),
+              title: "Antigravity wake PSM",
+              providerInstanceId: modelSelection.instanceId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: process.cwd(),
+              activeProviderThreadId: providerThread.id,
+              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+            threadId,
+            runId: RunId.make("run-antigravity-psm-1"),
+            runOrdinal: 1,
+            providerTurnOrdinal: 1,
+            attemptId: RunAttemptId.make("attempt-antigravity-psm-1"),
+            rootNodeId: NodeId.make("node-antigravity-psm-1"),
+            providerThread,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make("message-antigravity-psm-1"),
+              text: "schedule a 3h check",
+              attachments: [],
+            },
+            modelSelection,
+            runtimePolicy,
+          });
+          // Wait for run 1 to finish immediately.
+          while (true) {
+            const event = yield* Queue.take(events);
+            if (event.type === "turn.terminal" && event.runOrdinal === 1) break;
+          }
+
+          // Advance 3 hours in steps past the 2-minute idle timeout: session must stay open.
+          for (let step = 0; step < 6; step += 1) {
+            yield* TestClock.adjust("30 minutes");
+          }
+          assert.isTrue(
+            Option.isSome(yield* manager.get(sessionId)),
+            "ProviderSessionManager must keep the session open while a detached 3-hour schedule is live",
+          );
+
+          // Timer fires at 3 hours: continuation offer arrives on the still-live session.
+          yield* send({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call_schedule_3h_psm",
+            status: "completed",
+          });
+          yield* send({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "3h PSM timer fired." },
+          });
+          yield* send(usage);
+          assert.lengthOf(offers, 1, "the live session must offer a continuation run at 3 hours");
+          yield* offers[0]!.dispatchIfCurrent!(Effect.void);
+
+          // Deliver the continuation run so buffered wake output drains, then verify idle release.
+          yield* managedSession.startTurn({
+            appThread: {
+              createdBy: "user",
+              creationSource: "web",
+              id: threadId,
+              projectId: ProjectId.make("project-antigravity-wake"),
+              title: "Antigravity wake PSM",
+              providerInstanceId: modelSelection.instanceId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: process.cwd(),
+              activeProviderThreadId: providerThread.id,
+              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+            threadId,
+            runId: RunId.make("run-antigravity-psm-2"),
+            runOrdinal: 2,
+            providerTurnOrdinal: 2,
+            attemptId: RunAttemptId.make("attempt-antigravity-psm-2"),
+            rootNodeId: NodeId.make("node-antigravity-psm-2"),
+            providerThread,
+            message: {
+              createdBy: "agent",
+              creationSource: "provider",
+              messageId: MessageId.make("message-antigravity-psm-2"),
+              text: "3-hour wake",
+              attachments: [],
+            },
+            modelSelection,
+            runtimePolicy,
+          });
+          yield* TestClock.adjust("3 seconds");
+          let sawWakeText = false;
+          while (true) {
+            const event = yield* Queue.take(events);
+            if (
+              event.type === "turn_item.updated" &&
+              event.turnItem.type === "assistant_message" &&
+              event.turnItem.text.includes("3h PSM timer fired.")
+            ) {
+              sawWakeText = true;
+            }
+            if (event.type === "turn.terminal" && event.runOrdinal === 2) break;
+          }
+          assert.isTrue(sawWakeText, "the continuation run must deliver the 3-hour wake output");
+
+          // Once the detached schedule and its wake run have completed, the session releases on idle.
+          yield* TestClock.adjust("35 minutes");
+          assert.isTrue(
+            Option.isNone(yield* manager.get(sessionId)),
+            "ProviderSessionManager must release the session on idle once the detached schedule and wake run complete",
+          );
+        }).pipe(Effect.provide(managerLayer));
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps a normal short one-shot Run schedule wake in the same run", () =>
+    Effect.gen(function* () {
+      const { events, usage, offers, send, startTurn, until, throughPromptSettled } =
+        yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          initialToolCalls: [
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_schedule_short_ok",
+              kind: "other",
+              title: "Run schedule",
+              status: "in_progress",
+              rawInput: { DurationSeconds: 60, Prompt: "Short wait" },
+            },
+          ],
+        });
+      yield* startTurn(1, false);
+      yield* throughPromptSettled;
+      yield* TestClock.adjust("30 seconds");
+      const midWait = yield* Queue.clear(events);
+      assert.isFalse(
+        midWait.some((event) => event.type === "turn.terminal"),
+        "a 60s one-shot schedule must keep its run open while waiting",
+      );
+
+      yield* send({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call_schedule_short_ok",
+        status: "completed",
+      });
+      yield* send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Short timer fired in-run." },
+      });
+      yield* send(usage);
+      yield* TestClock.adjust("3 seconds");
+      const run = yield* until((event) => event.type === "turn.terminal");
+      assert.include(JSON.stringify(run), "Short timer fired in-run.");
+      assert.lengthOf(offers, 0);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("bounds a silent short one-shot Run schedule with the post-settle hold timeout", () =>
+    Effect.gen(function* () {
+      const { events, offers, startTurn, until, throughPromptSettled } =
+        yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          initialToolCalls: [
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_schedule_short",
+              kind: "other",
+              title: "Run schedule",
+              status: "in_progress",
+              rawInput: { DurationSeconds: 60, Prompt: "Short wait" },
+            },
+          ],
+        });
+      yield* startTurn(1, false);
+      const prompt = yield* throughPromptSettled;
+      yield* TestClock.adjust("20 minutes");
+      const beforeExpiry = yield* Queue.clear(events);
+      assert.isFalse(
+        beforeExpiry.some((event) => event.type === "turn.terminal"),
+        "the short one-shot schedule must still hold the run open before the 30-minute hold bound",
+      );
+      yield* TestClock.adjust("11 minutes");
+      const run = yield* until((event) => event.type === "turn.terminal");
+      const terminal = run.at(-1);
+      assert.equal(
+        terminal?.type === "turn.terminal" && terminal.status,
+        "completed",
+        "a lost short schedule wake must still finalize at the bounded hold timeout",
+      );
+      assert.lengthOf(offers, 0);
+      const scheduleItem = [...prompt, ...beforeExpiry, ...run].findLast(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === "call_schedule_short",
+      );
+      assert.isTrue(
+        scheduleItem?.type === "turn_item.updated" && scheduleItem.turnItem.status === "completed",
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "cancels an unsettled prompt held only by a long native Run schedule after the grace window, declines late steers cleanly, and consumes late schedule updates",
+    () =>
+      Effect.gen(function* () {
+        const {
+          session,
+          events,
+          offers,
+          providerThread,
+          send,
+          startTurn,
+          until,
+          cancels,
+          releaseSteer,
+        } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: false },
+          {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_23h",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 83340, Prompt: "Next morning check" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_23h",
+        );
+        yield* TestClock.adjust("20 seconds");
+        const beforeGrace = yield* Queue.clear(events);
+        assert.isFalse(
+          beforeGrace.some((event) => event.type === "turn.terminal"),
+          "grace window should not cancel before 30 seconds",
+        );
+        assert.equal(cancels(), 0);
+
+        yield* TestClock.adjust("15 seconds");
+        const finished = yield* until((event) => event.type === "turn.terminal");
+        const terminal = finished.at(-1);
+        assert.isTrue(terminal?.type === "turn.terminal");
+        if (terminal?.type !== "turn.terminal") return;
+        assert.equal(
+          terminal.status,
+          "completed",
+          "turn must finalize completed so queued turns drain without holding the queue",
+        );
+        assert.equal(cancels(), 1);
+        const scheduleItem = finished.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_23h",
+        );
+        assert.isTrue(
+          scheduleItem?.type === "turn_item.updated" && scheduleItem.turnItem.status === "failed",
+        );
+        assert.include(JSON.stringify(scheduleItem), "schedule_task");
+
+        // A steer racing auto-cancellation must receive ProviderAdapterSteerDeclinedError so
+        // EffectWorker re-queues it as a follow-up instead of dropping it.
+        const steerExit = yield* session
+          .steerTurn({
+            threadId: ThreadId.make("thread-antigravity-wake"),
+            runId: RunId.make("run-antigravity-wake-1"),
+            providerThread,
+            providerTurnId: terminal.providerTurnId,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make("message-steer-after-cancel"),
+              text: "follow up while cancelling",
+              attachments: [],
+            },
+          })
+          .pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(steerExit));
+        if (Exit.isFailure(steerExit)) {
+          const error = Cause.squash(steerExit.cause);
+          assert.equal(
+            (error as { readonly _tag?: string })._tag,
+            "ProviderAdapterSteerDeclinedError",
+          );
+        }
+
+        // A late update for the cancelled schedule while idle must not offer a wake or emit an item.
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_23h",
+          status: "completed",
+        });
+        assert.lengthOf(offers, 0);
+        const idleEvents = yield* Queue.clear(events);
+        assert.isFalse(
+          idleEvents.some(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === "call_schedule_23h",
+          ),
+        );
+
+        // A late update during the next turn must also be consumed rather than rewriting run 2.
+        yield* startTurn(2, false);
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_23h",
+          status: "failed",
+        });
+        yield* releaseSteer;
+        const secondTurn = yield* until((event) => event.type === "turn.terminal");
+        const secondTerminal = secondTurn.at(-1);
+        assert.equal(
+          secondTerminal?.type === "turn.terminal" && secondTerminal.status,
+          "completed",
+        );
+        assert.isFalse(
+          secondTurn.some(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === "call_schedule_23h",
+          ),
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "cleans up earlier detached schedules when a detached-schedule cancel fails the prompt with a transport error",
+    () =>
+      Effect.gen(function* () {
+        const { session, startTurn, until } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_earlier_3h",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 10800, Prompt: "Earlier 3h timer" },
+              },
+            ],
+            secondPromptFailsOnCancel: {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_schedule_second_23h",
+              kind: "other",
+              title: "Run schedule",
+              status: "in_progress",
+              rawInput: { DurationSeconds: 83340, Prompt: "Second 23h timer" },
+            },
+          },
+        );
+
+        // Turn 1 settles naturally, detaching call_schedule_earlier_3h on the live transport.
+        yield* startTurn(1, false);
+        yield* until((event) => event.type === "turn.terminal");
+        assert.isTrue(yield* session.hasPendingBackgroundWork!);
+
+        // Turn 2 triggers detached-schedule auto-cancel and fails the prompt with a transport error.
+        yield* startTurn(2, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_second_23h",
+        );
+        yield* TestClock.adjust("35 seconds");
+        const secondTurn = yield* until((event) => event.type === "turn.terminal");
+        const secondTerminal = secondTurn.at(-1);
+        assert.equal(
+          secondTerminal?.type === "turn.terminal" && secondTerminal.status,
+          "completed",
+        );
+        const earlierItem = secondTurn.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_earlier_3h",
+        );
+        assert.isTrue(
+          earlierItem?.type === "turn_item.updated" && earlierItem.turnItem.status === "failed",
+          "earlier detached schedule from the dying process must be failed",
+        );
+        assert.isFalse(
+          yield* session.hasPendingBackgroundWork!,
+          "dead transport detached schedules must not pin the session as busy",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "does not cancel an unsettled prompt held by a short native Run schedule after 30 seconds",
+    () =>
+      Effect.gen(function* () {
+        const { events, startTurn, until, cancels } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_short_held",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 60, Prompt: "Short wait" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_short_held",
+        );
+        yield* TestClock.adjust("1 minute");
+        const drained = yield* Queue.clear(events);
+        assert.isFalse(drained.some((event) => event.type === "turn.terminal"));
+        assert.equal(cancels(), 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "cancels the detached-schedule grace timer when new reply output arrives during the grace window",
+    () =>
+      Effect.gen(function* () {
+        const { events, send, startTurn, until, cancels } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_23h_active",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 83340, Prompt: "Next morning check" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_23h_active",
+        );
+        yield* TestClock.adjust("20 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Still working on another step." },
+        });
+        yield* TestClock.adjust("20 seconds");
+        const drained = yield* Queue.clear(events);
+        assert.isFalse(drained.some((event) => event.type === "turn.terminal"));
+        assert.equal(cancels(), 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "does not let a detached native Run schedule pause promptInactivityTimeout when usage_update never arrives",
+    () =>
+      Effect.gen(function* () {
+        const { startTurn, until } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            omitInitialUsage: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_silent_23h",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 83340, Prompt: "Silent wait" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_silent_23h",
+        );
+        yield* TestClock.adjust("16 minutes");
+        const finished = yield* until((event) => event.type === "turn.terminal");
+        const terminal = finished.at(-1);
+        assert.equal(
+          terminal?.type === "turn.terminal" && terminal.status,
+          "failed",
+          "promptInactivityTimeout must still retire a silent prompt held only by a detached schedule",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "does not let an earlier post-settle hold timer finalize a reopened foreground steer",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: false },
+          {
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_reopen",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 60, Prompt: "Short wait" },
+              },
+            ],
+          },
+        );
+        const {
+          session,
+          events,
+          providerThread,
+          usage,
+          send,
+          startTurn,
+          until,
+          throughPromptSettled,
+        } = opened;
+        yield* startTurn(1, false);
+        const prompt = yield* throughPromptSettled;
+        const providerTurnId = prompt.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+        )[0]!;
+
+        // A user steer reopens the foreground prompt while the short schedule is still running.
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId,
+          message: {
+            messageId: MessageId.make("message-antigravity-steer-reopen"),
+            text: "Keep going with the extra check",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        // Past the 30-minute hold window from prompt 1: the stale hold timer must not finalize the active steer.
+        yield* TestClock.adjust("31 minutes");
+        const duringSteer = yield* Queue.clear(events);
+        assert.isFalse(
+          duringSteer.some((event) => event.type === "turn.terminal"),
+          "a stale post-settle hold timer must not finalize a reopened foreground steer",
+        );
+
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_reopen",
+          status: "completed",
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Finished reopened steer." },
+        });
+        yield* send(usage);
+        yield* opened.releaseSteer;
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const terminal = run.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.include(JSON.stringify(run), "Finished reopened steer.");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "extends the post-settle hold timeout when fresh progress arrives right before expiry",
+    () =>
+      Effect.gen(function* () {
+        const { events, send, startTurn, until, throughPromptSettled } =
+          yield* openSessionWithRunningCommand({}, undefined, undefined, {
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_progress_reset",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 60, Prompt: "Short wait with progress" },
+              },
+            ],
+          });
+
+        yield* startTurn(1, false);
+        yield* throughPromptSettled;
+
+        // Advance right up to the 30-minute hold boundary, then emit fresh progress.
+        yield* TestClock.adjust("29 minutes");
+        yield* TestClock.adjust("59 seconds");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_progress_reset",
+          status: "in_progress",
+        });
+        yield* TestClock.adjust("2 seconds");
+        const afterProgress = yield* Queue.clear(events);
+        assert.isFalse(
+          afterProgress.some((event) => event.type === "turn.terminal"),
+          "fresh progress just before hold expiry must reset the quiet deadline",
+        );
+
+        // After another full 30 minutes of silence, the bounded hold expires cleanly.
+        yield* TestClock.adjust("31 minutes");
+        const expired = yield* until((event) => event.type === "turn.terminal");
+        const terminal = expired.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps an unanswered question open past the command hold bound", () =>
+    Effect.gen(function* () {
+      const { command, usage, send, startTurn, until, throughPromptSettled, requestPermission } =
+        yield* openSessionWithRunningCommand({ WaitMsBeforeAsync: 10000 });
+      yield* startTurn(1, false);
+      yield* throughPromptSettled;
+      const question = yield* requestPermission(
+        {
+          sessionId: "mock-session-1",
+          toolCall: { toolCallId: "interaction_1", kind: "other", title: "Which port?" },
+          options: [
+            { optionId: "3000", name: "3000", kind: "allow_once" },
+            { optionId: "8080", name: "8080", kind: "allow_once" },
+          ],
+        },
+        { requestId: "question-1", method: "session/request_permission" },
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* TestClock.adjust("31 minutes");
+      yield* Fiber.interrupt(question);
+      yield* send({
+        sessionUpdate: "tool_call_update",
+        ...command,
+        status: "completed",
+        rawOutput: { output: "Command exited with code 0.", exit_code: 0 },
+      });
+      yield* send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Here is the chart." },
+      });
+      yield* send(usage);
+      yield* TestClock.adjust("3 seconds");
+      const run = yield* until((event) => event.type === "turn.terminal");
+      assert.include(JSON.stringify(run), "Here is the chart.", "the question kept the run open");
     }).pipe(Effect.provide(layerSession)),
   );
 
@@ -3056,6 +4081,84 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         const failed = (yield* Fiber.join(terminal)).at(-1);
         assert.equal(failed?.type === "turn.terminal" && failed.status, "failed");
         assert.include(failed?.type === "turn.terminal" && failed.failure?.message, "15 minutes");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "declines a delegated-completion steer once the foreground prompt has settled on a background hold",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: false },
+        );
+        const {
+          session,
+          providerThread,
+          command,
+          usage,
+          send,
+          startTurn,
+          until,
+          throughPromptSettled,
+        } = opened;
+        yield* startTurn(1, false);
+        const prompt = yield* throughPromptSettled;
+        const providerTurnId = prompt.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+        )[0]!;
+
+        const exit = yield* session
+          .steerTurn({
+            threadId: ThreadId.make("thread-antigravity-wake"),
+            runId: RunId.make("run-antigravity-wake-1"),
+            providerThread,
+            providerTurnId,
+            isDelegatedCompletion: true,
+            message: {
+              messageId: MessageId.make("message-antigravity-delegated-wake"),
+              text: "Delegated task completed",
+              attachments: [],
+              createdBy: "agent",
+              creationSource: "server",
+            },
+          })
+          .pipe(Effect.exit);
+        assert.isTrue(
+          Exit.isFailure(exit),
+          "a post-settle hold must decline delegated-completion steers",
+        );
+        if (Exit.isFailure(exit)) {
+          const failure = Cause.squash(exit.cause);
+          assert.equal(
+            typeof failure === "object" && failure !== null && "_tag" in failure
+              ? failure._tag
+              : undefined,
+            "ProviderAdapterSteerDeclinedError",
+          );
+        }
+        assert.lengthOf(
+          opened.prompts,
+          1,
+          "declining must not inject a second prompt into the settled run",
+        );
+        assert.equal(opened.cancels(), 0, "declining must not cancel the held command");
+
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "Command exited with code 0.", exit_code: 0 },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Command done." },
+        });
+        yield* send(usage);
+        yield* TestClock.adjust("3 seconds");
+        const terminal = (yield* until((event) => event.type === "turn.terminal")).at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
       }).pipe(Effect.provide(layerSession)),
   );
 
@@ -3644,6 +4747,59 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         }).pipe(Effect.provide(layerSession)),
     );
   });
+
+  it.effect(
+    "accepts a delegated-completion steer while the foreground prompt is still active",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: true },
+        );
+        const { session, providerThread, command, usage, send, startTurn, until } = opened;
+        yield* startTurn(1, false);
+        const started = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        const providerTurnId = started.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+        )[0]!;
+
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId,
+          isDelegatedCompletion: true,
+          message: {
+            messageId: MessageId.make("message-antigravity-delegated-active"),
+            text: "Delegated task completed mid-prompt",
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "server",
+          },
+        });
+        assert.lengthOf(opened.prompts, 2);
+
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "Command exited with code 0.", exit_code: 0 },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Handled mid-prompt completion." },
+        });
+        yield* send(usage);
+        yield* opened.releaseSteer;
+        const terminal = (yield* until((event) => event.type === "turn.terminal")).at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      }).pipe(Effect.provide(layerSession)),
+  );
 
   // Files as agy 1.5.12 wrote them: the launch sits in the child's inbox, and the child's report
   // lands in the parent's inbox with no session update. Only the agent's own reply follows.
@@ -4540,6 +5696,912 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         const terminal = (yield* opened.throughTerminal).at(-1);
         assert.equal(terminal?.type === "turn.terminal" && terminal.status, status);
         assert.equal(opened.cancels(), cancels);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "persists yieldedAt on backgrounded run_command, ignores re-entrant chunks, bills post-settle hold to backgroundHoldMs, and excludes 3s debounce",
+    () =>
+      Effect.gen(function* () {
+        const { command, usage, send, startTurn, until, throughPromptSettled } =
+          yield* openSessionWithRunningCommand({ WaitMsBeforeAsync: 10000 });
+        yield* startTurn(1, false);
+        const promptEvents = yield* throughPromptSettled;
+
+        // Yielded command_execution item must already persist yieldedAt while status === "running".
+        const yieldedRunningItem = promptEvents.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId &&
+            event.turnItem.status === "running",
+        );
+        assert.isTrue(
+          yieldedRunningItem?.type === "turn_item.updated" &&
+            yieldedRunningItem.turnItem.type === "command_execution" &&
+            yieldedRunningItem.turnItem.yieldedAt !== undefined,
+          "yieldedAt must be persisted immediately on running command_execution item when model emits text",
+        );
+
+        // Re-entrant in_progress updates during 20 minutes of post-settle hold must stay in backgroundHoldMs.
+        yield* TestClock.adjust("10 minutes");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "in_progress",
+          rawOutput: { output: "chunk 1" },
+        });
+        yield* TestClock.adjust("10 minutes");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "done", exit_code: 0 },
+        });
+        // 5 seconds post-command hold before wake reply, then 2 seconds of reply streaming
+        yield* TestClock.adjust("5 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Part 1. " },
+        });
+        yield* TestClock.adjust("2 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Part 2." },
+        });
+        yield* send(usage);
+        // 3s deferred finalize debounce must NOT leak into inferenceMs or backgroundHoldMs.
+        yield* TestClock.adjust("3 seconds");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 1_205_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 2_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "bills Antigravity question wait to userWaitMs without leaking into backgroundHoldMs or inferenceMs",
+    () =>
+      Effect.gen(function* () {
+        const { command, usage, send, startTurn, until, throughPromptSettled, requestPermission } =
+          yield* openSessionWithRunningCommand({ WaitMsBeforeAsync: 10000 });
+        yield* startTurn(1, false);
+        yield* throughPromptSettled;
+        // 5s background hold -> 15s userWaitMs (question) -> command completes -> reply
+        yield* TestClock.adjust("5 seconds");
+        const questionFiber = yield* requestPermission(
+          {
+            sessionId: "mock-session-1",
+            toolCall: { toolCallId: "interaction_timing_1", kind: "other", title: "Proceed?" },
+            options: [
+              { optionId: "yes", name: "Yes", kind: "allow_once" },
+              { optionId: "no", name: "No", kind: "allow_once" },
+            ],
+          },
+          { requestId: "question-timing-1", method: "session/request_permission" },
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* until(
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+        );
+        yield* TestClock.adjust("15 seconds");
+        yield* Fiber.interrupt(questionFiber);
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "ok", exit_code: 0 },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Done." },
+        });
+        yield* send(usage);
+        yield* TestClock.adjust("3 seconds");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.userWaitMs, 15_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 5_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "bills Antigravity detached long schedule grace window to backgroundHoldMs instead of inferenceMs",
+    () =>
+      Effect.gen(function* () {
+        const { startTurn, until } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: false },
+          {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_schedule_grace_timing",
+                kind: "other",
+                title: "Run schedule",
+                status: "in_progress",
+                rawInput: { DurationSeconds: 83340, Prompt: "Next morning check" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_schedule_grace_timing",
+        );
+        yield* TestClock.adjust("35 seconds");
+        const finished = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = finished.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 30_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "restores backgroundHoldMs after an intervening post-settle reply while another command still runs, and exits hold on steer dispatch",
+    () =>
+      Effect.gen(function* () {
+        const cmd1 = {
+          toolCallId: "call_multi_bg_1",
+          kind: "execute" as const,
+          title: "Run cmd 1",
+          rawInput: { CommandLine: "sleep 10", WaitMsBeforeAsync: 5000 },
+        };
+        const cmd2 = {
+          toolCallId: "call_multi_bg_2",
+          kind: "execute" as const,
+          title: "Run cmd 2",
+          rawInput: { CommandLine: "sleep 70", WaitMsBeforeAsync: 5000 },
+        };
+        const { usage, send, startTurn, until, throughPromptSettled } =
+          yield* openSessionWithRunningCommand({}, undefined, undefined, {
+            initialToolCalls: [
+              { sessionUpdate: "tool_call", ...cmd1, status: "in_progress" },
+              { sessionUpdate: "tool_call", ...cmd2, status: "in_progress" },
+            ],
+          });
+        yield* startTurn(1, false);
+        yield* throughPromptSettled;
+        // 10s hold -> cmd1 finishes -> Reply 1 streams 2s -> usage_update restores hold while cmd2 runs 60s
+        yield* TestClock.adjust("10 seconds");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...cmd1,
+          status: "completed",
+          rawOutput: { output: "cmd1 done", exit_code: 0 },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Command 1 finished. " },
+        });
+        yield* TestClock.adjust("2 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Still waiting on command 2." },
+        });
+        yield* send(usage);
+        // 60s wait while cmd2 continues running MUST be billed to backgroundHoldMs, not inferenceMs!
+        yield* TestClock.adjust("60 seconds");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...cmd2,
+          status: "completed",
+          rawOutput: { output: "cmd2 done", exit_code: 0 },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Command 2 finished." },
+        });
+        yield* TestClock.adjust("1 second");
+        yield* send(usage);
+        yield* TestClock.adjust("3 seconds");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 70_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 3_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "exits backgroundHoldMs immediately when a steer is dispatched during a post-settle hold",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: false },
+        );
+        const {
+          command,
+          usage,
+          send,
+          session,
+          providerThread,
+          startTurn,
+          until,
+          throughPromptSettled,
+        } = opened;
+        yield* startTurn(1, false);
+        const started = yield* throughPromptSettled;
+        const providerTurnEvent = started.find((event) => event.type === "provider_turn.updated");
+        if (providerTurnEvent?.type !== "provider_turn.updated") {
+          return assert.fail("expected provider_turn.updated");
+        }
+        // Sit in background hold for 10s, then steer -> 4s to first steered token + 1s reply
+        yield* TestClock.adjust("10 seconds");
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId: providerTurnEvent.providerTurn.id,
+          message: {
+            messageId: MessageId.make("message-antigravity-steer-timing"),
+            text: "Steer while holding",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        yield* TestClock.adjust("4 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Steered reply." },
+        });
+        yield* TestClock.adjust("1 second");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "ok", exit_code: 0 },
+        });
+        yield* send(usage);
+        yield* opened.releaseSteer;
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 10_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 5_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "tracks foreground timing and yield for tools whose yieldable arguments arrive in a throttled tool_call_update",
+    () =>
+      Effect.gen(function* () {
+        const { usage, send, startTurn, until, session, providerThread } =
+          yield* openSessionWithRunningCommand({}, undefined, undefined, {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [],
+          });
+        yield* startTurn(1, false);
+        const started = yield* until(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+        );
+        const turnEvent = started.find((event) => event.type === "provider_turn.updated");
+        if (turnEvent?.type !== "provider_turn.updated")
+          return assert.fail("expected running turn");
+
+        // 1) Schedule starts detached ({}), then receives DurationSeconds: 60 in a throttled
+        // arguments-only update -> must immediately enter foreground tool timing and openYieldableToolIds.
+        yield* send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_schedule_late_args",
+          kind: "other",
+          title: "Run schedule",
+          status: "in_progress",
+          rawInput: {},
+        });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_late_args",
+          kind: "other",
+          title: "Run schedule",
+          status: "in_progress",
+          rawInput: { DurationSeconds: 60, Prompt: "Late args" },
+        });
+        // Foreground schedule runs 2s before the model emits text and yields it.
+        yield* TestClock.adjust("2 seconds");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Schedule armed." },
+        });
+        // 2) Command starts with IsDaemon: true (not yieldable), then receives IsDaemon: false
+        // in a throttled arguments-only update -> must enter openYieldableToolIds and persist yieldedAt.
+        yield* send({
+          sessionUpdate: "tool_call",
+          toolCallId: "call_cmd_late_args",
+          kind: "execute",
+          title: "Run command",
+          status: "in_progress",
+          rawInput: { CommandLine: "sleep 30", IsDaemon: true },
+        });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_cmd_late_args",
+          kind: "execute",
+          title: "Run command",
+          status: "in_progress",
+          rawInput: { CommandLine: "sleep 30", IsDaemon: false },
+        });
+        yield* TestClock.adjust("1 second");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Command backgrounded." },
+        });
+        const yieldedEvents = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_cmd_late_args" &&
+            event.turnItem.status === "running" &&
+            event.turnItem.yieldedAt !== undefined,
+        );
+        const yieldedCmd = yieldedEvents.at(-1);
+        assert.isTrue(
+          yieldedCmd?.type === "turn_item.updated" &&
+            yieldedCmd.turnItem.type === "command_execution" &&
+            yieldedCmd.turnItem.yieldedAt !== undefined,
+          "a command reclassified as yieldable by a throttled update must persist yieldedAt on yield",
+        );
+
+        // Complete both tools and finish the turn cleanly.
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_schedule_late_args",
+          status: "completed",
+        });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_cmd_late_args",
+          status: "completed",
+          rawOutput: { output: "ok", exit_code: 0 },
+        });
+        yield* send(usage);
+        yield* session.interruptTurn({
+          providerThread,
+          providerTurnId: turnEvent.providerTurn.id,
+        });
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "interrupted",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 3_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "cancels a pre-settle silent yielded background command after 30 minutes, bills idle wait to backgroundHoldMs, and unblocks queued turns",
+    () =>
+      Effect.gen(function* () {
+        const {
+          command,
+          events,
+          send,
+          startTurn,
+          until,
+          cancels,
+          awaitCancel,
+          releaseCancel,
+          releaseSteer,
+          releaseThirdPrompt,
+        } = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            holdCancelUntilReleased: true,
+            holdThirdPrompt: true,
+          },
+        );
+        yield* startTurn(1, false);
+        // Model emits reply + usage_update (closing assistant_message) while session/prompt stays open.
+        const initial = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+        assert.isTrue(
+          initial.some(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.type === "command_execution" &&
+              event.turnItem.nativeItemRef?.nativeId === command.toolCallId &&
+              event.turnItem.yieldedAt !== undefined,
+          ),
+        );
+
+        // Passing 20 minutes crosses promptInactivityTimeout (15m) without resetting the 30m hold timer.
+        yield* TestClock.adjust("20 minutes");
+        const midDrained = yield* Queue.clear(events);
+        assert.isFalse(midDrained.some((event) => event.type === "turn.terminal"));
+        assert.equal(cancels(), 0);
+
+        // At 30 minutes of total silence, pre-settle command hold cancels the hung command and settles completed.
+        yield* TestClock.adjust("10 minutes");
+        yield* awaitCancel;
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "stale completion", exit_code: 0 },
+        });
+        yield* releaseCancel;
+        const run = yield* until((event) => event.type === "turn.terminal");
+        assert.notInclude(JSON.stringify(run), "stale completion");
+        assert.equal(cancels(), 1);
+        const terminal = run.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.equal(terminal?.type === "turn.terminal" && terminal.failure, null);
+
+        const failedCommand = run.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.equal(
+          failedCommand?.type === "turn_item.updated" && failedCommand.turnItem.status,
+          "failed",
+        );
+        assert.include(
+          failedCommand?.type === "turn_item.updated" &&
+            failedCommand.turnItem.type === "command_execution"
+            ? failedCommand.turnItem.output
+            : "",
+          "30 minutes",
+        );
+
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 1_800_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+          assert.equal(completedTurn.providerTurn.turnTiming?.toolMs, 0);
+        }
+
+        // Next turn starts cleanly after hold cancellation and can reuse the same toolCallId via a fresh tool_call.
+        yield* startTurn(2, false);
+        yield* until(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.ordinal === 2 &&
+            event.providerTurn.status === "running",
+        );
+        yield* send({ sessionUpdate: "tool_call", ...command, status: "in_progress" });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "reused ok", exit_code: 0 },
+        });
+        yield* releaseSteer;
+        const turn2Run = yield* until((event) => event.type === "turn.terminal");
+        const turn2Terminal = turn2Run.at(-1);
+        assert.equal(turn2Terminal?.type === "turn.terminal" && turn2Terminal.status, "completed");
+        const reusedCmd = turn2Run.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.equal(
+          reusedCmd?.type === "turn_item.updated" && reusedCmd.turnItem.status,
+          "completed",
+          "a fresh tool_call on the next turn must reclaim a previously hold-cancelled toolCallId",
+        );
+        assert.notEqual(
+          reusedCmd?.type === "turn_item.updated" ? reusedCmd.turnItem.id : null,
+          failedCommand?.type === "turn_item.updated" ? failedCommand.turnItem.id : null,
+          "reclaimed toolCallId must get a distinct turnItemId so Turn 1's timeout record survives in SQLite",
+        );
+        assert.notEqual(
+          reusedCmd?.type === "turn_item.updated" ? reusedCmd.turnItem.nodeId : null,
+          failedCommand?.type === "turn_item.updated" ? failedCommand.turnItem.nodeId : null,
+          "reclaimed toolCallId must get a distinct nodeId so Turn 1's node survives in SQLite",
+        );
+
+        // A third reuse after Turn 2 completed normally must still get a distinct persisted ID from Turn 1 & Turn 2.
+        yield* startTurn(3, false);
+        yield* until(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.ordinal === 3 &&
+            event.providerTurn.status === "running",
+        );
+        yield* send({ sessionUpdate: "tool_call", ...command, status: "in_progress" });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "reused third time", exit_code: 0 },
+        });
+        yield* releaseThirdPrompt;
+        const turn3Run = yield* until((event) => event.type === "turn.terminal");
+        const turn3Terminal = turn3Run.at(-1);
+        assert.equal(turn3Terminal?.type === "turn.terminal" && turn3Terminal.status, "completed");
+        const thirdCmd = turn3Run.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.notEqual(
+          thirdCmd?.type === "turn_item.updated" ? thirdCmd.turnItem.id : null,
+          failedCommand?.type === "turn_item.updated" ? failedCommand.turnItem.id : null,
+          "third use of a toolCallId must not overwrite Turn 1's timeout record",
+        );
+        assert.notEqual(
+          thirdCmd?.type === "turn_item.updated" ? thirdCmd.turnItem.id : null,
+          reusedCmd?.type === "turn_item.updated" ? reusedCmd.turnItem.id : null,
+          "third use of a toolCallId must not overwrite Turn 2's completed record",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "keeps the 30-minute pre-settle hold active when one of two yielded commands finishes without a reply, and exits backgroundHold when the last finishes",
+    () =>
+      Effect.gen(function* () {
+        const cmd1 = {
+          toolCallId: "call_pre_multi_1",
+          kind: "execute" as const,
+          title: "Run cmd 1",
+          rawInput: { CommandLine: "sleep 10", WaitMsBeforeAsync: 5000 },
+        };
+        const cmd2 = {
+          toolCallId: "call_pre_multi_2",
+          kind: "execute" as const,
+          title: "Run cmd 2",
+          rawInput: { CommandLine: "sleep 9999", WaitMsBeforeAsync: 5000 },
+        };
+        const { events, send, startTurn, until, cancels } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            initialToolCalls: [
+              { sessionUpdate: "tool_call", ...cmd1, status: "in_progress" },
+              { sessionUpdate: "tool_call", ...cmd2, status: "in_progress" },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+
+        // 10m in hold, then cmd1 completes without any follow-up assistant reply; cmd2 remains silent.
+        yield* TestClock.adjust("10 minutes");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...cmd1,
+          status: "completed",
+          rawOutput: { output: "cmd1 done", exit_code: 0 },
+        });
+        yield* TestClock.adjust("20 minutes");
+        const midDrained = yield* Queue.clear(events);
+        assert.isFalse(midDrained.some((event) => event.type === "turn.terminal"));
+        assert.equal(cancels(), 0);
+
+        // 30m after cmd1 completed (40m total), cmd2 must expire on the 30m hold timer, NOT the 60m watchdog.
+        yield* TestClock.adjust("10 minutes");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        assert.equal(cancels(), 1);
+        const runTerminal = run.at(-1);
+        assert.equal(runTerminal?.type === "turn.terminal" && runTerminal.status, "completed");
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 2_400_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+        }
+
+        // Now verify that when the ONLY yielded command finishes pre-settle, backgroundHold stops immediately.
+        const single = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 5000 },
+          undefined,
+          undefined,
+          { holdPromptUntilCancelled: true },
+        );
+        yield* single.startTurn(1, false);
+        const singleStart = yield* single.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+        const singleTurn = singleStart.find((event) => event.type === "provider_turn.updated");
+        if (singleTurn?.type !== "provider_turn.updated") {
+          return assert.fail("expected provider_turn.updated");
+        }
+        yield* TestClock.adjust("5 seconds");
+        yield* single.send({
+          sessionUpdate: "tool_call_update",
+          ...single.command,
+          status: "completed",
+          rawOutput: { output: "done", exit_code: 0 },
+        });
+        // Wait 7 seconds after command completion before model replies -> must bill to inferenceMs, not backgroundHoldMs.
+        yield* TestClock.adjust("7 seconds");
+        yield* single.send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "All done." },
+        });
+        yield* single.send(single.usage);
+        yield* single.session.interruptTurn({
+          providerThread: single.providerThread,
+          providerTurnId: singleTurn.providerTurn.id,
+        });
+        const singleRun = yield* single.until((event) => event.type === "turn.terminal");
+        const singleTiming = singleRun.findLast((event) => event.type === "provider_turn.updated");
+        assert.equal(singleTiming?.type, "provider_turn.updated");
+        if (singleTiming?.type === "provider_turn.updated") {
+          assert.equal(singleTiming.providerTurn.turnTiming?.backgroundHoldMs, 5_000);
+          assert.equal(singleTiming.providerTurn.turnTiming?.inferenceMs, 7_000);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "extends the pre-settle silent yielded-command hold on streaming tool_call_update while preserving backgroundHoldMs",
+    () =>
+      Effect.gen(function* () {
+        const { command, events, send, startTurn, until, cancels } =
+          yield* openSessionWithRunningCommand({ WaitMsBeforeAsync: 10000 }, undefined, undefined, {
+            holdPromptUntilCancelled: true,
+          });
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+
+        yield* TestClock.adjust("20 minutes");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "in_progress",
+          rawOutput: { output: "chunk 1" },
+        });
+        yield* TestClock.adjust("20 minutes");
+        const midDrained = yield* Queue.clear(events);
+        assert.isFalse(midDrained.some((event) => event.type === "turn.terminal"));
+        assert.equal(cancels(), 0);
+
+        yield* TestClock.adjust("10 minutes");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        assert.equal(cancels(), 1);
+        const completedTurn = run.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completedTurn?.type, "provider_turn.updated");
+        if (completedTurn?.type === "provider_turn.updated") {
+          assert.equal(completedTurn.providerTurn.turnTiming?.backgroundHoldMs, 3_000_000);
+          assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+        }
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "enforces the 60-minute promptInactivityMaxToolPause ceiling on a silent wedged foreground tool",
+    () =>
+      Effect.gen(function* () {
+        const { events, startTurn, until } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            holdPromptUntilCancelled: true,
+            omitInitialUsage: true,
+            initialToolCalls: [
+              {
+                sessionUpdate: "tool_call",
+                toolCallId: "call_wedged_fg_tool",
+                kind: "execute",
+                title: "Run wedged_tool",
+                status: "in_progress",
+                rawInput: { CommandLine: "hang-forever" },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_wedged_fg_tool",
+        );
+
+        yield* TestClock.adjust("50 minutes");
+        const midDrained = yield* Queue.clear(events);
+        assert.isFalse(midDrained.some((event) => event.type === "turn.terminal"));
+
+        yield* TestClock.adjust("10 minutes");
+        const run = yield* until((event) => event.type === "turn.terminal");
+        const terminal = run.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "failed");
+        assert.include(
+          terminal?.type === "turn.terminal" ? (terminal.failure?.message ?? "") : "",
+          "60 minutes",
+        );
+        const failedTool = run.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_wedged_fg_tool",
+        );
+        assert.equal(
+          failedTool?.type === "turn_item.updated" && failedTool.turnItem.status,
+          "failed",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "closes open assistant text streams on usage_update without splitting a mid-reply deferred steer",
+    () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: true },
+        );
+        const { command, usage, send, session, providerThread, startTurn, until } = opened;
+        yield* startTurn(1, false);
+        // First reply closes immediately on usage_update even though session/prompt is still held open.
+        const first = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+        const providerTurnEvent = first.find((event) => event.type === "provider_turn.updated");
+        if (providerTurnEvent?.type !== "provider_turn.updated") {
+          return assert.fail("expected provider_turn.updated");
+        }
+        const firstAssistant = first.findLast(
+          (event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+        );
+        assert.equal(
+          firstAssistant?.type === "turn_item.updated" && firstAssistant.turnItem.status,
+          "completed",
+        );
+
+        // Steer #1 starts streaming; Steer #2 arrives mid-reply before usage_update.
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId: providerTurnEvent.providerTurn.id,
+          message: {
+            messageId: MessageId.make("message-antigravity-steer-close-1"),
+            text: "First steer",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Steer 1" },
+        });
+        yield* until(
+          (event) => event.type === "message.updated" && event.message.text === "Steer 1",
+        );
+
+        // Steer #2 is deferred by steerBoundary so Steer #1 finishes intact before Steer #2 opens its own reply.
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId: providerTurnEvent.providerTurn.id,
+          message: {
+            messageId: MessageId.make("message-antigravity-steer-close-2"),
+            text: "Second steer",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: " reply." },
+        });
+        yield* send(usage);
+        const steer1Closed = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        );
+        const steer1Item = steer1Closed.at(-1);
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Steer 2 reply." },
+        });
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "done", exit_code: 0 },
+        });
+        yield* send(usage);
+        yield* opened.releaseSteer;
+        const rest = yield* until((event) => event.type === "turn.terminal");
+        const messages = [...first, ...steer1Closed, ...rest]
+          .filter((event) => event.type === "message.updated" && event.message.role === "assistant")
+          .map((event) => (event.type === "message.updated" ? event.message : null))
+          .filter((message): message is NonNullable<typeof message> => message !== null);
+        const finalById = new Map(messages.map((message) => [message.id, message.text]));
+        assert.deepEqual(
+          [...finalById.values()],
+          ["I'll render once the fetch finishes.", "Steer 1 reply.", "Steer 2 reply."],
+          "each reply must remain intact and distinct across mid-reply steers",
+        );
+        assert.notEqual(
+          firstAssistant?.type === "turn_item.updated" ? firstAssistant.turnItem.id : null,
+          steer1Item?.type === "turn_item.updated" ? steer1Item.turnItem.id : null,
+        );
       }).pipe(Effect.provide(layerSession)),
   );
 });

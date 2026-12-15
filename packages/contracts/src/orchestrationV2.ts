@@ -1508,6 +1508,38 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
 });
 export type OrchestrationV2ContextHandoff = typeof OrchestrationV2ContextHandoff.Type;
 
+export const ProviderTurnServiceTier = Schema.Literals([
+  "standard",
+  "priority",
+  "ultrafast",
+  "fast",
+]);
+export type ProviderTurnServiceTier = typeof ProviderTurnServiceTier.Type;
+
+export const OrchestrationV2ProviderTurnTiming = Schema.Struct({
+  /** Turn start minus run request time for attempt 1 (ms). */
+  queueMs: NonNegativeInt,
+  /** Sum of model API-wait intervals across the turn (ms). */
+  inferenceMs: NonNegativeInt,
+  /** Sum of blocking foreground tool intervals across the turn (ms, excluding async yielded overlap). */
+  toolMs: NonNegativeInt,
+  /** Number of model API roundtrips observed in the turn. */
+  apiCallCount: NonNegativeInt,
+  /** Median time-to-first-token across model API roundtrips when observable (ms). */
+  ttftMsP50: Schema.optional(NonNegativeInt),
+  /** Output tokens per second of inference time when inferenceMs >= 1000. */
+  outputTokPerS: Schema.optional(Schema.Number),
+  /** Time paused awaiting human approval/input runtime requests (ms). */
+  userWaitMs: Schema.optional(NonNegativeInt),
+  /** Time spent in provider rate-limit or stream retry backoff (ms). */
+  retryMs: Schema.optional(NonNegativeInt),
+  /** Time held open waiting on deferred background work after prompt settlement or schedule grace (ms). */
+  backgroundHoldMs: Schema.optional(NonNegativeInt),
+  /** Time spent blocked on foreground subagent waits (ms). */
+  subagentWaitMs: Schema.optional(NonNegativeInt),
+});
+export type OrchestrationV2ProviderTurnTiming = typeof OrchestrationV2ProviderTurnTiming.Type;
+
 export const OrchestrationV2ProviderTurn = Schema.Struct({
   executionInstanceId: Schema.optional(ProviderInstanceId),
   id: ProviderTurnId,
@@ -1532,6 +1564,10 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   turnTokenUsage: Schema.optional(TurnTokenUsage),
   /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
   model: Schema.optional(TrimmedNonEmptyString),
+  /** Resolved requested/applied service tier for this turn. */
+  serviceTier: Schema.optional(ProviderTurnServiceTier),
+  /** Per-turn queue, inference, foreground tool, and throughput timing breakdown. */
+  turnTiming: Schema.optional(OrchestrationV2ProviderTurnTiming),
   /** True when the provider dropped this turn's request before persisting it to native history. */
   promptDropped: Schema.optional(Schema.Literal(true)),
 });
@@ -2259,6 +2295,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     monitor: Schema.optional(Schema.Boolean),
     /** The provider wakes the agent when this command finishes after its turn. */
     completionWake: Schema.optional(Schema.Literal("always")),
+    /** Timestamp when an async PTY command yielded back to the model while still running. */
+    yieldedAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -3320,6 +3358,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     monitor: Schema.optional(Schema.Boolean),
     /** The provider wakes the agent when this command finishes after its turn. */
     completionWake: Schema.optional(Schema.Literal("always")),
+    yieldedAt: Schema.optional(Schema.DateTimeUtcFromString),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
