@@ -708,6 +708,7 @@ export const Thread = {
       readonly worktreePath?: string | null;
       readonly expectedWorktreePath?: string | null;
       readonly expectedEmpty?: boolean;
+      readonly claimWorktree?: boolean;
       readonly continuation?: { readonly text: string };
     },
   ): CommandBuilder => ({
@@ -715,12 +716,13 @@ export const Thread = {
     label: "thread.metadata.update",
     threadId,
     build: (ctx, tid) => {
-      const { continuation, ...rest } = fields;
+      const { claimWorktree, continuation, ...rest } = fields;
       return Effect.succeed({
         type: "thread.metadata.update",
         commandId: ctx.nextCommandId("metadata"),
         threadId: tid,
         ...rest,
+        ...(claimWorktree ? { exclusiveWorktree: { projectId: ctx.defaultProjectId } } : {}),
         ...(continuation === undefined
           ? {}
           : {

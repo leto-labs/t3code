@@ -90,6 +90,13 @@ const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
   model: "gpt-5.1-codex",
 } as const;
+const setupScript = {
+  id: "setup",
+  name: "Setup",
+  command: "git rev-parse HEAD",
+  icon: "configure",
+  runOnWorktreeCreate: true,
+} as const;
 const project = {
   id: projectId,
   title: "Project",
@@ -2511,6 +2518,7 @@ it.effect("cancels tracked setup before provider work is released", () =>
     const entered = yield* Deferred.make<void>();
     const renamed = yield* Deferred.make<void>();
     const harness = makeHarness({
+      serverSettings: { defaultProjectScripts: [setupScript] },
       renameBranch: (input) =>
         Deferred.succeed(renamed, undefined).pipe(Effect.as({ branch: input.newBranch })),
       runSetup: () =>
@@ -3142,20 +3150,104 @@ it.effect("starts the agent on the temporary branch when branch naming hangs", (
   }),
 );
 
-it.effect.each([0])("releases an async setup before its completion with exit %s", (exitCode) =>
+it.effect.each([
+  { type: "worktree", baseRef: "main" },
+  { type: "existing_worktree", worktreePath: "/wt/existing", branch: "t3/deadbeef" },
+] as const)("renames a $type branch after sync setup and before releasing the run", (workspace) =>
+  Effect.gen(function* () {
+    const setupRequested = yield* Deferred.make<void>();
+    const setupStarted = yield* Deferred.make<void>();
+    const nameStarted = yield* Deferred.make<void>();
+    const nameGenerated = yield* Deferred.make<void>();
+    const finishSetup = yield* Deferred.make<void>();
+    const events: string[] = [];
+    const harness = makeHarness({
+      serverSettings: { defaultProjectScripts: [{ ...setupScript, async: false }] },
+      generateBranchName: () =>
+        Deferred.succeed(nameStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(setupStarted)),
+          Effect.andThen(Deferred.succeed(nameGenerated, undefined)),
+          Effect.as({ branch: "generated-branch" }),
+        ),
+      dispatch: (command, dispatch) => {
+        if (command.type === "prepared-run.release") events.push("release");
+        return dispatch(command);
+      },
+      renameBranch: (input) =>
+        Effect.sync(() => {
+          events.push("rename");
+          return { branch: input.newBranch };
+        }),
+      runSetup: ({ worktreePath, observeCompletion }) =>
+        Deferred.succeed(setupRequested, undefined).pipe(
+          Effect.as({
+            status: "started" as const,
+            scriptId: setupScript.id,
+            scriptName: setupScript.name,
+            scriptCommand: setupScript.command,
+            terminalId: "setup",
+            cwd: worktreePath,
+            async: false,
+            ...(observeCompletion === undefined
+              ? {}
+              : {
+                  completion: Effect.gen(function* () {
+                    events.push("setup started");
+                    yield* Deferred.await(nameStarted);
+                    yield* Deferred.succeed(setupStarted, undefined);
+                    yield* Deferred.await(finishSetup);
+                    events.push("setup finished");
+                    return { exitCode: 0, durationMs: 0 };
+                  }),
+                }),
+          }),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const { threadId } = yield* launches.launch(
+        launchInput({
+          command: "launch:sync-setup-rename",
+          thread: "thread:sync-setup-rename",
+          message: "Start after setup",
+          workspace,
+        }),
+      );
+      yield* Deferred.await(setupRequested);
+      const observation = harness.runSetup.mock.calls[0]?.[0].observeCompletion;
+      assert.isDefined(observation);
+      assert.equal(observation?.onOutputLine !== undefined, workspace.type === "worktree");
+      yield* Deferred.await(nameGenerated);
+      assert.deepEqual(events, ["setup started"]);
+      yield* Deferred.succeed(finishSetup, undefined);
+      const projection = yield* preparationSettled(threadId);
+      assert.deepEqual(events, ["setup started", "setup finished", "rename", "release"]);
+      assert.equal(projection.thread.branch, "generated-branch");
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect.each([0])("renames before async setup and releases it before exit %s", (exitCode) =>
   Effect.gen(function* () {
     const completion = yield* Deferred.make<{ exitCode: number | null; durationMs: number }>();
+    const renamed = yield* Deferred.make<void>();
     const harness = makeHarness({
+      serverSettings: { defaultProjectScripts: [setupScript] },
+      renameBranch: (input) =>
+        Deferred.succeed(renamed, undefined).pipe(Effect.as({ branch: input.newBranch })),
       runSetup: () =>
-        Effect.succeed({
-          status: "started" as const,
-          async: true,
-          scriptId: "setup",
-          scriptName: "Setup",
-          scriptCommand: "vp install",
-          terminalId: "setup",
-          cwd: "/repo-worktrees/feature",
-          completion: Deferred.await(completion),
+        Effect.gen(function* () {
+          assert.isTrue(yield* Deferred.isDone(renamed));
+          return {
+            status: "started" as const,
+            async: true,
+            scriptId: "setup",
+            scriptName: "Setup",
+            scriptCommand: "vp install",
+            terminalId: "setup",
+            cwd: "/repo-worktrees/feature",
+            completion: Deferred.await(completion),
+          };
         }),
     });
     yield* Effect.gen(function* () {
