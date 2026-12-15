@@ -385,6 +385,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // Ignored generated sources, declarations, env files, and install state affect check results.
   // Hash each category separately so a post-run mismatch names which kind of input changed.
   const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
+  const playwrightExecutable = Option.getOrElse(
+    yield* Config.option(Config.String("T3CODE_PLAYWRIGHT_EXECUTABLE")),
+    () => "",
+  ).trim();
   const hashFiles = Effect.fn("checkChanged.hashFiles")(function* (
     fileList: ReadonlyArray<string>,
     prefix?: Uint8Array,
@@ -438,8 +442,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       install: yield* hashFiles(["node_modules/.modules.yaml", "node_modules/.pnpm/lock.yaml"]),
     };
     const keyHash = NodeCrypto.createHash("sha256");
-    // CI changes test behavior (vite.config.ts rejects .only under CI).
-    keyHash.update(`${process.version}\0${base}\0${ci}\0`);
+    // CI changes test behavior, and the override selects a different browser.
+    keyHash.update(`${process.version}\0${base}\0${ci}\0${playwrightExecutable}\0`);
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
       keyHash.update(`${category}:${categories[category]}\0`);
     }
@@ -589,9 +593,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       path.basename(file) === "package.json",
   );
 
-  // Resolve without the lockfile in a temp copy to preserve the working tree and lockfile.
+  // Seed the temp copy with the lockfile to retain existing resolutions. Changes to dependency
+  // declarations or patches still trigger resolution and pnpm's unused patch check.
   // Copy mobile modules too: they are file: dependencies, not workspace packages.
-  // Cached registry metadata limits this to patches stranded by local changes, not registry drift.
   const checkPatches = Effect.scoped(
     Effect.gen(function* () {
       const temp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-patch-check-" });
@@ -612,7 +616,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           if (yield* fs.exists(inRoot(manifest))) yield* copy(manifest);
         }
       }
-      for (const extra of ["apps/mobile/deps", "apps/web/deps", "patches", ".pnpmfile.cjs"]) {
+      for (const extra of [
+        "pnpm-lock.yaml",
+        "apps/mobile/deps",
+        "apps/web/deps",
+        "patches",
+        ".pnpmfile.cjs",
+      ]) {
         if (yield* fs.exists(inRoot(extra))) yield* copy(extra);
       }
       const result = yield* vp(["install", "--lockfile-only", "--ignore-scripts"], temp);
