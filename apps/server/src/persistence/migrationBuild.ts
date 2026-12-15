@@ -5,6 +5,7 @@ export const forkMigrationManifest = [
   [2, "TurnItemsUpdatedAtIndex"],
   [3, "DelegatedBeadProjection"],
   [4, "DelegationExitFence"],
+  [MANAGED_LAUNCH_MIGRATION_ID, "ManagedLaunch"],
 ] as const;
 
 export const BUILD_FORK_MIGRATION_HEAD = Math.max(...forkMigrationManifest.map(([id]) => id));

@@ -16,7 +16,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
+import {
   OrchestrationV2Command,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
@@ -32,6 +32,7 @@ import * as OpenCode2Client from "@t3tools/provider-opencode/server/v2/OpenCode2
 import * as OpenCode2Server from "@t3tools/provider-opencode/server/v2/OpenCode2Server";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -151,6 +152,8 @@ const makeLayer = (options?: {
   return options?.agentScope === undefined ? base : base.pipe(Layer.provide(options.agentScope));
 };
 
+const decodeCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
+
 it("stamps authoritative provenance on commands that create threads or messages", () => {
   const command: OrchestrationV2Command = {
     type: "thread.create",
@@ -190,12 +193,17 @@ it("stamps authoritative provenance on commands that create threads or messages"
     },
   };
 
-  const stamped = ThreadManagementService.withCreationProvenance(command, {
+  const fromClient = decodeCommand({
+    ...command,
+    launchedBy: { threadId: "thread:forged-launcher" },
+  });
+  const stamped = ThreadManagementService.withCreationProvenance(fromClient, {
     createdBy: "user",
     creationSource: "web",
   });
   expect(stamped).toMatchObject({ createdBy: "user", creationSource: "web" });
   expect(stamped).not.toHaveProperty("reviewPullRequest");
+  expect(stamped).not.toHaveProperty("launchedBy");
   expect(stamped).not.toHaveProperty("linkOrigin");
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");

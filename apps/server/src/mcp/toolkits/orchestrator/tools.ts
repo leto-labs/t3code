@@ -17,6 +17,8 @@ import {
   OrchestratorMcpCreateThreadsResult,
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpManagedSubagentRegisterInput,
+  OrchestratorMcpManagedSubagentRegisterResult,
   OrchestratorMcpDeleteScheduledTaskInput,
   OrchestratorMcpDeleteScheduledTaskResult,
   OrchestratorMcpEnvironmentTarget,
@@ -429,7 +431,18 @@ const ProviderUsageLimitsTool = Tool.make("provider_usage_limits", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
+const ManagedSubagentRegisterTool = Tool.make("t3_managed_subagent_register", {
+  parameters: OrchestratorMcpManagedSubagentRegisterInput,
+  success: OrchestratorMcpManagedSubagentRegisterResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: sendDependencies,
+})
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 export const OrchestratorToolkit = Toolkit.make(
+  ManagedSubagentRegisterTool,
   ProviderUsageLimitsTool,
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,

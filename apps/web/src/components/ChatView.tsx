@@ -3,6 +3,7 @@ import {
   composerShortcutEmpty,
 } from "@t3tools/client-runtime/composer-shortcut-context";
 import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
+import { resolveThreadParent } from "@t3tools/client-runtime/state/models";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
@@ -1186,6 +1187,7 @@ export default function ChatView(props: ChatViewProps) {
           forkedFrom: activeThread.forkedFrom,
           delegatedFrom,
           workflowRun: activeThread.workflowRun,
+          parent: resolveThreadParent(environmentId, serverThread, serverProjection?.thread),
           launchedFrom: serverProjection?.thread.launchedFrom ?? null,
         },
         environmentId,
@@ -3512,7 +3514,9 @@ export default function ChatView(props: ChatViewProps) {
   usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
   // A delegated task is a remote thread's subagent.
   const isSubagentThread =
-    activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
+    activeThread?.lineage.relationshipToParent === "subagent" ||
+    delegatedFrom !== null ||
+    origin?.kind === "subagent";
   // Side chats do not nest or start from subagents, and older servers would fork a listed thread.
   const sideChatsOffered =
     !embedded &&

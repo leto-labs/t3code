@@ -1732,7 +1732,12 @@ export const layer: Layer.Layer<
             resume: manualResume,
             restartContinuationOfRunId: run.restartContinuationOfRunId,
           }),
-          autoPoolThreadClass: isDelegatedAppThread(projection.thread) ? "ephemeral" : "long_lived",
+          autoPoolThreadClass:
+            projection.thread.managedLaunch?.autoPoolThreadClass ??
+            (projection.thread.managedLaunch?.launchPath === "daemon" ||
+            isDelegatedAppThread(projection.thread)
+              ? "ephemeral"
+              : "long_lived"),
           projectId: projection.thread.projectId,
           providerSessionId,
           modelSelection: run.modelSelection,

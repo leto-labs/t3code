@@ -64,6 +64,7 @@ import {
   mcpToolPresentation,
   STREAMED_TOOL_JSON_SCAN_LIMIT,
 } from "@t3tools/provider-core/server/mcpToolPresentation";
+import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
@@ -447,6 +448,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
     });
 
   return ProviderAdapter.ProviderAdapter.of({
+    supportsClaimProcessEnvironment: true,
     instanceId: options.instanceId,
     driver: PI_PROVIDER,
     getCapabilities: Effect.fn("PiAdapter.getCapabilities")(function () {
@@ -460,6 +462,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
     ) {
       if (input.runtimePolicy.interactionMode === "plan")
         return yield* protocolError("Pi does not support dedicated Plan mode");
+      const claimEnvironment = yield* ProviderAdapter.claimProcessEnvironmentFor(input.threadId);
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
@@ -522,6 +525,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
               T3CODE_THREAD_ID: input.threadId,
               ...ProviderAdapter.delegatedProcessEnvironment(input.runtimePolicy),
+              ...claimEnvironment,
+              ...McpProviderSession.identityAssertionEnvironment(mcpSession),
             },
             mcpSession,
             extensionPath,

@@ -4,7 +4,11 @@ import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
-import { AUTO_POOL_DEFAULT_MAX_RUNNING_TURNS } from "@t3tools/contracts/settings";
+import {
+  readAutoPools,
+  AUTO_POOL_DEFAULT_MAX_RUNNING_TURNS,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -86,6 +90,12 @@ export class AutoPoolRouter extends Context.Service<
       projectId?: ProjectId,
       observedAfter?: number,
     ) => Effect.Effect<boolean>;
+    readonly preview: (
+      selection: ModelSelection,
+      projectId: ProjectId,
+      threadClass: AutoPoolThreadClass,
+      settings?: ServerSettings,
+    ) => Effect.Effect<AutoPoolReservation | undefined, ProviderSetupError>;
     /** `exclude` holds account keys that already rejected this request. */
     readonly reserve: (
       threadId: ThreadId,
@@ -116,6 +126,7 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
   readonly maxRunningTurns?: number | Effect.Effect<number>;
   readonly members: (
     projectId?: ProjectId,
+    settings?: ServerSettings,
   ) => Effect.Effect<readonly AutoPoolMember[], ProviderSetupError>;
   readonly models: (members: readonly ServerProvider[]) => readonly ServerProviderModel[];
   /** Undefined when the account cannot serve the selection from its cached allowance. */
@@ -202,17 +213,24 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
     input.models(members.map((member) => member.snapshot));
   // Returns undefined when no account has cached allowance for the request.
   const choose = Effect.fn("AutoPoolRouter.choose")(function* (
-    threadId: ThreadId,
+    threadId: ThreadId | undefined,
     selection: ModelSelection,
     projectId: ProjectId | undefined,
     exclude: ReadonlySet<string>,
     threadClass: AutoPoolThreadClass,
     restrictTo?: AutoPoolMember,
+    settings?: ServerSettings,
   ) {
-    const members = yield* input.members(projectId);
+    const dryRun = threadId === undefined;
+    const members = yield* input.members(projectId, settings);
     const models = modelsFor(members);
     if (!autoPoolSelectionAllowed(models, selection)) return yield* unsupported();
-    const setting = input.maxRunningTurns ?? AUTO_POOL_DEFAULT_MAX_RUNNING_TURNS;
+    const setting =
+      settings === undefined
+        ? (input.maxRunningTurns ?? AUTO_POOL_DEFAULT_MAX_RUNNING_TURNS)
+        : (readAutoPools(settings.providerInstances).find(
+            ({ instanceId }) => instanceId === input.instanceId,
+          )?.maxRunningTurns ?? AUTO_POOL_DEFAULT_MAX_RUNNING_TURNS);
     const maxRunningTurns = typeof setting === "number" ? setting : yield* setting;
     const now = yield* Clock.currentTimeMillis;
     const activeAccount = restrictTo && autoPoolAccountKey(restrictTo.snapshot);
@@ -227,18 +245,23 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
           member,
           memberId: member.instance.instanceId,
           key,
-          running: load.count(key, tokenFor(threadId)),
+          running: load.count(key, threadId === undefined ? undefined : tokenFor(threadId)),
           headroom,
           order,
         },
       ];
     });
     const assignments = routing.assignments!;
-    const sticky = assignments.get(threadId);
+    const sticky = threadId === undefined ? undefined : assignments.get(threadId);
     const current = candidates.find(
       (candidate) => candidate.memberId === sticky?.memberId && candidate.key === sticky.accountKey,
     );
-    const effective = restrictTo === undefined ? hintsStore?.getEffective(now) : undefined;
+    const effective =
+      restrictTo !== undefined
+        ? undefined
+        : dryRun
+          ? hintsStore?.peekEffective(now)
+          : hintsStore?.getEffective(now);
     const poolHints =
       effective === undefined || effective.effectiveMode === "native_fallback"
         ? undefined
@@ -257,26 +280,35 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
         threadClass,
         poolHints,
         model: selection.model,
-        threadPreference: autoPoolHintFor(poolHints.threadPreferences, threadId),
+        threadPreference:
+          threadId === undefined
+            ? undefined
+            : autoPoolHintFor(poolHints.threadPreferences, threadId),
       });
       if (effective.effectiveMode === "active") {
         chosen = hinted;
       } else {
         chosen = autoPoolChoose(candidates, { current, maxRunningTurns });
         const modelScope = autoPoolMatchModelScope(poolHints, selection.model);
-        hintsStore?.recordShadowDecision({
-          ...(modelScope === undefined ? {} : { modelScope }),
-          at: DateTime.formatIso(DateTime.makeUnsafe(now)),
-          poolId: input.instanceId,
-          threadId,
-          threadClass,
-          stickyAccountId: sticky?.memberId ?? null,
-          nativeAccountId: chosen?.memberId ?? null,
-          hintedAccountId: hinted?.memberId ?? null,
-        });
+        if (threadId !== undefined)
+          hintsStore?.recordShadowDecision({
+            ...(modelScope === undefined ? {} : { modelScope }),
+            at: DateTime.formatIso(DateTime.makeUnsafe(now)),
+            poolId: input.instanceId,
+            threadId,
+            threadClass,
+            stickyAccountId: sticky?.memberId ?? null,
+            nativeAccountId: chosen?.memberId ?? null,
+            hintedAccountId: hinted?.memberId ?? null,
+          });
       }
     }
     if (!chosen) return undefined;
+    const reservation = {
+      ...chosen.member,
+      modelSelection: autoPoolNormalizeSelection(models, selection),
+    };
+    if (threadId === undefined) return reservation;
     const assignment = { memberId: chosen.memberId, accountKey: chosen.key };
     load.reserve(tokenFor(threadId), chosen.key);
     // Persist sticky touches once a thread drifts into the oldest half so restarts cannot evict it,
@@ -306,7 +338,7 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
         Effect.onError(() => Effect.sync(() => load.release(tokenFor(threadId)))),
       );
     }
-    return { ...chosen.member, modelSelection: autoPoolNormalizeSelection(models, selection) };
+    return reservation;
   });
   const noAllowance = Effect.fn("AutoPoolRouter.noAllowance")(function* (
     threadId: ThreadId,
@@ -396,6 +428,11 @@ export const makeAutoPoolRouter = Effect.fn("makeAutoPoolRouter")(function* (inp
           )
         );
       },
+    ),
+    preview: Effect.fn("AutoPoolRouter.preview")((selection, projectId, threadClass, settings) =>
+      lock.withPermit(
+        choose(undefined, selection, projectId, new Set(), threadClass, undefined, settings),
+      ),
     ),
     reserve: Effect.fn("AutoPoolRouter.reserve")(function* (
       threadId,

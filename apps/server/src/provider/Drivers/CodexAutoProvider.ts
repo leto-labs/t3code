@@ -2,6 +2,7 @@ import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import {
+  type ServerSettings,
   CodexSettings,
   resolveProjectProviderInstanceEnabled,
   AUTO_POOL_DEFAULT_MAX_RUNNING_TURNS,
@@ -116,9 +117,12 @@ export const makeCodexAutoProvider = Effect.fn("makeCodexAutoProvider")(function
   const readSettings = host.settings.get.pipe(
     Effect.mapError(() => failure("Codex Auto could not read provider configuration.")),
   );
-  const members = Effect.fn("members")(function* (projectId?: ProjectId) {
+  const members = Effect.fn("members")(function* (
+    projectId?: ProjectId,
+    cachedSettings?: ServerSettings,
+  ) {
     return yield* Effect.gen(function* () {
-      const settings = yield* readSettings;
+      const settings = cachedSettings ?? (yield* readSettings);
       const memberIds =
         currentAutoPool(
           settings.providerInstances,

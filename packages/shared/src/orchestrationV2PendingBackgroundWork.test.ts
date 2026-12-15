@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderThreadId } from "@t3tools/contracts/baseSchemas";
+import { NodeId, ProviderThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   backgroundWorkHoldsCompletion,
@@ -19,6 +19,31 @@ describe("backgroundWorkHoldsCompletion", () => {
 });
 
 describe("derivePendingBackgroundWork", () => {
+  it.each([null, { id: RunId.make("last-run"), ordinal: 1, status: "completed" }] as const)(
+    "counts fleet workers without holding parent completion with latest run %j",
+    (latestRun) => {
+      const taskId = NodeId.make("fleet-task");
+      const input = {
+        latestRun,
+        providerThreads: [],
+        subagents: [{ id: taskId, fleetManaged: true }],
+        turnItems: [
+          {
+            id: "fleet-item",
+            type: "subagent",
+            status: "running",
+            title: null,
+            runId: null,
+            subagentId: taskId,
+            origin: "app_owned",
+          },
+        ],
+      } as const;
+      expect(backgroundWorkHoldsCompletion(derivePendingBackgroundWork(input))).toBe(false);
+      expect(deriveRunningSubagentCount(input)).toBe(1);
+    },
+  );
+
   it("takes each subagent item's instance from its joined owner", () => {
     const owner = ProviderInstanceId.make("claude-owner");
     const tasks = derivePendingBackgroundWork({

@@ -1,3 +1,4 @@
+import { isGrantBackedManagedThread } from "../managedLaunch/threadStamp.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import type { MessageId, NodeId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -711,7 +712,12 @@ export function restartContinuationBlockReason(
   projection: {
     readonly thread: Pick<
       OrchestrationV2AppThread,
-      "archivedAt" | "deletedAt" | "delegationSealedAt" | "settledOverride" | "snoozedUntil"
+      | "archivedAt"
+      | "deletedAt"
+      | "delegationSealedAt"
+      | "managedLaunch"
+      | "settledOverride"
+      | "snoozedUntil"
     >;
     readonly runtimeRequests: ReadonlyArray<
       Pick<
@@ -732,6 +738,7 @@ export function restartContinuationBlockReason(
   settled: boolean,
 ) {
   const { thread } = projection;
+  if (isGrantBackedManagedThread(thread)) return "managed-launch";
   if (thread.delegationSealedAt != null) return "settled";
   if (thread.archivedAt !== null) return "archived";
   if (thread.deletedAt !== null) return "deleted";

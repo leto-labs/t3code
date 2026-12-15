@@ -2098,6 +2098,7 @@ export const makeClaudeQueryRunner = (
           [PortScanner.AGENT_THREAD_ENV]: input.threadId,
           CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1",
           ...ProviderAdapter.delegatedProcessEnvironment(input.delegation),
+          ...input.claimEnvironment,
           // Claude keys task lists by session, so /clear would start an empty one.
           CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(
             sdkOptions.env ?? hostEnvironment,
@@ -7552,6 +7553,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   >();
 
   return ProviderAdapter.ProviderAdapter.of({
+    supportsClaimProcessEnvironment: true,
     instanceId: adapterOptions.instanceId,
     driver: CLAUDE_PROVIDER,
     getCapabilities: Effect.fn("ClaudeAdapter.getCapabilities")(function () {
@@ -7576,6 +7578,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }),
     openSession: Effect.fn("ClaudeAdapter.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
+        const sessionClaim = yield* ProviderAdapter.claimProcessEnvironmentFor(input.threadId);
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
@@ -17682,7 +17685,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const canRetryMcp = allowMcpRetry && !hasMcpWait(turnInput.runtimePolicy.environment);
           // After MCP setup, restore the launch or resume label until Claude's first message.
           const openPhase = shouldResume ? "resume" : "launch";
-          // Read right before opening so an update during startup counts too.
           const openQueryRuntime = reportStartupPhase(openPhase).pipe(
             Effect.andThen(readProgram),
             Effect.flatMap((program) =>
@@ -17701,6 +17703,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       retryMcpInBackground: (name) =>
                         stalledMcpServers.has(startupKey(queryOptions, program, name)),
                     }),
+                  claimEnvironment: {
+                    ...(turnInput.threadId === input.threadId ? sessionClaim : {}),
+                    ...McpProviderSession.identityAssertionEnvironment(mcpSession),
+                  },
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: (phase) => reportStartupPhase(phase ?? openPhase),
                 })

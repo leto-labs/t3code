@@ -467,6 +467,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Set up", "Setting up", "Set up", "an MCP server"],
     "mcp-server-update",
   ),
+  t3_managed_subagent_register: tool(
+    ["Register", "Registering", "Registered", "a managed subagent"],
+    "thread-create",
+  ),
   t3_thread_launch: tool(["Launch", "Launching", "Launched", "a project thread"], "thread-create"),
   t3_thread_import: tool(
     ["Import", "Importing", "Imported", "a thread from another environment"],

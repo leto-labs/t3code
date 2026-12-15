@@ -15,7 +15,7 @@ import { MUSE_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
@@ -127,14 +127,45 @@ describe("MuseAdapter", () => {
         providerInstanceId: INSTANCE_ID,
         endpoint: "http://127.0.0.1:43210/mcp",
         authorizationHeader: "Bearer thread-scoped-test-token",
+        identityAssertion: {
+          url: "http://127.0.0.1/api/managed-launches/identity-assertion",
+          token: "test-identity",
+        },
         browserToolsAvailable: true,
       };
-      for (const nativeId of [undefined, "saved-native-session"]) {
+      for (const [nativeId, owner] of [
+        [undefined, THREAD_ID],
+        ["saved-native-session", THREAD_ID],
+        [undefined, ThreadId.make("unrelated")],
+      ] as const) {
         const browser = nativeId === undefined;
         yield* sessions.set({ ...baseConfig, capabilities: new Set(browser ? ["preview"] : []) });
         const fake = yield* makeMuse();
         fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
-        const { harness, thread } = yield* openMuse(fake, { initialNativeThreadId: nativeId });
+        const { harness, thread } = yield* openMuse(fake, {
+          initialNativeThreadId: nativeId,
+          adapterOverrides: {
+            createHost: async (options) => {
+              assert.equal(
+                options.environment?.T3CODE_CLAIM_CREDENTIAL,
+                owner === THREAD_ID ? "test-claim" : undefined,
+              );
+              assert.include(options.environment, {
+                T3CODE_IDENTITY_ASSERTION_URL:
+                  "http://127.0.0.1/api/managed-launches/identity-assertion",
+                T3CODE_IDENTITY_ASSERTION_TOKEN: "test-identity",
+                T3CODE_THREAD_ID: THREAD_ID,
+              });
+              fake.observeProcessExit(options.onProcessExit);
+              return fake.host;
+            },
+          },
+        }).pipe(
+          Effect.provideService(ProviderAdapter.ClaimProcessEnvironment, {
+            threadId: owner,
+            T3CODE_CLAIM_CREDENTIAL: "test-claim",
+          }),
+        );
         const call = yield* fake.takeCall(nativeId ? "session/resume" : "session/start");
         assert.deepStrictEqual(call.params.config, {
           mcpServers: {

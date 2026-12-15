@@ -29,20 +29,23 @@ export function makeAutoPoolRoutingHintsStore() {
   let shadow = emptyShadowStats();
   const quotaFailures = new Map<string, number[]>();
 
-  const getEffective = (nowMs: number) => {
-    // Latch expiry once reached so backward wall-clock adjustments cannot reactivate stale hints.
-    if (loaded !== undefined && !loaded.expired && loaded.expiresAtMs <= nowMs) {
-      loaded.expired = true;
-    }
-    const expired = loaded?.expired === true;
+  const peekEffective = (nowMs: number) => {
+    const expired = loaded !== undefined && (loaded.expired || loaded.expiresAtMs <= nowMs);
     const effectiveMode: AutoPoolHintEffectiveMode = expired
       ? "native_fallback"
       : (loaded?.hints.mode ?? "native_fallback");
-    if (effectiveMode !== lastEffectiveMode) {
+    return { loaded, effectiveMode, expired };
+  };
+
+  const getEffective = (nowMs: number) => {
+    const effective = peekEffective(nowMs);
+    // Latch expiry once reached so backward wall-clock adjustments cannot reactivate stale hints.
+    if (loaded !== undefined && effective.expired) loaded.expired = true;
+    if (effective.effectiveMode !== lastEffectiveMode) {
       shadow = emptyShadowStats();
-      lastEffectiveMode = effectiveMode;
+      lastEffectiveMode = effective.effectiveMode;
     }
-    return { loaded, effectiveMode, expired, shadow };
+    return { ...effective, shadow };
   };
 
   const pruneQuotaFailures = (accountKey: string, nowMs: number) => {
@@ -60,6 +63,7 @@ export function makeAutoPoolRoutingHintsStore() {
 
   return {
     getEffective,
+    peekEffective,
     replace(hints: AutoPoolRoutingHintsEnvelope, nowMs: number) {
       // Observe expiry before refresh, even if nobody read hints during the expired interval.
       getEffective(nowMs);

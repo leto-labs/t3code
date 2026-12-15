@@ -1,3 +1,4 @@
+import { isGrantBackedManagedThread } from "../managedLaunch/threadStamp.ts";
 import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { IDLE_COMPACTION_TEXT } from "@t3tools/contracts/orchestrationV2";
 import { type ScheduledTask, scheduledTaskThreadMode } from "@t3tools/contracts/scheduledTask";
@@ -77,7 +78,7 @@ export const make = Effect.gen(function* () {
       while (true) {
         const current = yield* settings.getSettings;
         const thread = yield* projections.getThread(threadId);
-        if (thread.delegationSealedAt != null) return;
+        if (thread.delegationSealedAt != null || isGrantBackedManagedThread(thread)) return;
         const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
           ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
           : thread.providerInstanceId === "claudeAgent";
@@ -107,6 +108,7 @@ export const make = Effect.gen(function* () {
             "providerTurns",
             "runtimeRequests",
             "turnItems",
+            "subagents",
             "contextTransfers",
           ],
           {

@@ -40,6 +40,7 @@ export type IdleCompactionRecords = Pick<
   | "runtimeRequests"
   | "turnItems"
   | "contextTransfers"
+  | "subagents"
 >;
 
 /**
@@ -58,6 +59,7 @@ export function idleCompactionWindow(
     runtimeRequests,
     turnItems,
     contextTransfers,
+    subagents,
   }: IdleCompactionRecords,
   nowMs: number,
 ): {
@@ -89,6 +91,7 @@ export function idleCompactionWindow(
     latestRun,
     runs,
     providerThreads,
+    subagents,
     turnItems: turnItems.filter((item) => item.type !== "subagent" || item.origin !== "app_owned"),
     activeProviderThreadId: thread.activeProviderThreadId,
   });

@@ -8,6 +8,8 @@ import {
   sideChatContextThreadId,
 } from "@t3tools/contracts/orchestrationV2";
 
+import type { resolveThreadParent } from "./state/models.ts";
+
 /** Where a thread came from, for the one link that leads back there. */
 export type ThreadOrigin =
   | {
@@ -48,6 +50,9 @@ export function resolveThreadOrigin(
     readonly [Key in "delegatedFrom" | "launchedFrom" | "workflowRun"]?:
       | OrchestrationV2AppThread[Key]
       | null;
+  } & {
+    /** What `resolveThreadParent` found for a delegated or managed thread. */
+    readonly parent?: ReturnType<typeof resolveThreadParent>;
   },
   environmentId: EnvironmentId,
 ): ThreadOrigin | null {
@@ -55,13 +60,24 @@ export function resolveThreadOrigin(
     kind: Exclude<ThreadOrigin["kind"], "workflow">,
     threadId: ScopedThreadRef["threadId"],
   ): ThreadOrigin => ({ kind, ref: { environmentId, threadId }, title: null });
-  const { lineage } = thread;
+  const { lineage, parent = null } = thread;
   const contextThreadId = sideChatContextThreadId(lineage);
   if (contextThreadId !== null) return here("side-chat", contextThreadId);
   if (lineage.relationshipToParent === "subagent" && lineage.parentThreadId !== null) {
-    return here("subagent", lineage.parentThreadId);
+    return {
+      kind: "subagent",
+      ref: { environmentId, threadId: lineage.parentThreadId },
+      title:
+        parent?.environmentId === environmentId && parent.threadId === lineage.parentThreadId
+          ? (parent.title ?? null)
+          : null,
+    };
   }
   if (thread.workflowRun != null) return { kind: "workflow", run: thread.workflowRun };
+  if (parent !== null) {
+    const { title, ...ref } = parent;
+    return { kind: "subagent", ref, title: title ?? null };
+  }
   if (thread.delegatedFrom != null) {
     const { title, ...ref } = thread.delegatedFrom;
     return { kind: "subagent", ref, title };

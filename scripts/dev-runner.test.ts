@@ -122,6 +122,15 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         const env = yield* createDevRunnerEnv({
           mode,
           baseEnv: {
+            t3code_claim_credential: "inherited-test-claim",
+            T3CODE_IDENTITY_ASSERTION_URL:
+              "http://127.0.0.1/api/managed-launches/identity-assertion",
+            t3code_identity_assertion_token: "inherited-test-identity",
+            T3_STORE_EPOCH_FILE: "live-server-setting",
+            T3_MANAGED_LAUNCH_POLICY_FILE: "live-server-setting",
+            T3_MANAGED_LAUNCH_PUBKEYS_FILE: "live-server-setting",
+            T3_MANAGED_LAUNCH_CLAIM_KEY_FILE: "live-server-setting",
+            T3_MANAGED_LAUNCH_CLAIM_KEY_ID: "live-server-setting",
             VITE_HTTP_URL: "http://localhost:1234",
             VITE_WS_URL: "ws://localhost:1234",
           },
@@ -136,6 +145,14 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           devUrl: undefined,
         });
 
+        assert.isUndefined(env.t3code_claim_credential);
+        assert.isUndefined(env.T3CODE_IDENTITY_ASSERTION_URL);
+        assert.isUndefined(env.t3code_identity_assertion_token);
+        assert.equal(env.T3_STORE_EPOCH_FILE, undefined);
+        assert.equal(env.T3_MANAGED_LAUNCH_POLICY_FILE, undefined);
+        assert.equal(env.T3_MANAGED_LAUNCH_PUBKEYS_FILE, undefined);
+        assert.equal(env.T3_MANAGED_LAUNCH_CLAIM_KEY_FILE, undefined);
+        assert.equal(env.T3_MANAGED_LAUNCH_CLAIM_KEY_ID, undefined);
         assert.equal(env.VITE_HTTP_URL, undefined);
         assert.equal(env.VITE_WS_URL, undefined);
         assert.equal(env.T3CODE_PORT, "13773");

@@ -232,6 +232,8 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 connect request cancel",
   "t3 connect status",
   "t3 connect unlink",
+  "t3 managed-launch",
+  "t3 managed-launch rotate-epoch",
 ];
 
 export type FeedbackInput = typeof FeedbackInput.Type;

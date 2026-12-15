@@ -707,9 +707,9 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           T3_ACP_MCP_NODE: process.execPath,
           T3_ACP_MCP_ENTRYPOINT: entrypoint,
         });
-        // Model refresh and sign-in launches are not part of a thread.
+        // Model refresh and sign-in launches are not part of a thread, so they inherit no thread's id.
+        expect(agentLaunches[0]?.environment).not.toHaveProperty("T3CODE_THREAD_ID");
         expect(agentLaunches[0]?.environment).toMatchObject({
-          T3CODE_THREAD_ID: "thread-antigravity-ambient",
           T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:9/ambient",
           T3_ACP_MCP_AUTHORIZATION: "Bearer ambient-token",
           T3_ACP_MCP_NODE: "/ambient/node",
