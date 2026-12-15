@@ -141,6 +141,24 @@ export const T3ProjectFile = Schema.Struct({
       T3_PROJECT_FILE_PATH_MAX_LENGTH,
     ),
   ),
+  onSettle: Schema.optionalKey(
+    Schema.Struct({
+      removePaths: Schema.optionalKey(
+        Schema.Array(
+          trimmedNonEmpty(
+            {
+              description:
+                'Worktree-relative paths (files or directories, e.g. "target") removed automatically when a worktree thread settles or is archived.',
+            },
+            T3_PROJECT_FILE_PATH_MAX_LENGTH,
+          ),
+        ).check(Schema.isMaxLength(32)),
+      ),
+    }).annotate({
+      description:
+        "Declarative worktree cleanup performed automatically when a worktree thread settles or is archived.",
+    }),
+  ),
   scripts: Schema.optionalKey(
     Schema.Array(T3ProjectFileScript)
       .annotate({
