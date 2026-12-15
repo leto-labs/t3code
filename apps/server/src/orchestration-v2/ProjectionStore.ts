@@ -744,6 +744,7 @@ export interface ProjectionRecordFilter {
     readonly runId: RunId;
     readonly shared?: true;
   };
+  readonly pendingRemoteQuestionsOnly?: true;
   readonly nodeIds?: ReadonlyArray<NodeId>;
   readonly nodeRunId?: RunId;
   readonly turnItemRequestIds?: ReadonlyArray<RuntimeRequestId>;
@@ -841,6 +842,7 @@ export interface ShellSnapshotOptions {
   readonly worktreePath?: string;
   readonly threadIds?: ReadonlyArray<ThreadId>;
   readonly groupId?: string;
+  readonly includeBlockingRemoteQuestions?: boolean;
 }
 
 /** What a shell subscriber's trims read from an active thread, without building its shell. */
@@ -1914,6 +1916,7 @@ type ShellThreadRow = {
   readonly active_run_status: string | null;
   readonly handoff_blocked: number;
   readonly activity_run_status: string | null;
+  readonly has_blocking_remote_question: number;
   readonly activity_run_started_at: string | null;
   readonly runless_work_status: string | null;
   readonly runless_work_started_at: string | null;
@@ -2956,6 +2959,7 @@ type ShellThreadState = {
   readonly activeRunId: RunId | null;
   readonly blockedOnThreadWait: boolean;
   readonly handoffBlocked: boolean;
+  readonly hasBlockingRemoteQuestion?: boolean;
   readonly activityRunStatus: ShellActivityRunStatus | null;
   readonly activityRunStartedAt: DateTime.Utc | null;
   readonly lastError: string | null;
@@ -3050,6 +3054,7 @@ function shellFromState(input: {
     activeRunId: input.state.activeRunId,
     blockedOnThreadWait: input.state.blockedOnThreadWait,
     ...(input.state.handoffBlocked ? { handoffBlocked: true as const } : {}),
+    ...(input.state.hasBlockingRemoteQuestion ? { hasBlockingRemoteQuestion: true } : {}),
     activityRunStatus: input.state.activityRunStatus,
     activityRunStartedAt: input.state.activityRunStartedAt,
     status: input.state.latestRunStatus,
@@ -6624,6 +6629,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 }
               `
               }
+              ${filter?.pendingRemoteQuestionsOnly === true ? sql`AND status IN ('pending','starting','running','waiting') AND json_array_length(payload_json, '$.remoteChild.pendingQuestions') > 0` : sql``}
               ${filter?.subagentRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentRunIds)}))`}
               ${
                 filter?.omitSettledSubagents === true
@@ -13421,6 +13427,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         worktreePath,
         threadIds,
         groupId,
+        includeBlockingRemoteQuestions = false,
         listedOnly = false,
         awarenessOnly = false,
       }: ShellSnapshotOptions & {
@@ -13450,6 +13457,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ${quietShellRunTools("presented")} AS latest_run_quiet_tools_json,
               active.run_id AS active_run_id,
               active.status AS active_run_status,
+              ${
+                includeBlockingRemoteQuestions
+                  ? sql`EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_subagents task
+                    CROSS JOIN json_each(task.payload_json, '$.remoteChild.pendingQuestions') question
+                    WHERE task.thread_id = t.thread_id AND task.origin = 'app_owned'
+                      AND task.child_thread_id IS NULL
+                      AND task.status IN ('pending','starting','running','waiting')
+                      AND json_extract(question.value, '$.blocking') IS 1
+                  )`
+                  : sql`0`
+              } AS has_blocking_remote_question,
               -- Mirrors ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES over every run, held ones too.
               EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_runs r
@@ -14349,6 +14368,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           latestRunBackgroundWake,
           latestRunQuiet,
           activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),
+          ...(row.has_blocking_remote_question === 1 ? { hasBlockingRemoteQuestion: true } : {}),
           blockedOnThreadWait: deriveBlockedOnThreadWait({
             activeRun:
               row.active_run_id === null || row.active_run_status !== "running"

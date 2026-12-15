@@ -1,5 +1,5 @@
 import "~/index.css";
-import { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, NodeId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadFamily } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   commandSucceeds: false,
   relatedShells: [] as unknown[],
   remoteShells: new Map<string, { title: string }>(),
+  reopenedRemoteTasks: new Set<NodeId>(),
   connectedEnvironment: null as EnvironmentId | null,
   family: null as OrchestrationV2ThreadFamily | null,
   familyQuery: {},
@@ -61,7 +62,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 }));
 
 vi.mock(import("../../state/entities"), () => ({
-  useReopenedRemoteTasks: () => new Set(),
+  useReopenedRemoteTasks: () => state.reopenedRemoteTasks,
   useQuietThreadShell: ((ref: { environmentId: EnvironmentId; threadId: ThreadId } | null) =>
     ref ? (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null) : null) as never,
   useQuietThreadShellSelector: ((
@@ -125,6 +126,7 @@ function setup() {
   state.commandSucceeds = false;
   state.relatedShells = [];
   state.remoteShells.clear();
+  state.reopenedRemoteTasks.clear();
   state.connectedEnvironment = null;
   state.family = null;
   state.providers = new Map();
@@ -437,4 +439,90 @@ it("formats subagent tooltip previews as plain text and hides completion placeho
   await screen.getByRole("button", { name: /Placeholder child/ }).hover();
   const placeholderTooltip = await waitForTooltip("Placeholder child");
   expect(placeholderTooltip).not.toContain("Child task ended with status completed");
+});
+
+it("keeps the asking follow-up and a reopened child with the same thread ID on another host", async () => {
+  setup();
+  const remoteTitle = "Remote worker thread";
+  const remoteEnvId = EnvironmentId.make("remote-host");
+  const remoteThreadId = ThreadId.make("remote-worker-thread");
+  const t1 = DateTime.makeUnsafe("2026-11-30T10:00:00.000Z");
+  const t2 = DateTime.makeUnsafe("2026-11-30T11:00:00.000Z");
+  const t3 = DateTime.makeUnsafe("2026-11-30T12:00:00.000Z");
+  const makeRemoteTask = (
+    id: string,
+    status: "completed" | "pending" | "running",
+    updatedAt: DateTime.Utc,
+  ) => ({
+    id: NodeId.make(id),
+    threadId,
+    runId: null,
+    parentNodeId: NodeId.make("parent"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: "remote",
+    providerInstanceId: "provider",
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: "Follow up on remote epic",
+    title: remoteTitle,
+    model: null,
+    status,
+    result: status === "completed" ? "Done" : null,
+    startedAt: updatedAt,
+    completedAt: status === "completed" ? updatedAt : null,
+    updatedAt,
+    remoteChild: {
+      environmentId: remoteEnvId,
+      threadId: remoteThreadId,
+      label: "remote-host",
+    },
+  });
+  const asking = {
+    ...makeRemoteTask("remote-followup-1", "pending", t2),
+    title: "Needs an answer",
+  };
+  const reopened = makeRemoteTask("remote-reopened", "completed", t1);
+  state.reopenedRemoteTasks.add(reopened.id);
+  state.projection = {
+    ...(state.projection as Record<string, unknown>),
+    subagents: [
+      makeRemoteTask("remote-original", "completed", t1),
+      {
+        ...asking,
+        remoteChild: {
+          ...asking.remoteChild,
+          pendingQuestions: [{ id: RuntimeRequestId.make("question"), blocking: true }],
+        },
+      },
+      makeRemoteTask("remote-followup-2", "running", t3),
+      {
+        ...reopened,
+        title: "Reopened worker",
+        remoteChild: {
+          ...reopened.remoteChild,
+          environmentId: EnvironmentId.make("other-host"),
+          label: "other-host",
+        },
+      },
+    ],
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats={false}
+    />,
+    { router: "/environment/fork" },
+  );
+
+  await expect.element(screen.getByRole("button", { name: /Needs an answer/ })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: /Reopened worker.*Running/ }))
+    .toBeVisible();
+  expect(screen.getByRole("button", { name: new RegExp(remoteTitle) }).elements()).toHaveLength(0);
+  expect(screen.container.textContent).toContain("1 running");
+  expect(screen.container.textContent).not.toContain("Previous agents");
 });

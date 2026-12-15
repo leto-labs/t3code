@@ -250,8 +250,8 @@ export interface EventSinkV2Shape {
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly existingWorktreeHandoff?: { readonly path: string; readonly projectId: ProjectId };
     readonly cancelUnsettledEffects?: EffectCancellation;
-    /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
-    readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    /** Like writeWithEffects' updateDelegatedCompletionOnly, for these runs' run.updated only. */
+    readonly updateDelegatedCompletionOnlyRunIds?: ReadonlyArray<RunId>;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -1446,15 +1446,15 @@ const layerBase: Layer.Layer<
             }
           }
 
-          const runId = input.updateDelegatedCompletionOnlyRunId;
+          const runIds = input.updateDelegatedCompletionOnlyRunIds;
           const events =
             input.commandType === "thread.background-work.settle"
               ? yield* Effect.forEach(input.events, keepStoredGoal)
               : input.events;
           const normalized = yield* normalizeEvents(
-            runId === undefined
+            runIds === undefined
               ? events
-              : yield* updateDelegatedCompletionOnly(events, (id) => id === runId),
+              : yield* updateDelegatedCompletionOnly(events, (id) => runIds.includes(id)),
           );
           const storedEvents = yield* eventStore.append({
             commandId: input.commandId,

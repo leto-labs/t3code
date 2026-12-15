@@ -71,11 +71,7 @@ import {
   type OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import {
-  type ProviderInteractionMode,
-  type RuntimeMode,
-  ProviderRequestKind,
-} from "@t3tools/contracts/providerPolicy";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
@@ -154,6 +150,7 @@ import {
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
+import { isApprovalRequestKind } from "../orchestration-v2/delegatedTaskQuestionWake.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -806,8 +803,6 @@ function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   );
 }
 
-const isApprovalRequestKind = Schema.is(ProviderRequestKind);
-
 function pendingTaskApproval(
   child: Pick<OrchestrationV2ThreadProjection, "runs" | "nodes" | "runtimeRequests">,
   taskId: NodeId,
@@ -843,6 +838,15 @@ function pendingTaskApproval(
     }
   }
   return approval;
+}
+
+function remotePendingApproval(
+  remote: OrchestrationV2Subagent["remoteChild"],
+): OrchestratorMcpDelegateTaskResult["pendingApproval"] {
+  const approval = remote?.pendingQuestions?.find((question) => question.kind !== undefined);
+  return approval?.kind === undefined || remote?.runId === undefined
+    ? null
+    : { requestId: approval.id, kind: approval.kind, runId: remote.runId };
 }
 
 /** Every task `directAppOwnedChildTasks` can return, so callers load only those. */
@@ -1178,10 +1182,14 @@ function threadPullRequests(
 }
 
 // Awaited background work keeps a thread live after its turn ends, as auto-settle and the sidebar treat it.
-function threadStatus(shell: OrchestrationV2ThreadShell): OrchestratorMcpThreadListItem["status"] {
+function threadStatus(
+  shell: OrchestrationV2ThreadShell,
+  hasBlockingRemoteQuestion = shell.hasBlockingRemoteQuestion === true,
+): OrchestratorMcpThreadListItem["status"] {
   if (shell.activityRunStatus != null) return shell.activityRunStatus;
   if (shell.status === "failed") return shell.status;
-  return backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
+  return hasBlockingRemoteQuestion ||
+    backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
     ? "waiting"
     : shell.status;
 }
@@ -1366,7 +1374,7 @@ function threadDetail(
   scope: McpInvocationScope,
   projection: Pick<
     OrchestrationV2ThreadProjection,
-    "thread" | "runs" | "runtimeRequests" | "providerTurns"
+    "thread" | "runs" | "runtimeRequests" | "providerTurns" | "subagents"
   >,
   runCount: number,
   itemCount: number,
@@ -1377,6 +1385,9 @@ function threadDetail(
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
   const pendingBackgroundTasks = backgroundWork.pendingBackgroundTasks ?? [];
+  const remoteQuestions = projection.subagents.flatMap((task) =>
+    task.result === null ? (task.remoteChild?.pendingQuestions ?? []) : [],
+  );
   return {
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
@@ -1384,7 +1395,10 @@ function threadDetail(
     link: threadLinkFor(scope, projection.thread.id, projection.thread.title),
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
-    status: threadStatus(shell),
+    status: threadStatus(
+      shell,
+      remoteQuestions.some((question) => question.blocking),
+    ),
     latestRunId: shell.latestRunId,
     activeRunId: detailActiveRunId(shell, projection),
     providerInstanceId: projection.thread.modelSelection.instanceId,
@@ -1422,6 +1436,12 @@ function threadDetail(
     itemCount,
     pendingRequestCount: projection.runtimeRequests.filter(
       (request) => request.status === "pending",
+    ).length,
+    pendingRemoteChildQuestionCount: remoteQuestions.filter(
+      (question) => question.kind === undefined,
+    ).length,
+    pendingRemoteChildApprovalCount: remoteQuestions.filter(
+      (question) => question.kind !== undefined,
     ).length,
     ...(pendingQuestionRequestIds.length === 0 ? {} : { pendingQuestionRequestIds }),
     archived: projection.thread.archivedAt !== null,
@@ -2051,21 +2071,21 @@ const make = Effect.gen(function* () {
       shell.lineage.relationshipToParent === "subagent"
     ) {
       const target = yield* threadManagement
-        .getProjectThreadRecords(input, [
-          "runs",
-          "providerTurns",
-          "runtimeRequests",
-          "contextTransfers",
-        ])
+        .getProjectThreadRecords(
+          input,
+          ["runs", "providerTurns", "runtimeRequests", "contextTransfers", "subagents"],
+          { pendingRemoteQuestionsOnly: true },
+        )
         .pipe(Effect.mapError(threadManagementFailure));
       return { parent, target, shell, runCount: target.runs.length } as const;
     }
     // Long threads hold thousands of runs; the read shows only the recent and active ones.
     const [records, runCount] = yield* Effect.all([
-      threadManagement.getProjectThreadRecords(input, ["runs", "runtimeRequests"], {
+      threadManagement.getProjectThreadRecords(input, ["runs", "runtimeRequests", "subagents"], {
         latestRunLimit: runLimit,
         runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
         runtimeRequestStatuses: ["pending"],
+        pendingRemoteQuestionsOnly: true,
       }),
       threadManagement.getRunCount(shell.id),
     ]).pipe(Effect.mapError(threadManagementFailure));
@@ -2790,9 +2810,13 @@ const make = Effect.gen(function* () {
         : null,
       latestTerminalSummary: null,
       latestTerminalResultContextTransferId: null,
-      // Its questions and approvals are answered in the environment it runs in.
-      hasPendingQuestion: false,
-      pendingApproval: null,
+      hasPendingQuestion:
+        !terminal &&
+        (task.remoteChild?.pendingQuestions?.some(
+          (question) => question.blocking && question.kind === undefined,
+        ) ??
+          false),
+      pendingApproval: terminal ? null : remotePendingApproval(task.remoteChild),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
@@ -3586,6 +3610,9 @@ const make = Effect.gen(function* () {
           : readTask(scope, taskId, false, true);
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      if (input.baseRef !== undefined && input.isolation !== "worktree") {
+        return yield* failure("invalid_request", "baseRef needs isolation 'worktree'");
+      }
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -3656,6 +3683,19 @@ const make = Effect.gen(function* () {
           : { repositories };
       });
       if (
+        input.isolation === "worktree" &&
+        !isRetryOfAcceptedDelegation &&
+        input.baseRef !== undefined
+      ) {
+        workspaceStrategy = {
+          type: "worktree",
+          baseRef: input.baseRef,
+          startFromOrigin: input.startFromOrigin ?? false,
+        };
+        yield* threadLaunch
+          .checkWorktreeBase({ projectId: parent.thread.projectId, workspaceStrategy })
+          .pipe(Effect.mapError((error) => failure("invalid_request", error.message)));
+      } else if (
         input.isolation === "worktree" &&
         !isRetryOfAcceptedDelegation &&
         (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
@@ -4318,6 +4358,7 @@ const make = Effect.gen(function* () {
               .getShellSnapshot({
                 location: archived ? "archive" : "active",
                 threadIds: threads.map(({ id }) => id),
+                includeBlockingRemoteQuestions: true,
               })
               .pipe(
                 Effect.map((snapshot) => {
@@ -4677,6 +4718,9 @@ const make = Effect.gen(function* () {
           timeoutMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
+          ...(input.knownPendingQuestions === undefined
+            ? {}
+            : { knownPendingQuestions: input.knownPendingQuestions }),
         })
         .pipe(Effect.mapError(threadManagementFailure));
       const status = result.run === null ? "idle" : runOutcome(result.run);
@@ -4741,6 +4785,9 @@ const make = Effect.gen(function* () {
           ? {}
           : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
         timedOut: result.timedOut,
+        ...(result.pendingQuestions === undefined
+          ? {}
+          : { pendingQuestions: result.pendingQuestions }),
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined
           ? {}
