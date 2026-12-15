@@ -1545,6 +1545,7 @@ export const layer: Layer.Layer<
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
+          projectId: projection.thread.projectId,
           providerSessionId,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
@@ -2691,6 +2692,18 @@ export const layer: Layer.Layer<
           resumed._tag === "Failure" &&
           (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
             outcomeUnknown(resumed.failure))
+        ) {
+          return yield* loadFromProvider(Effect.fail(resumed.failure));
+        }
+
+        // A portable handoff cannot replace Codex's native reasoning and tool history.
+        // Keep the native ref intact so a failed resume can be retried after recovery,
+        // unless Codex reported the native thread broken or T3 chose to replace it.
+        if (
+          session.driver === "codex" &&
+          resumed._tag === "Failure" &&
+          providerThread.status !== "error" &&
+          !(uncertainDelivery || nativeSessionLacksKeptTurns || rejectedHistory)
         ) {
           return yield* loadFromProvider(Effect.fail(resumed.failure));
         }

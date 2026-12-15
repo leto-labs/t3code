@@ -34,8 +34,8 @@ import {
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as CodexClient from "effect-codex-app-server/client";
-import * as CodexReplay from "effect-codex-app-server/replay";
 import * as CodexError from "effect-codex-app-server/errors";
+import * as CodexReplay from "effect-codex-app-server/replay";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -300,6 +300,23 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
     }),
   );
+});
+
+describe("CodexAdapterV2 process spawning", () => {
+  it("overrides inherited native service tier on thread resume", () => {
+    const params = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId: null,
+      mcpSession: undefined,
+      modelSelection: {
+        model: "gpt-test",
+        options: [{ id: "serviceTier", value: "default" }],
+      },
+      reasoningEffort: "low",
+      backgroundCompaction: false,
+    });
+    assert.equal(params.config.service_tier, "default");
+    assert.equal(params.config.model_reasoning_effort, "low");
+  });
 });
 
 describe("CodexAdapterV2 native protocol logging", () => {
@@ -1096,6 +1113,7 @@ describe("CodexAdapterV2 session initialize", () => {
     transcript: CodexReplay.CodexAppServerReplayTranscript,
     beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
     compatibility?: CodexAdapterV2.CodexAdapterV2Options["compatibility"],
+    validateSubscription?: CodexAdapterV2.CodexAdapterV2Options["validateSubscription"],
   ) =>
     Effect.gen(function* () {
       const driver = yield* CodexReplay.makeReplayDriver(
@@ -1108,6 +1126,7 @@ describe("CodexAdapterV2 session initialize", () => {
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         ...(compatibility === undefined ? {} : { compatibility }),
+        ...(validateSubscription === undefined ? {} : { validateSubscription }),
         clientFactory: {
           open: (openInput) =>
             Layer.build(CodexReplay.layerReplayWithDriver(driver)).pipe(
@@ -1162,6 +1181,123 @@ describe("CodexAdapterV2 session initialize", () => {
 
   const replayPreamble = (nativeThreadId: string) =>
     codexReplayPreamble({ nativeThreadId, nativeTurnId: "unused", prompt: "unused" });
+
+  it.effect(
+    "fails the session event stream and prevents reuse when the process exits cleanly",
+    () =>
+      Effect.gen(function* () {
+        const releaseExit = yield* Deferred.make<void>();
+        const session = yield* openReplaySession(
+          makeCodexReplayTranscript({
+            scenario: "idle-process-exit",
+            entries: [
+              ...replayPreamble("idle-process-exit").slice(0, 5),
+              {
+                type: "emit_inbound",
+                label: "process-exit-ready",
+                frame: {
+                  method: "thread/status/changed",
+                  params: { threadId: "idle-process-exit", status: { type: "idle" } },
+                },
+              },
+              { type: "runtime_exit", status: "success" },
+            ],
+          }),
+          (entry) =>
+            entry.label === "process-exit-ready" ? Deferred.await(releaseExit) : Effect.void,
+        );
+        const failure = yield* session.runtime.events.pipe(
+          Stream.runDrain,
+          Effect.flip,
+          Effect.forkScoped,
+        );
+        const thread = yield* session.ensureThread("thread-idle-process-exit");
+        assert.equal(thread.nativeThreadRef?.nativeId, "idle-process-exit");
+        assert.isTrue(yield* session.runtime.isReusable!);
+        yield* Deferred.succeed(releaseExit, undefined);
+        const error = yield* Fiber.join(failure);
+        assert.equal(error._tag, "ProviderAdapterEventStreamError");
+        assert.instanceOf(error.cause, CodexError.CodexAppServerProcessExitedError);
+        assert.isFalse(yield* session.runtime.isReusable!);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([true, false])(
+    "validates actual native account and allowance before thread creation (%s)",
+    (allowed) =>
+      Effect.gen(function* () {
+        const preamble = replayPreamble("subscription-preflight");
+        const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
+          ...preamble.slice(0, 3),
+          { type: "expect_outbound", frame: { id: 2, method: "account/read", params: {} } },
+          {
+            type: "emit_inbound",
+            frame: {
+              id: 2,
+              result: {
+                account: { type: "chatgpt", email: "alice@example.test", planType: "pro" },
+                requiresOpenaiAuth: true,
+              },
+            },
+          },
+          {
+            type: "expect_outbound",
+            frame: { id: 3, method: "account/rateLimits/read", params: null },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              id: 3,
+              result: {
+                accountId: "workspace-a",
+                rateLimits: { credits: { hasCredits: false, unlimited: false } },
+              },
+            },
+          },
+          ...(allowed
+            ? [
+                {
+                  type: "expect_outbound" as const,
+                  frame: {
+                    id: 4,
+                    method: "thread/start",
+                    params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+                  },
+                },
+                ...preamble.slice(4, 5).map((entry) => withReplayRequestId(entry, 4)),
+              ]
+            : []),
+        ];
+        let verified = false;
+        const session = yield* openReplaySession(
+          makeCodexReplayTranscript({ scenario: `subscription-preflight-${allowed}`, entries }),
+          undefined,
+          undefined,
+          (input) => {
+            assert.equal(input.account.account?.type, "chatgpt");
+            assert.equal(input.rateLimits.accountId, "workspace-a");
+            assert.equal(input.rateLimits.rateLimits.credits?.hasCredits, false);
+            verified = true;
+            return allowed
+              ? Effect.void
+              : Effect.fail(
+                  new ProviderSetupError({
+                    instanceId: CODEX_TEST_MODEL_SELECTION.instanceId,
+                    operation: "session",
+                    detail: "Unsafe subscription",
+                  }),
+                );
+          },
+        );
+        const result = yield* session.ensureThread("subscription-thread").pipe(Effect.result);
+        assert.equal(verified, true);
+        assert.equal(
+          result._tag,
+          allowed ? "Success" : "Failure",
+          result._tag === "Failure" ? JSON.stringify(result.failure) : undefined,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 
   it.effect("sends one initialize when two threads start on a fresh session at once", () =>
     Effect.gen(function* () {
@@ -4623,6 +4759,39 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           message: { ...turn.message, attachments: [wav, file] },
         });
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+  it.effect("keeps the app-server failure as the cause when an unload is rejected", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "unload-thread-rejected";
+      const preamble = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId: "unused",
+        prompt: "unused",
+      });
+      const transcript = makeCodexReplayTranscript({
+        scenario: "unload-thread-rejected",
+        entries: [
+          ...preamble.slice(0, 5),
+          {
+            type: "expect_outbound",
+            label: "thread/unsubscribe",
+            frame: { id: 3, method: "thread/unsubscribe", params: { threadId: nativeThreadId } },
+          },
+          {
+            type: "emit_inbound",
+            label: "thread/unsubscribe",
+            frame: { id: 3, error: { code: -32600, message: "invalid thread id" } },
+          },
+        ],
+      });
+      const harness = yield* makeCodexReplayHarness(transcript);
+      const error = yield* harness.runtime.unloadThread!({
+        providerThread: harness.providerThread,
+      }).pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterProtocolError");
+      const cause = error._tag === "ProviderAdapterProtocolError" ? error.cause : undefined;
+      assert.equal((cause as { _tag?: string } | undefined)?._tag, "CodexAppServerRequestError");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   // regression: #45895 with no effort selected, Codex fell back to config.toml's effort (`none`)
