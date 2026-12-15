@@ -426,6 +426,16 @@ const makeServerConfigRpcLayer = (id: string, scopes: ReadonlyArray<AuthEnvironm
   });
 
 const makeLayerConfigSources = () => {
+  const hostResourcesSnapshot = {
+    sampledAt: 0,
+    cpuUtilization: null,
+    cpuCount: 1,
+    availableMemoryBytes: 0,
+    totalMemoryBytes: 0,
+    diskFreeBytes: null,
+    diskTotalBytes: null,
+  };
+
   const base = ServerEnvironment.layerIdentity.pipe(
     Layer.provideMerge(makeMcpTestBaseLayer({ prefix: "t3-ws-config-" })),
   );
@@ -445,15 +455,12 @@ const makeLayerConfigSources = () => {
     Layer.succeed(
       HostResources.HostResources,
       HostResources.HostResources.of({
-        read: Effect.succeed({
-          sampledAt: 0,
-          cpuUtilization: null,
-          cpuCount: 1,
-          availableMemoryBytes: 0,
-          totalMemoryBytes: 0,
-          diskFreeBytes: null,
-          diskTotalBytes: null,
+        readWithWorktreeDisk: Effect.succeed({
+          snapshot: hostResourcesSnapshot,
+          worktreeFreeBytes: hostResourcesSnapshot.diskFreeBytes,
+          hostAvailableMemoryBytes: hostResourcesSnapshot.availableMemoryBytes,
         }),
+        read: Effect.succeed(hostResourcesSnapshot),
         pressure: Stream.never,
         readPressure: Effect.succeed(CALM_HOST_PRESSURE),
       }),

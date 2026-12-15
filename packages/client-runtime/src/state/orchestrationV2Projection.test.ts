@@ -16,6 +16,7 @@ import {
   ProviderInstanceId,
   NodeId,
   ProviderThreadId,
+  ProviderTurnId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -115,6 +116,41 @@ const emptyProjection = {
 } as OrchestrationV2ThreadProjection;
 
 describe("applyOrchestrationV2ProjectionEvent", () => {
+  it("preserves the base instructions hash and zero tool count on partial updates", () => {
+    const event = {
+      id: EventId.make("event:provider-turn:running"),
+      type: "provider-turn.updated",
+      threadId,
+      nodeId: NodeId.make("node:provider-turn"),
+      driver: ProviderDriverKind.make("codex"),
+      occurredAt: now,
+      payload: {
+        id: ProviderTurnId.make("provider-turn:reducer"),
+        providerThreadId: ProviderThreadId.make("provider-thread:reducer"),
+        nodeId: NodeId.make("node:provider-turn"),
+        runAttemptId: null,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      },
+    } satisfies OrchestrationV2DomainEvent;
+    const metrics = { baseInstructionsHash: "a".repeat(64), toolCallCount: 0 };
+    const running = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      ...event,
+      payload: { ...event.payload, ...metrics },
+    });
+    const completed = applyOrchestrationV2ProjectionEvent(running, {
+      ...event,
+      id: EventId.make("event:provider-turn:completed"),
+      payload: { ...event.payload, status: "completed", completedAt: now },
+    });
+    expect(completed?.providerTurns).toEqual([
+      { ...event.payload, ...metrics, status: "completed", completedAt: now },
+    ]);
+  });
+
   it("applies a compact PR sync without replacing other links or thread metadata", () => {
     const link = (number: number): ThreadPullRequestLink => ({
       host: "github.com",
@@ -753,11 +789,22 @@ it("restores deduped bodies from the records it already holds, also in a partial
     expect(withReply?.turnItems).toEqual([reply]);
     expect(withReply?.visibleTurnItems.map((row) => row.item)).toEqual([reply]);
   }
+  const telemetry = {
+    executedModel: "executed-model",
+    executionInstanceId: ProviderInstanceId.make("executing-seat"),
+    tokenUsage: { inputTokens: 10, outputTokens: 4, cachedInputTokens: 7 },
+  };
   const progressed = applyOrchestrationV2ProjectionEvent(
-    projection,
+    { ...projection, subagents: [{ ...subagent, ...telemetry }] },
     event("subagent.updated", { ...subagent, prompt: "", promptOmitted: true, progress: "step 2" }),
   );
-  expect(progressed?.subagents).toEqual([{ ...subagent, progress: "step 2" }]);
+  expect(progressed?.subagents).toEqual([{ ...subagent, ...telemetry, progress: "step 2" }]);
+  const tokenUsage = { inputTokens: 24, outputTokens: 10 };
+  const settled = applyOrchestrationV2ProjectionEvent(
+    progressed!,
+    event("subagent.updated", { ...subagent, status: "idle", tokenUsage }),
+  );
+  expect(settled?.subagents).toEqual([{ ...subagent, ...telemetry, status: "idle", tokenUsage }]);
 });
 
 describe("provider-thread.updated", () => {
@@ -1343,6 +1390,76 @@ describe("compacted reasoning live settle", () => {
       textOmitted: true,
       streaming: false,
     });
+  });
+
+  it("keeps subagent tokenUsage monotonic on live subagent.updated events", () => {
+    const subagentId = NodeId.make("node-subagent-monotonic");
+    const baseSubagent = {
+      id: subagentId,
+      threadId,
+      runId,
+      parentNodeId: NodeId.make("node-root"),
+      origin: "provider_native" as const,
+      createdBy: "agent" as const,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: ProviderInstanceId.make("claude"),
+      executionInstanceId: ProviderInstanceId.make("claude"),
+      providerThreadId: null,
+      childThreadId: null,
+      nativeTaskRef: null,
+      prompt: "Audit.",
+      title: "Audit",
+      model: "claude-sonnet-4-6",
+      executedModel: "claude-sonnet-4-6-20260401",
+      status: "completed" as const,
+      result: "Done.",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    };
+    const wake1Usage = {
+      inputTokens: 120,
+      outputTokens: 100,
+      includedInParentTurnUsage: true,
+    };
+    const afterWake1 = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: EventId.make("event-subagent-wake1"),
+      type: "subagent.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...baseSubagent, tokenUsage: wake1Usage },
+    } as OrchestrationV2DomainEvent);
+    const afterRegress = applyOrchestrationV2ProjectionEvent(afterWake1, {
+      id: EventId.make("event-subagent-regress"),
+      type: "subagent.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        ...baseSubagent,
+        tokenUsage: {
+          inputTokens: 120,
+          cachedInputTokens: 20,
+          outputTokens: 85,
+          includedInParentTurnUsage: true,
+        },
+      },
+    } as OrchestrationV2DomainEvent);
+    expect(afterRegress?.subagents[0]?.tokenUsage).toEqual(wake1Usage);
+
+    const advancedUsage = {
+      inputTokens: 140,
+      cachedInputTokens: 20,
+      outputTokens: 105,
+      includedInParentTurnUsage: true,
+    };
+    const afterAdvance = applyOrchestrationV2ProjectionEvent(afterRegress, {
+      id: EventId.make("event-subagent-advance"),
+      type: "subagent.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...baseSubagent, tokenUsage: advancedUsage },
+    } as OrchestrationV2DomainEvent);
+    expect(afterAdvance?.subagents[0]?.tokenUsage).toEqual(advancedUsage);
   });
 });
 

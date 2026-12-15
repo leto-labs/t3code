@@ -197,6 +197,16 @@ interface WireBenchmarkServicesInput {
   readonly fixedTime: DateTime.Utc;
 }
 
+const hostResourcesSnapshot = {
+  sampledAt: 0,
+  cpuUtilization: null,
+  cpuCount: 1,
+  availableMemoryBytes: 0,
+  totalMemoryBytes: 0,
+  diskFreeBytes: null,
+  diskTotalBytes: null,
+};
+
 export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput) {
   const dispatchRunId = RunId.make("bench-dispatch-run-1");
   const dispatchNodeId = NodeId.make("bench-dispatch-node-1");
@@ -331,14 +341,11 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
     Layer.succeed(
       HostResources.HostResources,
       HostResources.HostResources.of({
-        read: Effect.succeed({
-          sampledAt: 0,
-          cpuUtilization: null,
-          cpuCount: 1,
-          availableMemoryBytes: 0,
-          totalMemoryBytes: 0,
-          diskFreeBytes: null,
-          diskTotalBytes: null,
+        read: Effect.succeed(hostResourcesSnapshot),
+        readWithWorktreeDisk: Effect.succeed({
+          snapshot: hostResourcesSnapshot,
+          worktreeFreeBytes: hostResourcesSnapshot.diskFreeBytes,
+          hostAvailableMemoryBytes: hostResourcesSnapshot.availableMemoryBytes,
         }),
         pressure: Stream.never,
         readPressure: Effect.succeed(CALM_HOST_PRESSURE),

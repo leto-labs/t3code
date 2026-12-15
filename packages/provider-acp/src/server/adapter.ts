@@ -713,10 +713,7 @@ export interface AcpAdapterFlavor {
       readonly prompt: string;
     }>;
     readonly finalize: boolean;
-  }) => Effect.Effect<{
-    readonly entries: ReadonlyArray<AcpSubagentTranscriptEntry>;
-    readonly model?: string | undefined;
-  }>;
+  }) => Effect.Effect<AcpSubagentTranscriptResult>;
   readonly supportsCompaction?: boolean;
   /** Sends `/compact` as a prompt, only to sessions whose advertised commands include `compact`. */
   readonly compactViaAdvertisedCommand?: boolean;
@@ -1064,6 +1061,35 @@ export type AcpSubagentTranscriptEntry = (
   /** Names the transcript an entry came from when one subagent call runs several children. */
   readonly childKey?: string | undefined;
 };
+
+interface AcpSubagentTranscriptChildUsage {
+  readonly conversationId: string;
+  readonly latestModel?: string | undefined;
+  readonly scanComplete: boolean;
+  readonly hasPendingPlanner: boolean;
+  readonly replySettled: boolean;
+  readonly segments: ReadonlyArray<{
+    readonly ordinal: number;
+    readonly firstStepIndex: number;
+    readonly lastStepIndex: number;
+    readonly closed: boolean;
+    readonly inputTokens: number;
+    readonly cachedInputTokens: number;
+    readonly outputTokens: number;
+    readonly toolCallCount: number;
+    readonly sentMessage: boolean;
+    readonly models: ReadonlyArray<string>;
+    readonly startedAt: DateTime.Utc | undefined;
+    readonly completedAt: DateTime.Utc | undefined;
+  }>;
+}
+
+export interface AcpSubagentTranscriptResult {
+  readonly entries: ReadonlyArray<AcpSubagentTranscriptEntry>;
+  readonly model?: string | undefined;
+  readonly childUsages?: ReadonlyArray<AcpSubagentTranscriptChildUsage>;
+  readonly repliesSettled?: boolean;
+}
 
 export interface AcpAdapterOptions {
   readonly instanceId: ProviderInstanceId;
@@ -2399,11 +2425,15 @@ interface ActiveAcpSubagent {
   readonly transcriptOpenEntries: Map<string, AcpSubagentTranscriptEntry>;
   readonly lastTranscriptEntryKinds: Map<string, AcpSubagentTranscriptEntry["kind"]>;
   readonly transcriptExecutionEntryIds: Set<string>;
+  readonly latestChildUsages: Map<string, AcpSubagentTranscriptChildUsage>;
+  readonly emittedChildTurnPayloads: Map<string, string>;
+  transcriptRepliesSettled: boolean | undefined;
   readonly transcriptDrainPermit: Semaphore.Semaphore;
   transcriptFollowerStop: Deferred.Deferred<void> | undefined;
   transcriptFollowerStarted: boolean;
   transcriptTrailingDrainStop: Deferred.Deferred<void> | undefined;
   transcriptTrailingDrainStarted: boolean;
+  trailingDrainRootTurnId: OrchestrationV2ProviderTurn["id"] | undefined;
   lifecycleEpoch: number;
 }
 
@@ -2663,7 +2693,11 @@ function buildAcpStandardToolTurnItem(input: {
 // Every child's transcript ends in a reply, so no closing reply is still to come.
 function subagentTranscriptRepliesSettled(subagent: ActiveAcpSubagent): boolean {
   const kinds = [...subagent.lastTranscriptEntryKinds.values()];
-  return kinds.length > 0 && kinds.every((kind) => kind === "assistant_message");
+  return (
+    subagent.transcriptRepliesSettled !== false &&
+    kinds.length > 0 &&
+    kinds.every((kind) => kind === "assistant_message")
+  );
 }
 
 function acpSubagentStatusIsTerminal(status: OrchestrationV2Subagent["status"]): boolean {
@@ -3123,8 +3157,46 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const activeSessionId = yield* Ref.make<string | null>(null);
         // Tracks a session reopened via `session/resume` until its first non-continuation prompt.
         const resumedSessionAwaitingFirstPrompt = yield* Ref.make<string | null>(null);
-        // Reported through hasPendingBackgroundWorkForThread so the run keeps ingesting their replies.
+        // Reported through hasPendingBackgroundWorkForThread and background_work.updated so the run
+        // keeps ingesting child telemetry in stream order until the drain's final events are consumed.
         const trailingTranscriptDrains = new Set<ActiveAcpSubagent>();
+        const trailingDrainCountByRootTurn = new Map<OrchestrationV2ProviderTurn["id"], number>();
+        const acquireTrailingDrainBackgroundHold = Effect.fnUntraced(function* (
+          subagent: ActiveAcpSubagent,
+        ) {
+          if (subagent.trailingDrainRootTurnId !== undefined) return;
+          const rootTurnId = subagent.providerTurnId;
+          subagent.trailingDrainRootTurnId = rootTurnId;
+          const next = (trailingDrainCountByRootTurn.get(rootTurnId) ?? 0) + 1;
+          trailingDrainCountByRootTurn.set(rootTurnId, next);
+          if (next === 1) {
+            yield* emitProviderEvent({
+              type: "background_work.updated",
+              driver,
+              providerTurnId: rootTurnId,
+              pending: true,
+            });
+          }
+        });
+        const releaseTrailingDrainBackgroundHold = Effect.fnUntraced(function* (
+          subagent: ActiveAcpSubagent,
+        ) {
+          const rootTurnId = subagent.trailingDrainRootTurnId;
+          if (rootTurnId === undefined) return;
+          subagent.trailingDrainRootTurnId = undefined;
+          const remaining = (trailingDrainCountByRootTurn.get(rootTurnId) ?? 1) - 1;
+          if (remaining <= 0) {
+            trailingDrainCountByRootTurn.delete(rootTurnId);
+            yield* emitProviderEvent({
+              type: "background_work.updated",
+              driver,
+              providerTurnId: rootTurnId,
+              pending: false,
+            });
+          } else {
+            trailingDrainCountByRootTurn.set(rootTurnId, remaining);
+          }
+        });
         // Outliving subagents (e.g. swarm workers) that parked at idle and may wake in a later turn.
         const idleOutlivingSubagents = new Map<string, Map<string, ActiveAcpSubagent>>();
         let reconcileOutlivingSubagents: (
@@ -5408,6 +5480,77 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           return siblings;
         });
 
+        const emitChildProviderTurns = Effect.fnUntraced(function* (
+          subagent: ActiveAcpSubagent,
+          finish: boolean,
+        ) {
+          if (subagent.task.childThreadId === null) return;
+          const instanceId = subagent.task.executionInstanceId ?? options.instanceId;
+          const status = subagent.task.status;
+          const permanentlyTerminal =
+            status === "failed" || status === "cancelled" || status === "interrupted";
+          for (const child of subagent.latestChildUsages.values()) {
+            for (const segment of child.segments) {
+              // Emit only transcript-sealed segments (or dead children) so a late closing reply
+              // never mutates a completed turn's range or collides on (provider_thread_id, ordinal).
+              if (!segment.closed && !(finish && child.scanComplete && permanentlyTerminal)) {
+                continue;
+              }
+              // Key by (conversationId, ordinal) so the turn ID is a bijection with SQLite's
+              // UNIQUE(provider_thread_id, ordinal) key even if an earlier step settles late.
+              const nativeTurnId = `${child.conversationId}:ordinal:${segment.ordinal}`;
+              const payloadSignature = [
+                segment.firstStepIndex,
+                segment.lastStepIndex,
+                segment.inputTokens,
+                segment.cachedInputTokens,
+                segment.outputTokens,
+                segment.toolCallCount,
+                segment.models.join("\u0000"),
+                segment.startedAt === undefined ? "" : DateTime.formatIso(segment.startedAt),
+                segment.completedAt === undefined ? "" : DateTime.formatIso(segment.completedAt),
+              ].join("|");
+              if (subagent.emittedChildTurnPayloads.get(nativeTurnId) === payloadSignature) {
+                continue;
+              }
+              const executedModel = segment.models[0];
+              yield* emitProviderEvent({
+                type: "provider_turn.updated",
+                driver,
+                threadId: subagent.childThreadId,
+                providerTurn: {
+                  id: idAllocator.derive.providerTurn({ driver, nativeTurnId }),
+                  providerThreadId: idAllocator.derive.providerThread({
+                    driver,
+                    providerInstanceId: instanceId,
+                    nativeThreadId: child.conversationId,
+                  }),
+                  nodeId: subagent.childRootNodeId,
+                  runAttemptId: null,
+                  nativeTurnRef: { driver, nativeId: nativeTurnId, strength: "strong" },
+                  ordinal: segment.ordinal,
+                  status: "completed",
+                  startedAt: segment.startedAt ?? null,
+                  completedAt: segment.completedAt ?? null,
+                  executionInstanceId: instanceId,
+                  ...(executedModel === undefined ? {} : { model: executedModel }),
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    usageStatus: "complete",
+                    inputTokens: segment.inputTokens,
+                    outputTokens: segment.outputTokens,
+                    cachedInputTokens: segment.cachedInputTokens,
+                    hasSubagents: false,
+                    ...(segment.models.length === 0 ? {} : { models: segment.models }),
+                  },
+                  toolCallCount: segment.toolCallCount,
+                },
+              });
+              subagent.emittedChildTurnPayloads.set(nativeTurnId, payloadSignature);
+            }
+          }
+        });
+
         const drainSubagentTranscript = Effect.fnUntraced(function* (
           subagent: ActiveAcpSubagent,
           finalize: boolean,
@@ -5421,22 +5564,64 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               const nativeTaskId =
                 subagent.task.nativeTaskRef?.nativeId ?? String(subagent.task.id);
               const siblings = yield* subagentSiblings(subagent);
-              const { entries, model } = yield* readTranscript({
+              const { entries, model, childUsages, repliesSettled } = yield* readTranscript({
                 sessionId: subagent.rootSessionId,
                 nativeTaskId,
                 childSessionId: subagent.childSessionId,
                 launch: { title: subagent.task.title, prompt: subagent.task.prompt },
                 siblings,
                 finalize,
-              }).pipe(Effect.catchCause(() => Effect.succeed({ entries: [], model: undefined })));
+              }).pipe(
+                Effect.catchCause(() =>
+                  Effect.succeed<AcpSubagentTranscriptResult>({ entries: [] }),
+                ),
+              );
               if (stop !== undefined && (yield* Deferred.isDone(stop))) return false;
-              if (model !== undefined && model !== subagent.task.model) {
-                subagent.task = { ...subagent.task, model, updatedAt: yield* DateTime.now };
-                yield* emitProviderEvent({
-                  type: "subagent.updated",
-                  driver,
-                  subagent: subagent.task,
-                });
+              subagent.transcriptRepliesSettled = repliesSettled;
+              for (const child of childUsages ?? []) {
+                subagent.latestChildUsages.set(child.conversationId, child);
+              }
+              const usage = {
+                inputTokens: 0,
+                cachedInputTokens: 0,
+                outputTokens: 0,
+                includedInParentTurnUsage: false,
+              };
+              let hasUsage = false;
+              for (const child of subagent.latestChildUsages.values()) {
+                hasUsage ||= child.segments.length > 0;
+                for (const segment of child.segments) {
+                  usage.inputTokens += segment.inputTokens;
+                  usage.cachedInputTokens += segment.cachedInputTokens;
+                  usage.outputTokens += segment.outputTokens;
+                }
+              }
+              const previous = subagent.task.tokenUsage;
+              const usageChanged =
+                hasUsage &&
+                (usage.inputTokens !== previous?.inputTokens ||
+                  usage.cachedInputTokens !== previous?.cachedInputTokens ||
+                  usage.outputTokens !== previous?.outputTokens);
+              const modelChanged =
+                model !== undefined &&
+                (model !== subagent.task.model || model !== subagent.task.executedModel);
+              if (stop !== undefined) yield* emitChildProviderTurns(subagent, false);
+              if (modelChanged || usageChanged) {
+                subagent.task = {
+                  ...subagent.task,
+                  ...(model === undefined ? {} : { model, executedModel: model }),
+                  executionInstanceId: subagent.task.executionInstanceId ?? options.instanceId,
+                  ...(usageChanged ? { tokenUsage: usage } : {}),
+                  updatedAt: yield* DateTime.now,
+                };
+                // The initial finalize drain's lifecycle event carries this metadata.
+                if (!finalize || stop !== undefined) {
+                  yield* emitProviderEvent({
+                    type: "subagent.updated",
+                    driver,
+                    subagent: subagent.task,
+                  });
+                }
               }
               const previousReply = subagent.assistantText;
               let changed = false;
@@ -5515,6 +5700,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (stop !== undefined || trailingStop !== undefined) {
             yield* subagent.transcriptDrainPermit.withPermit(Effect.void);
           }
+          yield* releaseTrailingDrainBackgroundHold(subagent);
         });
 
         const stopIdleOutlivingSubagents = Effect.fnUntraced(function* () {
@@ -5536,16 +5722,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           if (
             flavor.readSubagentTranscript === undefined ||
-            subagent.transcriptTrailingDrainStarted ||
-            (status !== "idle" && status !== "completed") ||
-            subagentTranscriptRepliesSettled(subagent)
+            subagent.transcriptTrailingDrainStarted
           ) {
             return;
           }
+          const waitForReply = status === "idle" || status === "completed";
+          const hasMoreUsageToScan = () =>
+            [...subagent.latestChildUsages.values()].some((child) => !child.scanComplete);
+          if (waitForReply ? subagentTranscriptRepliesSettled(subagent) : !hasMoreUsageToScan())
+            return;
           subagent.transcriptTrailingDrainStarted = true;
           trailingTranscriptDrains.add(subagent);
+          yield* acquireTrailingDrainBackgroundHold(subagent);
           const stop = yield* Deferred.make<void>();
           subagent.transcriptTrailingDrainStop = stop;
+          let settled = false;
           yield* Effect.gen(function* () {
             for (const pollMs of ACP_SUBAGENT_TRAILING_DRAIN_POLL_MS) {
               const stopped = yield* Deferred.await(stop).pipe(
@@ -5555,10 +5746,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   orElse: () => Effect.succeed(false),
                 }),
               );
-              if (stopped) break;
-              if (subagent.task.status !== "idle" && subagent.task.status !== "completed") break;
+              if (stopped) return;
+              if (subagent.task.status !== status) return;
               const changed = yield* drainSubagentTranscript(subagent, true, stop);
-              if (yield* Deferred.isDone(stop)) break;
+              if (yield* Deferred.isDone(stop)) return;
               if (changed && subagent.task.result === null && subagent.assistantText.length > 0) {
                 const now = yield* DateTime.now;
                 subagent.task = {
@@ -5572,23 +5763,34 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   subagent: subagent.task,
                 });
               }
-              if (subagentTranscriptRepliesSettled(subagent)) break;
+              if (
+                waitForReply ? subagentTranscriptRepliesSettled(subagent) : !hasMoreUsageToScan()
+              ) {
+                break;
+              }
             }
+            settled = true;
           }).pipe(
             Effect.ignoreCause,
-            // Re-emitting the settled subagent makes the run re-check its pending work.
+            // Re-emitting the settled subagent and clearing the ordered background hold ensures
+            // run ingestion consumes all queued child telemetry before closing.
             Effect.ensuring(
-              Effect.suspend(() => {
-                if (subagent.transcriptTrailingDrainStop !== stop) return Effect.void;
-                subagent.transcriptTrailingDrainStop = undefined;
-                subagent.transcriptTrailingDrainStarted = false;
-                trailingTranscriptDrains.delete(subagent);
-                return emitProviderEvent({
-                  type: "subagent.updated",
-                  driver,
-                  subagent: subagent.task,
-                });
-              }).pipe(Effect.ignoreCause),
+              subagent.transcriptDrainPermit.withPermit(
+                Effect.gen(function* () {
+                  if (subagent.transcriptTrailingDrainStop !== stop) return;
+                  if (settled) yield* emitChildProviderTurns(subagent, true);
+                  if (subagent.transcriptTrailingDrainStop !== stop) return;
+                  yield* emitProviderEvent({
+                    type: "subagent.updated",
+                    driver,
+                    subagent: subagent.task,
+                  });
+                  subagent.transcriptTrailingDrainStop = undefined;
+                  subagent.transcriptTrailingDrainStarted = false;
+                  trailingTranscriptDrains.delete(subagent);
+                  yield* releaseTrailingDrainBackgroundHold(subagent);
+                }).pipe(Effect.ignoreCause),
+              ),
             ),
             Effect.forkIn(sessionScope),
           );
@@ -5742,6 +5944,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 createdBy: "agent" as const,
                 driver,
                 providerInstanceId: context.input.modelSelection.instanceId,
+                executionInstanceId: context.input.modelSelection.instanceId,
                 providerThreadId: null,
                 childThreadId,
                 nativeTaskRef: nativeItemRef,
@@ -5788,11 +5991,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             transcriptOpenEntries: new Map(),
             lastTranscriptEntryKinds: new Map(),
             transcriptExecutionEntryIds: new Set(),
+            latestChildUsages: new Map(),
+            emittedChildTurnPayloads: new Map(),
+            transcriptRepliesSettled: undefined,
             transcriptDrainPermit: yield* Semaphore.make(1),
             transcriptFollowerStop: undefined,
             transcriptFollowerStarted: false,
             transcriptTrailingDrainStop: undefined,
             transcriptTrailingDrainStarted: false,
+            trailingDrainRootTurnId: undefined,
             lifecycleEpoch: 0,
           };
           subagent.task = task;
@@ -5892,7 +6099,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (acpSubagentStatusIsTerminal(taskStatus)) {
             yield* stopSubagentTranscriptFollower(subagent);
             yield* drainSubagentTranscript(subagent, true);
-            yield* startSubagentTrailingTranscriptDrain(subagent, taskStatus);
           }
 
           yield* flushSubagentAssistant(subagent);
@@ -5913,6 +6119,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             completedAt: acpSubagentStatusIsTerminal(taskStatus) ? now : null,
             updatedAt: now,
           };
+          if (acpSubagentStatusIsTerminal(taskStatus)) {
+            yield* startSubagentTrailingTranscriptDrain(subagent, taskStatus);
+          }
           const providerThreadId = subagent.task.providerThreadId;
           yield* emitProviderEvent({
             type: "node.updated",
@@ -5935,6 +6144,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               completedAt: subagent.task.completedAt,
             },
           });
+          if (acpSubagentStatusIsTerminal(taskStatus)) {
+            yield* emitChildProviderTurns(subagent, !subagent.transcriptTrailingDrainStarted);
+          }
           yield* emitProviderEvent({ type: "subagent.updated", driver, subagent: subagent.task });
           yield* emitProviderEvent({
             type: "node.updated",
@@ -7124,6 +7336,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
 
           // Monitor TaskOutput resembles subagent hydration; do not invent a subagent.
+          context.timing?.recordToolCall(toolCall.toolCallId);
           const subagentUpdate = hydratedRegisteredMonitor
             ? undefined
             : extractSubagentUpdate(toolCall);
@@ -9454,11 +9667,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (acpSubagentStatusIsTerminal(status)) {
             yield* stopSubagentTranscriptFollower(subagent);
             yield* drainSubagentTranscript(subagent, true);
-            yield* startSubagentTrailingTranscriptDrain(subagent, status);
             yield* terminalizeSubagentTools(subagent);
           }
           yield* flushSubagentAssistant(subagent);
           yield* mutateCarryoverSubagentStatus(subagent, status, resultOverride);
+          if (acpSubagentStatusIsTerminal(status)) {
+            yield* startSubagentTrailingTranscriptDrain(subagent, status);
+          }
           const now = subagent.task.updatedAt;
           const nativeTaskId = subagent.task.nativeTaskRef?.nativeId ?? subagent.task.id;
           const nativeItemRef = {
@@ -9511,6 +9726,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               completedAt,
             },
           });
+          if (acpSubagentStatusIsTerminal(status)) {
+            yield* emitChildProviderTurns(subagent, !subagent.transcriptTrailingDrainStarted);
+          }
           yield* emitProviderEvent({
             type: "subagent.updated",
             driver,
@@ -11417,6 +11635,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...providerTurn,
             turnTokenUsage,
             ...(turnTiming === undefined ? {} : { turnTiming }),
+            ...(context.timing === undefined
+              ? {}
+              : { toolCallCount: context.timing.toolCallCount }),
           };
         };
 

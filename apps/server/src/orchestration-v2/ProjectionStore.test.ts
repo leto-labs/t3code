@@ -5562,6 +5562,188 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect(
+    "preserves optional provider turn metadata across updates and round-trips command yieldedAt",
+    () =>
+      Effect.gen(function* () {
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const yieldedAt = DateTime.add(now, { seconds: 2 });
+        const threadId = ThreadId.make("thread:turn-timing-and-yielded");
+        const providerThreadId = ProviderThreadId.make("provider-thread:turn-timing-and-yielded");
+        const providerTurnId = ProviderTurnId.make("provider-turn:turn-timing-and-yielded");
+        const nodeId = NodeId.make("node:turn-timing-and-yielded");
+        const turnItemId = TurnItemId.make("turn-item:command-yielded");
+        const baseInstructionsHash = "a".repeat(64);
+        const tokenUsage = { usedTokens: 1_500, updatedAt: DateTime.formatIso(now) };
+        const turnTokenUsage = {
+          usageScope: "main_agent" as const,
+          usageStatus: "complete" as const,
+          hasSubagents: false,
+          inputTokens: 1_200,
+          outputTokens: 300,
+        };
+        const turnTiming = {
+          queueMs: 120,
+          inferenceMs: 2_500,
+          toolMs: 800,
+          apiCallCount: 2,
+          ttftMsP50: 410,
+          outputTokPerS: 120,
+        };
+
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:thread"),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project:turn-timing-and-yielded"),
+            title: "Turn timing and yieldedAt",
+            providerInstanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+
+        const baseTurn = {
+          id: providerTurnId,
+          providerThreadId,
+          nodeId,
+          runAttemptId: null,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "running" as const,
+          startedAt: now,
+          completedAt: null,
+        };
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:running"),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: now,
+          payload: { ...baseTurn, serviceTier: "ultrafast" as const },
+        });
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:completed"),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: now,
+          payload: {
+            ...baseTurn,
+            status: "completed" as const,
+            completedAt: yieldedAt,
+            tokenUsage,
+            turnTokenUsage,
+            turnTiming,
+            baseInstructionsHash,
+            toolCallCount: 0,
+          },
+        });
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:complete-legacy-fields"),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: yieldedAt,
+          payload: {
+            ...baseTurn,
+            status: "completed" as const,
+            completedAt: yieldedAt,
+            tokenUsage,
+            turnTokenUsage,
+            turnTiming,
+            serviceTier: "ultrafast" as const,
+          },
+        });
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:follow-up"),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: yieldedAt,
+          payload: {
+            ...baseTurn,
+            status: "completed" as const,
+            completedAt: yieldedAt,
+          },
+        });
+        yield* projectionStore.apply({
+          id: EventId.make("event:turn-timing:command"),
+          type: "turn-item.updated",
+          threadId,
+          nodeId,
+          driver,
+          occurredAt: yieldedAt,
+          payload: {
+            id: turnItemId,
+            threadId,
+            runId: null,
+            nodeId,
+            providerThreadId,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "command_execution",
+            status: "completed",
+            title: "Ran command",
+            input: "sleep 60",
+            output: "",
+            exitCode: 0,
+            yieldedAt,
+            startedAt: now,
+            completedAt: yieldedAt,
+            updatedAt: yieldedAt,
+          },
+        });
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.strictEqual(projection.providerTurns[0]?.serviceTier, "ultrafast");
+        assert.deepEqual(projection.providerTurns[0]?.turnTokenUsage, turnTokenUsage);
+        assert.deepEqual(projection.providerTurns[0]?.turnTiming, turnTiming);
+        assert.strictEqual(projection.providerTurns[0]?.baseInstructionsHash, baseInstructionsHash);
+        assert.strictEqual(projection.providerTurns[0]?.toolCallCount, 0);
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{ baseInstructionsHash: string; toolCallCount: number }>`
+          SELECT json_extract(payload_json, '$.baseInstructionsHash') AS baseInstructionsHash,
+            json_extract(payload_json, '$.toolCallCount') AS toolCallCount
+          FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id = ${providerTurnId}
+        `;
+        assert.deepEqual(rows, [{ baseInstructionsHash, toolCallCount: 0 }]);
+        const cmd = projection.turnItems.find((item) => item.id === turnItemId);
+        assert.strictEqual(cmd?.type, "command_execution");
+        if (cmd?.type === "command_execution") {
+          assert.strictEqual(
+            cmd.yieldedAt ? DateTime.formatIso(cmd.yieldedAt) : undefined,
+            DateTime.formatIso(yieldedAt),
+          );
+        }
+      }),
+  );
+
   it.effect("reads a fixed SQL turn-item window for long histories and repeated clients", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -9603,6 +9785,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         prompt: "Inspect the stop barrier.",
         title: null,
         model: null,
+        executedModel: "executed-model",
+        executionInstanceId: ProviderInstanceId.make("executing-seat"),
+        tokenUsage: {
+          inputTokens: 10,
+          outputTokens: 4,
+          cachedInputTokens: 7,
+          includedInParentTurnUsage: false,
+        },
         completionWake: "always" as const,
         completionDelivery: {
           state: "disposed" as const,
@@ -9658,7 +9848,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       // Lifecycle writers hold the run as it was when the turn started.
       const { delegatedCompletion: _delegatedCompletion, ...staleRun } = run;
-      const { completionDelivery: _completionDelivery, ...staleTask } = task;
+      const {
+        completionDelivery: _completionDelivery,
+        executedModel: _executedModel,
+        executionInstanceId: _executionInstanceId,
+        tokenUsage: _tokenUsage,
+        ...staleTask
+      } = task;
       yield* projectionStore.apply({
         id: EventId.make("event:projection-delegated-completion:stale-run"),
         type: "run.updated",
@@ -9696,6 +9892,31 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual(projection.runs[0]?.delegatedCompletion, run.delegatedCompletion);
       assert.deepEqual(projection.runs[0]?.output, output);
       assert.deepEqual(projection.subagents[0]?.completionDelivery, task.completionDelivery);
+      assert.equal(projection.subagents[0]?.executedModel, task.executedModel);
+      assert.equal(projection.subagents[0]?.executionInstanceId, task.executionInstanceId);
+      assert.deepEqual(projection.subagents[0]?.tokenUsage, task.tokenUsage);
+      const latestUsage = { inputTokens: 24, outputTokens: 10 };
+      yield* projectionStore.apply({
+        id: EventId.make("event:projection-delegated-completion:usage"),
+        type: "subagent.updated",
+        threadId,
+        runId,
+        nodeId: taskId,
+        driver,
+        providerInstanceId,
+        occurredAt: later,
+        payload: {
+          ...staleTask,
+          status: "interrupted",
+          completedAt: later,
+          updatedAt: later,
+          tokenUsage: latestUsage,
+        },
+      });
+      assert.deepEqual(
+        (yield* projectionStore.getThreadProjection(threadId)).subagents[0]?.tokenUsage,
+        latestUsage,
+      );
       assert.deepEqual(
         (yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
           omitSettledSubagents: true,
@@ -17249,6 +17470,102 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.isTrue(selExpandedIds.has(String(selIntermediate.itemId)));
         assert.isFalse(selExpandedIds.has(String(selSubstantive.itemId)));
         assert.isFalse(selExpandedIds.has(String(selSignoff.itemId)));
+      }),
+  );
+
+  it.effect(
+    "preserves higher persisted subagent tokenUsage against lower post-restart updates",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const now = DateTime.makeUnsafe("2026-12-08T15:00:00.000Z");
+        const threadId = ThreadId.make("thread:subagent-monotonic-usage");
+        const runId = RunId.make("run:subagent-monotonic-usage");
+        const parentNodeId = NodeId.make("node:subagent-monotonic-usage:root");
+        const subagentId = NodeId.make("node:subagent-monotonic-usage:child");
+        yield* store.apply(recordsThreadCreated(threadId));
+        const baseSubagent = {
+          id: subagentId,
+          threadId,
+          runId,
+          parentNodeId,
+          origin: "provider_native" as const,
+          createdBy: "agent" as const,
+          driver,
+          providerInstanceId,
+          executionInstanceId: providerInstanceId,
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Audit.",
+          title: "Audit",
+          model: "claude-sonnet-4-6",
+          executedModel: "claude-sonnet-4-6-20260401",
+          status: "completed" as const,
+          result: "Done.",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        };
+        const persistedUsage = {
+          inputTokens: 120,
+          outputTokens: 100,
+          includedInParentTurnUsage: true,
+        };
+        yield* store.apply({
+          id: EventId.make("event:subagent-monotonic-usage:wake1"),
+          type: "subagent.updated",
+          threadId,
+          runId,
+          nodeId: subagentId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: { ...baseSubagent, tokenUsage: persistedUsage },
+        });
+        // Lower post-restart reconciliation (even with extra cachedInputTokens) must not regress or mix fields.
+        yield* store.apply({
+          id: EventId.make("event:subagent-monotonic-usage:regress"),
+          type: "subagent.updated",
+          threadId,
+          runId,
+          nodeId: subagentId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...baseSubagent,
+            tokenUsage: {
+              inputTokens: 120,
+              cachedInputTokens: 20,
+              outputTokens: 85,
+              includedInParentTurnUsage: true,
+            },
+          },
+        });
+        const afterRegress = (yield* store.getThreadRecords(threadId, ["subagents"])).subagents[0];
+        assert.deepEqual(afterRegress?.tokenUsage, persistedUsage);
+
+        // Higher monotonic update advances persisted tokenUsage cleanly.
+        const advancedUsage = {
+          inputTokens: 140,
+          cachedInputTokens: 20,
+          outputTokens: 105,
+          includedInParentTurnUsage: true,
+        };
+        yield* store.apply({
+          id: EventId.make("event:subagent-monotonic-usage:advance"),
+          type: "subagent.updated",
+          threadId,
+          runId,
+          nodeId: subagentId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: { ...baseSubagent, tokenUsage: advancedUsage },
+        });
+        const afterAdvance = (yield* store.getThreadRecords(threadId, ["subagents"])).subagents[0];
+        assert.deepEqual(afterAdvance?.tokenUsage, advancedUsage);
       }),
   );
 

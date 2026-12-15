@@ -1,4 +1,5 @@
 import {
+  EnvironmentHostMetrics,
   type EnvironmentId,
   OrchestratorMcpFailure,
   type OrchestratorMcpEnvironmentLinksResult,
@@ -15,12 +16,16 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
+
+import { makeHostMetrics } from "../environment/hostMetrics.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
 
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import { assertNotLinked } from "../mcp/linkOrigin.ts";
@@ -119,11 +124,18 @@ const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(function
   return yield* read(newest).pipe(Effect.catchIf(refusesBeforePosition, () => read(params)));
 });
 
+const PeerEnvironmentMetricsResponse = Schema.Struct({
+  metrics: Schema.optional(EnvironmentHostMetrics),
+});
+const PEER_METRICS_TIMEOUT = Duration.millis(1_500);
+
 const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const host = yield* Effect.serviceOption(HostResources.HostResources);
+  const hostMetrics = yield* makeHostMetrics;
   const legacyThreadWaitOptions = new Map<
     EnvironmentId,
     {
@@ -361,19 +373,54 @@ const make = Effect.gen(function* () {
 
   const listLinks: PeerForwarding["Service"]["links"] = Effect.fn("PeerForwarding.listLinks")(
     function* (scope) {
-      yield* forwardingCaller(scope);
+      const { limits } = yield* forwardingCaller(scope);
       yield* requireEnabled;
-      const listed = yield* links.list.pipe(Effect.mapError(linkStorageFailure));
+      const [listed, localMetrics] = yield* Effect.all(
+        [
+          links.list.pipe(Effect.mapError(linkStorageFailure)),
+          Option.isSome(host)
+            ? host.value.readWithWorktreeDisk.pipe(Effect.flatMap(hostMetrics))
+            : Effect.undefined,
+        ],
+        { concurrency: "unbounded" },
+      );
+      const peerMetrics = yield* Effect.forEach(
+        listed,
+        (link) =>
+          link.status !== "reachable"
+            ? Effect.undefined
+            : peers
+                .call({
+                  environmentId: link.environmentId,
+                  tool: "t3_environment_read",
+                  arguments: {},
+                  limits,
+                  passiveProbe: true,
+                  success: PeerEnvironmentMetricsResponse,
+                })
+                .pipe(
+                  Effect.map((response) => response.metrics),
+                  Effect.timeoutOption(PEER_METRICS_TIMEOUT),
+                  Effect.map(Option.getOrUndefined),
+                  Effect.orElseSucceed(() => undefined),
+                ),
+        { concurrency: "unbounded" },
+      );
       return {
         environmentId: scope.environmentId,
-        links: listed.map((link) => ({
-          environmentId: link.environmentId,
-          label: link.label,
-          status: link.status,
-          access: link.access,
-          expiresAt: DateTime.formatIso(link.expiresAt),
-          lastError: link.lastError,
-        })),
+        ...(localMetrics === undefined ? {} : { metrics: localMetrics }),
+        links: listed.map((link, index) => {
+          const metrics = peerMetrics[index];
+          return {
+            environmentId: link.environmentId,
+            label: link.label,
+            status: link.status,
+            access: link.access,
+            expiresAt: DateTime.formatIso(link.expiresAt),
+            lastError: link.lastError,
+            ...(metrics === undefined ? {} : { metrics }),
+          };
+        }),
         notListed: NOT_LISTED,
       };
     },

@@ -10,16 +10,28 @@ export function withPreviousProviderTurnUsage(
   turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
   next: OrchestrationV2ProviderTurn,
 ): OrchestrationV2ProviderTurn {
-  if (next.tokenUsage !== undefined) return next;
+  const current = turns.find((turn) => turn.id === next.id);
+  if (current === undefined) return next;
   // OpenCode's final step report omits the context size if the session compacted after that step.
-  if (
+  const compactedOpenCodeTurn =
     next.nativeTurnRef?.driver === "opencode" &&
     next.completedAt !== null &&
-    next.turnTokenUsage !== undefined
-  )
-    return next;
-  const tokenUsage = turns.find((turn) => turn.id === next.id)?.tokenUsage;
-  return tokenUsage === undefined ? next : { ...next, tokenUsage };
+    next.turnTokenUsage !== undefined;
+  const tokenUsage = next.tokenUsage ?? (compactedOpenCodeTurn ? undefined : current.tokenUsage);
+  const turnTokenUsage = next.turnTokenUsage ?? current.turnTokenUsage;
+  const serviceTier = next.serviceTier ?? current.serviceTier;
+  const turnTiming = next.turnTiming ?? current.turnTiming;
+  const baseInstructionsHash = next.baseInstructionsHash ?? current.baseInstructionsHash;
+  const toolCallCount = next.toolCallCount ?? current.toolCallCount;
+  return {
+    ...next,
+    ...(tokenUsage === undefined ? {} : { tokenUsage }),
+    ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
+    ...(serviceTier === undefined ? {} : { serviceTier }),
+    ...(turnTiming === undefined ? {} : { turnTiming }),
+    ...(baseInstructionsHash === undefined ? {} : { baseInstructionsHash }),
+    ...(toolCallCount === undefined ? {} : { toolCallCount }),
+  };
 }
 
 type TimelineRun = Pick<OrchestrationV2Run, "id" | "status"> &

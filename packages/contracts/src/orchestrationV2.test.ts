@@ -20,8 +20,11 @@ import {
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
+  OrchestrationV2ProviderTurn,
   OrchestrationV2RpcSchemas,
   OrchestrationV2ShellStreamItem,
+  OrchestrationV2Subagent,
+  OrchestrationV2SubagentJson,
   OrchestrationV2SubscribeThreadInput,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
@@ -43,8 +46,48 @@ const decodeOrchestrationV2ProviderThread = Schema.decodeUnknownSync(Orchestrati
 const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
   OrchestrationV2ProviderCapabilities,
 );
+const decodeSubagentJson = Schema.decodeUnknownSync(OrchestrationV2SubagentJson);
+const encodeSubagentJson = Schema.encodeSync(OrchestrationV2SubagentJson);
+const isSubagent = Schema.is(OrchestrationV2Subagent);
 
 describe("orchestration V2 contracts", () => {
+  it("round-trips native subagent execution metadata through the JSON contract", () => {
+    const stored = {
+      id: "native-task",
+      threadId: "parent",
+      runId: null,
+      parentNodeId: "parent-node",
+      origin: "provider_native",
+      createdBy: "agent",
+      driver: "antigravity",
+      providerInstanceId: "antigravity_auto",
+      providerThreadId: null,
+      childThreadId: "child",
+      nativeTaskRef: null,
+      prompt: "Check the output",
+      title: null,
+      model: "gemini-4-neon-high",
+      executedModel: "gemini-4-neon-high",
+      executionInstanceId: "antigravity-seat",
+      tokenUsage: {
+        inputTokens: 32,
+        outputTokens: 12,
+        cachedInputTokens: 20,
+        cacheCreationTokens: 3,
+        reasoningTokens: 4,
+        includedInParentTurnUsage: false,
+      },
+      status: "idle",
+      result: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: DateTime.formatIso(now),
+    };
+    const subagent = decodeSubagentJson(stored);
+    expect(isSubagent(subagent)).toBe(true);
+    expect(encodeSubagentJson(subagent)).toEqual(stored);
+  });
+
   it("decodes thread event types from a newer server as skippable items", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),
@@ -706,5 +749,30 @@ describe("thread stream text-delta contract", () => {
       threadId: ThreadId.make("thread-1"),
       acceptTextDeltas: true,
     });
+  });
+
+  it("validates baseInstructionsHash as 64 lowercase hex chars and toolCallCount as NonNegativeInt", () => {
+    const decodeTurn = Schema.decodeUnknownSync(OrchestrationV2ProviderTurn);
+    const validHash = "3c8589a2db0ffee7a9fef66324d398bfab74cfd8568055dbbaa08578d5316a0d";
+    const baseTurn = {
+      id: "turn-1",
+      providerThreadId: "provider-thread-1",
+      nodeId: "node-1",
+      runAttemptId: null,
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "completed" as const,
+      startedAt: now,
+      completedAt: now,
+    };
+
+    expect(
+      decodeTurn({ ...baseTurn, baseInstructionsHash: validHash, toolCallCount: 0 }),
+    ).toMatchObject({ baseInstructionsHash: validHash, toolCallCount: 0 });
+
+    for (const invalidHash of ["not-a-hash", validHash.toUpperCase(), validHash.slice(0, 63)]) {
+      expect(() => decodeTurn({ ...baseTurn, baseInstructionsHash: invalidHash })).toThrow();
+    }
+    expect(() => decodeTurn({ ...baseTurn, toolCallCount: -1 })).toThrow();
   });
 });
