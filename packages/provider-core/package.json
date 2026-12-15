@@ -50,6 +50,7 @@
     "./server/textGenerationPrompts": "./src/server/textGenerationPrompts.ts",
     "./server/textGenerationUtils": "./src/server/textGenerationUtils.ts",
     "./server/threadTitleContext": "./src/server/threadTitleContext.ts",
+    "./server/turnTiming": "./src/server/turnTiming.ts",
     "./server/usage": "./src/server/usage.ts",
     "./server/usageLimits": "./src/server/usageLimits.ts"
   },

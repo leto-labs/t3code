@@ -47,6 +47,7 @@ import {
 import type { ServerProviderAuth } from "@t3tools/contracts/server";
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
+import type * as DateTime from "effect/DateTime";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type * as Effect from "effect/Effect";
@@ -686,6 +687,7 @@ export interface ProviderAdapterTurnInput {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly runOrdinal: number;
+  readonly runRequestedAt?: DateTime.Utc | undefined;
   readonly nativeThreadHasTurns?: boolean;
   readonly providerTurnOrdinal: number;
   readonly restartContinuationOfRunId?: RunId;
