@@ -673,7 +673,7 @@ describe("thread outbox", () => {
     ).toBe("restore");
   });
 
-  it("retries every in-flight transport failure by tag, not by message text", () => {
+  it("retries every in-flight transport failure", () => {
     const socketReasons = [
       new Socket.SocketReadError({ cause: new Error("The network connection was lost.") }),
       new Socket.SocketWriteError({ cause: new Error("Broken pipe") }),
@@ -682,9 +682,7 @@ describe("thread outbox", () => {
     ];
     for (const reason of socketReasons) {
       const error = new RpcClientError.RpcClientError({ reason });
-      expect(isTransportConnectionErrorMessage(error.message)).toBe(
-        reason._tag === "SocketCloseError" || reason._tag === "SocketOpenError",
-      );
+      expect(isTransportConnectionErrorMessage(error.message)).toBe(true);
       expect(shouldRetryThreadOutboxDelivery(error)).toBe(true);
     }
     expect(

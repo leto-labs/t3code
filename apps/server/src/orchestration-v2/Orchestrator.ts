@@ -10191,6 +10191,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       options?.skipMessageQuestionSupersession !== true &&
       (command.createdBy === "user" || command.creationSource === "mcp") &&
+      (dispatchMode.type !== "queue_after_active" || steerWhenReadyRunId !== undefined) &&
       !automaticWake &&
       !isNativeMaintenanceCommand(command) &&
       command.idleCompaction === undefined &&

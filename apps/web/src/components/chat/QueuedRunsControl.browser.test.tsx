@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
-import { RunId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
@@ -276,4 +276,27 @@ it("shows model mentions in a queued message as chips", async () => {
   await expect
     .element(page.getByText("model:codex/gpt-6.1", { exact: false }))
     .not.toBeInTheDocument();
+});
+
+it("keeps the optimistic queued row while the server message precedes its queue run", async () => {
+  setup();
+  const messageId = MessageId.make("message:queued-race");
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: false,
+    canReorder: false,
+    queuedRuns: [],
+  };
+
+  await using _screen = await renderQueue({
+    optimisticMessages: [
+      {
+        id: messageId,
+        inputIntent: "queued_turn",
+        text: "Keep this queued message visible",
+      },
+    ],
+  });
+
+  await expect.element(page.getByText("Keep this queued message visible")).toBeVisible();
 });
