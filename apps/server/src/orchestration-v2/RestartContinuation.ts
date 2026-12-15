@@ -52,6 +52,7 @@ function restartContinuationBlockReason(
   settled: boolean,
 ) {
   const { thread } = projection;
+  if (thread.delegationSealedAt != null) return "settled";
   if (thread.archivedAt !== null) return "archived";
   if (thread.deletedAt !== null) return "deleted";
   if (thread.settledOverride === "settled") return "settled";

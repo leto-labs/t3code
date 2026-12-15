@@ -1,3 +1,4 @@
+import { preserveThreadDelegationSeal } from "@t3tools/contracts";
 import type {
   OrchestrationProjectShell,
   OrchestrationV2ShellSnapshot,
@@ -178,7 +179,11 @@ export function applyShellStreamThreadPatch(
   for (const key in patchRecord) {
     if (!Object.hasOwn(patchRecord, key)) continue;
     const value = patchRecord[key];
-    if (value === undefined) continue;
+    if (
+      value === undefined ||
+      (key === "delegationSealedAt" && existing.delegationSealedAt != null)
+    )
+      continue;
     if (sameData(existingRecord[key], value)) continue;
     next ??= { ...existing };
     next[key] = value;
@@ -253,7 +258,11 @@ export function applyShellStreamEvent(
           event.location === "active"
             ? existingIndex === -1
               ? [...snapshot.threads, event.thread]
-              : replaceAt(snapshot.threads, existingIndex, event.thread)
+              : replaceAt(
+                  snapshot.threads,
+                  existingIndex,
+                  preserveThreadDelegationSeal(existing!, event.thread),
+                )
             : removeById(snapshot.threads, event.thread.id),
         // The archive has its own bounded query/subscription. Older servers may
         // still send archive-located deltas here; remove them from the normal
@@ -356,8 +365,12 @@ export function applyShellStreamEventsWithStatus(
         const id = event.thread.id;
         if (event.location === "active") {
           const previous = threads.get(id);
-          if (previous !== undefined && sameData(previous, event.thread)) break;
-          threads.set(event.thread);
+          const thread =
+            previous === undefined
+              ? event.thread
+              : preserveThreadDelegationSeal(previous, event.thread);
+          if (previous !== undefined && sameData(previous, thread)) break;
+          threads.set(thread);
         } else {
           threads.remove(id);
         }

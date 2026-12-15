@@ -151,6 +151,13 @@ export const layerFromProjectStore: Layer.Layer<
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
+        if (input.thread.delegationSealedAt != null) {
+          return yield* new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause: "This delegated thread is sealed.",
+          });
+        }
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
         const supportedRuntimeModes =
@@ -186,6 +193,10 @@ export const layerFromProjectStore: Layer.Layer<
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
+          ...(input.thread.beadId === undefined ? {} : { beadId: input.thread.beadId }),
+          ...(input.thread.dispatchRequestId === undefined
+            ? {}
+            : { dispatchRequestId: input.thread.dispatchRequestId }),
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
         };
         if (input.includeWorkspace === false)

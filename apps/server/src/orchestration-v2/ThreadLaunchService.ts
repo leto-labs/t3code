@@ -75,6 +75,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import { resolveDelegatedWorktreeHead } from "./delegatedCompletionOutcome.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -113,6 +114,7 @@ export interface ThreadLaunchInitialMessage {
 }
 
 export interface ThreadLaunchInput {
+  readonly launchedBy?: OrchestrationV2ThreadProjection["thread"]["launchedBy"];
   readonly commandId: CommandId;
   readonly threadId?: ThreadId;
   readonly reuseExistingThread?: boolean;
@@ -158,6 +160,7 @@ type PreparationInput = Pick<
   | "linkOrigin"
   | "projectCheckStartedAt"
 > & {
+  readonly beadId?: OrchestrationV2ThreadProjection["thread"]["beadId"];
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
@@ -1049,9 +1052,16 @@ const make = Effect.gen(function* () {
           (worktreePath === null
             ? null
             : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
+        const delegatedBaseRef =
+          input.beadId !== undefined &&
+          input.workspaceStrategy.type === "worktree" &&
+          worktreePath !== null
+            ? yield* Effect.promise((signal) => resolveDelegatedWorktreeHead(worktreePath, signal))
+            : undefined;
         yield* threads
           .dispatch({
             type: "thread.metadata.update",
+            ...(delegatedBaseRef === undefined ? {} : { delegatedBaseRef }),
             commandId: CommandId.make(`${input.commandId}:workspace`),
             threadId,
             branch: recordedBranch,
@@ -1721,8 +1731,22 @@ const make = Effect.gen(function* () {
               ...(input.importedNativeThread === undefined
                 ? {}
                 : { importedNativeThread: input.importedNativeThread }),
+              ...(input.launchedBy === undefined ? {} : { launchedBy: input.launchedBy }),
               ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
-              ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+              ...(input.linkOrigin === undefined || input.delegatedFrom === undefined
+                ? {}
+                : {
+                    delegatedFrom: input.delegatedFrom,
+                    ...(input.delegatedFrom.beadId === undefined
+                      ? {}
+                      : { beadId: input.delegatedFrom.beadId }),
+                    ...(input.delegatedFrom.dispatchRequestId === undefined
+                      ? {}
+                      : { dispatchRequestId: input.delegatedFrom.dispatchRequestId }),
+                    ...(input.delegatedFrom.baseRef === undefined
+                      ? {}
+                      : { delegatedBaseRef: input.delegatedFrom.baseRef }),
+                  }),
               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
               createdBy: input.createdBy,
               creationSource: input.creationSource,
@@ -1882,11 +1906,17 @@ const make = Effect.gen(function* () {
           const commandId = resumesEmptyWorktree
             ? CommandId.make(`${input.commandId}:resume:${yield* randomUuidV4}`)
             : input.commandId;
+          const created = claimed.storedEvents.find(
+            ({ event }) => event.type === "thread.created",
+          )?.event;
           yield* schedulePreparation(
             {
               ...preparation,
               commandId,
               ...askedBy,
+              beadId:
+                current?.thread.beadId ??
+                (created?.type === "thread.created" ? created.payload.beadId : undefined),
               workspaceStrategy: preparationStrategy,
               ...(committedThread.linkOrigin === undefined
                 ? {}
@@ -1949,7 +1979,7 @@ const make = Effect.gen(function* () {
     "ThreadLaunchService.retryPreparation",
   )(function* (input) {
     const retry = yield* setupTracker.trackWorkspaceRetry(input.threadId);
-    const { runs } = yield* threads
+    const { thread, runs } = yield* threads
       .getThreadRecords(input.threadId, ["runs"], { runIds: [input.runId] })
       .pipe(
         Effect.mapError(
@@ -1957,6 +1987,12 @@ const make = Effect.gen(function* () {
             new Orchestrator.OrchestratorProjectionError({ threadId: input.threadId, cause }),
         ),
       );
+    if (thread.delegationSealedAt != null) {
+      return yield* new Orchestrator.OrchestratorDelegationFenceError({
+        threadId: input.threadId,
+        code: "delegation_sealed",
+      });
+    }
     // The interrupted preparation can still be removing its checkout.
     if (runs[0]?.status === "interrupted")
       yield* Effect.raceFirst(setupTracker.awaitWorkspaceRelease(input.threadId), retry.awaitStop);
@@ -2002,6 +2038,7 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         projectId: thread.projectId,
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
+        beadId: thread.beadId,
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),

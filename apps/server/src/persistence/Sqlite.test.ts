@@ -165,7 +165,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         Effect.flip,
       );
       assert.instanceOf(error, SqlitePersistence.ServerOwnsDatabaseError);
-      assert.strictEqual(yield* latestRecordedMigrationId, 137);
+      assert.strictEqual(yield* latestRecordedMigrationId, 139);
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 

@@ -8,7 +8,9 @@ import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-import type { OtlpEndpointSource } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type OtlpEndpointSource } from "@t3tools/contracts";
+import * as Config from "effect/Config";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { sweepStalePendingAttachments } from "./attachmentStore.ts";
 import { markNoCopyOnWrite } from "./noCopyOnWrite.ts";
 import {
@@ -26,6 +28,28 @@ import packageJson from "../package.json" with { type: "json" };
 declare const __T3CODE_TELEMETRY_CHANNEL__: ReleaseChannel | undefined;
 export const telemetryChannel: ReleaseChannel =
   typeof __T3CODE_TELEMETRY_CHANNEL__ === "undefined" ? "dev" : __T3CODE_TELEMETRY_CHANNEL__;
+
+const ControlThreads = Schema.Array(
+  Schema.Struct({
+    projectId: ProjectId,
+    threadId: ThreadId,
+    environmentId: Schema.optionalKey(EnvironmentId),
+  }),
+);
+const controlThreadsEnvKey = "T3_ORCHESTRATION_CONTROL_THREADS";
+const decodeControlThreadsEnv = Schema.decodeUnknownEffect(
+  Schema.Struct({ [controlThreadsEnvKey]: Schema.fromJsonString(ControlThreads) }),
+  { onExcessProperty: "error" },
+);
+
+export const orchestrationControlThreadsConfig = HostProcess.Environment.pipe(
+  Effect.flatMap((env) =>
+    decodeControlThreadsEnv({ [controlThreadsEnvKey]: env[controlThreadsEnvKey] ?? "[]" }).pipe(
+      Effect.map((decoded) => decoded[controlThreadsEnvKey]),
+      Effect.mapError((cause) => new Config.ConfigError(cause)),
+    ),
+  ),
+);
 
 export const DEFAULT_PORT = 3773;
 
@@ -87,6 +111,7 @@ export class ServerConfig extends Context.Service<
     readonly otelEnvironment: OtelEnvironment.OtelEnvironment;
     readonly mode: RuntimeMode;
     readonly port: number;
+    readonly orchestrationControlThreads?: typeof ControlThreads.Type;
     readonly host: string | undefined;
     /** Set when the host was defaulted to a private-network listener for the service. */
     readonly privateNetworkOnly?: boolean | undefined;

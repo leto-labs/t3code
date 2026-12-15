@@ -74,6 +74,12 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       reason: "Unexpected v0.1.15 fork migration history",
     },
     {
+      label: "combined fork gap",
+      upstreamHead: 135,
+      combined: forkMigrationManifest.filter(([id]) => id !== 2),
+      reason: "Unexpected combined v0.1.16 fork migration history",
+    },
+    {
       label: "combined fork missing upstream prerequisite",
       upstreamHead: 134,
       combinedBase: 135,
@@ -92,6 +98,12 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       upstreamHead: 135,
       split: [[1, "WrongMigration"]],
       reason: "found fork:1_WrongMigration",
+    },
+    {
+      label: "split fork gap",
+      upstreamHead: 135,
+      split: forkMigrationManifest.slice(1),
+      reason: "expected fork:1_MessageAndRunOrigins",
     },
     {
       label: "future fork migration",

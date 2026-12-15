@@ -8,6 +8,7 @@ import {
   type OrchestrationV2ThreadDetailSnapshot,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadProjection,
+  preserveThreadDelegationSeal,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2ThreadTextDelta,
   type OrchestrationV2TurnItem,
@@ -587,7 +588,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             : previous.history;
       return {
         ...previous,
-        data: Option.some(thread),
+        data: Option.some(
+          Option.isNone(previous.data)
+            ? thread
+            : {
+                ...thread,
+                thread: preserveThreadDelegationSeal(previous.data.value.thread, thread.thread),
+              },
+        ),
         status: Option.isSome(previous.error)
           ? ("cached" as const)
           : waiting
@@ -601,12 +609,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     // Active projections can update many times per second and retain large tool
     // payloads. Persist once the run settles so cache encoding stays off the
     // streaming path. Progressive meta rides along when the window is incomplete.
-    if (shouldPersistThread(thread, next.history)) {
+    const applied = Option.getOrElse(next.data, () => thread);
+    if (shouldPersistThread(applied, next.history)) {
       const snapshotSequence = yield* SubscriptionRef.get(lastSequence);
       yield* queuePersist(
         snapshotToPersist(
           snapshotSequence,
-          thread,
+          applied,
           next.history,
           yield* Ref.get(acceptsBoundedSocketSnapshots),
         ),

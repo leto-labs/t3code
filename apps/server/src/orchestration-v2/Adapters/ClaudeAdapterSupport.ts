@@ -9,6 +9,7 @@ import type {
   SDKUserMessage,
   Settings as ClaudeSdkSettings,
 } from "@anthropic-ai/claude-agent-sdk";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts";
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
@@ -185,6 +186,7 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 } & ClaudeAgentSdkThreadIdentity;
 
 export interface ClaudeAgentSdkQueryOpenInput {
+  readonly delegation?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId">;
   readonly resume?: true;
   /** A helper process beside the thread's agent: Force stop and OOM reports keep the agent's. */
   readonly untracked?: true;

@@ -2027,6 +2027,9 @@ export const layer = Layer.effect(
         if (thread === null || thread.deletedAt !== null) {
           return yield* taskError("That thread no longer exists.", { taskId });
         }
+        if (thread.delegationSealedAt != null) {
+          return yield* taskError("This delegated thread is sealed.", { taskId });
+        }
         if (thread.archivedAt !== null) {
           return yield* taskError(
             "That thread is archived. Unarchive it or pick another destination.",
@@ -2081,6 +2084,19 @@ export const layer = Layer.effect(
       // An unchanged destination is not rechecked, so a task on an archived thread stays editable.
       if (threadId !== null && threadId !== existingTask?.threadId) {
         yield* requireDestinationThread(threadId, input.projectId, id);
+      } else if (threadId !== null && input.enabled) {
+        const sealed = yield* sql`
+          SELECT 1 FROM orchestration_v2_projection_threads
+          WHERE thread_id = ${threadId} AND delegation_sealed_at IS NOT NULL
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.mapError((cause) =>
+            taskError("Could not read the destination thread.", { taskId: id, cause }),
+          ),
+        );
+        if (sealed.length > 0) {
+          return yield* taskError("This delegated thread is sealed.", { taskId: id });
+        }
       }
       // Refused on save rather than at run time; a disabled task can still be saved, so one
       // stored above the ceiling can be turned off before its mode is lowered. A task bound to a
@@ -2246,6 +2262,10 @@ export const layer = Layer.effect(
               next_run_at = ${next},
               updated_at = ${iso(now)}
           WHERE task_id = ${input.id}
+            AND (${input.enabled ? 0 : 1} = 1 OR NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads
+              WHERE thread_id = scheduled_tasks.thread_id AND delegation_sealed_at IS NOT NULL
+            ))
           RETURNING task_id
         `.pipe(
         Effect.mapError((cause) =>
@@ -2253,7 +2273,8 @@ export const layer = Layer.effect(
         ),
       );
       if (updated.length === 0) {
-        return yield* taskError("Schedule task not found.", { taskId: input.id });
+        yield* loadTask(input.id);
+        return yield* taskError("This delegated thread is sealed.", { taskId: input.id });
       }
       yield* notifyChanged;
       return {

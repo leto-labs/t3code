@@ -37,6 +37,7 @@ import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import type { OrchestratorV2Error } from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -152,6 +153,17 @@ const refusesArgument = (failure: OrchestratorMcpFailure, name: string) =>
     ?.split(", ")
     .includes(`"${name}"`) === true;
 
+const fromDispatch = (
+  error: OrchestratorV2Error | ThreadManagement.ThreadManagementProviderInstanceDisabledError,
+) =>
+  new ThreadHandoffError({
+    reason:
+      error._tag === "OrchestratorDelegationFenceError" && error.code === "delegation_sealed"
+        ? error.code
+        : "refused",
+    message: error.message,
+  });
+
 const fromRemote = (cause: OrchestratorMcpFailure) =>
   new ThreadHandoffError({
     reason: "failed",
@@ -251,12 +263,7 @@ const make = Effect.gen(function* () {
         handoff,
         ...(acceptRequestId === undefined ? {} : { acceptRequestId }),
       })
-      .pipe(
-        Effect.asVoid,
-        Effect.mapError(
-          (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
-        ),
-      );
+      .pipe(Effect.asVoid, Effect.mapError(fromDispatch));
 
   /**
    * Ends a move as failed. An agent whose request the user accepted ended its turn to wait for
@@ -860,6 +867,7 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
+    if (thread.delegationSealedAt != null) return undefined;
     const handoff = thread.handoff;
     if (handoff?.state !== "departing") {
       recovering.delete(threadId);
@@ -998,12 +1006,7 @@ const make = Effect.gen(function* () {
           : { continuationPrompt: card.continuationPrompt }),
         handoffStatus,
       })
-      .pipe(
-        Effect.asVoid,
-        Effect.mapError(
-          (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
-        ),
-      );
+      .pipe(Effect.asVoid, Effect.mapError(fromDispatch));
 
   /** Ends requests still open, which a newer request or a move by other means replaces. */
   const closeOpenRequests = (threadId: ThreadId) =>
@@ -1030,6 +1033,12 @@ const make = Effect.gen(function* () {
         .getThreadRecords(threadId, ["runs"], { messageRoles: [] })
         .pipe(Effect.mapError(notFound));
       const thread = records.thread;
+      if (thread.delegationSealedAt != null) {
+        return yield* new ThreadHandoffError({
+          reason: "delegation_sealed",
+          message: "This delegated thread is sealed.",
+        });
+      }
       if (thread.archivedAt !== null) {
         return yield* new ThreadHandoffError({
           reason: "refused",
@@ -1098,6 +1107,12 @@ const make = Effect.gen(function* () {
         .getThreadRecords(input.threadId, ["runs"])
         .pipe(Effect.mapError(notFound));
       const thread = records.thread;
+      if (thread.delegationSealedAt != null) {
+        return yield* new ThreadHandoffError({
+          reason: "delegation_sealed",
+          message: "This delegated thread is sealed.",
+        });
+      }
       if (thread.archivedAt !== null) {
         return yield* new ThreadHandoffError({
           reason: "refused",
@@ -1257,12 +1272,7 @@ const make = Effect.gen(function* () {
           commandId: CommandId.make(`command:handoff:${threadId}:adopt`),
           threadId,
         })
-        .pipe(
-          Effect.asVoid,
-          Effect.mapError(
-            (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
-          ),
-        );
+        .pipe(Effect.asVoid, Effect.mapError(fromDispatch));
     },
   );
 
@@ -1271,7 +1281,7 @@ const make = Effect.gen(function* () {
     function* (threadId: ThreadId) {
       // Every ended turn settles its thread; read history only when a move is pending.
       const shell = yield* threads.getThreadRecords(threadId, []);
-      if (shell.thread.handoff === undefined) return;
+      if (shell.thread.delegationSealedAt != null || shell.thread.handoff === undefined) return;
       if (shell.thread.handoff.state === "pending") {
         const records = yield* threads.getThreadRecords(threadId, ["runs", "messages"], {
           messageRoles: ["user"],

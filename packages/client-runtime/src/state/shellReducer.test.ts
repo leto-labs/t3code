@@ -35,6 +35,31 @@ const repositoryIdentity = {
 };
 
 describe("applyShellStreamEvent", () => {
+  it("retains the first delegation seal through sparse and full shell updates", () => {
+    const sealed = { ...v2ThreadShell, delegationSealedAt: v2Now };
+    const previous = { ...v2ShellSnapshot, snapshotSequence: 4, threads: [sealed] };
+    const timestamp = DateTime.makeUnsafe(DateTime.toEpochMillis(v2Now) + 1_000);
+    const patch = {
+      kind: "thread.patched",
+      sequence: 5,
+      location: "active",
+      threadId: sealed.id,
+      patch: { delegationSealedAt: timestamp, title: "Later title" },
+    } as const;
+    const update = {
+      kind: "thread.updated",
+      sequence: 6,
+      location: "active",
+      thread: { ...v2ThreadShell, title: "Final title" },
+    } as const;
+    const sequential = applyShellStreamEvent(applyShellStreamEvent(previous, patch), update);
+    expect(sequential.threads[0]).toMatchObject({
+      delegationSealedAt: v2Now,
+      title: "Final title",
+    });
+    expect(applyShellStreamEvents(previous, [patch, update])).toEqual(sequential);
+  });
+
   it("ignores stale project updates without mutating the snapshot", () => {
     const snapshotWithProject = {
       ...v2ShellSnapshot,

@@ -3344,6 +3344,9 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       commandType: command.type,
                       message: detail ?? "Failed to dispatch orchestration V2 command",
                       ...(detail === undefined ? {} : { detail }),
+                      ...(cause._tag === "OrchestratorDelegationFenceError"
+                        ? { code: cause.code }
+                        : {}),
                       cause,
                     });
                   }),
@@ -3386,7 +3389,11 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
     const terminalViewerPrefix = yield* random.uuidV4();
     const terminalViewerId = (metadata: { readonly client: { readonly id: number } }) =>
       `${terminalViewerPrefix}:${metadata.client.id}`;
-    const prepareTerminalLaunch = yield* makePrepareTerminalLaunch(threadManagement.getThreadShell);
+    const prepareTerminalLaunch = yield* makePrepareTerminalLaunch((threadId) =>
+      threadManagement
+        .getThreadRecords(threadId, [])
+        .pipe(Effect.map(({ thread }) => (thread.deletedAt === null ? thread : null))),
+    );
     return TerminalWsRpcGroup.of({
       [WS_METHODS.terminalOpen]: (input) =>
         prepareTerminalLaunch(input).pipe(

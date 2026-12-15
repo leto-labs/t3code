@@ -257,22 +257,23 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect.each([{ id: 5, reason: "managed-launch tables without fork migration 5" }])(
-    "fails closed when a fork ledger is missing migration $id",
-    ({ id, reason }) =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations();
-        if (id === 5) {
-          yield* sql`CREATE TABLE managed_launch_store_state (id INTEGER)`;
-        } else {
-          yield* sql`DELETE FROM fork_sql_migrations WHERE migration_id = ${id}`;
-        }
-        const before = yield* readMigrationLedgers();
-        assert.include((yield* Effect.flip(hasPendingMigrations())).message, reason);
-        assert.include((yield* Effect.flip(runMigrations())).message, reason);
-        assert.deepStrictEqual(yield* readMigrationLedgers(), before);
-      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  it.effect.each([
+    { id: 3, reason: "expected fork:3_DelegatedBeadProjection" },
+    { id: 5, reason: "managed-launch tables without fork migration 5" },
+  ])("fails closed when a fork ledger is missing migration $id", ({ id, reason }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      if (id === 5) {
+        yield* sql`CREATE TABLE managed_launch_store_state (id INTEGER)`;
+      } else {
+        yield* sql`DELETE FROM fork_sql_migrations WHERE migration_id = ${id}`;
+      }
+      const before = yield* readMigrationLedgers();
+      assert.include((yield* Effect.flip(hasPendingMigrations())).message, reason);
+      assert.include((yield* Effect.flip(runMigrations())).message, reason);
+      assert.deepStrictEqual(yield* readMigrationLedgers(), before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("strips image bytes stored before #49136 from tool rows with a viewedImagePath", () =>

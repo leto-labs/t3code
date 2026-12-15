@@ -217,6 +217,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               WHEN event.application_event_version = 1 THEN 0
               -- The legacy importer treats a thread without thread.created as not yet imported.
               WHEN event.event_type = 'thread.created' THEN 0
+              WHEN event.event_type = 'thread.delegation-sealed' THEN 0
               -- Codex usage history reads the selection a run attempt started with.
               WHEN event.event_type = 'run.updated'
                 AND json_extract(event.payload_json, '$.status') = 'running' THEN 0
@@ -321,7 +322,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               DELETE FROM orchestration_events
               WHERE sequence <= ${throughSequence}
                 AND application_event_version <> 1
-                AND event_type <> 'thread.created'
+                AND event_type NOT IN ('thread.created', 'thread.delegation-sealed')
                 AND NOT (
                   event_type = 'run.updated'
                   AND json_extract(payload_json, '$.status') = 'running'
@@ -550,7 +551,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             WHERE application_event_version = 2
               AND aggregate_kind = 'thread'
               AND stream_id = thread.thread_id
-              AND event_type IN ('thread.created', 'thread.deleted')
+              AND event_type IN ('thread.created', 'thread.delegation-sealed', 'thread.deleted')
               AND json_extract(payload_json, '$.title') IS NOT ${DELETED_THREAD_TITLE}
           )`,
                 sql`json_type(thread.payload_json, '$.guestShare') IS NOT NULL`,
@@ -561,7 +562,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                   WHERE application_event_version = 2
                     AND aggregate_kind = 'thread'
                     AND stream_id = thread.thread_id
-                    AND event_type NOT IN ('thread.created', 'thread.deleted')
+                    AND event_type NOT IN ('thread.created', 'thread.delegation-sealed', 'thread.deleted')
                     AND NOT (
                       event_type = 'run.updated'
                       AND json_extract(payload_json, '$.status') = 'running'
@@ -624,7 +625,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           WHERE application_event_version = 2
             AND aggregate_kind = 'thread'
             AND stream_id = ${threadId}
-            AND event_type IN ('thread.created', 'thread.deleted')
+            AND event_type IN ('thread.created', 'thread.delegation-sealed', 'thread.deleted')
             AND ${stillDeleted}
         `;
         // The head row only holds the stream's position, so any other head becomes the tombstone.
@@ -638,7 +639,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 AND aggregate_kind = 'thread'
                 AND stream_id = ${threadId}
             )
-            AND event_type NOT IN ('thread.created', 'thread.deleted')
+            AND event_type NOT IN ('thread.created', 'thread.delegation-sealed', 'thread.deleted')
             AND NOT (
               event_type = 'run.updated' AND json_extract(payload_json, '$.status') = 'running'
             )
@@ -663,7 +664,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             WHERE application_event_version = 2
               AND aggregate_kind = 'thread'
               AND stream_id = ${threadId}
-              AND event_type NOT IN ('thread.created', 'thread.deleted')
+              AND event_type NOT IN ('thread.created', 'thread.delegation-sealed', 'thread.deleted')
               AND NOT (
                 event_type = 'run.updated' AND json_extract(payload_json, '$.status') = 'running'
               )
@@ -738,7 +739,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               WHERE application_event_version = 2
                 AND aggregate_kind = 'thread'
                 AND stream_id = ${threadId}
-                AND event_type IN ('thread.created', 'thread.deleted')
+                AND event_type IN ('thread.created', 'thread.delegation-sealed', 'thread.deleted')
             `;
             yield* sql`
               UPDATE orchestration_events
@@ -749,7 +750,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                     AND aggregate_kind = 'thread'
                     AND stream_id = ${threadId}
                 )
-                AND event_type NOT IN ('thread.created', 'thread.deleted')
+                AND event_type NOT IN ('thread.created', 'thread.delegation-sealed', 'thread.deleted')
                 AND NOT (
                   event_type = 'run.updated' AND json_extract(payload_json, '$.status') = 'running'
                 )
@@ -763,7 +764,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               WHERE application_event_version = 2
                 AND aggregate_kind = 'thread'
                 AND stream_id = ${threadId}
-                AND event_type NOT IN ('thread.created', 'thread.deleted')
+                AND event_type NOT IN ('thread.created', 'thread.delegation-sealed', 'thread.deleted')
                 AND NOT (
                   event_type = 'run.updated' AND json_extract(payload_json, '$.status') = 'running'
                 )

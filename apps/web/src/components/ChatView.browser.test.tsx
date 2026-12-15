@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
   scopeProjectRef,
@@ -1144,6 +1145,30 @@ it("a delegated thread names its source by the environment's current name in bot
   await expect
     .element(page.getByText(/^From /), { timeout: 5_000 })
     .toHaveTextContent("From Render scenarios");
+});
+
+it("keeps the transcript readable while a seal disables the composer", async () => {
+  const thread = {
+    ...threadWithHistory("thread-sealed", 1),
+    delegationSealedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+  };
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  await expect
+    .element(page.getByText("This delegated thread is sealed and read-only."))
+    .toBeVisible();
+  await expect.element(page.getByText(/Answer 0 for thread-sealed/)).toBeVisible();
+  expect(page.getByTestId("composer-editor").element().closest("[inert]")).not.toBeNull();
+  expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
 });
 
 it("a sent message keeps its prompt in the saved draft until its file finishes uploading", async () => {

@@ -507,6 +507,8 @@ const migrationEntries = [
 const forkMigrations = {
   MessageAndRunOrigins: () => import("./ForkMigrations/001_MessageAndRunOrigins.ts"),
   TurnItemsUpdatedAtIndex: () => import("./ForkMigrations/002_TurnItemsUpdatedAtIndex.ts"),
+  DelegatedBeadProjection: () => import("./ForkMigrations/003_DelegatedBeadProjection.ts"),
+  DelegationExitFence: () => import("./ForkMigrations/004_DelegationExitFence.ts"),
 };
 const forkMigrationEntries = forkMigrationManifest.map(
   ([id, name]) => [id, name, forkMigrations[name]] as const,

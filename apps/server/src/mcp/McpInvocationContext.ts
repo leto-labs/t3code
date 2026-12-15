@@ -208,6 +208,14 @@ export class McpInvocationContext extends Context.Service<
   McpInvocationScope
 >()("t3/mcp/McpInvocationContext") {}
 
+export const authenticatedThread = (scope: McpInvocationScope) => {
+  if (scope.thread !== undefined) return { threadId: scope.thread.threadId };
+  const sender = scope.client?.linked === true ? scope.client.senderThread : undefined;
+  return sender === undefined || sender.environmentId === scope.environmentId
+    ? undefined
+    : { threadId: sender.threadId, environmentId: sender.environmentId };
+};
+
 export const pendingUploadOwner = (scope: McpInvocationScope): string =>
   scope.thread?.threadId ?? scope.requestNamespace;
 

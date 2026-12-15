@@ -16,6 +16,7 @@ import {
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2ExecutionNode,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
   NodeId,
@@ -304,6 +305,74 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
 
   return threadId;
 });
+
+it.effect("preserves bead node metadata when an update omits it", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:bead-node-metadata");
+    yield* store.apply(recordsThreadCreated(threadId));
+    const nodeId = NodeId.make("node:bead-node-metadata");
+    const node = {
+      id: nodeId,
+      threadId,
+      runId: null,
+      parentNodeId: null,
+      rootNodeId: nodeId,
+      kind: "root_turn" as const,
+      status: "running" as const,
+      countsForRun: true,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: recordsAt(0),
+      completedAt: null,
+    };
+    const metadata = {
+      beadId: "bead-1",
+      dispatchRequestId: "dispatch-1",
+      completionOutcome: {
+        status: "completed" as const,
+        completedAt: DateTime.formatIso(recordsAt(0)),
+        childThreadId: threadId,
+        beadId: "bead-1",
+        dispatchRequestId: "dispatch-1",
+        worktreePath: null,
+        branch: null,
+        baseRef: null,
+        headCommitSha: null,
+        commitsProduced: null,
+        changedFilesCount: null,
+        dirtyWorktree: null,
+        errorCode: null,
+      },
+    };
+    const write = (suffix: string, payload: OrchestrationV2ExecutionNode) =>
+      store.apply({
+        id: EventId.make(`event:${threadId}:${suffix}`),
+        type: "node.updated",
+        threadId,
+        nodeId,
+        occurredAt: recordsAt(0),
+        payload,
+      });
+    yield* write("metadata", { ...node, ...metadata });
+    yield* write("lifecycle", { ...node, status: "completed", completedAt: recordsAt(1) });
+    const [row] = yield* sql<{
+      bead_id: string;
+      dispatch_request_id: string;
+      payload_json: string;
+    }>`
+      SELECT bead_id, dispatch_request_id, payload_json
+      FROM orchestration_v2_projection_nodes WHERE node_id = ${nodeId}
+    `;
+    assert.equal(row?.bead_id, metadata.beadId);
+    assert.equal(row?.dispatch_request_id, metadata.dispatchRequestId);
+    assert.deepInclude(JSON.parse(row!.payload_json), metadata);
+  }).pipe(Effect.provide(layerTest)),
+);
 
 const addSideChatCommands = Effect.fn("addSideChatCommands")(function* (
   threadId: ThreadId,
@@ -17632,3 +17701,40 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }),
   );
 });
+
+it.effect("keeps the first delegation seal through replayed thread updates", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:delegation-fence");
+    const created: Extract<OrchestrationV2DomainEvent, { type: "thread.created" }> =
+      recordsThreadCreated(threadId);
+    yield* store.apply(created);
+    const sealedAt = recordsAt(10);
+    yield* store.apply({
+      ...created,
+      type: "thread.delegation-sealed",
+      occurredAt: sealedAt,
+      payload: { ...created.payload, delegationSealedAt: sealedAt, updatedAt: sealedAt },
+    });
+    for (const [type, nextSeal] of [
+      ["thread.metadata-updated", undefined],
+      ["thread.unarchived", null],
+      ["thread.unsettled", recordsAt(11)],
+    ] as const) {
+      yield* store.apply({
+        ...created,
+        type,
+        payload: { ...created.payload, delegationSealedAt: nextSeal },
+      });
+    }
+    const rows = yield* sql<{ column_seal: string; payload_seal: string }>`
+      SELECT delegation_sealed_at AS column_seal,
+        json_extract(payload_json, '$.delegationSealedAt') AS payload_seal
+      FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+    `;
+    const iso = DateTime.formatIso(sealedAt);
+    assert.deepEqual(rows, [{ column_seal: iso, payload_seal: iso }]);
+    assert.deepEqual((yield* store.getThread(threadId)).delegationSealedAt, sealedAt);
+  }).pipe(Effect.provide(layerTest)),
+);
