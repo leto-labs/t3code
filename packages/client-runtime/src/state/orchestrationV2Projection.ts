@@ -1,14 +1,16 @@
-import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import type { MessageId, PlanId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
+  preserveThreadDelegationSeal,
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
+  preserveDelegationMetadata,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadTextDelta,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import type * as DateTime from "effect/DateTime";
 import {
   restoreSubagentBodies,
@@ -139,8 +141,13 @@ function replaceById<T extends Identified>(
   items: ReadonlyArray<T>,
   index: number,
   item: T,
+  merge?: (next: T, previous: T) => T,
 ): ReadonlyArray<T> {
-  const next = replaceProjectionArrayItem(items, index, item);
+  const next = replaceProjectionArrayItem(
+    items,
+    index,
+    merge === undefined ? item : merge(item, items[index]!),
+  );
   shareIdPrefixes(items, next);
   return next;
 }
@@ -150,10 +157,14 @@ function findEntity<T extends Identified>(items: ReadonlyArray<T>, id: unknown):
   return index === -1 ? undefined : items[index];
 }
 
-function upsertEntity<T extends Identified>(items: ReadonlyArray<T>, item: T): ReadonlyArray<T> {
+function upsertEntity<T extends Identified>(
+  items: ReadonlyArray<T>,
+  item: T,
+  merge?: (next: T, previous: T) => T,
+): ReadonlyArray<T> {
   const index = findEntityIndex(items, item.id);
   if (index === -1) return appendById(items, item);
-  return replaceById(items, index, item);
+  return replaceById(items, index, item, merge);
 }
 
 // The server's reasoning preview is the settled text with whitespace collapsed, cut with `…`.
@@ -446,6 +457,7 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.deleted":
     case "thread.settled":
     case "thread.unsettled":
+    case "thread.delegation-sealed":
     case "thread.snoozed":
     case "thread.unsnoozed":
     case "thread.auto-settle-set":
@@ -458,18 +470,25 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.model-selection-updated":
     case "thread.provider-switched":
     case "thread.guest-share-updated":
-      return { ...base, thread: event.payload };
+      return { ...base, thread: preserveThreadDelegationSeal(projection.thread, event.payload) };
     // Reordering and PR refreshes keep the orchestrator's activity time, as the server does.
     case "thread.active-reordered":
     case "thread.pull-request-synced":
     case "thread.issue-synced":
-      return { ...base, thread: event.payload, updatedAt: event.payload.updatedAt };
+      return {
+        ...base,
+        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
+        updatedAt: event.payload.updatedAt,
+      };
     // Visited tracking, tags and tool overrides are not activity: skip the updatedAt bump.
     case "thread.visited":
     case "thread.tags-updated":
     case "thread.tool-overrides-updated":
     case "thread.marked-unread":
-      return { ...projection, thread: event.payload };
+      return {
+        ...projection,
+        thread: preserveThreadDelegationSeal(projection.thread, event.payload),
+      };
     case "thread.visit-recorded":
       return {
         ...projection,
@@ -522,7 +541,10 @@ export function applyOrchestrationV2ProjectionEvent(
       return { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
     }
     case "node.updated":
-      return { ...base, nodes: upsertEntity(base.nodes, event.payload) };
+      return {
+        ...base,
+        nodes: upsertEntity(base.nodes, event.payload, preserveDelegationMetadata),
+      };
     case "subagent.updated":
       return {
         ...base,
@@ -842,4 +864,10 @@ export function applyOrchestrationV2ThreadTextDelta(
       );
     }
   }
+}
+
+export function isThreadDelegationSealed(
+  thread: { readonly delegationSealedAt?: unknown } | null | undefined,
+): boolean {
+  return thread?.delegationSealedAt != null;
 }

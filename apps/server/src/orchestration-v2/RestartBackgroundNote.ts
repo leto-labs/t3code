@@ -711,7 +711,7 @@ export function restartContinuationBlockReason(
   projection: {
     readonly thread: Pick<
       OrchestrationV2AppThread,
-      "archivedAt" | "deletedAt" | "settledOverride" | "snoozedUntil"
+      "archivedAt" | "deletedAt" | "delegationSealedAt" | "settledOverride" | "snoozedUntil"
     >;
     readonly runtimeRequests: ReadonlyArray<
       Pick<
@@ -732,6 +732,7 @@ export function restartContinuationBlockReason(
   settled: boolean,
 ) {
   const { thread } = projection;
+  if (thread.delegationSealedAt != null) return "settled";
   if (thread.archivedAt !== null) return "archived";
   if (thread.deletedAt !== null) return "deleted";
   if (thread.settledOverride === "settled") return "settled";

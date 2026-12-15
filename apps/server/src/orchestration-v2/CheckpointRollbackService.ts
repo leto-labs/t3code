@@ -199,7 +199,7 @@ export const layer: Layer.Layer<
         );
       });
       const context = yield* projections.getCheckpointRollbackContext(input.threadId, input);
-      if (context.thread.deletedAt !== null) return;
+      if (context.thread.deletedAt !== null || context.thread.delegationSealedAt != null) return;
       if (context.hasActiveRun === true) {
         return yield* new CheckpointRollbackExecutionError({
           reason: "rollback-target-invalid",
@@ -517,7 +517,11 @@ export const layer: Layer.Layer<
             input.threadId,
             input,
           );
-          if (freshContext.thread.deletedAt !== null) return null;
+          if (
+            freshContext.thread.deletedAt !== null ||
+            freshContext.thread.delegationSealedAt != null
+          )
+            return null;
           if (
             freshContext.providerThread === undefined ||
             freshContext.providerThread.id !== freshContext.thread.activeProviderThreadId ||

@@ -2,6 +2,7 @@ import {
   composerRequiresModifier,
   composerShortcutEmpty,
 } from "@t3tools/client-runtime/composer-shortcut-context";
+import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
@@ -645,7 +646,7 @@ export default function ChatView(props: ChatViewProps) {
     parentPanel?.hostRef ?? null,
     selectShellWorktreePath,
   );
-  const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const hasThreadOperationScope = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
@@ -1129,6 +1130,9 @@ export default function ChatView(props: ChatViewProps) {
         ? serverThread
         : { ...serverThread, modelSelection: serverThreadModelSelection }
       : localDraftThread;
+  const delegationSealed =
+    isThreadDelegationSealed(serverThread) || isThreadDelegationSealed(serverProjection?.thread);
+  const canOperateThread = hasThreadOperationScope && !delegationSealed;
   const serverLatestRun = serverRunState?.latestRun ?? null;
   const serverActivityRun = serverRunState?.activityRun ?? null;
   const serverRuntime = serverRunState?.runtime ?? null;
@@ -1148,6 +1152,7 @@ export default function ChatView(props: ChatViewProps) {
   const resumableRunId = isServerThread ? (serverRunState?.resumableRunId ?? null) : null;
   const canResume =
     serverProjection !== null &&
+    !delegationSealed &&
     canResumeThread(serverProjection, resumableRunId, hasHeldQueuedRuns);
   // Workflow threads open with a script; their replacement plan lives on the parent's coordinator row.
   const workflowOpeningParentId =
@@ -4367,7 +4372,7 @@ export default function ChatView(props: ChatViewProps) {
                   }
                   worktreeSetup={worktreeSetup}
                   onCancelWorktreeSetup={onCancelWorktreeSetupStable}
-                  retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
+                  {...(delegationSealed ? {} : { retryableWorkspacePreparationRunIds })}
                   onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
                   {...(draftId
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
@@ -4495,6 +4500,11 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
+                    {delegationSealed ? (
+                      <p className="text-muted-foreground px-3 py-2 text-sm" role="status">
+                        {gt`This delegated thread is sealed and read-only.`}
+                      </p>
+                    ) : null}
                     <ChildThreadApprovals
                       threadRef={activeThreadRef}
                       onOpenThread={onOpenRelatedThreadStable}
@@ -4502,7 +4512,7 @@ export default function ChatView(props: ChatViewProps) {
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
-                          inert={queuedRunEdit.isSaving}
+                          inert={delegationSealed || queuedRunEdit.isSaving}
                           aria-busy={queuedRunEdit.isSaving}
                         >
                           <div className="relative z-10">

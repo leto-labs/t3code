@@ -1,5 +1,12 @@
+import {
+  delegatedProcessEnvironment,
+  withoutDelegatedProcessEnvironment,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import { ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2LinkOrigin,
+} from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
 import type { TerminalCwdNotFoundError } from "@t3tools/contracts/terminal";
 import * as Context from "effect/Context";
@@ -59,7 +66,7 @@ export interface RecreatedWorktree {
   readonly worktreePath: string;
 }
 
-interface WorktreeThread {
+interface WorktreeThread extends Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId"> {
   readonly id: ThreadId;
   readonly projectId: ProjectId;
   readonly worktreePath: string | null;
@@ -614,11 +621,22 @@ export const makePrepareTerminalLaunch = Effect.fn(
       readonly threadId: string;
       readonly cwd?: string | undefined;
       readonly worktreePath?: string | null | undefined;
+      readonly env?: Readonly<Record<string, string>> | undefined;
     },
-  >(input: Input) {
-    const thread = yield* getThreadShell(ThreadId.make(input.threadId)).pipe(
+  >(requestedInput: Input) {
+    const thread = yield* getThreadShell(ThreadId.make(requestedInput.threadId)).pipe(
       Effect.orElseSucceed(() => null),
     );
+    const input =
+      thread?.beadId === undefined
+        ? requestedInput
+        : {
+            ...requestedInput,
+            env: {
+              ...withoutDelegatedProcessEnvironment(requestedInput.env ?? {}),
+              ...delegatedProcessEnvironment(thread),
+            },
+          };
     const worktreePath = thread?.worktreePath ?? null;
     if (
       thread === null ||

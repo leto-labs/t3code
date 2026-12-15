@@ -2842,25 +2842,33 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // process the session starts: the agent, and the terminals it asks for.
         const workspaceEnvironment = ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy);
         const sessionCwd = input.runtimePolicy.cwd ?? process.cwd();
+        const delegationEnvironment = ProviderAdapter.delegatedProcessEnvironment(
+          input.runtimePolicy,
+        );
+        const sessionEnvironment = (threadId: ThreadId | null) => ({
+          ...workspaceEnvironment,
+          T3CODE_BEAD_ID: undefined,
+          T3CODE_DISPATCH_REQUEST_ID: undefined,
+          ...(threadId === input.threadId ? delegationEnvironment : {}),
+        });
         const readSessionMcpContext = (threadId: ThreadId | null) =>
-          Object.keys(workspaceEnvironment).length === 0
-            ? readMcpContext(threadId, sessionCwd, workspaceEnvironment)
-            : readMcpContext(threadId, sessionCwd, workspaceEnvironment).pipe(
-                Effect.map((context): AcpMcpContext => ({
-                  ...context,
-                  processEnvironment: { ...context.processEnvironment, ...workspaceEnvironment },
-                })),
-              );
+          readMcpContext(threadId, sessionCwd, workspaceEnvironment).pipe(
+            Effect.map((context): AcpMcpContext => ({
+              ...context,
+              processEnvironment: {
+                ...context.processEnvironment,
+                ...sessionEnvironment(threadId),
+              },
+            })),
+          );
         const readSessionTerminalEnvironment = (threadId: ThreadId | null) =>
-          Object.keys(workspaceEnvironment).length === 0
-            ? readTerminalEnvironment(threadId)
-            : readTerminalEnvironment(threadId).pipe(
-                Effect.map((environment) =>
-                  environment === undefined
-                    ? undefined
-                    : { ...environment, ...workspaceEnvironment },
-                ),
-              );
+          readTerminalEnvironment(threadId).pipe(
+            Effect.map((environment) =>
+              environment === undefined
+                ? undefined
+                : { ...environment, ...sessionEnvironment(threadId) },
+            ),
+          );
         const sessionScope = yield* Effect.scope;
         let itemIdentityVersion: 2 | undefined =
           input.initialProviderItemIdentityVersion ??

@@ -1301,6 +1301,22 @@ it("a delegated thread names its source by the environment's current name in bot
     .toHaveTextContent("From Render scenarios");
 });
 
+it("keeps the transcript readable while a seal disables the composer", async () => {
+  const thread = {
+    ...threadWithHistory("thread-sealed", 1),
+    delegationSealedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+  };
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+
+  await expect
+    .element(page.getByText("This delegated thread is sealed and read-only."))
+    .toBeVisible();
+  await expect.element(page.getByText(/Answer 0 for thread-sealed/)).toBeVisible();
+  expect(page.getByTestId("composer-editor").element().closest("[inert]")).not.toBeNull();
+  expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+});
+
 it.each([
   ["its file finishes uploading", true],
   ["the thread's earlier command is answered", false],

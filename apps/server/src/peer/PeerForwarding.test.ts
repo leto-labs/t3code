@@ -90,6 +90,7 @@ interface Seen {
   readonly clones: ReadonlyArray<SourceControlCloneRepositoryInput>;
   /** Commands dispatched and delegated-task stops, as `<type> <threadId>`. */
   readonly stops: ReadonlyArray<string>;
+  readonly seals: ReadonlyArray<ThreadId>;
 }
 const nothingSeen: Seen = {
   sends: [],
@@ -99,6 +100,7 @@ const nothingSeen: Seen = {
   projects: [],
   clones: [],
   stops: [],
+  seals: [],
 };
 
 const makeRun = (threadId: ThreadId, status: OrchestrationV2Run["status"]): OrchestrationV2Run => ({
@@ -209,6 +211,10 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
                 ),
               ),
             ),
+        sealDelegation: ({ threadId }) =>
+          Ref.update(seen, (current) => ({ ...current, seals: [...current.seals, threadId] })).pipe(
+            Effect.as({ threadId, sealedAt: "2026-01-01T00:00:00.000Z" }),
+          ),
         getTimelinePage: (threadId, options) =>
           Ref.update(seen, (current) => ({ ...current, reads: [...current.reads, options] })).pipe(
             Effect.andThen(real.getTimelinePage(threadId, options)),
@@ -622,6 +628,7 @@ const makeLaptop = Effect.gen(function* () {
   return {
     links: Context.get(linking, PeerLinks.PeerLinks),
     peers: Context.get(linking, PeerMcpClient.PeerMcpClient),
+    sql: Context.get(linking, SqlClient.SqlClient),
     call,
     callAsClient,
   };
@@ -1160,6 +1167,39 @@ it.effect("runs any tool that takes a linked environment there", () =>
         threadId: "thread:laptop-full",
         runtimeMode: "full-access",
       });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("returns the linked seal receipt and fails when the peer is unreachable", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const linkSession = yield* Ref.make("");
+      const b = yield* serveBox(seen, linkSession);
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b, "auto");
+      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+      const seal = () =>
+        a.call("thread:laptop-full", "t3_thread_organize", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          action: "seal",
+        });
+      const result = yield* seal();
+      expect(result.isError).toBe(false);
+      expect(result.structuredContent).toEqual({
+        threadId: boxThread,
+        sealedAt: "2026-01-01T00:00:00.000Z",
+      });
+      expect((yield* Ref.get(seen)).seals).toEqual([boxThread]);
+      yield* a.sql`
+        UPDATE peer_environment_links SET urls_json = ${JSON.stringify(["http://127.0.0.1:1"])}
+        WHERE environment_id = ${box.environmentId}
+      `;
+      const offline = yield* seal();
+      expect(offline.isError).toBe(true);
+      expect((yield* Ref.get(seen)).seals).toEqual([boxThread]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

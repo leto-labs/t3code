@@ -114,6 +114,25 @@ describe("fork migration ledger", () => {
           'mcp_send', 'fork-tag'
         )
       `;
+        if (forkHead >= 3) {
+          yield* sql`
+          INSERT INTO orchestration_v2_projection_nodes
+            (node_id, thread_id, root_node_id, kind, status, payload_json, bead_id, dispatch_request_id)
+          VALUES ('fork-node', 'fork-thread', 'fork-node', 'delegated_task', 'completed', '{}',
+            'fork-bead', 'fork-dispatch')
+        `;
+        }
+        if (forkHead >= 4) {
+          yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json, delegation_sealed_at
+          ) VALUES (
+            'fork-thread', 'fork-project', 'Legacy thread', 'codex', 'full-access', 'default',
+            '2026-12-01', '2026-12-01', '{}', '2026-12-02'
+          )
+        `;
+        }
 
         assert.isTrue(yield* hasPendingMigrations());
         const steps: string[] = [];
@@ -141,12 +160,20 @@ describe("fork migration ledger", () => {
           yield* sql`SELECT name FROM pragma_table_info('scheduled_tasks') WHERE name = 'gate_script'`,
           [{ name: "gate_script" }],
         );
+        assert.deepStrictEqual(
+          yield* sql`SELECT bead_id, dispatch_request_id FROM orchestration_v2_projection_nodes`,
+          forkHead >= 3 ? [{ bead_id: "fork-bead", dispatch_request_id: "fork-dispatch" }] : [],
+        );
+        assert.deepStrictEqual(
+          yield* sql`SELECT delegation_sealed_at FROM orchestration_v2_projection_threads`,
+          forkHead >= 4 ? [{ delegation_sealed_at: "2026-12-02" }] : [],
+        );
         yield* assertTransferTimestamps(forkHead);
         yield* assertCurrent();
       }).pipe(Effect.provide(database)),
   );
 
-  it.effect.each([2])("transfers a combined v0.1.16 prefix of %s without replay", (forkHead) =>
+  it.effect.each([2, 4])("transfers a combined v0.1.16 prefix of %s without replay", (forkHead) =>
     Effect.gen(function* () {
       yield* seedCombinedLedger(135, forkHead);
       if (forkHead === 2) {
@@ -176,7 +203,7 @@ describe("fork migration ledger", () => {
   it.effect("resumes upstream and fork work after a failure following transfer", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* seedCombinedLedger(133, 2);
+      yield* seedCombinedLedger(133, 3);
       yield* sql`
         CREATE TRIGGER interrupt_upstream BEFORE INSERT ON effect_sql_migrations
         WHEN NEW.migration_id = 134 BEGIN SELECT RAISE(FAIL, 'interrupted'); END
@@ -190,15 +217,15 @@ describe("fork migration ledger", () => {
       assert.strictEqual(upstream.at(-1)?.id, 133);
       assert.deepStrictEqual(
         fork.map(({ id, name }) => [id, name] as const),
-        forkMigrationManifest.slice(0, 2),
+        forkMigrationManifest.slice(0, 3),
       );
-      yield* assertTransferTimestamps(2);
+      yield* assertTransferTimestamps(3);
       assert.isTrue(yield* hasPendingMigrations());
 
       yield* sql`DROP TRIGGER interrupt_upstream`;
       assert.deepStrictEqual(yield* runMigrations(), [
         ...upstreamMigrations.slice(133),
-        ...forkMigrations.slice(2),
+        ...forkMigrations.slice(3),
       ]);
       yield* assertCurrent();
     }).pipe(Effect.provide(database)),
@@ -207,7 +234,7 @@ describe("fork migration ledger", () => {
   it.effect("rolls back the entire transfer on a ledger write failure", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* seedCombinedLedger(133, 2);
+      yield* seedCombinedLedger(133, 3);
       const before = yield* readMigrationLedgers();
       yield* sql`
         CREATE TRIGGER interrupt_transfer BEFORE DELETE ON effect_sql_migrations

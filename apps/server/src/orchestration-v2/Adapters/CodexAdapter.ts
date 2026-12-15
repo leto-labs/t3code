@@ -1955,6 +1955,7 @@ export function codexThreadRuntimeParams(input: {
   readonly mcpServerNames?: CodexMcpServerNames;
   readonly modelSelection?: Pick<ModelSelection, "model" | "options">;
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
+  readonly delegation?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId"> | undefined;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
   readonly lateBackgroundCompaction: boolean;
@@ -1965,6 +1966,9 @@ export function codexThreadRuntimeParams(input: {
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession, threadId } = input;
+  const delegationEnv = ProviderAdapter.delegatedProcessEnvironment(
+    input.delegation ?? input.runtimePolicy,
+  );
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -1980,7 +1984,7 @@ export function codexThreadRuntimeParams(input: {
       : {
           // Override only T3's servers so launch-argument MCP servers survive;
           // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, threadId, input.mcpServerNames),
+          ...codexUserMcpServers(tools.servers, threadId, input.mcpServerNames, delegationEnv),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -2023,6 +2027,14 @@ export function codexThreadRuntimeParams(input: {
         ? {}
         : {
             [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: threadId,
+            ...Object.fromEntries(
+              Object.entries(delegationEnv).flatMap(([key, value]) => [
+                [`shell_environment_policy.set.${key}`, value],
+                ...(input.mcpServerNames?.stdio ?? [])
+                  .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
+                  .map((name) => [`mcp_servers.${name}.env.${key}`, value]),
+              ]),
+            ),
             // The workspace's own variables, such as the GitHub login for its repository. Protocol
             // logging redacts keys that end in a secret's name, as `GH_TOKEN` does.
             ...Object.fromEntries(
@@ -2086,6 +2098,7 @@ function codexUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   threadId: ThreadId | null,
   codexServers: CodexMcpServerNames | undefined,
+  delegationEnv: Readonly<Record<string, string>>,
 ): Record<string, Schema.Json> {
   // Codex refuses a command and a URL merged under one name, so its own entry wins there.
   const mergeable = servers.filter(
@@ -2105,6 +2118,7 @@ function codexUserMcpServers(
               ...(threadId === null
                 ? {}
                 : {
+                    ...delegationEnv,
                     ...(isBrowserMcpServer(server.transport) && !server.eager
                       ? {}
                       : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
@@ -2449,7 +2463,9 @@ export const openCodexAppServerClient: (
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const scope = yield* Scope.Scope;
   const environment = {
-    ...codexAppServerEnvironment(input.environment),
+    ...ProviderAdapter.withoutDelegatedProcessEnvironment(
+      codexAppServerEnvironment(input.environment),
+    ),
     ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
   };
   const binaryPath = input.settings.binaryPath || "codex";
@@ -9552,6 +9568,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   lateBackgroundCompaction: supportsCompactionThreshold,
                   mcpToolRefresh: supportsMcpToolRefresh,
                   threadId: turnInput.threadId,
+                  delegation: turnInput.appThread,
                   mcpSession: yield* readThreadMcpSession(
                     turnInput.threadId,
                     turnInput.runtimePolicy.cwd,
@@ -10036,6 +10053,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       lateBackgroundCompaction: supportsCompactionThreshold,
                       mcpToolRefresh: supportsMcpToolRefresh,
                       threadId: providerThread.appThreadId,
+                      delegation:
+                        providerThread.appThreadId === input.threadId
+                          ? input.runtimePolicy
+                          : undefined,
                       mcpSession,
                       mcpServerNames,
                     }),
@@ -11731,6 +11752,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     lateBackgroundCompaction: supportsCompactionThreshold,
                     mcpToolRefresh: supportsMcpToolRefresh,
                     threadId: threadInput.providerThread.appThreadId,
+                    delegation:
+                      threadInput.providerThread.appThreadId === input.threadId
+                        ? input.runtimePolicy
+                        : undefined,
                     mcpSession: yield* readThreadMcpSession(
                       threadInput.providerThread.appThreadId,
                       cwd,

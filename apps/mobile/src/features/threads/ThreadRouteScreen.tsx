@@ -1,3 +1,4 @@
+import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import * as Dialog from "../../components/ui/Dialog";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
@@ -755,7 +756,7 @@ function ThreadRouteContent(
     selectedEnvironmentConnection,
   } = useThreadSelection();
   useRememberThreadProject(selectedThreadProject);
-  const canOperateThread = useEnvironmentScope(
+  const hasThreadOperationScope = useEnvironmentScope(
     selectedThread?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
@@ -768,6 +769,10 @@ function ThreadRouteContent(
     AuthTerminalOperateScope,
   );
   const selectedThreadDetail = useSelectedThreadOutline()?.projection ?? null;
+  const delegationSealed =
+    isThreadDelegationSealed(selectedThread?.source) ||
+    isThreadDelegationSealed(selectedThreadDetail?.thread);
+  const canOperateThread = hasThreadOperationScope && !delegationSealed;
   const retryablePreparation = useThreadStructureValue(
     selectedThreadDetailRef,
     selectRetryablePreparation,
@@ -1149,7 +1154,7 @@ function ThreadRouteContent(
   });
 
   const handleResumeQueue = async () => {
-    if (!selectedThread || missingWorkspace) return;
+    if (!selectedThread || !canOperateThread || missingWorkspace) return;
     const result = await resumeThread({
       thread: selectedThread,
       resumableRunId: composer.resumableRunId,
@@ -1337,7 +1342,7 @@ function ThreadRouteContent(
       (selectedThreadCreation?.message.creation?.workspaceMode === "worktree" &&
         selectedThreadCreation.outcome == null),
     hasWorktree: selectedThread?.worktreePath != null,
-    retryablePreparation,
+    retryablePreparation: !delegationSealed && retryablePreparation,
     runs: selectedThreadDetail?.runs ?? [],
     userMessages: [
       ...(selectedThreadDetail?.messages ?? []).flatMap((message) =>

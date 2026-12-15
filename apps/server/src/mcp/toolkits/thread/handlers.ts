@@ -139,6 +139,12 @@ const readPendingRequest = Effect.fn("mcp.readPendingRequest")(function* (input:
     turnItemRequestIds: [input.requestId],
     turnItemTypes: ["user_input_request", "approval_request"],
   });
+  if (context.projection.thread.delegationSealedAt != null) {
+    return yield* new OrchestratorMcpFailure({
+      code: "delegation_sealed",
+      message: "This delegated thread is sealed.",
+    });
+  }
   const request = context.projection.runtimeRequests.find(
     (request) =>
       request.id === input.requestId &&
@@ -538,6 +544,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     Effect.gen(function* () {
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+      if (input.action === "seal") {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        return yield* threads
+          .sealDelegation({
+            ...common,
+            mcpCaller: McpInvocationContext.authenticatedThread(scope) ?? null,
+            ...(scope.client?.linked === true ? { linkSessionId: scope.client.sessionId } : {}),
+          })
+          .pipe(Effect.mapError(dispatchFailure));
+      }
       const byOwnAgent = caller?.id === projection.thread.id;
       if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
         return yield* threads

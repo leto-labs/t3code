@@ -455,6 +455,7 @@ const launchesThread = McpToolAccess.startsThreads(
                 }),
               ),
             );
+      const launchedBy = McpInvocationContext.authenticatedThread(scope);
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       if (project !== undefined && input.workspaceStrategy?.type === "existing_worktree") {
         workspaceStrategy = {
@@ -710,9 +711,11 @@ const launchesThread = McpToolAccess.startsThreads(
             }),
         createdBy: "agent",
         creationSource: "mcp",
+        ...(launchedBy === undefined ? {} : { launchedBy }),
         ...(linkOrigin === undefined ? {} : { linkOrigin }),
-        // Kept only alongside linkOrigin: thread.create drops it otherwise.
-        ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+        ...(linkOrigin === undefined || input.delegatedFrom === undefined
+          ? {}
+          : { delegatedFrom: input.delegatedFrom }),
         ...(launchedFrom === undefined ? {} : { launchedFrom }),
         // A link's word for it, like `delegatedFrom`: nothing else may name a run.
         ...(linkOrigin === undefined || input.workflowRun === undefined

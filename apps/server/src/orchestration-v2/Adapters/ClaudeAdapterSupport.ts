@@ -10,6 +10,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2AppThread,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderSession,
 } from "@t3tools/contracts/orchestrationV2";
@@ -189,6 +190,7 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly forgetMcpTimeouts?: () => void;
   readonly retryMcpInBackground?: (name: string) => boolean;
   readonly mcpSession?: McpProviderSessionConfig | undefined;
+  readonly delegation?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId">;
   readonly resume?: true;
   /** A helper process beside the thread's agent: Force stop and OOM reports keep the agent's. */
   readonly untracked?: true;
