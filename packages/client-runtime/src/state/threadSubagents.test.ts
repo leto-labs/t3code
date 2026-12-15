@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  EnvironmentId,
   NodeId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import {
+  deriveThreadSubagentsOverview,
   deriveThreadTurnSubagents,
   resolveSubagentPillSegment,
   resolveSubagentStopTarget,
@@ -58,6 +61,64 @@ const run = (
   }) as never;
 const activeRun = run("run-1", "running");
 const finishedRun = run("run-1", "completed");
+
+it("keeps a question-bearing remote child and clears stale results for a reopened child on another environment", () => {
+  const child = {
+    environmentId: EnvironmentId.make("host-a"),
+    threadId: ThreadId.make("same-child-id"),
+    label: "Host A",
+  };
+  const remote = (overrides: Parameters<typeof subagent>[0]) =>
+    subagent({ childThreadId: null, remoteChild: child, ...overrides });
+  const pendingQuestions = [{ id: RuntimeRequestId.make("question"), blocking: true }];
+  const asking = remote({
+    id: "asking",
+    status: "pending",
+    remoteChild: { ...child, pendingQuestions },
+  });
+  const reopened = remote({
+    id: "reopened",
+    status: "completed",
+    result: "A stale result",
+    progress: "A stale progress update",
+    completedAt: at("2026-06-20T00:01:00.000Z"),
+    remoteChild: { ...child, environmentId: EnvironmentId.make("host-b"), label: "Host B" },
+  });
+  const overview = deriveThreadSubagentsOverview({
+    currentThreadId: asking.threadId,
+    shells: [],
+    reopenedRemoteTaskIds: new Set([reopened.id]),
+    projection: {
+      runs: [activeRun],
+      subagents: [
+        remote({ id: "newer-running", updatedAt: at("2026-06-20T00:02:00.000Z") }),
+        remote({
+          id: "terminal-with-question",
+          status: "completed",
+          remoteChild: { ...child, pendingQuestions },
+          updatedAt: at("2026-06-20T00:03:00.000Z"),
+        }),
+        reopened,
+        asking,
+      ],
+    },
+  });
+
+  expect(overview.liveCount).toBe(2);
+  expect(overview.rows.map((row) => row.key).sort()).toEqual([
+    "remote:host-a:same-child-id",
+    "remote:host-b:same-child-id",
+  ]);
+  expect(overview.rows.find((row) => row.subagent?.id === asking.id)?.subagent).toBe(asking);
+  const reopenedRow = overview.rows.find((row) => row.subagent?.id === reopened.id)?.subagent;
+  expect(reopenedRow).toMatchObject({
+    status: "running",
+    startedAt: null,
+    completedAt: null,
+    result: null,
+  });
+  expect(reopenedRow?.progress).toBeUndefined();
+});
 
 describe("deriveThreadTurnSubagents", () => {
   it.each(["running"] as const)("keeps finished workflows after a later %s turn", (status) => {

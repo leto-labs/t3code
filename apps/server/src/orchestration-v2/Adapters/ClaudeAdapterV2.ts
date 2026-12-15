@@ -7366,6 +7366,30 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const pendingBackgroundTasksByNativeThread = yield* Ref.make(
           new Map<string, Map<string, OrchestrationV2PendingBackgroundTask>>(),
         );
+        // Bounded per-thread history so t3_background_wait returns completed tasks idempotently.
+        const completedBackgroundTasksByNativeThread = new Map<
+          string,
+          Map<string, ProviderAdapter.ProviderAdapterV2CompletedBackgroundTask>
+        >();
+        const recordCompletedBackgroundTask = (
+          nativeThreadId: string,
+          entry: ProviderAdapter.ProviderAdapterV2CompletedBackgroundTask,
+        ) => {
+          let completed = completedBackgroundTasksByNativeThread.get(nativeThreadId);
+          if (completed === undefined) {
+            completed = new Map();
+            completedBackgroundTasksByNativeThread.set(nativeThreadId, completed);
+          }
+          completed.delete(entry.taskId);
+          completed.set(entry.taskId, entry);
+          for (const oldest of completed.keys()) {
+            if (completed.size <= 64) break;
+            completed.delete(oldest);
+          }
+        };
+        const clearCompletedBackgroundTask = (nativeThreadId: string, taskId: string) => {
+          completedBackgroundTasksByNativeThread.get(nativeThreadId)?.delete(taskId);
+        };
         // Survives roster REPLACE levels, which rebuild every entry without the agent's mark.
         const awaitedBackgroundTasksByNativeThread = yield* Ref.make(
           new Map<string, Set<string>>(),
@@ -8536,7 +8560,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             nativeThreadId: string,
             tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
           ) {
+            const listed = new Set(tasks.map((task) => task.taskId));
             yield* Ref.update(pendingBackgroundTasksByNativeThread, (current) => {
+              const previousRoster = current.get(nativeThreadId);
               const updated = new Map(current);
               if (tasks.length === 0) {
                 updated.delete(nativeThreadId);
@@ -8545,7 +8571,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   nativeThreadId,
                   new Map(
                     tasks.map((task) => {
-                      const previous = current.get(nativeThreadId)?.get(task.taskId);
+                      const previous = previousRoster?.get(task.taskId);
                       return [task.taskId, { ...previous, ...task }] as const;
                     }),
                   ),
@@ -8553,6 +8579,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
               return updated;
             });
+            for (const task of tasks) {
+              clearCompletedBackgroundTask(nativeThreadId, task.taskId);
+            }
             yield* rememberOpaqueTasks(tasks);
             if (tasks.length > 0) {
               yield* markWakeEligibleOpaqueBackgroundTasks(
@@ -8560,7 +8589,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 tasks.map((task) => task.taskId),
               );
             }
-            const listed = new Set(tasks.map((task) => task.taskId));
             const keepListed = (current: Map<string, Set<string>>) => {
               const marked = current.get(nativeThreadId);
               if (marked === undefined) return current;
@@ -8604,6 +8632,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               );
             }
             yield* rememberOpaqueTasks([task]);
+            clearCompletedBackgroundTask(nativeThreadId, task.taskId);
             yield* markWakeEligibleOpaqueBackgroundTasks(nativeThreadId, [task.taskId]);
           });
 
@@ -12633,6 +12662,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               input.nativeThreadId,
               message.task_id,
             );
+            if (!(yield* Ref.get(sessionSubagentsByTaskId)).has(message.task_id)) {
+              const summary =
+                typeof message.summary === "string" && message.summary.trim().length > 0
+                  ? message.summary.trim()
+                  : undefined;
+              const outputFile =
+                typeof message.output_file === "string" && message.output_file.trim().length > 0
+                  ? message.output_file.trim()
+                  : undefined;
+              recordCompletedBackgroundTask(input.nativeThreadId, {
+                taskId: message.task_id,
+                status: claudeTaskOutcome(message.status),
+                ...(summary === undefined ? {} : { summary }),
+                ...(outputFile === undefined ? {} : { outputFile }),
+              });
+            }
             yield* clearTaskIdFromNativeThreadSet(
               wakeEligibleBackgroundTasksByNativeThread,
               input.nativeThreadId,
@@ -18016,8 +18061,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 yield* Ref.get(pendingBackgroundTasksByNativeThread),
                 nativeThreadId,
               );
-              const matched = [...new Set(taskIds)].filter((taskId) => roster.has(taskId));
-              if (matched.length === 0) {
+              const completedById = completedBackgroundTasksByNativeThread.get(nativeThreadId);
+              const uniqueTaskIds = [...new Set(taskIds)];
+              const matched = uniqueTaskIds.filter((taskId) => roster.has(taskId));
+              const completed = uniqueTaskIds.flatMap((taskId) => {
+                if (roster.has(taskId)) return [];
+                const finished = completedById?.get(taskId);
+                return finished === undefined ? [] : [finished];
+              });
+              if (matched.length === 0 && completed.length === 0) {
                 const listed = yield* Ref.get(listedBackgroundTaskIds);
                 if (taskIds.some((taskId) => listed.has(taskId))) {
                   return { matched, unmatchedKind: "finished" as const };
@@ -18027,6 +18079,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ? { matched, unmatchedKind: "never_listed" as const }
                   : { matched };
               }
+              if (matched.length === 0) return { matched, completed };
               if (awaited) {
                 yield* addTaskIdsToNativeThreadSet(
                   awaitedBackgroundTasksByNativeThread,
@@ -18062,7 +18115,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 nativeThreadId,
                 active?.nativeThreadId === nativeThreadId ? active : null,
               );
-              return { matched };
+              return { matched, ...(completed.length === 0 ? {} : { completed }) };
             },
             (effect) => sdkMessageLock.withPermits(1)(effect),
           ),

@@ -3817,6 +3817,14 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         "eventual completion must update the released command's original row",
       );
       assert.include(JSON.stringify(completedUpdate), "Command exited with code 0.");
+      assert.deepEqual(
+        yield* session.awaitBackgroundTasks!({
+          providerThread,
+          taskIds: [command.toolCallId, "unknown"],
+          awaited: true,
+        }),
+        { matched: [], completed: [{ taskId: command.toolCallId, status: "completed" }] },
+      );
       assert.lengthOf(offers, 1, "the released command still wakes the thread when it ends");
     }).pipe(Effect.provide(layerSession)),
   );

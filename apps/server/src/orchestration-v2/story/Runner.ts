@@ -1,3 +1,4 @@
+import { vi } from "@effect/vitest";
 import {
   CommandId,
   MessageId,
@@ -54,6 +55,10 @@ export interface StoryOptions extends Pick<
 > {
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
+  readonly beforeCommit?: (
+    events: ReadonlyArray<OrchestrationV2DomainEvent>,
+    eventSink: EventSink.EventSinkV2Shape,
+  ) => Effect.Effect<void>;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -75,6 +80,7 @@ const run = Effect.fn("Story.run")(function* (
   {
     name,
     defaultModel,
+    beforeCommit,
     providers,
     ...harnessOptions
   }: StoryOptions & {
@@ -128,6 +134,19 @@ const run = Effect.fn("Story.run")(function* (
   ).pipe(Effect.orDie);
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
   const eventSink = Context.get(runtime, EventSink.EventSinkV2);
+  if (beforeCommit !== undefined) {
+    const commit = eventSink.commitCommand;
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        vi
+          .spyOn(eventSink, "commitCommand")
+          .mockImplementation((input) =>
+            beforeCommit(input.events, eventSink).pipe(Effect.andThen(commit(input))),
+          ),
+      ),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    );
+  }
   const worker = Context.get(runtime, EffectWorker.OrchestrationEffectWorkerV2);
   const recovery = Context.get(
     runtime,

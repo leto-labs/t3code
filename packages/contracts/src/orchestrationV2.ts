@@ -1132,6 +1132,21 @@ export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWork
  */
 const DedupedBodyMarker = Schema.optionalKey(Schema.Literal(true));
 
+export const MAX_REMOTE_DELEGATED_TASK_QUESTIONS = 20;
+// Claude request IDs embed the percent-encoded provider turn, run attempt, and launched thread ID.
+export const MAX_REMOTE_DELEGATED_TASK_QUESTION_ID_LENGTH = 1_024;
+
+const OrchestrationV2DelegatedTaskQuestion = Schema.Struct({
+  id: RuntimeRequestId.check(Schema.isMaxLength(MAX_REMOTE_DELEGATED_TASK_QUESTION_ID_LENGTH)),
+  blocking: Schema.Boolean,
+  /** Set for an approval; absent for a user-input question. */
+  kind: Schema.optional(ProviderRequestKind),
+});
+export type OrchestrationV2DelegatedTaskQuestion = typeof OrchestrationV2DelegatedTaskQuestion.Type;
+export const OrchestrationV2DelegatedTaskQuestions = Schema.Array(
+  OrchestrationV2DelegatedTaskQuestion,
+).check(Schema.isMaxLength(MAX_REMOTE_DELEGATED_TASK_QUESTIONS));
+
 /**
  * Where an app-owned task runs when it runs in a linked environment instead
  * of in a child thread here: that environment and the ordinary thread it runs
@@ -1145,6 +1160,7 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   title: Schema.optional(Schema.String),
   /** The run there that carries the task; absent on tasks recorded before it was kept. */
   runId: Schema.optional(RunId),
+  pendingQuestions: Schema.optional(OrchestrationV2DelegatedTaskQuestions),
   /**
    * Nothing is left to stop there: a stop reached it, was refused for good, or the thread
    * or link is gone. A run ending there by itself sets it too, unless the task here was
@@ -2757,6 +2773,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
     Schema.NullOr(Schema.Literals(["preparing", "starting", "running", "waiting"])),
   ),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
+  hasBlockingRemoteQuestion: Schema.optional(Schema.Boolean),
   status: OrchestrationV2ShellThreadStatus,
   lastError: Schema.optional(Schema.NullOr(Schema.String)),
   lastErrorClass: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureClass)),
@@ -2850,6 +2867,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
+  hasBlockingRemoteQuestion: OrchestrationV2ThreadShell.fields.hasBlockingRemoteQuestion,
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),
   lastError: OrchestrationV2ThreadShell.fields.lastError,
   lastErrorClass: OrchestrationV2ThreadShell.fields.lastErrorClass,
@@ -4518,6 +4536,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped"])),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("delegated_task.remote.questions"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    pendingQuestions: OrchestrationV2DelegatedTaskQuestions,
   }),
   /**
    * Owes a stop to the thread there of a remote task that already has its result, as Stop on

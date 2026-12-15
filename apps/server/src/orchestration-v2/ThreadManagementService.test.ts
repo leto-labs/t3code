@@ -4,9 +4,13 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  MAX_REMOTE_DELEGATED_TASK_QUESTION_ID_LENGTH,
   MessageId,
   NodeId,
   type OrchestrationV2Command,
+  type OrchestrationV2RuntimeRequest,
+  OrchestrationV2ExecutionNodeJson,
+  OrchestrationV2RuntimeRequestJson,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
   ProviderThreadId,
@@ -17,6 +21,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
@@ -26,7 +31,9 @@ import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -43,6 +50,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+import claudeQuestionFixture from "./testkit/fixtures/claude-ask-user-question.json" with { type: "json" };
 import {
   ThreadWorktreeRestore,
   WorktreeRecreateError,
@@ -521,6 +529,217 @@ it.effect("waitForThread follows a restart continuation instead of the cut run",
   ),
 );
 
+const decodeClaudeQuestion = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    node: OrchestrationV2ExecutionNodeJson,
+    request: OrchestrationV2RuntimeRequestJson,
+  }),
+);
+
+it.effect.each(["selected", "captured", "later", "completed-later", "oversize"] as const)(
+  "waitForThread reports questions and approvals in the %s run and wakes when they clear",
+  (source) => {
+    const warnings: unknown[] = [];
+    const logger = Logger.make(({ logLevel, message }) => {
+      if (
+        logLevel === "Warn" &&
+        Array.isArray(message) &&
+        message[0] === "Oversized delegated task question skipped"
+      )
+        warnings.push(message[1]);
+    });
+    return Effect.gen(function* () {
+      const projectId = ProjectId.make("project:wait-questions");
+      const captured =
+        source === "captured" ? yield* decodeClaudeQuestion(claudeQuestionFixture) : undefined;
+      const threadId = captured?.node.threadId ?? ThreadId.make("thread:wait-questions");
+      const runId = captured?.node.runId ?? RunId.make("run:wait-questions");
+      const laterRunId = RunId.make("run:wait-questions:later");
+      const otherRunId = RunId.make("run:other");
+      const otherMessageId = MessageId.make("message:other");
+      const laterMessageId = MessageId.make("message:later");
+      const nodeId = captured?.node.id ?? NodeId.make("node:wait-questions");
+      const approval = RuntimeRequestId.make("request:approval");
+      const question = captured?.request.id ?? RuntimeRequestId.make("request:question");
+      const otherQuestion = RuntimeRequestId.make("request:other-run-question");
+      const otherNode = NodeId.make("node:other-run");
+      const leftoverNode = NodeId.make("node:leftover-live");
+      const oversizeNode = NodeId.make("node:oversize-question");
+      const later = source === "later" || source === "completed-later";
+      const blocking = source !== "completed-later";
+      const subscribed = yield* Queue.unbounded<void>();
+      const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+      const request = (
+        id: RuntimeRequestId,
+        kind: OrchestrationV2RuntimeRequest["kind"],
+        owner = nodeId,
+      ): OrchestrationV2RuntimeRequest => ({
+        id,
+        nodeId: owner,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind,
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: ProviderSessionId.make("session") },
+        createdAt: DateTime.makeUnsafe(0),
+        resolvedAt: null,
+      });
+      let requests = [
+        request(approval, "command"),
+        request(otherQuestion, "user_input", otherNode),
+      ];
+      const codex = ProviderDriverKind.make("codex");
+      if (source === "oversize") {
+        requests.push({
+          ...request(
+            RuntimeRequestId.make("x".repeat(MAX_REMOTE_DELEGATED_TASK_QUESTION_ID_LENGTH + 1)),
+            "user_input",
+            oversizeNode,
+          ),
+          nativeRequestRef: { driver: codex, nativeId: "question", strength: "strong" },
+        });
+      }
+      let runs = later
+        ? [
+            { id: runId, ordinal: 1, status: "completed" },
+            { id: laterRunId, ordinal: 2, status: "waiting", userMessageId: laterMessageId },
+          ]
+        : [{ id: runId, ordinal: 1, status: "waiting" }];
+      const messages = [
+        { id: laterMessageId, runId: laterRunId, delegatedCompletion: { parentRunId: runId } },
+        {
+          id: otherMessageId,
+          runId: otherRunId,
+          linkedSender: { threadId: ThreadId.make("thread:other") },
+        },
+      ];
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: () => Effect.succeed(false),
+            streamStoredEventsFrom: (input) =>
+              input?.eventType === "runtime-request.updated"
+                ? Stream.fromEffect(Queue.offer(subscribed, undefined)).pipe(
+                    Stream.drain,
+                    Stream.concat(Stream.fromQueue(events)),
+                  )
+                : Stream.never,
+            getThreadRecords: () =>
+              Effect.sync(
+                () =>
+                  ({
+                    thread: { id: threadId, projectId, deletedAt: null },
+                    runs,
+                    nodes: [
+                      captured?.node ?? { id: nodeId, runId: later ? laterRunId : runId },
+                      { id: otherNode, runId: otherRunId },
+                      { id: leftoverNode, runId: laterRunId },
+                      { id: oversizeNode, runId },
+                    ],
+                    runtimeRequests: requests,
+                    messages,
+                    subagents: [{ status: "running" }],
+                    providerThreads: [],
+                  }) as unknown as OrchestrationV2ThreadProjection,
+              ),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+        Effect.provide(layerTest),
+      );
+      const wait = {
+        projectId,
+        threadId,
+        runId,
+        timeoutMs: 60_000,
+        untilDelegatedWorkSettled: later,
+      };
+      const send = (payload: OrchestrationV2RuntimeRequest) =>
+        Queue.offer(events, {
+          sequence: 1,
+          event: { threadId, type: "runtime-request.updated", payload },
+        } as OrchestrationV2StoredEvent);
+
+      const approvalEntry = { id: approval, blocking: true, kind: "command" as const };
+      const asked = yield* service
+        .waitForThread({ ...wait, knownPendingQuestions: [approvalEntry] })
+        .pipe(Effect.forkChild);
+      yield* Effect.raceFirst(Queue.take(subscribed), Fiber.await(asked));
+      const pending = captured?.request ?? {
+        ...request(question, "user_input"),
+        ...(blocking ? {} : { responseCapability: { type: "message" as const } }),
+      };
+      requests = [...requests, pending];
+      yield* send(pending);
+      const result = yield* Fiber.join(asked);
+      expect(result).toMatchObject({
+        timedOut: false,
+        pendingQuestions: [approvalEntry, { id: question, blocking }],
+      });
+      if (source === "captured") expect(question).toHaveLength(371);
+
+      if (source === "completed-later") {
+        runs = [
+          ...runs.map((run) => ({ ...run, status: "completed" })),
+          { id: otherRunId, ordinal: 3, status: "completed", userMessageId: otherMessageId },
+        ];
+        requests = [
+          {
+            ...request(otherQuestion, "user_input", otherNode),
+            responseCapability: { type: "message" },
+          },
+          request(RuntimeRequestId.make("request:leftover-live"), "user_input", leftoverNode),
+          pending,
+        ];
+        const current = yield* service.waitForThread({
+          ...wait,
+          knownPendingQuestions: [{ id: otherQuestion, blocking: true }],
+        });
+        expect(current).toMatchObject({
+          timedOut: false,
+          pendingQuestions: [{ id: question, blocking: false }],
+        });
+      }
+      // The approval belongs to a run that completed later, so it no longer blocks the task.
+      const stillPending = source === "completed-later" ? [] : [approvalEntry];
+      const answered = yield* service
+        .waitForThread({
+          ...wait,
+          knownPendingQuestions: [...stillPending, { id: question, blocking }],
+        })
+        .pipe(Effect.forkChild);
+      yield* Effect.raceFirst(Queue.take(subscribed), Fiber.await(answered));
+      const resolved = {
+        ...pending,
+        status: "resolved" as const,
+        resolvedAt: DateTime.makeUnsafe(1),
+      };
+      requests = requests.map((candidate) => (candidate.id === question ? resolved : candidate));
+      yield* send(resolved);
+      expect(yield* Fiber.join(answered)).toMatchObject({
+        timedOut: false,
+        pendingQuestions: stillPending,
+      });
+      expect(warnings).toEqual(
+        source === "oversize"
+          ? [
+              {
+                provider: codex,
+                threadId,
+                idLength: MAX_REMOTE_DELEGATED_TASK_QUESTION_ID_LENGTH + 1,
+              },
+            ]
+          : [],
+      );
+    }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+  },
+);
+
 it.effect("waitForThread can wait past an ended run for the thread's delegated work", () =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:thread-management:wait-delegated");
@@ -968,6 +1187,7 @@ it.effect(
 
 it.effect.each([
   "live",
+  "already-finished",
   "no-match",
   "no-match-clear",
   "no-session",
@@ -1018,7 +1238,20 @@ it.effect.each([
                     providerThreadId: input.providerThread.id,
                     awaited: input.awaited,
                   });
-                  return { matched: input.taskIds.filter((taskId) => taskId === "tests") };
+                  return {
+                    matched: input.taskIds.filter((taskId) => taskId === "tests"),
+                    ...(input.taskIds.includes("already-finished")
+                      ? {
+                          completed: [
+                            {
+                              taskId: "already-finished",
+                              status: "completed" as const,
+                              summary: "Done before wait",
+                            },
+                          ],
+                        }
+                      : {}),
+                  };
                 }),
             }),
       } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
@@ -1050,7 +1283,12 @@ it.effect.each([
         return yield* service
           .awaitBackgroundTasks({
             threadId,
-            taskIds: state.startsWith("no-match") ? ["finished"] : ["tests", "finished"],
+            taskIds:
+              state === "already-finished"
+                ? ["already-finished"]
+                : state.startsWith("no-match")
+                  ? ["finished"]
+                  : ["tests", "finished"],
             awaited: state !== "no-match-clear",
           })
           .pipe(Effect.result);
@@ -1059,6 +1297,21 @@ it.effect.each([
       if (state === "live") {
         expect(result).toMatchObject({
           success: { matched: ["tests"], unmatched: ["finished"] },
+        });
+        expect(calls).toEqual([{ providerThreadId, awaited: true }]);
+      } else if (state === "already-finished") {
+        expect(result).toMatchObject({
+          success: {
+            matched: [],
+            unmatched: [],
+            completed: [
+              {
+                taskId: "already-finished",
+                status: "completed",
+                summary: "Done before wait",
+              },
+            ],
+          },
         });
         expect(calls).toEqual([{ providerThreadId, awaited: true }]);
       } else if (state === "no-match") {
