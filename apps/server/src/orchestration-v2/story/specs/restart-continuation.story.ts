@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { ProviderInstanceId } from "@t3tools/contracts";
 
 import { Provider, Story, Thread } from "../Story.ts";
 
@@ -65,6 +66,34 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
       Story.runs(t1, ["completed", "completed"]),
       Story.projection(t1, ({ runs }) => {
         assert.equal(runs[1]?.restartContinuationOfRunId, runs[0]?.id);
+      }),
+    );
+  });
+
+  it.effect("defers auto-settlement until a queued Codex Auto restart continuation can run", () => {
+    const t1 = Thread.ref("codex-auto-restart");
+    const instanceId = ProviderInstanceId.make("codex_auto");
+    const autoPool = Story.make({
+      name: "codex-auto-restart",
+      defaultModel: { instanceId, model: "codex-test" },
+      providers: { codex_auto: { driver: "codex" } },
+      continueThreadsAfterServerUpdate: true,
+    });
+    return autoPool(
+      Story.runningTurn(t1, "Run the tests"),
+      Story.emit(Provider.commandItem(t1, { id: "running-tests", command: "test" })),
+      Story.reconcile("startup", { deferEffects: true }),
+      Story.when(Thread.autoSettle(t1)),
+      Story.rejected("OrchestratorDispatchError", /pending restart continuation/),
+      Story.turnStarts(t1, undefined, { provider: autoPool.providers.codex_auto }),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+      Story.projection(t1, ({ attempts, runs, thread }) => {
+        assert.isNull(thread.settledOverride);
+        assert.equal(runs[1]?.restartContinuationOfRunId, runs[0]?.id);
+        assert.equal(runs[1]?.providerInstanceId, instanceId);
+        assert.isDefined(attempts[0]?.nativeThreadId);
+        assert.equal(attempts[1]?.nativeThreadId, attempts[0]?.nativeThreadId);
       }),
     );
   });

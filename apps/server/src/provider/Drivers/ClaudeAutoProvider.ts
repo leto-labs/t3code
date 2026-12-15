@@ -7,7 +7,9 @@ import {
   AUTO_POOL_DEFAULT_MAX_RUNNING_TURNS,
   type ModelSelection,
   type ProjectId,
+  type ProviderInstanceConfig,
   type ProviderInstanceId,
+  type ProviderSessionId,
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -52,7 +54,7 @@ import {
   autoPoolModels,
   type AutoPoolHeadroom,
 } from "../autoPoolPolicy.ts";
-import { currentAutoPool } from "../autoPoolMember.ts";
+import { currentAutoPool, isAutoPoolMemberEnabledInRegistry } from "../autoPoolMember.ts";
 import { autoPoolTextGeneration } from "../autoPoolTextGeneration.ts";
 import { transferClaudeSession } from "../claudeSessionTransfer.ts";
 import { mergeClaudeProcessEnvironment, resolveClaudeHomePath } from "./ClaudeHome.ts";
@@ -107,7 +109,11 @@ export const makeClaudeAutoAdapter = Effect.fn("makeClaudeAutoAdapter")(function
       member: AutoPoolMember,
       previousMemberId?: ProviderInstanceId,
     ) => Effect.Effect<
-      { readonly target: string; readonly sources: readonly string[] },
+      {
+        readonly target: string;
+        readonly sources: readonly string[];
+        readonly requireTranscript?: boolean;
+      },
       ProviderSetupError
     >;
   },
@@ -124,7 +130,7 @@ export const makeClaudeAutoAdapter = Effect.fn("makeClaudeAutoAdapter")(function
     // Claude Code can hold a limited turn open until the reset instead of failing it.
     isQuotaPause: isClaudeUsageLimitPause,
     prepareResume: Effect.fn("ClaudeAutoAdapter.prepareResume")(
-      function* (member, providerThread) {
+      function* (member, providerThread, _providerSessionId: ProviderSessionId) {
         const sessionId = providerThread.nativeThreadRef?.nativeId;
         if (sessionId === undefined || sessionId === null) return;
         const homes = yield* input.sessionHomes(
@@ -133,22 +139,57 @@ export const makeClaudeAutoAdapter = Effect.fn("makeClaudeAutoAdapter")(function
         );
         yield* transferClaudeSession({ sessionId, ...homes });
       },
-      (effect, member) =>
+      (effect, member, providerThread, providerSessionId) =>
         effect.pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
-          Effect.mapError(
-            (cause) =>
-              new ProviderAdapter.ProviderAdapterProtocolError({
-                driver: DRIVER,
-                detail: `${LABEL} could not move the conversation to ${member.instance.instanceId}.`,
-                cause,
-              }),
+          Effect.mapError((cause) =>
+            cause._tag === "ClaudeAutoTranscriptMissingError"
+              ? new ProviderAdapter.ProviderAdapterResumeThreadError({
+                  driver: DRIVER,
+                  providerSessionId,
+                  providerThreadId: providerThread.id,
+                  cause,
+                })
+              : new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: DRIVER,
+                  detail: `${LABEL} could not move the conversation to ${member.instance.instanceId}.`,
+                  cause,
+                }),
           ),
         ),
     ),
   });
 });
+
+export function claudeAutoHasUnresolvedSecretHome(
+  config: Pick<ClaudeSettings, "homePath">,
+  entryEnvironment: ProviderInstanceConfig["environment"],
+  resolvedEnvironment: ReadonlyArray<{ readonly name: string }>,
+): boolean {
+  if (config.homePath.trim().length > 0) return false;
+  return (entryEnvironment ?? []).some(
+    (variable) =>
+      variable.name === "CLAUDE_CONFIG_DIR" &&
+      typeof variable.value !== "string" &&
+      !resolvedEnvironment.some((resolved) => resolved.name === "CLAUDE_CONFIG_DIR"),
+  );
+}
+
+export function claudeAutoSessionSources(
+  memberIds: readonly ProviderInstanceId[],
+  instances: ServerSettings["providerInstances"],
+  previousMemberId?: ProviderInstanceId,
+) {
+  const sourceIds = new Set(memberIds);
+  const previousDeleted =
+    previousMemberId !== undefined &&
+    previousMemberId !== defaultInstanceIdForDriver(DRIVER) &&
+    !sourceIds.has(previousMemberId) &&
+    !Object.hasOwn(instances, previousMemberId);
+  if (previousMemberId !== undefined && !previousDeleted) sourceIds.add(previousMemberId);
+  return { sourceIds, requireTranscript: previousDeleted };
+}
 
 export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(function* (
   input: ProviderDriverCreateInput<ClaudeSettings>,
@@ -219,17 +260,21 @@ export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(functi
       return yield* failure("Select Claude Auto subscription accounts before starting a session.");
     const result: AutoPoolMember[] = [];
     for (const id of memberIds) {
+      if (!isAutoPoolMemberEnabledInRegistry(settings, id)) continue;
       yield* launch(id, settings);
       const instance = yield* registry.get(id);
       if (!instance || instance.driverKind !== DRIVER)
         return yield* failure("A configured Claude Auto member is unavailable.");
+      const memberSnapshot = yield* instance.snapshot.getSnapshot;
+      if (!instance.enabled || !memberSnapshot.enabled) continue;
       result.push({
         instance,
-        snapshot: yield* instance.snapshot.getSnapshot,
-        allowed:
-          projectId === undefined || resolveProjectProviderInstanceEnabled(settings, projectId, id),
+        snapshot: memberSnapshot,
+        allowed: resolveProjectProviderInstanceEnabled(settings, projectId ?? null, id),
       });
     }
+    if (result.length === 0)
+      return yield* failure("All selected Claude Auto subscription accounts are disabled.");
     return result;
   });
 
@@ -328,17 +373,40 @@ export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(functi
         const { claudeHome: target } = yield* launch(member.instance.instanceId, settings);
         const memberIds =
           currentAutoPool(settings.providerInstances, input.instanceId, DRIVER)?.memberIds ?? [];
-        const sourceIds = new Set(memberIds);
-        if (previousMemberId !== undefined) sourceIds.add(previousMemberId);
-        const sources = yield* Effect.forEach(sourceIds, (id) =>
+        const { sourceIds, requireTranscript } = claudeAutoSessionSources(
+          memberIds,
+          settings.providerInstances,
+          previousMemberId,
+        );
+        const rawSources = yield* Effect.forEach(sourceIds, (id) =>
           launch(id, settings).pipe(
-            Effect.map(({ claudeHome }) => claudeHome),
-            Effect.orElseSucceed(() => undefined),
+            Effect.map(({ config, environment, claudeHome }) =>
+              claudeAutoHasUnresolvedSecretHome(
+                config,
+                settings.providerInstances[id]?.environment,
+                environment,
+              )
+                ? { id, claudeHome: undefined, unresolvedSecretHome: true as const }
+                : { id, claudeHome, unresolvedSecretHome: false as const },
+            ),
+            Effect.orElseSucceed(() => ({
+              id,
+              claudeHome: undefined,
+              unresolvedSecretHome: false as const,
+            })),
           ),
         );
+        const previousUnresolved =
+          previousMemberId !== undefined &&
+          rawSources.some(
+            (source) => source.id === previousMemberId && source.unresolvedSecretHome,
+          );
         return {
           target,
-          sources: sources.filter((source): source is string => source !== undefined),
+          sources: rawSources
+            .map((source) => source.claudeHome)
+            .filter((source): source is string => source !== undefined),
+          requireTranscript: requireTranscript || previousUnresolved,
         };
       },
     ),

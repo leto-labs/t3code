@@ -1,9 +1,20 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  ProviderInstanceId,
+  type AutoPoolAccountHint,
+  type AutoPoolThreadClass,
+  type AutoPoolThreadPreference,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import {
+  autoPoolAccountHintFor,
   autoPoolChoose,
+  autoPoolChooseWithHints,
+  autoPoolEffectiveScore,
+  autoPoolRankWithHints,
   autoPoolHeadroom,
+  autoPoolMatchModelScope,
   autoPoolResetAt,
   autoPoolSelectionAllowed,
 } from "./autoPoolPolicy.ts";
@@ -353,6 +364,22 @@ describe("Auto pool order", () => {
       expected: "known",
     },
     {
+      name: "starts a new thread above the floor, past an earlier reset below it",
+      accounts: [
+        candidate(account("soon", [{ used: 96, inHours: 32 }])),
+        candidate(account("late", [{ used: 40, inHours: 144 }])),
+      ],
+      expected: "late",
+    },
+    {
+      name: "starts a new thread below the floor only when every account is",
+      accounts: [
+        candidate(account("late", [{ used: 96, inHours: 144 }])),
+        candidate(account("soon", [{ used: 97, inHours: 32 }])),
+      ],
+      expected: "soon",
+    },
+    {
       name: "keeps a thread on its account above the floor",
       accounts: [
         candidate(account("current", [{ used: 90, inHours: 144 }])),
@@ -424,6 +451,20 @@ describe("Auto pool order", () => {
         note: expect.stringMatching(/^First choice for new threads; weekly window 60% left/),
       }),
     ]);
+    const low = account("low", [{ used: 97, inHours: 1 }]);
+    const floored = providerUsageReport([auto, low, open], CODEX_AUTO_NOW, {
+      pools: [{ ...pools[0]!, memberIds: [low.instanceId, open.instanceId] }],
+    });
+    expect(floored.instances[0]!.members).toEqual([
+      expect.objectContaining({
+        instanceId: "low",
+        note: expect.stringMatching(/^Choice 2 for new threads; .*below 5%/),
+      }),
+      expect.objectContaining({
+        instanceId: "open",
+        note: expect.stringMatching(/^First choice for new threads/),
+      }),
+    ]);
     const exhausted = providerUsageReport([auto, spent], CODEX_AUTO_NOW, {
       pools: [{ ...pools[0]!, memberIds: [spent.instanceId] }],
     });
@@ -433,5 +474,318 @@ describe("Auto pool order", () => {
         expect.objectContaining({ kind: "weekly", remainingPercent: 0, resetsAt: iso(2 * HOUR) }),
       ]),
     });
+  });
+});
+
+describe("Auto Pool hint ranking", () => {
+  const preferred = ProviderInstanceId.make("preferred");
+  const native = ProviderInstanceId.make("native");
+  const candidate = (
+    memberId: ProviderInstanceId,
+    remaining: number,
+    resetsAt: number,
+    running = 0,
+  ) => ({
+    memberId,
+    running,
+    order: 0,
+    headroom: { remaining, binding: { kind: "weekly" as const, remaining, resetsAt } },
+  });
+  const a = candidate(native, 25, 3);
+  const b = candidate(preferred, 80, 9);
+  const opts = (
+    hintA: AutoPoolAccountHint,
+    hintB: AutoPoolAccountHint,
+    threadClass: AutoPoolThreadClass = "long_lived",
+    threadPreference?: AutoPoolThreadPreference,
+  ) => ({
+    maxRunningTurns: 1,
+    threadClass,
+    threadPreference,
+    poolHints: { accounts: { [native]: hintA, [preferred]: hintB } },
+  });
+
+  it.each([
+    ["  FABLE  ", ["fable"], "fable"],
+    ["claude-fable-5-2", ["fable"], "fable"],
+    ["anthropic/claude-opus-5-5", ["opus"], "opus"],
+    ["anthropic/opus-5-5", ["opus"], "opus"],
+    ["claude-sonnet-4.5", ["sonnet-4"], undefined],
+    ["unfabled", ["fable"], undefined],
+    ["unfabled-fable-5", ["fable"], "fable"],
+    ["claude-opus-5-5", ["opus", "opus-5"], "opus-5"],
+    ["claude-opus-fabl", ["opus", "fabl"], "fabl"],
+    ["claude-opus-fabl", ["fabl", "opus"], "fabl"],
+    [" ", ["opus"], undefined],
+    [undefined, ["opus"], undefined],
+  ] as const)("matches model %s against %j", (model, scopes, expected) => {
+    const byModelScope = Object.fromEntries(scopes.map((scope) => [scope, {}]));
+    expect(autoPoolMatchModelScope({ accounts: {}, byModelScope }, model)).toBe(expected);
+  });
+
+  it("merges scoped hints while retaining pool-wide safety flags", () => {
+    const base = {
+      quarantined: true,
+      drain: true,
+      floorPercent: 6,
+      score: 1,
+      classScores: { ephemeral: 2, long_lived: 3 },
+      reason: "pool",
+    };
+    const poolHints = {
+      accounts: { [native]: base, [preferred]: { drain: false } },
+      byModelScope: {
+        fast: {
+          [native]: {
+            quarantined: false,
+            drain: false,
+            floorPercent: 8,
+            score: 4,
+            reason: "scope",
+          },
+          [preferred]: { drain: true },
+        },
+        balanced: { [native]: { classScores: { long_lived: 5 } } },
+        mixed: { [native]: { score: 4, classScores: { ephemeral: 9 } } },
+      },
+    };
+    expect(autoPoolAccountHintFor(poolHints, native, "fast")).toEqual({
+      quarantined: true,
+      drain: true,
+      floorPercent: 8,
+      score: 4,
+      reason: "scope",
+    });
+    expect(autoPoolAccountHintFor(poolHints, native, "balanced")).toEqual({
+      ...base,
+      classScores: { ephemeral: 2, long_lived: 5 },
+    });
+    const mixed = autoPoolAccountHintFor(poolHints, native, "mixed");
+    expect(mixed).toEqual({
+      ...base,
+      score: 4,
+      classScores: { ephemeral: 9 },
+    });
+    expect(autoPoolEffectiveScore(mixed, "ephemeral")).toBe(9);
+    expect(autoPoolEffectiveScore(mixed, "long_lived")).toBe(4);
+    expect(autoPoolAccountHintFor(poolHints, native, "other")).toBe(base);
+    expect(autoPoolAccountHintFor(poolHints, preferred, "fast")).toEqual({ drain: true });
+    expect(autoPoolAccountHintFor(poolHints, preferred, "other")).toEqual({ drain: false });
+  });
+
+  it.each([{ quarantined: true }, { floorPercent: 26 }])(
+    "moves a sticky thread only when its model matches %j",
+    (hint) => {
+      const input = {
+        ...opts({}, {}),
+        current: a,
+        poolHints: { accounts: {}, byModelScope: { fast: { [native]: hint } } },
+      };
+      expect(autoPoolChooseWithHints([a, b], { ...input, model: "test-fast-v1" })).toBe(b);
+      expect(autoPoolChooseWithHints([a, b], { ...input, model: "test-standard-v1" })).toBe(a);
+    },
+  );
+
+  it("uses higher scores with a neutral zero, class overrides, and native tie-breaking", () => {
+    expect(autoPoolRankWithHints([a, b], opts({}, { score: 0 }))).toEqual([a, b]);
+    expect(autoPoolRankWithHints([a, b], opts({ score: -4 }, {}))).toEqual([b, a]);
+    expect(
+      autoPoolRankWithHints([a, b], opts({}, { score: 2, classScores: { long_lived: -1 } })),
+    ).toEqual([a, b]);
+    expect(
+      autoPoolRankWithHints(
+        [a, b],
+        opts({}, { score: 2, classScores: { long_lived: -1 } }, "ephemeral"),
+      ),
+    ).toEqual([b, a]);
+    expect(
+      autoPoolRankWithHints(
+        [a, b],
+        opts({ score: 2 }, { score: -1, classScores: { ephemeral: 3 } }, "ephemeral"),
+      ),
+    ).toEqual([b, a]);
+  });
+
+  it("keeps eligible accounts ahead of soft-excluded fallbacks and sorts eligible by cap, preference, and score", () => {
+    const fullB = { ...b, running: 1 };
+    const drained = { drain: true };
+    expect(autoPoolRankWithHints([a, fullB], opts(drained, { score: 10 }))).toEqual([fullB, a]);
+    expect(autoPoolRankWithHints([a, b], opts(drained, { score: -10 }))).toEqual([b, a]);
+    expect(autoPoolRankWithHints([a, b], opts({ floorPercent: 26, score: 10 }, {}))).toEqual([
+      b,
+      a,
+    ]);
+    expect(
+      autoPoolRankWithHints(
+        [a, b],
+        opts({ score: 5 }, {}, "long_lived", { preferredAccountId: preferred }),
+      ),
+    ).toEqual([b, a]);
+    expect(
+      autoPoolRankWithHints(
+        [a, b],
+        opts(drained, drained, "long_lived", { preferredAccountId: preferred }),
+      ),
+    ).toEqual([a, b]);
+    expect(
+      autoPoolRankWithHints(
+        [a, b],
+        opts(drained, {}, "long_lived", {
+          preferredAccountId: preferred,
+          avoidAccountIds: [preferred],
+        }),
+      ),
+    ).toEqual([a, b]);
+    expect(
+      autoPoolRankWithHints([a, b], { maxRunningTurns: 1, threadClass: "long_lived" }),
+    ).toEqual([a, b]);
+  });
+
+  it("falls back to native ranking when every account is soft-excluded and keeps a warm sticky account", () => {
+    const bothDrained = opts({ drain: true }, { drain: true, score: 5 });
+    const bothBelow = opts({ floorPercent: 50 }, { floorPercent: 90, score: 5 });
+    const bothAvoided = opts({}, { score: 5 }, "long_lived", {
+      avoidAccountIds: [native, preferred],
+    });
+    for (const hints of [bothDrained, bothBelow, bothAvoided]) {
+      expect(autoPoolChooseWithHints([a, b], hints)).toBe(a);
+      expect(autoPoolChooseWithHints([a, b], { ...hints, current: a })).toBe(a);
+      expect(autoPoolChooseWithHints([a, b], { ...hints, current: b })).toBe(b);
+    }
+    const switchHints = opts({ drain: true, floorPercent: 25 }, { score: 5 }, "long_lived", {
+      preferredAccountId: preferred,
+      avoidAccountIds: [native],
+    });
+    expect(autoPoolChooseWithHints([a, b], { ...switchHints, current: a })).toBe(a);
+    const low = candidate(native, 24, 3);
+    expect(autoPoolChooseWithHints([low, b], { ...switchHints, current: low })).toBe(b);
+  });
+
+  it("sidelines quarantined seats, evicts sticky threads, and ranks non-quarantined fallbacks ahead of quarantined", () => {
+    const quarantinedA = opts({ quarantined: true, score: 100 }, { score: -10 });
+    expect(autoPoolRankWithHints([a, b], quarantinedA)).toEqual([b, a]);
+    expect(autoPoolChooseWithHints([a, b], quarantinedA)).toBe(b);
+    expect(autoPoolChooseWithHints([a, b], { ...quarantinedA, current: a })).toBe(b);
+
+    // Non-quarantined soft-excluded (draining) seats strictly beat quarantined seats in fallback,
+    // and sticky threads on a quarantined seat evict to a draining healthy seat.
+    const quarantinedVsDrain = opts(
+      { quarantined: true, score: 100 },
+      { drain: true, score: -100 },
+    );
+    expect(autoPoolRankWithHints([a, b], quarantinedVsDrain)).toEqual([b, a]);
+    expect(autoPoolChooseWithHints([a, b], quarantinedVsDrain)).toBe(b);
+    expect(autoPoolChooseWithHints([a, b], { ...quarantinedVsDrain, current: a })).toBe(b);
+
+    // When every seat is quarantined, new threads pick highest score (respecting cap) without deadlock.
+    const allQuarantined = opts({ quarantined: true, score: 1 }, { quarantined: true, score: 5 });
+    expect(autoPoolRankWithHints([a, b], allQuarantined)).toEqual([b, a]);
+    expect(autoPoolChooseWithHints([a, b], allQuarantined)).toBe(b);
+    expect(autoPoolChooseWithHints([a, b], { ...allQuarantined, current: a })).toBe(a);
+    const fullB = { ...b, running: 1 };
+    expect(autoPoolRankWithHints([a, fullB], allQuarantined)).toEqual([a, fullB]);
+  });
+
+  it("allows an explicit canary probe thread to target a quarantined seat while respecting avoid and cap", () => {
+    const probePref: AutoPoolThreadPreference = {
+      preferredAccountId: native,
+      allowQuarantinedProbe: true,
+    };
+    const probeHints = opts(
+      { quarantined: true, drain: true, floorPercent: 95 },
+      { score: 10 },
+      "ephemeral",
+      probePref,
+    );
+    expect(autoPoolRankWithHints([a, b], probeHints)).toEqual([a, b]);
+    expect(autoPoolChooseWithHints([a, b], probeHints)).toBe(a);
+    expect(autoPoolChooseWithHints([a, b], { ...probeHints, current: a })).toBe(a);
+    // Reused probe thread switches from healthy seat onto the target quarantined seat.
+    expect(autoPoolChooseWithHints([a, b], { ...probeHints, current: b })).toBe(a);
+
+    // Avoid still wins over allowQuarantinedProbe.
+    const avoidedProbe = opts({ quarantined: true }, {}, "ephemeral", {
+      preferredAccountId: native,
+      avoidAccountIds: [native],
+      allowQuarantinedProbe: true,
+    });
+    expect(autoPoolChooseWithHints([a, b], avoidedProbe)).toBe(b);
+
+    // Concurrency cap is still respected for probes even when alternatives are draining
+    // or when the probe thread was previously sticky on the target seat.
+    const fullA = { ...a, running: 1 };
+    expect(autoPoolChooseWithHints([fullA, b], probeHints)).toBe(b);
+    expect(autoPoolChooseWithHints([fullA, b], { ...probeHints, current: b })).toBe(b);
+    const fullQuarantinedVsDraining = opts(
+      { quarantined: true, drain: true },
+      { drain: true },
+      "ephemeral",
+      probePref,
+    );
+    expect(autoPoolRankWithHints([fullA, b], fullQuarantinedVsDraining)).toEqual([b, fullA]);
+    expect(autoPoolChooseWithHints([fullA, b], fullQuarantinedVsDraining)).toBe(b);
+    expect(
+      autoPoolChooseWithHints([fullA, b], { ...fullQuarantinedVsDraining, current: fullA }),
+    ).toBe(b);
+  });
+
+  it("surfaces quarantined status in providerUsageReport member notes including unranked seats", () => {
+    const { usageLimits: _none, ...auto } = codexAutoFixture("codex_auto").read();
+    const degraded = account("degraded", [{ used: 20, inHours: 24 }]);
+    const exhausted = account("exhausted", [{ used: 100, inHours: 24 }]);
+    const { usageLimits: _missing, ...noUsage } = codexAutoFixture("no_usage").read();
+    const disabled = { ...account("disabled", [{ used: 20, inHours: 24 }]), enabled: false };
+    const healthy = account("healthy", [{ used: 20, inHours: 72 }]);
+    const report = providerUsageReport(
+      [auto, degraded, exhausted, noUsage, disabled, healthy],
+      CODEX_AUTO_NOW,
+      {
+        pools: [
+          {
+            instanceId: auto.instanceId,
+            memberIds: [
+              degraded.instanceId,
+              exhausted.instanceId,
+              noUsage.instanceId,
+              disabled.instanceId,
+              healthy.instanceId,
+            ],
+            maxRunningTurns: 3,
+          },
+        ],
+        activeHints: {
+          [auto.instanceId]: {
+            accounts: {
+              [degraded.instanceId]: { quarantined: true, drain: true, reason: "anomaly" },
+              [exhausted.instanceId]: { quarantined: true },
+              [noUsage.instanceId]: { quarantined: true },
+              [disabled.instanceId]: { quarantined: true },
+            },
+          },
+        },
+      },
+    );
+    expect(report.instances[0]!.members).toEqual([
+      expect.objectContaining({
+        instanceId: "degraded",
+        note: expect.stringContaining("quarantined (routing sidelined)"),
+      }),
+      expect.objectContaining({
+        instanceId: "exhausted",
+        note: expect.stringContaining("quarantined (routing sidelined)"),
+      }),
+      expect.objectContaining({
+        instanceId: "no_usage",
+        note: expect.stringContaining("quarantined (routing sidelined)"),
+      }),
+      expect.objectContaining({
+        instanceId: "disabled",
+        note: expect.stringContaining("quarantined (routing sidelined)"),
+      }),
+      expect.objectContaining({
+        instanceId: "healthy",
+        note: expect.stringMatching(/^First choice for new threads/),
+      }),
+    ]);
   });
 });

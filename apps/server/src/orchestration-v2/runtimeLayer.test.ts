@@ -294,6 +294,17 @@ const antigravityProviderInstance = {
   },
 } satisfies ProviderInstance;
 
+const poolInstanceId = ProviderInstanceId.make("codex_auto");
+const poolProviderInstance = {
+  ...providerInstance,
+  instanceId: poolInstanceId,
+  orchestrationAdapter: {
+    ...orchestrationAdapter,
+    instanceId: poolInstanceId,
+    hasUsageAllowance: () => Effect.succeed(true),
+  },
+} satisfies ProviderInstance;
+
 const layerTestProviderInstanceRegistry = Layer.merge(
   ModelManifest.layerTest,
   Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
@@ -301,6 +312,7 @@ const layerTestProviderInstanceRegistry = Layer.merge(
       Effect.succeed(
         [
           providerInstance,
+          poolProviderInstance,
           alternateProviderInstance,
           claudeProviderInstance,
           antigravityProviderInstance,
@@ -5127,6 +5139,11 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
 it.layer(layerTest)("usage-limit recovery", (it) => {
   it.effect.each([
     "resume",
+    "pool-headroom",
+    "pool-unknown-reset",
+    "pool-old-failure",
+    "pool-long-reset",
+    "pool-retry-cap",
     "archive",
     "stop",
     "manual-snooze",
@@ -5136,13 +5153,15 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const events = yield* EventSink.EventSinkV2;
+      const pool = scenario.startsWith("pool-");
+      const selection = pool ? { ...modelSelection, instanceId: poolInstanceId } : modelSelection;
       const threadId = ThreadId.make(`recovery:${scenario}`);
       const projectId = ProjectId.make(`recovery:project:${scenario}`);
       yield* seedProject({
         projectId,
         title: "Recovery project",
         workspaceRoot: process.cwd(),
-        defaultModelSelection: modelSelection,
+        defaultModelSelection: selection,
         createdAt: DateTime.formatIso(yield* DateTime.now),
       });
       yield* orchestrator.dispatch({
@@ -5151,7 +5170,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         threadId,
         projectId,
         title: "Limited thread",
-        modelSelection,
+        modelSelection: selection,
         runtimeMode: "full-access",
         interactionMode: "default",
         branch: null,
@@ -5173,55 +5192,89 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const run = projection.runs[0]!;
       const now = yield* DateTime.now;
-      const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
-      yield* events.write({
-        commandId: CommandId.make(`recovery:failure:${scenario}`),
-        events: [
-          {
-            id: EventId.make(`recovery:run:${scenario}`),
-            type: "run.updated",
-            threadId,
-            occurredAt: now,
-            payload: { ...run, status: "failed", completedAt: now },
-          },
-          {
-            id: EventId.make(`recovery:error:${scenario}`),
-            type: "turn-item.updated",
-            threadId,
-            occurredAt: now,
-            payload: {
-              id: TurnItemId.make(`recovery:error:${scenario}`),
-              type: "error",
+      const resetAt = DateTime.formatIso(
+        DateTime.add(now, scenario === "pool-long-reset" ? { days: 11 } : { minutes: 1 }),
+      );
+      const writeFailure = (run: OrchestrationV2Run, failedAt: DateTime.Utc) =>
+        events.write({
+          commandId: CommandId.make(`recovery:failure:${run.id}`),
+          events: [
+            {
+              id: EventId.make(`recovery:run:${run.id}`),
+              type: "run.updated",
               threadId,
-              runId: run.id,
-              nodeId: run.rootNodeId,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: 2,
-              status: "failed",
-              title: "Usage limit reached",
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-              failure: {
-                class: "usage_limit",
-                message: "Plan limit reached.",
-                code: "usageLimitExceeded",
-                retryable: null,
-                resetAt,
+              occurredAt: failedAt,
+              payload: { ...run, status: "failed", completedAt: failedAt },
+            },
+            {
+              id: EventId.make(`recovery:error:${run.id}`),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: failedAt,
+              payload: {
+                id: TurnItemId.make(`recovery:error:${run.id}`),
+                type: "error",
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "failed",
+                title: "Usage limit reached",
+                startedAt: failedAt,
+                completedAt: failedAt,
+                updatedAt: failedAt,
+                failure: {
+                  class: "usage_limit",
+                  message: "Plan limit reached.",
+                  code: "usageLimitExceeded",
+                  retryable: null,
+                  resetAt:
+                    scenario === "pool-unknown-reset" || scenario === "pool-old-failure"
+                      ? null
+                      : resetAt,
+                },
               },
             },
-          },
-        ],
-      });
-      const delegated = scenario === "auto-settle" || scenario === "auto-settle-disabled";
+          ],
+        });
+      yield* writeFailure(
+        run,
+        scenario === "pool-old-failure" || scenario === "pool-long-reset"
+          ? DateTime.subtract(now, { days: 9 })
+          : now,
+      );
+      const delegatedPool = scenario === "pool-unknown-reset" || scenario === "pool-long-reset";
+      const delegated =
+        scenario === "auto-settle" || scenario === "auto-settle-disabled" || delegatedPool;
       if (delegated) {
         const settings = yield* ServerSettings.ServerSettingsService;
-        yield* settings.updateSettings({ autoResumeLimitedThreads: scenario === "auto-settle" });
+        const previous = yield* settings.getSettings;
+        yield* settings.updateSettings({
+          autoResumeLimitedThreads: scenario !== "auto-settle-disabled",
+          ...(delegatedPool
+            ? {
+                providerInstances: {
+                  ...previous.providerInstances,
+                  [poolInstanceId]: {
+                    driver: orchestrationAdapter.driver,
+                    enabled: true,
+                    config: { autoPoolMemberIds: [modelSelection.instanceId] },
+                  },
+                },
+              }
+            : {}),
+        });
         yield* Effect.addFinalizer(() =>
-          settings.updateSettings({ autoResumeLimitedThreads: false }).pipe(Effect.ignore),
+          settings
+            .updateSettings({
+              autoResumeLimitedThreads: previous.autoResumeLimitedThreads,
+              providerInstances: previous.providerInstances,
+            })
+            .pipe(Effect.ignore),
         );
         const parentThreadId = ThreadId.make(`recovery:parent:${scenario}`);
         yield* orchestrator.dispatch({
@@ -5264,14 +5317,120 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
             snapshotAt: now,
           })
           .pipe(Effect.exit);
-        assert.equal(result._tag, scenario === "auto-settle" ? "Failure" : "Success");
+        const disabled = scenario === "auto-settle-disabled";
+        assert.equal(result._tag, disabled ? "Success" : "Failure");
         const current = (yield* orchestrator.getThreadProjection(threadId)).thread;
-        assert.equal(current.settledOverride, scenario === "auto-settle" ? null : "settled");
+        assert.equal(current.settledOverride, disabled ? "settled" : null);
         if (scenario === "auto-settle-disabled") return;
       }
       const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
         (thread) => thread.id === threadId,
       )!;
+      if (pool) {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const readCandidate = DateTime.now.pipe(
+          Effect.flatMap((now) =>
+            projections.getLimitRecoveryCandidates({
+              now,
+              autoResume: true,
+              snooze: false,
+              autoPoolInstanceIds: [poolInstanceId],
+            }),
+          ),
+          Effect.map((rows) => rows.find((row) => row.id === threadId)!),
+        );
+        if (scenario === "pool-old-failure") {
+          assert.isUndefined(yield* readCandidate);
+          return;
+        }
+        if (scenario === "pool-retry-cap") {
+          const plan = (
+            candidate: ProjectionStore.ProjectionLimitRecoveryCandidate,
+            at = DateTime.toEpochMillis(now),
+          ) => limitRecoveryCommand(candidate, true, at, false, undefined, { hasHeadroom: true });
+          for (let retries = 0; retries <= 2; retries++) {
+            const arm = plan(yield* readCandidate);
+            assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+            yield* orchestrator.autoArmLimitRecovery({
+              commandId: arm.commandId,
+              threadId,
+              limitRecovery: arm.limitRecovery,
+            });
+            const armed = yield* readCandidate;
+            const resume = plan(armed);
+            if (retries === 2) {
+              assert.isNull(resume);
+              const afterReset = plan(armed, Date.parse(resetAt));
+              assert(afterReset?.type === "message.dispatch");
+              yield* orchestrator.dispatch({
+                ...afterReset,
+                commandId: CommandId.make(`${afterReset.commandId}:early-check`),
+              });
+              assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 3);
+              yield* TestClock.adjust("1 minute");
+              yield* orchestrator.dispatch(afterReset);
+              assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 4);
+              return;
+            }
+            assert(resume?.type === "message.dispatch");
+            yield* orchestrator.dispatch(resume);
+            const started = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+            assert.equal(started.userMessageId, resume.messageId);
+            yield* writeFailure(started, now);
+          }
+        }
+        const candidate = yield* readCandidate;
+        assert.equal(candidate.autoPool?.selection.instanceId, poolInstanceId);
+        const availability = { hasHeadroom: true };
+        const arm = limitRecoveryCommand(
+          candidate,
+          true,
+          DateTime.toEpochMillis(now),
+          false,
+          undefined,
+          availability,
+        );
+        assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+        yield* orchestrator.autoArmLimitRecovery({
+          commandId: arm.commandId,
+          threadId,
+          limitRecovery: arm.limitRecovery,
+        });
+        if (delegatedPool) {
+          const error = yield* orchestrator
+            .dispatch({
+              type: "thread.auto-settle",
+              commandId: CommandId.make(`recovery:settle-after-arm:${scenario}`),
+              threadId,
+              snapshotAt: now,
+            })
+            .pipe(Effect.flip);
+          assert(error._tag === "OrchestratorDispatchError");
+          assert.equal(error.cause, "The delegated thread is waiting for usage-limit recovery.");
+        }
+        const recoveryTime =
+          scenario === "pool-long-reset" ? Date.parse(resetAt) : DateTime.toEpochMillis(now);
+        if (scenario === "pool-long-reset") yield* TestClock.setTime(recoveryTime);
+        const resume = limitRecoveryCommand(
+          yield* readCandidate,
+          true,
+          recoveryTime,
+          false,
+          undefined,
+          availability,
+        );
+        assert(resume?.type === "message.dispatch");
+        yield* orchestrator.dispatch(resume);
+        yield* orchestrator.dispatch(resume);
+        const recovered = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(recovered.runs, 2);
+        assert.equal(recovered.runs[1]?.usageLimitContinuationOfRunId, run.id);
+        assert.equal(
+          recovered.messages.find((message) => message.id === resume.messageId)?.text,
+          "Work on this.",
+        );
+        return;
+      }
       const arm = limitRecoveryCommand(shell, true, DateTime.toEpochMillis(now), false);
       assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
       const automaticArm = {
