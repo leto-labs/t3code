@@ -810,6 +810,7 @@ export const Thread = {
       readonly worktreePath?: string | null;
       readonly expectedWorktreePath?: string | null;
       readonly expectedEmpty?: boolean;
+      readonly claimWorktree?: boolean;
       readonly continuation?: { readonly text: string } | "resume";
     },
   ): CommandBuilder => ({
@@ -817,7 +818,7 @@ export const Thread = {
     label: "thread.metadata.update",
     threadId,
     build: Effect.fn("Story.Thread.updateMetadata")(function* (ctx, tid) {
-      const { continuation, ...rest } = fields;
+      const { claimWorktree, continuation, ...rest } = fields;
       const input =
         continuation === "resume"
           ? {
@@ -827,11 +828,19 @@ export const Thread = {
               ),
             }
           : continuation;
+      const claim =
+        claimWorktree && rest.worktreePath != null
+          ? {
+              worktreePath: rest.worktreePath,
+              exclusiveWorktree: { projectId: ctx.defaultProjectId },
+            }
+          : {};
       return {
         type: "thread.metadata.update",
         commandId: ctx.nextCommandId("metadata"),
         threadId: tid,
         ...rest,
+        ...claim,
         ...(input === undefined
           ? {}
           : { continuation: { messageId: ctx.nextMessageId("continuation"), ...input } }),

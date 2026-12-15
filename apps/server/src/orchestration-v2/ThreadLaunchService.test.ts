@@ -888,3 +888,90 @@ it.live(
       }),
     ),
 );
+
+it.live.each([
+  { existing: false, async: false },
+  { existing: true, async: false },
+  { existing: false, async: true },
+  { existing: true, async: true },
+])(
+  "serializes branch rename with setup (existing: $existing, async: $async)",
+  ({ existing, async }) =>
+    withGitRepo("launch-setup-rename-", ({ tmp, repo, git }) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const worktreePath = path.join(tmp, "existing");
+        const temporaryBranch = "t3/deadbeef";
+        if (existing) {
+          yield* git.execute({
+            operation: "launch-test",
+            cwd: repo,
+            args: ["worktree", "add", "-b", temporaryBranch, worktreePath],
+          });
+        }
+        const setupStarted = yield* Deferred.make<void>();
+        const finishSetup = yield* Deferred.make<void>();
+        const script = {
+          id: "setup",
+          name: "Setup",
+          command: "git rev-parse --abbrev-ref HEAD",
+          icon: "configure",
+          runOnWorktreeCreate: true,
+          async,
+        } as const;
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          serverSettings: { defaultProjectScripts: [script] },
+          runSetup: ({ worktreePath: cwd, observeCompletion }) =>
+            Effect.gen(function* () {
+              const branch = yield* git.readCurrentBranch(cwd).pipe(Effect.orDie);
+              if (async) {
+                assert.equal(branch, "generated-branch");
+              } else {
+                assert.isDefined(observeCompletion);
+                if (existing) assert.equal(branch, temporaryBranch);
+                else assert.match(branch ?? "", /^t3(?:\/|-)[0-9a-f]{8}$/);
+              }
+              yield* Deferred.succeed(setupStarted, undefined);
+              return {
+                status: "started",
+                async,
+                scriptId: script.id,
+                scriptName: script.name,
+                scriptCommand: script.command,
+                terminalId: "setup",
+                cwd,
+                ...(observeCompletion === undefined
+                  ? {}
+                  : {
+                      completion: Effect.gen(function* () {
+                        yield* Deferred.await(finishSetup);
+                        assert.equal(yield* git.readCurrentBranch(cwd).pipe(Effect.orDie), branch);
+                        return { exitCode: 0, durationMs: 0 };
+                      }),
+                    }),
+              };
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const { threadId } = yield* launches.launch(
+            launchInput({
+              command: "launch:setup-rename",
+              thread: "thread:setup-rename",
+              message: "Start after setup",
+              workspace: existing
+                ? { type: "existing_worktree", worktreePath, branch: temporaryBranch }
+                : { type: "worktree", baseRef: "main" },
+            }),
+          );
+          yield* Deferred.await(setupStarted);
+          if (!async) yield* Deferred.succeed(finishSetup, undefined);
+          const projection = yield* preparationSettled(threadId);
+          assert.equal(projection.runs[0]?.status, "starting");
+          assert.equal(projection.thread.branch, "generated-branch");
+          if (async) yield* Deferred.succeed(finishSetup, undefined);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+);

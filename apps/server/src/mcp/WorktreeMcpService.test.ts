@@ -6,22 +6,29 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   type OrchestrationV2ThreadProjection,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TurnItemId,
   WorktreeMcpHandoffInput,
 } from "@t3tools/contracts";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import { makeSubagentChildThread } from "@t3tools/provider-core/server/subagentProjection";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -47,6 +54,8 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
@@ -395,6 +404,411 @@ const runHandoff = (
   }).pipe(Effect.provide(harness.layer));
 
 const decodeHandoffInput = Schema.decodeUnknownEffect(WorktreeMcpHandoffInput);
+
+const rebindInstanceId = ProviderInstanceId.make("codex");
+const rebindRuntime = McpToolkitSupport.makeMcpTestBaseLayer({
+  name: "existing-worktree-handoff",
+  adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
+    {
+      instanceId: rebindInstanceId,
+      driver: ProviderDriverKind.make("codex"),
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+      openSession: () => Effect.die("provider execution is disabled in handoff tests"),
+    },
+  ]),
+});
+const rebindService = WorktreeMcpService.layer.pipe(
+  Layer.provide(
+    VcsStatusBroadcaster.layer.pipe(
+      Layer.provide(VcsStatusBroadcaster.layerAutoPullPolicy),
+      Layer.provide(
+        BackgroundPolicy.layer.pipe(
+          Layer.provide(Layer.effect(HostPowerMonitor.HostPowerMonitor, HostPowerMonitor.make())),
+        ),
+      ),
+    ),
+  ),
+  Layer.provideMerge(rebindRuntime),
+);
+
+const makeRebindFixture = Effect.fn("makeRebindFixture")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const repo = yield* checkpointWorkspace("handoff-project");
+  const worktrees = yield* fs.realPath(
+    yield* fs.makeTempDirectoryScoped({ prefix: "handoff-worktrees-" }),
+  );
+  const source = path.join(worktrees, "source worktree");
+  const destination = path.join(worktrees, "destination worktree");
+  const gitAt = (cwd: string, ...args: ReadonlyArray<string>) =>
+    git.execute({ operation: "handoff-rebind-test", cwd, args });
+  yield* gitAt(repo, "worktree", "add", "-b", "source", source);
+  yield* gitAt(repo, "worktree", "add", "-b", "destination", destination);
+
+  const projectStore = yield* ProjectStore.ProjectStoreV2;
+  const createdAt = DateTime.formatIso(yield* DateTime.now);
+  yield* projectStore.apply({
+    sequence: 1,
+    eventId: EventId.make("seed:project:rebind"),
+    aggregateKind: "project",
+    aggregateId: projectId,
+    occurredAt: createdAt,
+    commandId: null,
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    type: "project.created",
+    payload: {
+      projectId,
+      title: "Worktree handoff",
+      workspaceRoot: repo,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt,
+      updatedAt: createdAt,
+    },
+  });
+  const createThread = (id: ThreadId, branch: string, worktreePath: string) =>
+    orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`create:${id}`),
+      threadId: id,
+      projectId,
+      title: "Worktree handoff",
+      createdBy: "user",
+      creationSource: "web",
+      modelSelection: { instanceId: rebindInstanceId, model: "test" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch,
+      worktreePath,
+    });
+  yield* createThread(threadId, "source", source);
+  const createChild = Effect.fn("makeRebindFixture.createChild")(function* (parentId: ThreadId) {
+    const sink = yield* EventSink.EventSinkV2;
+    const { thread } = yield* orchestrator.getThreadRecords(parentId, []);
+    const now = yield* DateTime.now;
+    const child = makeSubagentChildThread({
+      parentThread: { ...thread, worktreePath: destination, branch: "destination" },
+      childThreadId: ThreadId.make(`child:${parentId}`),
+      parentNodeId: NodeId.make(`task:${parentId}`),
+      activeProviderThreadId: null,
+      providerInstanceId: rebindInstanceId,
+      modelSelection: thread.modelSelection,
+      title: "Finished task",
+      now,
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`create:${child.id}`),
+          type: "thread.created",
+          threadId: child.id,
+          occurredAt: now,
+          payload: { ...child, settledAt: now },
+        },
+      ],
+    });
+  });
+  const service = yield* WorktreeMcpService.WorktreeMcpService;
+  return {
+    source,
+    destination,
+    repo,
+    fs,
+    path,
+    gitAt,
+    createThread,
+    createChild,
+    handoff: (
+      existingWorktreePath = destination,
+      callerId = threadId,
+      continuationPrompt?: string,
+    ) =>
+      service.handoff(
+        {
+          ...scope,
+          thread: {
+            threadId: callerId,
+            providerSessionId: "worktree-rebind",
+            providerInstanceId: rebindInstanceId,
+          },
+        },
+        {
+          existingWorktreePath,
+          ...(continuationPrompt === undefined ? {} : { continuationPrompt }),
+        },
+        null,
+      ),
+    readThread: () =>
+      orchestrator.getThreadRecords(threadId, []).pipe(Effect.map(({ thread }) => thread)),
+  };
+});
+
+const withRebindRuntime = Effect.provide(rebindService);
+
+describe("rebinding to an existing worktree", () => {
+  it.live.each(["archived", "calling"] as const)(
+    "rebinds without changing Git when the %s thread has a settled child at the destination",
+    (owner) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeRebindFixture();
+        if (owner === "archived") {
+          const archivedId = ThreadId.make("thread-archived-worktree");
+          yield* fixture.createThread(archivedId, "destination", fixture.destination);
+          yield* fixture.createChild(archivedId);
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make("archive-occupant"),
+            threadId: archivedId,
+          });
+        } else {
+          yield* fixture.createChild(threadId);
+        }
+        const before = yield* fixture.gitAt(fixture.repo, "worktree", "list", "--porcelain");
+        const result = yield* fixture.handoff(`${fixture.destination}${fixture.path.sep}.`);
+        expect(result).toMatchObject({
+          worktreePath: fixture.destination,
+          branch: "destination",
+          baseRef: null,
+          startedFromOrigin: false,
+          setupScript: { status: "skipped" },
+        });
+        expect(yield* fixture.readThread()).toMatchObject({
+          worktreePath: fixture.destination,
+          branch: "destination",
+        });
+        expect((yield* fixture.gitAt(fixture.repo, "worktree", "list", "--porcelain")).stdout).toBe(
+          before.stdout,
+        );
+      }).pipe(withRebindRuntime),
+  );
+
+  it.live("refuses the worktree already bound to the caller", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeRebindFixture();
+      expectTypedFailure(yield* Effect.exit(fixture.handoff(fixture.source)), {
+        code: "invalid_request",
+        message: expect.stringContaining("This thread is already bound"),
+      });
+    }).pipe(withRebindRuntime),
+  );
+
+  it.live("resolves a relative path from the calling worktree and commits the continuation", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeRebindFixture();
+      const relative = fixture.path.relative(fixture.source, fixture.destination);
+      const prompt = "Run the release tests.";
+      const result = yield* fixture.handoff(relative, threadId, prompt);
+      expect(result.continuation).toMatchObject({ status: "scheduled" });
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { thread, messages, runs } = yield* orchestrator.getThreadRecords(threadId, [
+        "messages",
+        "runs",
+      ]);
+      expect(thread).toMatchObject({ worktreePath: fixture.destination, branch: "destination" });
+      expect(messages).toContainEqual(
+        expect.objectContaining({ text: prompt, runId: runs[0]?.id }),
+      );
+      expect(runs).toHaveLength(1);
+    }).pipe(withRebindRuntime),
+  );
+
+  it.live("refuses the project checkout", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeRebindFixture();
+      expectTypedFailure(yield* Effect.exit(fixture.handoff(fixture.repo)), {
+        code: "invalid_request",
+        message: expect.stringContaining("outside the project checkout"),
+      });
+    }).pipe(withRebindRuntime),
+  );
+
+  it.live("refuses a worktree of another repository", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeRebindFixture();
+      const other = yield* checkpointWorkspace("another-project");
+      const foreignWorktree = fixture.path.join(
+        fixture.path.dirname(fixture.destination),
+        "foreign",
+      );
+      yield* fixture.gitAt(other, "worktree", "add", "-b", "foreign", foreignWorktree);
+      expectTypedFailure(yield* Effect.exit(fixture.handoff(foreignWorktree)), {
+        code: "invalid_request",
+        message: expect.stringContaining("thread's project repository"),
+      });
+    }).pipe(withRebindRuntime),
+  );
+
+  it.live("refuses a dirty worktree even if Git hides untracked files by default", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeRebindFixture();
+      yield* fixture.gitAt(fixture.destination, "config", "status.showUntrackedFiles", "no");
+      yield* fixture.fs.writeFileString(
+        fixture.path.join(fixture.destination, "untracked"),
+        "local work",
+      );
+      expectTypedFailure(yield* Effect.exit(fixture.handoff()), {
+        code: "invalid_request",
+        message: expect.stringContaining("uncommitted changes"),
+      });
+    }).pipe(withRebindRuntime),
+  );
+
+  it.live("refuses a worktree with a detached HEAD", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeRebindFixture();
+      yield* fixture.gitAt(fixture.destination, "switch", "--detach");
+      expectTypedFailure(yield* Effect.exit(fixture.handoff()), {
+        code: "invalid_request",
+        message: expect.stringContaining("must have a local branch checked out"),
+      });
+    }).pipe(withRebindRuntime),
+  );
+
+  it.live("refuses a worktree bound to another non-archived thread", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeRebindFixture();
+      yield* fixture.createThread(
+        ThreadId.make("thread-destination-owner"),
+        "destination",
+        fixture.destination,
+      );
+      expectTypedFailure(yield* Effect.exit(fixture.handoff()), {
+        code: "invalid_request",
+        message: expect.stringContaining("already bound to thread 'thread-destination-owner'"),
+      });
+      expect(yield* fixture.readThread()).toMatchObject({
+        worktreePath: fixture.source,
+        branch: "source",
+      });
+    }).pipe(withRebindRuntime),
+  );
+
+  it.live("lets only one thread claim a worktree when handoffs race", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeRebindFixture();
+      const otherId = ThreadId.make("competing-thread");
+      yield* fixture.createThread(otherId, "source", fixture.source);
+      const results = yield* Effect.all(
+        [
+          Effect.exit(fixture.handoff()),
+          Effect.exit(fixture.handoff(fixture.destination, otherId)),
+        ],
+        { concurrency: "unbounded" },
+      );
+      expect(results.filter(Exit.isSuccess)).toHaveLength(1);
+      const rejected = results.find(Exit.isFailure);
+      if (rejected === undefined) return expect.fail("Both handoffs succeeded");
+      expectTypedFailure(rejected, {
+        code: "invalid_request",
+        message: expect.stringContaining("already bound to thread"),
+      });
+    }).pipe(withRebindRuntime),
+  );
+
+  it.live.each([
+    { origin: "app_owned", status: "waiting", hasLiveItem: false, blocks: true },
+    { origin: "provider_native", status: "running", hasLiveItem: true, blocks: true },
+    { origin: "provider_native", status: "running", hasLiveItem: false, blocks: false },
+  ] as const)(
+    "handles a $status $origin child with live item $hasLiveItem",
+    ({ origin, status, hasLiveItem, blocks }) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeRebindFixture();
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const task = NodeId.make("active-child");
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event-active-child"),
+              type: "subagent.updated",
+              threadId,
+              nodeId: task,
+              occurredAt: now,
+              payload: {
+                id: task,
+                threadId,
+                runId: null,
+                parentNodeId: NodeId.make("parent"),
+                origin,
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerThreadId: null,
+                childThreadId: origin === "app_owned" ? ThreadId.make("delegated-child") : null,
+                nativeTaskRef: null,
+                prompt: "Do work",
+                title: null,
+                model: null,
+                status,
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        if (hasLiveItem) {
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("event-active-child-item"),
+                type: "turn-item.updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make("active-child-item"),
+                  type: "subagent",
+                  threadId,
+                  runId: null,
+                  nodeId: task,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status,
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  subagentId: task,
+                  origin,
+                  driver: ProviderDriverKind.make("codex"),
+                  providerInstanceId: ProviderInstanceId.make("codex"),
+                  childThreadId: null,
+                  prompt: "Do work",
+                  result: null,
+                },
+              },
+            ],
+          });
+        }
+        const exit = yield* Effect.exit(fixture.handoff());
+        if (blocks) {
+          expectTypedFailure(exit, {
+            code: "invalid_request",
+            message: expect.stringContaining("active delegated tasks or subagents"),
+          });
+        } else {
+          expect(Exit.isSuccess(exit)).toBe(true);
+        }
+        expect(yield* fixture.readThread()).toMatchObject({
+          worktreePath: blocks ? fixture.source : fixture.destination,
+          branch: blocks ? "source" : "destination",
+        });
+      }).pipe(withRebindRuntime),
+  );
+});
 
 describe("t3_worktree_handoff", () => {
   it.effect("rolls back a late handoff when another run has taken over the thread", () => {

@@ -26,8 +26,17 @@ const dependencies = [
 const WorktreeToolFailure = Schema.Union([WorktreeMcpFailure, OrchestratorMcpFailure]);
 
 const WorktreeHandoffTool = Tool.make("t3_worktree_handoff", {
-  description:
-    "Move THIS thread to a new git worktree and branch. Runs setup by default. Call last in your turn. The next turn resumes the task there automatically. For a separate agent, use `t3_thread_launch` with `workspaceStrategy`. Fails if already in a worktree. Deleting the thread keeps the worktree.",
+  description: [
+    "Move this thread to a Git worktree.",
+    "Use `existingWorktreePath` to select a clean worktree of this project, even if this thread already has a worktree.",
+    "Choose a worktree that no other non-archived thread uses.",
+    "Finish delegated tasks and subagents before you select an existing worktree.",
+    "Use `branch` to create a worktree. This thread must use the project checkout. Creation runs the setup script by default.",
+    "Use `t3_thread_launch` with `workspaceStrategy` for a separate thread.",
+    "Call this tool last in your turn. The move ends the live session.",
+    "The next turn resumes the task there automatically. Use `continuationPrompt` to change what it does next.",
+    "The worktree stays after the thread is deleted.",
+  ].join(" "),
   parameters: WorktreeMcpHandoffInput,
   success: WorktreeMcpHandoffResult,
   failure: WorktreeToolFailure,

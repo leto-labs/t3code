@@ -3,6 +3,7 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveProjectScripts, setupProjectScript } from "@t3tools/shared/projectScripts";
 import {
   CommandId,
   TASK_FOLDER_DEFAULT_REPOSITORIES_MAX,
@@ -712,8 +713,6 @@ const make = Effect.gen(function* () {
     let setupTerminalId: string | null = null;
     let workspaceRecorded = false;
     let workspaceReleased = false;
-    // Stop background renames before forgetting worktrees; completed renames record them again.
-    let branchRename: Fiber.Fiber<unknown> | null = null;
     let stopBranchName: Effect.Effect<void> = Effect.void;
     if (input.workspaceStrategy.type === "worktree") {
       yield* setupTracker.begin({
@@ -1071,6 +1070,7 @@ const make = Effect.gen(function* () {
         workspaceRecorded = true;
       }
 
+      let renameBranch: Effect.Effect<void> | null = null;
       if (
         reused === undefined &&
         worktreePath !== null &&
@@ -1084,7 +1084,7 @@ const make = Effect.gen(function* () {
           branchName === null
             ? generateBranchNameFor(worktreeCwd, initialMessage)
             : Fiber.join(branchName);
-        branchRename = yield* generatedName.pipe(
+        renameBranch = generatedName.pipe(
           Effect.flatMap(({ branch: newBranch, exactName }) =>
             Effect.suspend(
               (): Effect.Effect<
@@ -1179,7 +1179,6 @@ const make = Effect.gen(function* () {
               ),
             ),
           ),
-          Effect.forkIn(preparationScope),
         );
       } else {
         yield* stopBranchName;
@@ -1197,33 +1196,53 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
-      const setup =
-        worktreePath === null || (yield* projectCommandsNow) !== "permitted"
-          ? ({ status: "no-script" } as const)
-          : yield* setupScripts
-              .runForThread({
-                threadId,
-                projectId: input.projectId,
-                projectCwd: project.workspaceRoot,
-                worktreePath,
-                canWriteCommand: projectCommandsNow.pipe(
-                  Effect.map((policy) => policy === "permitted"),
+      let renamedBeforeSetup = false;
+      let setup: ProjectSetupScriptRunner.ProjectSetupScriptRunnerResult = { status: "no-script" };
+      if (worktreePath !== null && (yield* projectCommandsNow) === "permitted") {
+        const resolvedScripts =
+          renameBranch === null
+            ? undefined
+            : resolveProjectScripts(
+                yield* serverSettings.getSettings.pipe(
+                  Effect.mapError(mapError(input, "run-setup-script", threadId)),
                 ),
-                ...(tracked
-                  ? {
-                      observeCompletion: {
+                project,
+              );
+        const script = resolvedScripts === undefined ? null : setupProjectScript(resolvedScripts);
+        const asyncSetupScript = script !== null && script.async !== false;
+        // Git briefly rewrites HEAD during a rename. Keep the mutation outside the setup script.
+        if (renameBranch !== null && asyncSetupScript) {
+          yield* renameBranch;
+          renamedBeforeSetup = true;
+        }
+        setup = yield* setupScripts
+          .runForThread({
+            threadId,
+            projectId: input.projectId,
+            projectCwd: project.workspaceRoot,
+            worktreePath,
+            canWriteCommand: projectCommandsNow.pipe(
+              Effect.map((policy) => policy === "permitted"),
+            ),
+            ...(resolvedScripts === undefined ? {} : { resolvedScripts }),
+            ...(tracked || (renameBranch !== null && !asyncSetupScript)
+              ? {
+                  observeCompletion: tracked
+                    ? {
                         onOutputLine: (line: string) =>
                           setupTracker.appendTail(threadId, "setup-script", line),
-                      },
-                    }
-                  : {}),
-                project: {
-                  id: project.id,
-                  workspaceRoot: project.workspaceRoot,
-                  scripts: project.scripts,
-                },
-              })
-              .pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
+                      }
+                    : {},
+                }
+              : {}),
+            project: {
+              id: project.id,
+              workspaceRoot: project.workspaceRoot,
+              scripts: project.scripts,
+            },
+          })
+          .pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
+      }
 
       let awaitAsyncSetup = Effect.void;
       if (setup.status === "started") {
@@ -1282,7 +1301,7 @@ const make = Effect.gen(function* () {
         yield* setupTracker.stageStatus(threadId, "setup-script", "skipped");
       }
       // The agent must start on the branch name the thread will show.
-      if (branchRename !== null) yield* Fiber.join(branchRename);
+      if (renameBranch !== null && !renamedBeforeSetup) yield* renameBranch;
       yield* setupTracker.markUncancellable(threadId);
       yield* setupTracker.stageStatus(threadId, "agent", "running");
       yield* Effect.gen(function* () {
@@ -1306,8 +1325,7 @@ const make = Effect.gen(function* () {
       Effect.onError((cause) =>
         Effect.gen(function* () {
           const cancelled = Cause.hasInterruptsOnly(cause);
-          // Not yet handed to a rename, so nothing will use the name.
-          if (branchRename === null) yield* stopBranchName;
+          yield* stopBranchName;
           yield* setupTracker.finish(
             threadId,
             cancelled ? "cancelled" : "failed",
@@ -1322,8 +1340,6 @@ const make = Effect.gen(function* () {
             createdWorktreePath &&
             ((cancelled && !workspaceReleased) || !workspaceRecorded)
           ) {
-            if (branchRename !== null) yield* Fiber.interrupt(branchRename);
-            yield* stopBranchName;
             const removedPath = createdWorktreePath;
             const removedBranch = createdBranch;
             const removedTaskFolder = createdTaskFolder;

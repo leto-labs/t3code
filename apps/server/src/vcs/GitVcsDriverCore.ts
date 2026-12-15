@@ -3064,7 +3064,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const path = yield* Path.Path;
         const fetchCwd =
           path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
-        return yield* resolvePrimaryDefaultBranchName(fetchCwd, ["--git-dir", gitCommonDir]);
+        // Only origin/HEAD is checkout-independent; fallback remotes depend on each worktree's HEAD.
+        return yield* resolveDefaultBranchName(fetchCwd, "origin", ["--git-dir", gitCommonDir]);
       }),
     {
       capacity: 2_048,
@@ -3411,17 +3412,126 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ),
     );
 
+  const resolveHeadTrackingRemoteName = Effect.fn("GitVcsDriver.resolveHeadTrackingRemoteName")(
+    function* (
+      cwd: string,
+      gitDirArgs: ReadonlyArray<string> = [],
+      allowedRemotes?: ReadonlyArray<string>,
+    ) {
+      const headResult = yield* executeGit(
+        "GitVcsDriver.resolveHeadTrackingRemoteName.head",
+        cwd,
+        [...gitDirArgs, "symbolic-ref", "--quiet", "HEAD"],
+        { allowNonZeroExit: true },
+      );
+      if (headResult.exitCode !== 0) {
+        return null;
+      }
+      const headBranch = branchNameFromHeadRef(headResult.stdout);
+      if (headBranch === null) {
+        return null;
+      }
+      const remoteResult = yield* executeGit(
+        "GitVcsDriver.resolveHeadTrackingRemoteName.remote",
+        cwd,
+        [...gitDirArgs, "config", "--get", `branch.${headBranch}.remote`],
+        { allowNonZeroExit: true },
+      );
+      if (remoteResult.exitCode !== 0) {
+        return null;
+      }
+      const trackedRemote = trimAsciiWhitespace(remoteResult.stdout);
+      // "." tracks another local branch rather than a remote.
+      if (trackedRemote.length === 0 || trackedRemote === ".") {
+        return null;
+      }
+      if (allowedRemotes !== undefined) {
+        return allowedRemotes.includes(trackedRemote) ? trackedRemote : null;
+      }
+      const remoteUrl = yield* executeGit(
+        "GitVcsDriver.resolveHeadTrackingRemoteName.remoteExists",
+        cwd,
+        [...gitDirArgs, "remote", "get-url", "--", trackedRemote],
+        { allowNonZeroExit: true },
+      );
+      return remoteUrl.exitCode === 0 ? trackedRemote : null;
+    },
+  );
+
+  // Forge PR ref fetches and fork publishes still prefer `origin` over a branch's upstream remote.
+  // Keep this checkout-independent so PR fetch and post-checkout upstream setup always agree.
+  const findOriginOrPrimaryRemoteName = Effect.fn("GitVcsDriver.findOriginOrPrimaryRemoteName")(
+    function* (cwd: string) {
+      if (!(yield* hasAnyRemote(cwd))) {
+        return null;
+      }
+      if (yield* originRemoteExists(cwd)) {
+        return "origin";
+      }
+      const [firstRemote] = yield* listRemoteNames(cwd);
+      return firstRemote ?? null;
+    },
+  );
+
+  const resolveOriginOrPrimaryRemoteName = (cwd: string) =>
+    findOriginOrPrimaryRemoteName(cwd).pipe(
+      Effect.filterOrFail(
+        (remoteName): remoteName is string => remoteName !== null,
+        () =>
+          new GitCommandError({
+            ...gitCommandContext({
+              operation: "GitVcsDriver.resolvePrimaryRemoteName",
+              cwd,
+              args: ["remote"],
+            }),
+            detail: "No git remote is configured for this repository.",
+          }),
+      ),
+    );
+
   // Local-only repositories are normal and status polls them, so the span succeeds with null.
   // Callers that need a remote fail in their own span.
   const findPrimaryRemoteName = Effect.fn("resolvePrimaryRemoteName")(function* (cwd: string) {
     if (!(yield* hasAnyRemote(cwd))) {
       return null;
     }
-    if (yield* originRemoteExists(cwd)) {
-      return "origin";
+    const remoteNames = yield* listRemoteNames(cwd);
+    if (remoteNames.length === 0) {
+      return null;
     }
-    const [firstRemote] = yield* listRemoteNames(cwd);
-    return firstRemote ?? null;
+    if (remoteNames.length === 1) {
+      return remoteNames[0]!;
+    }
+    const trackedRemote = yield* resolveHeadTrackingRemoteName(cwd, [], remoteNames);
+    if (trackedRemote !== null) {
+      return trackedRemote;
+    }
+    return remoteNames.includes("origin") ? "origin" : remoteNames[0]!;
+  });
+
+  const resolveFallbackDefaultBranchTarget = Effect.fn(
+    "GitVcsDriver.resolveFallbackDefaultBranchTarget",
+  )(function* (cwd: string, gitDirArgs: ReadonlyArray<string> = []) {
+    const remoteNames = yield* listRemoteNames(cwd, gitDirArgs);
+    const nonOriginRemotes = remoteNames.filter((remoteName) => remoteName !== "origin");
+    if (nonOriginRemotes.length === 0) {
+      return null;
+    }
+    const trackedRemote =
+      nonOriginRemotes.length > 1
+        ? yield* resolveHeadTrackingRemoteName(cwd, gitDirArgs, nonOriginRemotes)
+        : null;
+    const candidateRemotes =
+      trackedRemote === null
+        ? nonOriginRemotes
+        : [trackedRemote, ...nonOriginRemotes.filter((remoteName) => remoteName !== trackedRemote)];
+    for (const remoteName of candidateRemotes) {
+      const fallbackDefault = yield* resolveDefaultBranchName(cwd, remoteName, gitDirArgs);
+      if (fallbackDefault !== null) {
+        return { remoteName, branchName: fallbackDefault };
+      }
+    }
+    return null;
   });
 
   const resolvePrimaryDefaultBranchName = Effect.fn("GitVcsDriver.resolvePrimaryDefaultBranchName")(
@@ -3435,11 +3545,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ? yield* resolveDefaultBranchName(cwd, "origin", gitDirArgs)
           : knownOriginDefault;
       if (originDefault !== null) return originDefault;
-      const remoteNames = yield* listRemoteNames(cwd, gitDirArgs);
-      const [firstRemote] = remoteNames;
-      return firstRemote === undefined || remoteNames.includes("origin")
-        ? null
-        : yield* resolveDefaultBranchName(cwd, firstRemote, gitDirArgs);
+      return (yield* resolveFallbackDefaultBranchTarget(cwd, gitDirArgs))?.branchName ?? null;
     },
   );
 
@@ -3494,6 +3600,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
     if (fallbackRemoteName) {
       return fallbackRemoteName;
+    }
+
+    // Publishing a branch with no matching upstream targets origin (the fork) before a tracked base remote.
+    if (yield* originRemoteExists(cwd)) {
+      return "origin";
     }
 
     return yield* resolvePrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null));
@@ -4240,9 +4351,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ? configuredBaseRef.replace(/^refs\/remotes\//, "refs/heads/")
         : null;
       const headRef = branch === null ? null : `refs/heads/${branch}`;
-      const primaryRemote = remoteNames.includes("origin") ? "origin" : (remoteNames[0] ?? null);
-      const primaryHead = primaryRemote === null ? null : `refs/remotes/${primaryRemote}/HEAD`;
       const upstreamRemote = branchConfig.get(`${branchPrefix}remote`);
+      const trackedRemote =
+        upstreamRemote && upstreamRemote !== "." && remoteNames.includes(upstreamRemote)
+          ? upstreamRemote
+          : null;
+      const primaryRemote =
+        trackedRemote ?? (remoteNames.includes("origin") ? "origin" : (remoteNames[0] ?? null));
+      const primaryHead = primaryRemote === null ? null : `refs/remotes/${primaryRemote}/HEAD`;
       const mergeRef = branchConfig.get(`${branchPrefix}merge`);
       const expectedUpstream =
         upstreamRemote === "."
@@ -4342,10 +4458,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         (primaryRemote !== null && primaryDefault?.startsWith(`${primaryRemote}/`))
       )
         return null;
-      const defaultBranch =
+      let defaultBranch =
         primaryRemote === null || primaryRemote === "origin"
           ? primaryDefault
           : ((yield* readDefault("origin")) ?? primaryDefault);
+      if (defaultBranch === null && remoteNames.length > 1) {
+        for (const remoteName of remoteNames) {
+          if (remoteName === "origin" || remoteName === primaryRemote) continue;
+          defaultBranch = yield* resolveDefaultBranchName(cwd, remoteName);
+          if (defaultBranch !== null) break;
+        }
+      }
       const isDefaultBranch =
         branch !== null &&
         (branch === defaultBranch ||
@@ -4803,7 +4926,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               Effect.flatMap((hasRemote) =>
                 (hasRemote
                   ? statusCacheKey
-                    ? Cache.get(defaultBranchCache, statusCacheKey)
+                    ? Cache.get(defaultBranchCache, statusCacheKey).pipe(
+                        Effect.filterOrElse(
+                          (originDefault): originDefault is string => originDefault !== null,
+                          () =>
+                            resolveFallbackDefaultBranchTarget(cwd).pipe(
+                              Effect.map((fallback) => fallback?.branchName ?? null),
+                            ),
+                        ),
+                      )
                     : resolvePrimaryDefaultBranchName(cwd)
                   : Effect.succeed(null)
                 ).pipe(
@@ -9175,8 +9306,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       { concurrency: 2 },
     );
 
-    const remoteNamesInGitOrder =
-      remoteNamesResult.exitCode === 0 ? parseRemoteNamesInGitOrder(remoteNamesResult.stdout) : [];
     const remoteNames =
       remoteNamesResult.exitCode === 0 ? parseRemoteNames(remoteNamesResult.stdout) : [];
     if (remoteNamesResult.exitCode !== 0 && remoteNamesResult.stderr.trim().length > 0) {
@@ -9189,19 +9318,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const originDefaultBranch = originHead
       ? parseDefaultBranchFromRemoteHeadRef(originHead[1]!, "origin")
       : null;
-    // Same fallback as resolvePrimaryDefaultBranchName: without an origin, the first remote is primary.
-    const [firstRemoteName] = remoteNamesInGitOrder;
-    const fallbackRemoteName =
-      originDefaultBranch === null &&
-      firstRemoteName !== undefined &&
-      !remoteNamesInGitOrder.includes("origin")
-        ? firstRemoteName
-        : null;
-    const defaultBranch =
-      fallbackRemoteName === null
-        ? originDefaultBranch
-        : yield* resolveDefaultBranchName(fetchCwd, fallbackRemoteName, gitDirArgs);
-    const defaultRemoteName = fallbackRemoteName ?? "origin";
+    const defaultBranch = originDefaultBranch;
+    const defaultRemoteName = "origin";
     const localBranches: Array<{ readonly ref: VcsRef; readonly lastCommit: number }> = [];
     const remoteBranches: Array<{ readonly ref: VcsRef; readonly lastCommit: number }> = [];
 
@@ -9429,6 +9547,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ],
         { concurrency: 2 },
       );
+      // When origin/HEAD is absent, each linked worktree may track a different remote's default.
+      const fallbackDefault =
+        snapshot.defaultBranch === null && snapshot.hasPrimaryRemote
+          ? yield* resolveFallbackDefaultBranchTarget(input.cwd).pipe(
+              Effect.orElseSucceed(() => null),
+            )
+          : null;
+      const effectiveDefaultBranch = snapshot.defaultBranch ?? fallbackDefault?.branchName ?? null;
+      const effectiveDefaultRemote =
+        snapshot.defaultBranch !== null ? "origin" : (fallbackDefault?.remoteName ?? null);
       const { worktreeRoot } = repositoryPaths;
       // The snapshot misses a branch created outside T3 Code until it refreshes. An unborn HEAD
       // names a branch with no ref yet, so the ref must exist before it is listed.
@@ -9442,7 +9570,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 name: currentBranch,
                 current: true,
                 isRemote: false,
-                isDefault: currentBranch === snapshot.defaultBranch,
+                isDefault: currentBranch === effectiveDefaultBranch,
                 worktreePath: worktreeRoot,
               },
             ]
@@ -9474,6 +9602,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const current = ref.name === currentBranch;
         return {
           ...ref,
+          ...(fallbackDefault === null ? {} : { isDefault: ref.name === effectiveDefaultBranch }),
           worktreePath:
             worktreeRoot === null
               ? ref.worktreePath
@@ -9487,13 +9616,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       });
       const localBranches = [...unlistedCurrentBranch, ...unlistedQueriedBranch, ...listedBranches];
       const localNames = new Set(localBranches.map((ref) => ref.name));
+      const adjustedRemoteBranches =
+        fallbackDefault === null
+          ? snapshot.remoteBranches
+          : snapshot.remoteBranches.map((ref) => ({
+              ...ref,
+              isDefault:
+                effectiveDefaultBranch !== null &&
+                effectiveDefaultRemote !== null &&
+                ref.remoteName === effectiveDefaultRemote &&
+                ref.name === `${effectiveDefaultRemote}/${effectiveDefaultBranch}`,
+            }));
       // A mixed list follows checkout's precedence for ambiguous short names.
       const remoteBranches =
         input.refKind === "local"
           ? []
           : input.includeMatchingRemoteRefs || input.refKind === "remote"
-            ? snapshot.remoteBranches
-            : snapshot.remoteBranches.filter((ref) => !localNames.has(ref.name));
+            ? adjustedRemoteBranches
+            : adjustedRemoteBranches.filter((ref) => !localNames.has(ref.name));
       const combinedBranches =
         remoteBranches.length === 0
           ? localBranches
@@ -10270,7 +10410,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const fetchRefIntoBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRefIntoBranch"] = Effect.fn(
     "GitVcsDriver.fetchRefIntoBranch",
   )(function* (input) {
-    const remoteName = input.remoteName ?? (yield* resolvePrimaryRemoteName(input.cwd));
+    const remoteName = input.remoteName ?? (yield* resolveOriginOrPrimaryRemoteName(input.cwd));
     yield* executeGit(
       "GitVcsDriver.fetchRefIntoBranch",
       input.cwd,
@@ -10303,7 +10443,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const fetchRefCommit: GitVcsDriver.GitVcsDriver["Service"]["fetchRefCommit"] = Effect.fn(
     "GitVcsDriver.fetchRefCommit",
   )(function* (input) {
-    const remoteName = input.remoteName ?? (yield* resolvePrimaryRemoteName(input.cwd));
+    const remoteName = input.remoteName ?? (yield* resolveOriginOrPrimaryRemoteName(input.cwd));
     // A private ref, not a branch (it may be checked out elsewhere) and not FETCH_HEAD (any
     // other fetch in this worktree can replace it before it is read).
     const fetchedRef = `refs/t3/fetch-ref/${yield* random.uuidV4()}`;
@@ -10608,33 +10748,45 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const remoteNames = (yield* listRemoteNames(input.cwd)).toSorted(
         (left, right) => right.length - left.length,
       );
-      // Upstream atoms read config even before the tracking ref has been fetched.
-      // Match the exact local ref: for-each-ref also returns its descendants.
-      const localBranch = yield* runGitStdout("GitVcsDriver.resolveWorktreeBaseRemote", input.cwd, [
-        "for-each-ref",
-        "--format=%(refname)\t%(upstream:remotename)\t%(upstream:remoteref)",
-        `refs/heads/${input.refName}`,
-      ]).pipe(
-        Effect.map((stdout) =>
-          stdout
-            .split("\n")
-            .map((line) => line.split("\t"))
-            .find(([refName]) => refName === `refs/heads/${input.refName}`),
-        ),
-      );
       let target: { remoteName: string; branchName: string } | null;
-      if (localBranch) {
-        // A remote of "." tracks another local branch; it is not a remote name.
-        const [, remoteName = "", merge = ""] = localBranch;
-        target =
-          remoteNames.includes(remoteName) && merge.startsWith("refs/heads/")
-            ? { remoteName, branchName: merge.slice("refs/heads/".length) }
-            : null;
+      if (input.refName.startsWith("refs/remotes/")) {
+        // Explicit remote-tracking ref bypasses local branch lookup so same-named local branches cannot redirect it.
+        target = parseRemoteRefWithRemoteNames(
+          input.refName.slice("refs/remotes/".length),
+          remoteNames,
+        );
       } else {
-        target = parseRemoteRefWithRemoteNames(input.refName, remoteNames);
+        // Upstream atoms read config even before the tracking ref has been fetched.
+        // Match the exact local ref: for-each-ref also returns its descendants.
+        const localBranch = yield* runGitStdout(
+          "GitVcsDriver.resolveWorktreeBaseRemote",
+          input.cwd,
+          [
+            "for-each-ref",
+            "--format=%(refname)\t%(upstream:remotename)\t%(upstream:remoteref)",
+            `refs/heads/${input.refName}`,
+          ],
+        ).pipe(
+          Effect.map((stdout) =>
+            stdout
+              .split("\n")
+              .map((line) => line.split("\t"))
+              .find(([refName]) => refName === `refs/heads/${input.refName}`),
+          ),
+        );
+        if (localBranch) {
+          // A remote of "." tracks another local branch; it is not a remote name.
+          const [, remoteName = "", merge = ""] = localBranch;
+          target =
+            remoteNames.includes(remoteName) && merge.startsWith("refs/heads/")
+              ? { remoteName, branchName: merge.slice("refs/heads/".length) }
+              : null;
+        } else {
+          target = parseRemoteRefWithRemoteNames(input.refName, remoteNames);
+        }
       }
       const { remoteName, branchName } = target ?? {
-        remoteName: "origin",
+        remoteName: (yield* findPrimaryRemoteName(input.cwd)) ?? "origin",
         branchName: input.refName,
       };
       // `<remote>/HEAD` is the remote's default-branch pointer, not a branch it can serve, and
