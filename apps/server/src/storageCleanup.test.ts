@@ -28,6 +28,7 @@ import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { approveLayoutCommands, layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
@@ -41,7 +42,7 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { ServerActivation } from "./serverActivation.ts";
-import { withTurnStartLease } from "./workspace/workspaceLease.ts";
+import { withTurnStartLease, withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -1349,11 +1350,18 @@ it.live.each([
     name: "keeps a task folder whose tracked checkout gains a pushed commit during the lookup",
     advances: true,
   },
-])("$name", ({ advances }) =>
+  {
+    name: "keeps a locally merged task folder when automatic cleanup cannot check a tracked pull request",
+    advances: false,
+    remoteChecksDisabled: true,
+  },
+])("$name", ({ advances, remoteChecksDisabled }) =>
   runCleanupTest(
     Effect.gen(function* () {
       const {
         service,
+        activate,
+        setSettings,
         fs,
         repo,
         command,
@@ -1406,11 +1414,46 @@ it.live.each([
       const root = taskFolder.root;
       const projectCheckout = taskFolder.projectPath;
       const trackedCheckout = taskFolder.repositories[0]!.worktreePath;
-      // Only the tracked repository's branch was pushed, reviewed and merged.
-      yield* fs.writeFileString(`${trackedCheckout}/tracked.txt`, "shipped\n");
-      yield* command(trackedCheckout, ["commit", "-am", "ship"]);
+      yield* fs.writeFileString(`${trackedCheckout}/tracked.txt`, "tracked work\n");
+      yield* command(trackedCheckout, ["commit", "-am", "tracked work"]);
       yield* command(trackedCheckout, ["push", "origin", "task"]);
       const headSha = (yield* command(trackedCheckout, ["rev-parse", "HEAD"])).stdout.trim();
+      setTaskFolders(taskFolders);
+      setThreads([
+        shell({
+          branch: "task",
+          worktreePath: projectCheckout,
+          status: "completed",
+          settledAt: at(-2 * DAY_MS),
+          createdAt: at(-3 * DAY_MS),
+          latestRunCompletedAt: at(-2 * DAY_MS),
+          updatedAt: at(-2 * DAY_MS),
+        }),
+      ]);
+
+      if (remoteChecksDisabled) {
+        setSettings({ backgroundPullRequestRefreshEnabled: false });
+        setDuringPullRequestLookup(() => Effect.die("Automatic PR refresh is disabled"));
+        yield* fs.writeFileString(`${projectCheckout}/tracked.txt`, "local merge work\n");
+        yield* command(projectCheckout, ["commit", "-am", "local merge work"]);
+        yield* command(repo, ["merge", "--no-ff", "-m", "merge project locally", "task"]);
+
+        yield* activate(Stream.empty);
+        const [report] = yield* service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runCollect,
+        );
+        expect(report).toMatchObject({ trigger: "automatic", counts: { failed: 0 } });
+        expect(report?.entries.find((entry) => entry.path === root)).toMatchObject({
+          outcome: "kept",
+        });
+        expect(yield* fs.exists(projectCheckout)).toBe(true);
+        expect(yield* fs.exists(trackedCheckout)).toBe(true);
+        return;
+      }
+
+      // Only the tracked repository's branch was pushed, reviewed and merged.
       yield* command(folder, ["fetch", "origin"]);
       yield* command(folder, ["merge", "--no-ff", "-m", "merge pull request", "origin/task"]);
       yield* command(folder, ["push", "origin", "main"]);
@@ -1429,17 +1472,6 @@ it.live.each([
           updatedAt: "2026-06-08T12:00:00.000Z",
         } as GitManager.GitBranchPullRequest,
       });
-      setTaskFolders(taskFolders);
-      setThreads([
-        shell({
-          branch: "task",
-          worktreePath: projectCheckout,
-          status: "completed",
-          createdAt: at(-3 * DAY_MS),
-          latestRunCompletedAt: at(-2 * DAY_MS),
-          updatedAt: at(-2 * DAY_MS),
-        }),
-      ]);
 
       // An outside Git client commits and pushes to the branch after the pull request merged.
       if (advances)
@@ -3929,3 +3961,280 @@ describe("settled worktree rechecks", () => {
       ),
   );
 });
+
+it.effect(
+  "removes a settled worktree merged into local main in a remote-less repo under worktreeOnMerge",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeOnMerge: true,
+        worktreeUnchanged: false,
+        worktreeOnDelete: false,
+        worktreeAfterDays: null,
+        worktreeSettledAfterDays: null,
+      });
+      fixture.setSettings({ backgroundPullRequestRefreshEnabled: false });
+      const { repo, worktree, command, fs } = fixture;
+      yield* fs.writeFileString(`${worktree}/tracked.txt`, "local merge work\n");
+      yield* command(worktree, ["commit", "-am", "local merge work"]);
+      yield* command(repo, ["merge", "--no-ff", "-m", "merge feature locally", "feature"]);
+
+      const thread = shell({
+        id: ThreadId.make("local-main-merged"),
+        branch: "feature",
+        worktreePath: worktree,
+        status: "completed",
+        settledAt: at(-2 * 60_000),
+        createdAt: at(-DAY_MS),
+        latestRunCompletedAt: at(-2 * 60_000),
+        updatedAt: at(-2 * 60_000),
+      });
+      fixture.setThreads([thread]);
+
+      const report = yield* fixture.service.runNow;
+      expect(report.entries.find((entry) => entry.threadId === thread.id)).toMatchObject({
+        outcome: "removed",
+        reason: "Merged into local branch (main)",
+      });
+      expect(yield* fs.exists(worktree)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+);
+
+it.effect("removes a settled worktree merged into local master when origin lags behind", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const fixture = yield* cleanupFixture({
+      ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+      worktreeOnMerge: true,
+      worktreeUnchanged: false,
+      worktreeOnDelete: false,
+      worktreeAfterDays: null,
+      worktreeSettledAfterDays: null,
+    });
+    fixture.setSettings({ backgroundPullRequestRefreshEnabled: false });
+    const { repo, worktree, command, fs } = fixture;
+    const originRemote = yield* fs.makeTempDirectoryScoped({
+      prefix: "cleanup-lagging-origin-",
+    });
+    yield* command(originRemote, ["init", "--bare", "-b", "main"]);
+    yield* command(repo, ["remote", "add", "origin", originRemote]);
+    yield* command(repo, ["push", "-u", "origin", "main"]);
+    yield* command(repo, ["checkout", "-b", "master"]);
+    // Commit on feature and merge locally into master without pushing to origin/main.
+    yield* fs.writeFileString(`${worktree}/tracked.txt`, "merged locally into master\n");
+    yield* command(worktree, ["commit", "-am", "merged locally into master"]);
+    yield* command(repo, ["merge", "--no-ff", "-m", "merge feature into master", "feature"]);
+
+    const thread = shell({
+      id: ThreadId.make("local-master-merged"),
+      branch: "feature",
+      worktreePath: worktree,
+      status: "completed",
+      settledAt: at(-2 * 60_000),
+      createdAt: at(-DAY_MS),
+      latestRunCompletedAt: at(-2 * 60_000),
+      updatedAt: at(-2 * 60_000),
+    });
+    fixture.setThreads([thread]);
+
+    const report = yield* fixture.service.runNow;
+    expect(report.entries.find((entry) => entry.threadId === thread.id)).toMatchObject({
+      outcome: "removed",
+      reason: "Merged into local branch (master)",
+    });
+    expect(yield* fs.exists(worktree)).toBe(false);
+  }).pipe(Effect.provide(cleanupTestLayer)),
+);
+
+it.effect(
+  "removes a completed leaf worktree merged into an active epic worktree while keeping the unmerged epic",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeOnMerge: true,
+        worktreeUnchanged: false,
+        worktreeOnDelete: false,
+        worktreeAfterDays: null,
+        worktreeSettledAfterDays: null,
+      });
+      fixture.setSettings({ backgroundPullRequestRefreshEnabled: false });
+      const { repo, worktree: leafWorktree, command, fs } = fixture;
+      const epicWorktree = `${leafWorktree}-epic`;
+      yield* command(repo, ["worktree", "add", "-b", "epic/integration", epicWorktree, "main"]);
+      // Epic makes its own unmerged commit (not on main).
+      yield* fs.writeFileString(`${epicWorktree}/epic.txt`, "epic base\n");
+      yield* command(epicWorktree, ["add", "epic.txt"]);
+      yield* command(epicWorktree, ["commit", "-m", "epic base"]);
+      // Leaf makes a commit and merges into epic/integration (still NOT on main).
+      yield* fs.writeFileString(`${leafWorktree}/tracked.txt`, "leaf work\n");
+      yield* command(leafWorktree, ["commit", "-am", "leaf work"]);
+      yield* command(epicWorktree, ["merge", "--no-ff", "-m", "merge leaf into epic", "feature"]);
+
+      const epic = shell({
+        id: ThreadId.make("epic-thread"),
+        branch: "epic/integration",
+        worktreePath: epicWorktree,
+        status: "completed",
+        settledAt: at(-5 * 60_000),
+        createdAt: at(-2 * DAY_MS),
+        latestRunCompletedAt: at(-5 * 60_000),
+        updatedAt: at(-5 * 60_000),
+      });
+      const leaf = shell({
+        id: ThreadId.make("leaf-thread"),
+        branch: "feature",
+        worktreePath: leafWorktree,
+        status: "completed",
+        settledAt: null,
+        createdAt: at(-DAY_MS),
+        latestRunCompletedAt: at(-2 * 60_000),
+        updatedAt: at(-2 * 60_000),
+        lineage: {
+          parentThreadId: epic.id,
+          rootThreadId: epic.id,
+          relationshipToParent: "subagent",
+        },
+      });
+      fixture.setThreads([leaf, epic]);
+
+      const report = yield* fixture.service.runNow;
+      expect(report.entries.find((entry) => entry.threadId === leaf.id)).toMatchObject({
+        outcome: "removed",
+        reason: "Merged into parent branch (epic/integration)",
+      });
+      expect(report.entries.find((entry) => entry.threadId === epic.id)).toMatchObject({
+        outcome: "kept",
+        reason: "No remote is configured for merged-worktree cleanup",
+      });
+      expect(yield* fs.exists(leafWorktree)).toBe(false);
+      expect(yield* fs.exists(epicWorktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+);
+
+it.effect("keeps a locally merged worktree when its merge target resets during measurement", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* pausedMeasurementFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeOnMerge: true,
+        worktreeUnchanged: false,
+        worktreeOnDelete: false,
+        worktreeAfterDays: null,
+        worktreeSettledAfterDays: null,
+      });
+      fixture.setSettings({ backgroundPullRequestRefreshEnabled: false });
+      const { repo, worktree, command, fs } = fixture;
+      yield* fs.writeFileString(`${worktree}/tracked.txt`, "reverted merge\n");
+      yield* command(worktree, ["commit", "-am", "reverted merge"]);
+      yield* command(repo, ["merge", "--no-ff", "-m", "merge feature locally", "feature"]);
+      fixture.setThreads([
+        shell({
+          id: ThreadId.make("reset-during-measure"),
+          branch: "feature",
+          worktreePath: worktree,
+          status: "completed",
+          settledAt: at(-2 * 60_000),
+          createdAt: at(-DAY_MS),
+          latestRunCompletedAt: at(-2 * 60_000),
+          updatedAt: at(-2 * 60_000),
+        }),
+      ]);
+
+      const cleanup = yield* fixture.service.runNow.pipe(Effect.forkChild);
+      yield* Deferred.await(fixture.measuring);
+      // Reset local main back before the merge while cleanup is inspecting the worktree.
+      yield* command(repo, ["reset", "--hard", "HEAD~1"]);
+      yield* Deferred.succeed(fixture.resume, undefined);
+
+      const report = yield* Fiber.join(cleanup);
+      expect(report.entries[0]).toMatchObject({
+        outcome: "kept",
+        reason: "Local merge target changed since check",
+      });
+      expect(yield* fs.exists(worktree)).toBe(true);
+    }),
+  ),
+);
+
+it.effect("keeps a task folder when its local merge target resets before removal", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeOnMerge: true,
+        worktreeUnchanged: false,
+        worktreeOnDelete: false,
+        worktreeAfterDays: null,
+        worktreeSettledAfterDays: null,
+      });
+      const { repo, worktree, command, fs } = fixture;
+      fixture.setSettings({ backgroundPullRequestRefreshEnabled: false });
+      const context = yield* Layer.build(
+        layerTaskFoldersWithGit({ workspaceRoot: repo, trackedFolders: [], thread: null }),
+      );
+      yield* Context.get(context, TaskFolderStore.TaskFolderStore).put({
+        root: worktree,
+        projectId: ProjectId.make("project-1"),
+        projectRoot: repo,
+        anchor: repo,
+        projectPath: worktree,
+        projectIsWorktree: true,
+        repositories: [],
+      });
+      fixture.setTaskFolders(Context.get(context, TaskFolders.TaskFolders));
+      yield* fs.writeFileString(`${worktree}/tracked.txt`, "merged task work\n");
+      yield* command(worktree, ["commit", "-am", "task work"]);
+      const merge = command(repo, ["merge", "--no-ff", "-m", "merge task locally", "feature"]);
+      yield* merge;
+      const thread = shell({
+        branch: "feature",
+        worktreePath: worktree,
+        status: "completed",
+        settledAt: at(-2 * 60_000),
+        createdAt: at(-DAY_MS),
+        latestRunCompletedAt: at(-2 * 60_000),
+        updatedAt: at(-2 * 60_000),
+      });
+      fixture.setThreads([thread]);
+
+      // The persisted session is checked after the initial merge proof, before taking leases.
+      const beforeLease = yield* Deferred.make<void>();
+      const resetDone = yield* Deferred.make<void>();
+      fixture.setOpenSessionCwd(worktree);
+      fixture.setSessionLive(false);
+      fixture.setOnLiveCheck(
+        Deferred.succeed(beforeLease, undefined).pipe(Effect.andThen(Deferred.await(resetDone))),
+      );
+      const reset = yield* withWorkspaceLease(
+        repo,
+        Effect.gen(function* () {
+          yield* Deferred.await(beforeLease);
+          yield* command(repo, ["reset", "--hard", "HEAD~1"]);
+          yield* Deferred.succeed(resetDone, undefined);
+        }),
+      ).pipe(Effect.forkChild);
+
+      const report = yield* fixture.service.runNow;
+      yield* Fiber.join(reset);
+      expect(report.entries.find((entry) => entry.threadId === thread.id)).toMatchObject({
+        outcome: "kept",
+        reason: "Local merge target changed since check",
+      });
+      expect(yield* fs.readFileString(`${worktree}/tracked.txt`)).toBe("merged task work\n");
+
+      yield* merge;
+      const merged = yield* fixture.service.runNow;
+      expect(merged.entries.find((entry) => entry.threadId === thread.id)).toMatchObject({
+        outcome: "removed",
+        reason: "Merged into local branch (main)",
+      });
+      expect(yield* fs.exists(worktree)).toBe(false);
+    }),
+  ),
+);
