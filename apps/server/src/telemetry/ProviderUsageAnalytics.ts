@@ -190,6 +190,8 @@ export function providerTurnProperties(
     localCommand: usage?.localCommand === true ? true : undefined,
     otherInputTokens: usage?.otherUsage?.inputTokens,
     otherOutputTokens: usage?.otherUsage?.outputTokens,
+    otherCachedInputTokens: usage?.otherUsage?.cachedInputTokens,
+    otherCacheCreationTokens: usage?.otherUsage?.cacheCreationTokens,
     ...selectionProperties(context, label),
     ...modelObservation([usage?.models], label),
     segment: context?.segment,
@@ -318,6 +320,10 @@ class RequestUsageLedger {
     const rootComplete = status === "complete";
     const otherUsage = measuredRoot.map((usage) => usage.otherUsage);
     const allOtherKnown = otherUsage.length > 0 && otherUsage.every((usage) => usage !== undefined);
+    const allOtherCachedKnown =
+      allOtherKnown && otherUsage.every((usage) => usage?.cachedInputTokens !== undefined);
+    const allOtherCacheCreationKnown =
+      allOtherKnown && otherUsage.every((usage) => usage?.cacheCreationTokens !== undefined);
     const anyRootSubagents = measuredRoot.some((usage) => usage.hasSubagents);
     const measuredChildren = childUsage.filter((usage) => usage !== undefined);
     const childStatus =
@@ -356,6 +362,12 @@ class RequestUsageLedger {
         : undefined,
       otherOutputTokens: allOtherKnown
         ? otherUsage.reduce((sum, usage) => sum + (usage?.outputTokens ?? 0), 0)
+        : undefined,
+      otherCachedInputTokens: allOtherCachedKnown
+        ? otherUsage.reduce((sum, usage) => sum + (usage?.cachedInputTokens ?? 0), 0)
+        : undefined,
+      otherCacheCreationTokens: allOtherCacheCreationKnown
+        ? otherUsage.reduce((sum, usage) => sum + (usage?.cacheCreationTokens ?? 0), 0)
         : undefined,
       nativeChildTurns: children.length,
       childUsageStatus: childStatus,

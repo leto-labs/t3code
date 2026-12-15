@@ -191,6 +191,46 @@ describe("provider usage reporting", () => {
     },
   );
 
+  it("keeps zero, absent, local-command, and ledger usage distinct", () => {
+    const properties = (usage: TurnTokenUsage | undefined) =>
+      providerTurnProperties(
+        { driver: "claudeAgent", context: context("z", "initial"), providerTurn: turn("t", usage) },
+        label,
+      );
+    expect(properties(complete(0, 0))).toMatchObject({
+      usageStatus: "complete",
+      usageReported: true,
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+    const absent = properties(undefined);
+    expect(absent).toMatchObject({ usageStatus: "unavailable", usageReported: false });
+    expect(absent).not.toHaveProperty("outputTokens");
+    expect(
+      properties(
+        complete(0, 0, {
+          localCommand: true,
+          otherUsage: {
+            inputTokens: 900,
+            outputTokens: 80,
+            cachedInputTokens: 700,
+            cacheCreationTokens: 150,
+          },
+        }),
+      ),
+    ).toMatchObject({
+      localCommand: true,
+      otherInputTokens: 900,
+      otherOutputTokens: 80,
+      otherCachedInputTokens: 700,
+      otherCacheCreationTokens: 150,
+    });
+    expect(properties(complete(74_167, 236, { reasoningTokens: 30 }))).toMatchObject({
+      outputTokens: 236,
+      reasoningTokens: 30,
+    });
+  });
+
   it("reports catalog models by slug, custom models by driver, and closed efforts only", () => {
     const routed = (model: string, variant: string) =>
       providerTurnProperties(
