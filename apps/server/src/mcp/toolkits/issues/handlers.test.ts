@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   IssueTrackerKind,
+  IssueUnavailableError,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -458,5 +459,54 @@ describe("issue toolkit handlers", () => {
       const unlinked = yield* harness.call("unlink_issue", { url: detail.url });
       expect(unlinked.wasLinked).toBe(true);
     }),
+  );
+
+  it.effect("rejects local leto-* Beads IDs in link_issue with an actionable hint", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const byKey = yield* harness.call("link_issue", { key: "leto-4f2a" }).pipe(Effect.flip);
+      expect(byKey).toMatchObject({
+        _tag: "OrchestratorMcpFailure",
+        code: "invalid_request",
+        message:
+          "Use bd / t3-fleet lease for local leto-* IDs; link_issue accepts remote GitHub/Linear keys only.",
+      });
+      const byUrl = yield* harness.call("link_issue", { url: "LETO-99b1" }).pipe(Effect.flip);
+      expect(byUrl).toMatchObject({
+        _tag: "OrchestratorMcpFailure",
+        code: "invalid_request",
+        message:
+          "Use bd / t3-fleet lease for local leto-* IDs; link_issue accepts remote GitHub/Linear keys only.",
+      });
+      expect(yield* Ref.get(harness.links)).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "rejects link_issue with an actionable hint when the project has no remote tracker",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness(
+          [],
+          Layer.mock(IssueService.IssueService)({
+            projectScope: () =>
+              Effect.fail(new IssueUnavailableError({ reason: "tracker-unsupported" })),
+          }),
+        );
+        const result = yield* harness
+          .call("link_issue", { projectId: ProjectId.make("project-no-tracker"), key: "123" })
+          .pipe(Effect.flip);
+        expect(result).toMatchObject({
+          _tag: "OrchestratorMcpFailure",
+          code: "invalid_request",
+        });
+        expect((result as { message?: string }).message).toContain(
+          "has no configured remote issue tracker",
+        );
+        expect((result as { message?: string }).message).toContain(
+          "Use bd / t3-fleet lease for local leto-* IDs",
+        );
+        expect(yield* Ref.get(harness.links)).toEqual([]);
+      }),
   );
 });

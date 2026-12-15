@@ -6,6 +6,24 @@ import {
 } from "./runtimeInstructions.ts";
 
 describe("buildRuntimeInstructions", () => {
+  it("links PRs the agent creates, takes over, or pushes to, and no others", () => {
+    const instructions = buildRuntimeInstructions({ harness: "Codex" });
+
+    assert.include(instructions, "Link each PR you create, take over, or push to");
+    assert.include(instructions, "every stack layer");
+    assert.include(
+      instructions,
+      "call link_issue ONLY for supported remote tracker issues you take on or file",
+    );
+    assert.include(instructions, "never pass local task IDs or read-only issues.");
+    assert.include(instructions, "Skip PRs you only read or review");
+    assert.include(instructions, "If linking fails, say so.");
+    assert.notInclude(instructions, "git log -1");
+    assert.notInclude(instructions, "work on");
+    // Listing linked PRs as an end-of-work check found nothing to add in audited threads.
+    assert.notInclude(instructions, "list_thread_pull_requests");
+  });
+
   it("lists a multi-folder thread's folders and leaves single-folder text unchanged", () => {
     const base = { runtimeMode: "full-access", interactionMode: "default" } as const;
     const single = buildRuntimeInstructions({ harness: "Codex" });
