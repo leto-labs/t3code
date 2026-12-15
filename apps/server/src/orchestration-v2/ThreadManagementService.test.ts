@@ -109,6 +109,37 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("workflowRun");
 });
 
+it("strips server-owned bead metadata from a client delegation request", () => {
+  const stamped = ThreadManagementService.withCreationProvenance(
+    {
+      type: "delegated_task.request",
+      commandId: CommandId.make("command:forged-delegation"),
+      parentThreadId: ThreadId.make("thread:parent"),
+      parentRunId: RunId.make("run:parent"),
+      parentNodeId: NodeId.make("node:parent"),
+      task: "Delegate",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      completionWake: "always",
+      createdBy: "agent",
+      creationSource: "mcp",
+      beadId: "forged",
+      dispatchRequestId: "forged",
+      delegatedBaseRef: "forged",
+    },
+    { createdBy: "user", creationSource: "web" },
+  );
+  expect(stamped).toMatchObject({
+    type: "delegated_task.request",
+    createdBy: "user",
+    creationSource: "web",
+  });
+  expect(stamped).not.toHaveProperty("beadId");
+  expect(stamped).not.toHaveProperty("dispatchRequestId");
+  expect(stamped).not.toHaveProperty("delegatedBaseRef");
+});
+
 const layerReceiptsTest = CommandReceiptStore.layer.pipe(
   Layer.provide(SqlitePersistence.layerMemory),
 );

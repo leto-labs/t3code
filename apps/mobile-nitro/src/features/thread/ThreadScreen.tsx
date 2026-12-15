@@ -1,3 +1,4 @@
+import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   resolveThreadWorkingStartedAt,
@@ -417,7 +418,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     error: historyError,
   } = useAtomValue(environmentThreadDetails.historyAtom(threadRef));
   const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
-  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const delegationSealed =
+    isThreadDelegationSealed(shell) || isThreadDelegationSealed(thread?.projection.thread);
+  const canOperate =
+    useEnvironmentScope(environmentId, AuthOrchestrationOperateScope) && !delegationSealed;
   const approval = requests?.approvals[0] ?? null;
   const userInput = requests?.userInputs[0] ?? null;
   const runControls = useThreadRunControls(threadRef);
@@ -484,7 +488,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   };
   const missingWorkspace = useMissingWorkspace(shell);
   const resume = async () => {
-    if (missingWorkspace !== null) return;
+    if (!canOperate || missingWorkspace !== null) return;
     await resumeThreadRun(
       threadRef,
       appAtomRegistry.get(composerSettingsAtom(threadRef)).modelSelection ?? null,
@@ -1157,9 +1161,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const pendingEntry = listsMessage ? null : (outboxEntry ?? heldEntry);
   const retryablePreparation = useMemo(
     () =>
+      !delegationSealed &&
       projection !== null &&
       workspacePreparationRetryRunIds(projection.runs, projection.turnItems).size > 0,
-    [projection],
+    [delegationSealed, projection],
   );
   const { visible: worktreeSetupSnapshot } = useWorktreeSetup({
     environmentId,
@@ -1595,7 +1600,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
               onOpen={openBrowserPreview}
             />
           ) : null}
-          {isProviderSubagent && shell ? (
+          {delegationSealed ? (
+            <Text layout={{ margin: 12, marginBottom: insets.bottom + 12 }}>
+              {m(msg("This delegated thread is sealed and read-only."))}
+            </Text>
+          ) : isProviderSubagent && shell ? (
             <View
               layout={{
                 position: "absolute",
