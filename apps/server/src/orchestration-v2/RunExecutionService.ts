@@ -1713,7 +1713,8 @@ export const layer: Layer.Layer<
             return (
               terminal.status !== "failed" ||
               (yield* Ref.get(providerThreadOwnerLost)) ||
-              !(yield* threadHasPendingBackgroundWork)
+              (pendingBackgroundProviderTurns.size === 0 &&
+                !(yield* threadHasPendingBackgroundWork))
             );
           }
           // Newly owned items depend on adapters emitting a non-terminal event before the root
@@ -2327,6 +2328,7 @@ export const layer: Layer.Layer<
           threadId: input.run.threadId,
           runId: input.run.id,
           runOrdinal: input.run.ordinal,
+          ...(input.attempt.attemptOrdinal === 1 ? { runRequestedAt: input.run.requestedAt } : {}),
           providerTurnOrdinal: input.providerTurnOrdinal,
           ...(input.nativeThreadHasTurns === undefined
             ? {}

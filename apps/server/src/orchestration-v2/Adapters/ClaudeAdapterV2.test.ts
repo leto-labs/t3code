@@ -10367,6 +10367,960 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("records serviceTier and turnTiming breakdown on completed Claude provider turns", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const requestedAt = yield* DateTime.now;
+      yield* TestClock.adjust("250 millis");
+      const now = yield* DateTime.now;
+      yield* harness.runtime.startTurn({
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("claude-timing-attempt"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make(ClaudeAdapterV2.CLAUDE_PROVIDER),
+            model: "claude-opus-4-6",
+            options: [{ id: "fastMode", value: true }],
+          },
+          text: "Check timing",
+          attachments: [],
+        }),
+        runRequestedAt: requestedAt,
+      });
+      yield* TestClock.adjust("500 millis");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "stream_event",
+          event: {
+            type: "message_start",
+            message: {
+              id: "msg_timing_1",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: {
+                input_tokens: 100,
+                output_tokens: 0,
+                speed: "fast",
+              },
+            },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000301",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "stream_event",
+          event: {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "Running tool" },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000302",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* TestClock.adjust("500 millis");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            id: "msg_timing_1",
+            type: "message",
+            role: "assistant",
+            model: "claude-opus-4-6",
+            content: [
+              { type: "tool_use", id: "toolu_timing_1", name: "Bash", input: { command: "pwd" } },
+            ],
+            stop_reason: "tool_use",
+            stop_sequence: null,
+            usage: { input_tokens: 100, output_tokens: 40 },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000303",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            id: "msg_timing_1",
+            type: "message",
+            role: "assistant",
+            model: "claude-opus-4-6",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_timing_2",
+                name: "Read",
+                input: { file_path: "/workspace/README.md" },
+              },
+            ],
+            stop_reason: "tool_use",
+            stop_sequence: null,
+            usage: { input_tokens: 100, output_tokens: 40 },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000313",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* TestClock.adjust("2 seconds");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: "toolu_timing_1", content: "/workspace" },
+              { type: "tool_result", tool_use_id: "toolu_timing_2", content: "# readme" },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000304",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* TestClock.adjust("1 second");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "stream_event",
+          event: {
+            type: "message_start",
+            message: {
+              id: "msg_timing_2",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: { input_tokens: 200, output_tokens: 0, speed: "fast" },
+            },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000305",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "stream_event",
+          event: {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "Done." },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000306",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000307",
+          result: "Done.",
+          modelUsage: {
+            "claude-opus-4-6": {
+              inputTokens: 200,
+              outputTokens: 100,
+              cacheReadInputTokens: 0,
+              cacheCreationInputTokens: 0,
+              webSearchRequests: 0,
+              costUSD: 0,
+              contextWindow: 200_000,
+              maxOutputTokens: 32_000,
+            },
+          },
+        }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const completed = harness.events.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.equal(completed?.type, "provider_turn.updated");
+      if (completed?.type === "provider_turn.updated") {
+        assert.equal(completed.providerTurn.serviceTier, "fast");
+        assert.isDefined(completed.providerTurn.turnTiming);
+        assert.equal(completed.providerTurn.turnTiming?.queueMs, 250);
+        assert.equal(completed.providerTurn.turnTiming?.apiCallCount, 2);
+        assert.isAtLeast(completed.providerTurn.turnTiming?.inferenceMs ?? 0, 1_500);
+        assert.isAtLeast(completed.providerTurn.turnTiming?.toolMs ?? 0, 1_500);
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "keeps parallel tool_use timing open across sibling stream_event frames and tracks foreground Agent subagentWaitMs",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("claude-parallel-subagent-timing"),
+            text: "Run parallel tools and a foreground Agent",
+            attachments: [],
+          }),
+        );
+        // Call 1: [0..1000] inference -> starts Bash (toolu_par_1) at 1000
+        yield* TestClock.adjust("400 millis");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "message_start",
+              message: {
+                id: "msg_par_1",
+                type: "message",
+                role: "assistant",
+                model: "claude-opus-4-6",
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 100, output_tokens: 0 },
+              },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000401",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "tool_use", id: "toolu_par_1", name: "Bash", input: {} },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000402",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* TestClock.adjust("600 millis");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            message: {
+              id: "msg_par_1",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [
+                { type: "tool_use", id: "toolu_par_1", name: "Bash", input: { command: "pwd" } },
+              ],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: { input_tokens: 100, output_tokens: 20 },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000403",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        // 1500ms into toolu_par_1, a sibling tool_use block in the SAME msg_par_1 streams its JSON.
+        // This must NOT flip toolMs back to inferenceMs or clear toolu_par_1.
+        yield* TestClock.adjust("1500 millis");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "content_block_start",
+              index: 1,
+              content_block: { type: "tool_use", id: "toolu_par_2", name: "Read", input: {} },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000404",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "content_block_delta",
+              index: 1,
+              delta: { type: "input_json_delta", partial_json: '{"file_path":"/tmp/a"}' },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000405",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* TestClock.adjust("1500 millis");
+        // Total toolMs for toolu_par_1 = 3000ms [1000..4000]
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "user",
+            message: {
+              role: "user",
+              content: [{ type: "tool_result", tool_use_id: "toolu_par_1", content: "/workspace" }],
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000406",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        // Call 2: [4000..5000] inference (1000ms) -> foreground Agent (toolu_agent_fg) [5000..10000] (5000ms)
+        yield* TestClock.adjust("1 second");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "message_start",
+              message: {
+                id: "msg_par_2",
+                type: "message",
+                role: "assistant",
+                model: "claude-opus-4-6",
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 150, output_tokens: 0 },
+              },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000407",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            message: {
+              id: "msg_par_2",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "toolu_agent_fg",
+                  name: "Agent",
+                  input: { description: "Inspect code", prompt: "Inspect" },
+                },
+              ],
+              stop_reason: "tool_use",
+              stop_sequence: null,
+              usage: { input_tokens: 150, output_tokens: 30 },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000408",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* TestClock.adjust("5 seconds");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "user",
+            message: {
+              role: "user",
+              content: [
+                { type: "tool_result", tool_use_id: "toolu_agent_fg", content: "All good" },
+              ],
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000409",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        // Call 3: [10000..11000] (1000ms) -> backgrounded Agent closes subagentWaitMs on is_backgrounded
+        yield* TestClock.adjust("1 second");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "message_start",
+              message: {
+                id: "msg_par_3",
+                type: "message",
+                role: "assistant",
+                model: "claude-opus-4-6",
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 200, output_tokens: 0 },
+              },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000410",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            message: {
+              id: "msg_par_3",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "toolu_agent_bg_later",
+                  name: "Agent",
+                  input: { description: "Background later", prompt: "Work" },
+                },
+              ],
+              stop_reason: "tool_use",
+              stop_sequence: null,
+              usage: { input_tokens: 200, output_tokens: 30 },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000411",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* TestClock.adjust("1 second");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_started",
+            task_id: "task-bg-later",
+            tool_use_id: "toolu_agent_bg_later",
+            description: "Background later",
+            is_backgrounded: true,
+            uuid: "00000000-0000-4000-8000-000000000412",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* TestClock.adjust("1 second");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "text", text: "Finished." },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000413",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000414",
+            result: "Finished.",
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        const completed = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completed?.type, "provider_turn.updated");
+        if (completed?.type === "provider_turn.updated") {
+          assert.equal(completed.providerTurn.turnTiming?.toolMs, 3_000);
+          assert.equal(completed.providerTurn.turnTiming?.subagentWaitMs, 6_000);
+          assert.equal(completed.providerTurn.turnTiming?.inferenceMs, 3_000);
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "routes Claude system:api_retry into retryMs and canUseTool AskUserQuestion into userWaitMs",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("claude-retry-userwait-timing"),
+            text: "Retry then ask user",
+            attachments: [],
+          }),
+        );
+        // Pre-token retry [0..1000] + retry backoff [1000..5000] = 5000ms retryMs
+        yield* TestClock.adjust("1 second");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "api_retry",
+            attempt: 1,
+            max_retries: 3,
+            retry_delay_ms: 4_000,
+            error_status: 429,
+            error: "rate_limit",
+            uuid: "00000000-0000-4000-8000-000000000501",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        // Subagent message_start arriving mid-retry must NOT prematurely end the root turn's retryMs.
+        yield* TestClock.adjust("1 second");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "message_start",
+              message: {
+                id: "msg_child_during_retry",
+                type: "message",
+                role: "assistant",
+                model: "claude-sonnet-4-6",
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 50, output_tokens: 0 },
+              },
+            },
+            parent_tool_use_id: "toolu_unrelated_child",
+            uuid: "00000000-0000-4000-8000-000000000511",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* TestClock.adjust("3 seconds");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "message_start",
+              message: {
+                id: "msg_ru_1",
+                type: "message",
+                role: "assistant",
+                model: "claude-opus-4-6",
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 100, output_tokens: 0 },
+              },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000502",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        // Inference [5000..6000] (1000ms) -> AskUserQuestion user wait [6000..11000] (5000ms)
+        yield* TestClock.adjust("1 second");
+        const askFiber = yield* Effect.promise(() =>
+          harness.getOpenedOptions()!.canUseTool!(
+            "AskUserQuestion",
+            {
+              questions: [
+                {
+                  question: "Pick a target",
+                  header: "Target",
+                  options: [{ label: "prod", description: "Production" }],
+                  multiSelect: false,
+                },
+              ],
+            },
+            {
+              signal: new AbortController().signal,
+              toolUseID: "toolu_ask_timing",
+              requestId: "req_ask_timing",
+            },
+          ),
+        ).pipe(Effect.forkScoped);
+        const requestEvent = yield* Queue.take(harness.runtimeRequestReceipts);
+        yield* TestClock.adjust("5 seconds");
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: requestEvent.runtimeRequest.id,
+          answers: { "Pick a target": "prod" },
+        });
+        yield* Fiber.join(askFiber);
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "user",
+            message: {
+              role: "user",
+              content: [{ type: "tool_result", tool_use_id: "toolu_ask_timing", content: "prod" }],
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000503",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* TestClock.adjust("1 second");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "message_start",
+              message: {
+                id: "msg_ru_2",
+                type: "message",
+                role: "assistant",
+                model: "claude-opus-4-6",
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 150, output_tokens: 0 },
+              },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000504",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "text", text: "Deploying to prod." },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000505",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000506",
+            result: "Deploying to prod.",
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        const completed = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completed?.type, "provider_turn.updated");
+        if (completed?.type === "provider_turn.updated") {
+          assert.equal(completed.providerTurn.turnTiming?.retryMs, 5_000);
+          assert.equal(completed.providerTurn.turnTiming?.userWaitMs, 5_000);
+          assert.equal(completed.providerTurn.turnTiming?.inferenceMs, 2_000);
+          assert.equal(completed.providerTurn.turnTiming?.toolMs, 0);
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    {
+      case: "echo arrives during retry",
+      mode: "during" as const,
+      expectedRetryMs: 4_000,
+      expectedInferenceMs: 2_000,
+    },
+    {
+      case: "echo arrives after retry recovery",
+      mode: "after" as const,
+      expectedRetryMs: 4_000,
+      expectedInferenceMs: 2_000,
+    },
+    {
+      case: "two retries each preceded by buffered message_start before echo",
+      mode: "two_retries" as const,
+      expectedRetryMs: 8_000,
+      expectedInferenceMs: 3_000,
+      expectedTtftMsP50: 750,
+    },
+    {
+      case: "buffered non-synthetic assistant snapshot before retry",
+      mode: "assistant_snapshot" as const,
+      expectedRetryMs: 4_000,
+      expectedInferenceMs: 2_000,
+      expectedTtftMsP50: 500,
+    },
+    {
+      case: "buffered streamed text before retry with echo during retry",
+      mode: "streamed_text_during" as const,
+      expectedRetryMs: 4_000,
+      expectedInferenceMs: 2_000,
+      expectedTtftMsP50: 750,
+    },
+    {
+      case: "buffered streamed text before retry with echo after recovery",
+      mode: "streamed_text_after" as const,
+      expectedRetryMs: 4_000,
+      expectedInferenceMs: 2_000,
+      expectedTtftMsP50: 750,
+    },
+  ] as const)(
+    "does not let a prompt-echo-buffered message_start close a newer Claude api_retry ($case)",
+    ({ mode, expectedRetryMs, expectedInferenceMs, ...rest }) =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        // Turn 1 establishes early prompt-echo mode (`liveQuery.promptEchoMode = "early"`).
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("claude-buffered-echo-retry-setup"),
+            providerTurnOrdinal: 1,
+            text: "Establish early echo mode",
+            attachments: [],
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "user",
+            message: { role: "user", content: "Establish early echo mode" },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000599",
+            user_message_uuid: harness.promptUuid(0),
+            session_id: WAKE_NATIVE_SESSION,
+          } as never),
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000600",
+            result: "Ready.",
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+
+        // Turn 2: promptEchoMode is now "early", so frames before prompt echo are buffered.
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("claude-buffered-echo-retry-timing"),
+            providerTurnOrdinal: 2,
+            text: "Buffered frame before retry",
+            attachments: [],
+          }),
+        );
+        // t=500: root frame arrives before prompt echo and is buffered in heldRootFrames.
+        yield* TestClock.adjust("500 millis");
+        yield* harness.offerAndWait(
+          mode === "assistant_snapshot"
+            ? claudeSdkFrame({
+                type: "assistant",
+                message: {
+                  id: "msg_buffered_snapshot",
+                  type: "message",
+                  role: "assistant",
+                  model: "claude-opus-4-6",
+                  content: [{ type: "text", text: "Partial before retry." }],
+                  stop_reason: null,
+                  stop_sequence: null,
+                  usage: { input_tokens: 100, output_tokens: 10 },
+                },
+                parent_tool_use_id: null,
+                uuid: "00000000-0000-4000-8000-000000000601",
+                session_id: WAKE_NATIVE_SESSION,
+              })
+            : claudeSdkFrame({
+                type: "stream_event",
+                event: {
+                  type: "message_start",
+                  message: {
+                    id: "msg_buffered_old",
+                    type: "message",
+                    role: "assistant",
+                    model: "claude-opus-4-6",
+                    content: [],
+                    stop_reason: null,
+                    stop_sequence: null,
+                    usage: { input_tokens: 100, output_tokens: 0 },
+                  },
+                },
+                parent_tool_use_id: null,
+                uuid: "00000000-0000-4000-8000-000000000601",
+                session_id: WAKE_NATIVE_SESSION,
+              }),
+        );
+        // t=750 (for streamed_text_* and two_retries): buffered content_block_start arrives before retry.
+        if (
+          mode === "streamed_text_during" ||
+          mode === "streamed_text_after" ||
+          mode === "two_retries"
+        ) {
+          yield* TestClock.adjust("250 millis");
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "stream_event",
+              event: {
+                type: "content_block_start",
+                index: 0,
+                content_block: { type: "text", text: "Early token before retry." },
+              },
+              parent_tool_use_id: null,
+              uuid: "00000000-0000-4000-8000-000000000609",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* TestClock.adjust("250 millis");
+        } else {
+          // t=1000: api_retry arrives (not gated by prompt echo) and starts retryMs.
+          yield* TestClock.adjust("500 millis");
+        }
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "api_retry",
+            attempt: 1,
+            max_retries: 3,
+            retry_delay_ms: 4_000,
+            error_status: 429,
+            error: "rate_limit",
+            uuid: "00000000-0000-4000-8000-000000000602",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        const promptEchoFrame = claudeSdkFrame({
+          type: "user",
+          message: { role: "user", content: "Buffered frame before retry" },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000606",
+          user_message_uuid: harness.promptUuid(1),
+          session_id: WAKE_NATIVE_SESSION,
+        } as never);
+        const postRetryStartFrame = claudeSdkFrame({
+          type: "stream_event",
+          event: {
+            type: "message_start",
+            message: {
+              id: "msg_after_retry",
+              type: "message",
+              role: "assistant",
+              model: "claude-opus-4-6",
+              content: [],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: { input_tokens: 100, output_tokens: 0 },
+            },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000603",
+          session_id: WAKE_NATIVE_SESSION,
+        });
+        if (mode === "during" || mode === "assistant_snapshot" || mode === "streamed_text_during") {
+          // t=2000: prompt echo releases buffered message_start while retry is active -> t=5000 recovery.
+          yield* TestClock.adjust("1 second");
+          yield* harness.offerAndWait(promptEchoFrame);
+          yield* TestClock.adjust("3 seconds");
+          yield* harness.offerAndWait(postRetryStartFrame);
+          yield* TestClock.adjust("1 second");
+        } else if (mode === "after" || mode === "streamed_text_after") {
+          // t=5000: recovery arrives first (closing retry) -> t=5500 prompt echo confirms buffered frame -> t=6000 complete.
+          yield* TestClock.adjust("4 seconds");
+          yield* harness.offerAndWait(postRetryStartFrame);
+          yield* TestClock.adjust("500 millis");
+          yield* harness.offerAndWait(promptEchoFrame);
+          yield* TestClock.adjust("500 millis");
+        } else {
+          // Two 4s retries each preceded by a buffered 1s inference interval before echo arrives:
+          // [0..1000] inf1 (token at 750ms) -> [1000..5000] retry1 -> [5000..6000] inf2 (post-retry token at 5100ms, TTFT suppressed)
+          // -> [6000..10000] retry2 -> [10000..11000] inf3
+          yield* TestClock.adjust("4 seconds");
+          yield* harness.offerAndWait(postRetryStartFrame);
+          yield* TestClock.adjust("100 millis");
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "stream_event",
+              event: {
+                type: "content_block_start",
+                index: 0,
+                content_block: { type: "text", text: "Post-retry-1 token before retry 2." },
+              },
+              parent_tool_use_id: null,
+              uuid: "00000000-0000-4000-8000-000000000610",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* TestClock.adjust("900 millis");
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "api_retry",
+              attempt: 2,
+              max_retries: 3,
+              retry_delay_ms: 4_000,
+              error_status: 429,
+              error: "rate_limit",
+              uuid: "00000000-0000-4000-8000-000000000607",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* TestClock.adjust("4 seconds");
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "stream_event",
+              event: {
+                type: "message_start",
+                message: {
+                  id: "msg_after_retry_2",
+                  type: "message",
+                  role: "assistant",
+                  model: "claude-opus-4-6",
+                  content: [],
+                  stop_reason: null,
+                  stop_sequence: null,
+                  usage: { input_tokens: 100, output_tokens: 0 },
+                },
+              },
+              parent_tool_use_id: null,
+              uuid: "00000000-0000-4000-8000-000000000608",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* TestClock.adjust("500 millis");
+          yield* harness.offerAndWait(promptEchoFrame);
+          yield* TestClock.adjust("500 millis");
+        }
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: {
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "text", text: "Recovered." },
+            },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000604",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000605",
+            result: "Recovered.",
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        const completed = harness.events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.equal(completed?.type, "provider_turn.updated");
+        if (completed?.type === "provider_turn.updated") {
+          assert.equal(completed.providerTurn.turnTiming?.retryMs, expectedRetryMs);
+          assert.equal(completed.providerTurn.turnTiming?.inferenceMs, expectedInferenceMs);
+          if ("expectedTtftMsP50" in rest) {
+            assert.equal(completed.providerTurn.turnTiming?.ttftMsP50, rest.expectedTtftMsP50);
+          }
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   describe("ClaudeAdapterV2 resumed modelUsage ledger", () => {
     const lastProviderTurnUsage = (
       events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
@@ -17027,6 +17981,771 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       uuid: input.uuid,
       session_id: WAKE_NATIVE_SESSION,
     });
+
+  it.effect.each([
+    "live",
+    "transcript",
+    "partial transcript",
+    "transcript unavailable on reopen",
+  ] as const)(
+    "publishes cumulative native subagent telemetry across SendMessage using %s usage",
+    (source) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const configDir = yield* fileSystem.makeTempDirectoryScoped();
+        const taskId = "task-native-usage";
+        const launch = "toolu-native-usage";
+        const sendMessage = "toolu-send-native-usage";
+        const liveModel = "claude-native-live";
+        const diskModel = "claude-native-transcript";
+        const transcriptDir = NodePath.join(
+          configDir,
+          "projects",
+          "-workspace",
+          WAKE_NATIVE_SESSION,
+          "subagents",
+        );
+        const transcript = NodePath.join(transcriptDir, `agent-${taskId}.jsonl`);
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        const turnInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-native-usage"),
+          text: "Audit the recent commits, then follow up.",
+          attachments: [],
+        });
+        yield* harness.runtime.startTurn(turnInput);
+        let sequence = 0;
+        const uuid = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`;
+        const assistant = (
+          message: object,
+          parentToolUseId: string | null = launch,
+          request: object = {},
+        ) =>
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: parentToolUseId,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            ...request,
+            message: { role: "assistant", content: [], ...message },
+          });
+        const usage = (input: number, cache: number, creation: number, output: number) => ({
+          input_tokens: input,
+          cache_read_input_tokens: cache,
+          cache_creation_input_tokens: creation,
+          output_tokens: output,
+        });
+        const ledgerUsage = (input: number, cache: number, creation: number, output: number) => ({
+          inputTokens: input,
+          cacheReadInputTokens: cache,
+          cacheCreationInputTokens: creation,
+          outputTokens: output,
+          webSearchRequests: 0,
+          costUSD: 0,
+          contextWindow: 200_000,
+          maxOutputTokens: 32_000,
+        });
+        const firstLive = { id: "msg-one", model: liveModel };
+        yield* harness.offerAndWait(assistant({ ...firstLive, usage: usage(3, 10, 4, 2) }));
+        yield* harness.offerAndWait(
+          makeSubagentTaskStartedFrame({ taskId, toolUseId: launch, uuid: uuid() }),
+        );
+        yield* harness.offerAndWait(
+          assistant({ ...firstLive, usage: usage(2, 15, 0, 7) }, launch, { request_id: "req-1" }),
+        );
+        yield* harness.offerAndWait(
+          assistant({ ...firstLive, usage: usage(2, 14, 0, 6) }, launch, { requestId: "req-1" }),
+        );
+        yield* harness.offerAndWait(
+          assistant({
+            id: "msg-synthetic",
+            model: "<synthetic>",
+            usage: usage(100, 100, 100, 100),
+          }),
+        );
+        const expected = (
+          inputTokens: number,
+          cachedInputTokens: number,
+          cacheCreationTokens: number,
+          outputTokens: number,
+        ) => ({
+          inputTokens,
+          cachedInputTokens,
+          cacheCreationTokens,
+          outputTokens,
+          includedInParentTurnUsage: true,
+        });
+        const latestChild = () =>
+          harness.events.findLast((event) => event.type === "subagent.updated")?.subagent;
+        yield* harness.until(() => latestChild()?.tokenUsage?.outputTokens === 7);
+        assert.deepInclude(latestChild(), {
+          status: "running",
+          executedModel: liveModel,
+          executionInstanceId: turnInput.modelSelection.instanceId,
+          tokenUsage: expected(22, 15, 4, 7),
+        });
+
+        const line = (
+          id: string,
+          requestId: string,
+          model: string,
+          tokens: ReturnType<typeof usage>,
+        ) =>
+          JSON.stringify({
+            type: "assistant",
+            uuid: uuid(),
+            requestId,
+            message: { id, model, content: [{ type: "text", text: "Audit" }], usage: tokens },
+          }) + "\n";
+        const initialDisk =
+          line("msg-one", "req-1", diskModel, usage(5, 20, 6, 3)) +
+          line("msg-one", "req-1", diskModel, usage(4, 21, 0, 8)) +
+          line("msg-one", "req-2", diskModel, usage(2, 3, 1, 4)) +
+          line("msg-placeholder", "req-3", "<synthetic>", usage(500, 500, 500, 500));
+        if (source !== "live") {
+          yield* fileSystem.makeDirectory(transcriptDir, { recursive: true });
+          yield* fileSystem.writeFileString(transcript, initialDisk);
+        }
+        const settle = (toolUseId: string, summary: string) =>
+          makeSubagentNotificationFrame({ taskId, toolUseId, summary, uuid: uuid() });
+        yield* harness.offerAndWait(settle(launch, "Initial audit."));
+        yield* harness.until(() => latestChild()?.status === "completed");
+        const first = latestChild();
+        const firstTokenUsage =
+          source === "live" ? expected(22, 15, 4, 7) : expected(38, 24, 7, 12);
+        assert.deepInclude(first, {
+          executedModel: source === "live" ? liveModel : diskModel,
+          tokenUsage: firstTokenUsage,
+        });
+
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: uuid(),
+            result: "Initial audit.",
+            modelUsage: { [turnInput.modelSelection.model]: ledgerUsage(1, 0, 0, 1) },
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        const followUpTurn = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: { ...harness.providerThread, status: "active" },
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-native-usage-follow-up"),
+          text: "Check one more commit.",
+          attachments: [],
+          providerTurnOrdinal: 2,
+          nativeThreadHasTurns: true,
+        });
+        if (source === "transcript unavailable on reopen") yield* fileSystem.remove(transcript);
+        const firstTurnEventCount = harness.events.length;
+        yield* harness.runtime.startTurn(followUpTurn);
+        yield* harness.offerAndWait(
+          assistant(
+            {
+              id: "msg-root-send",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendMessage,
+                  name: "SendMessage",
+                  input: { to: taskId, message: "Check one more commit." },
+                },
+              ],
+            },
+            null,
+          ),
+        );
+        yield* harness.offerAndWait(
+          makeSubagentTaskStartedFrame({ taskId, toolUseId: sendMessage, uuid: uuid() }),
+        );
+        yield* harness.until(() => latestChild()?.status === "running");
+        assert.equal(latestChild()?.id, first?.id);
+        assert.equal(latestChild()?.runId, followUpTurn.runId);
+        assert.deepEqual(latestChild()?.tokenUsage, firstTokenUsage);
+        yield* harness.offerAndWait(
+          assistant({ id: "msg-two", model: liveModel, usage: usage(8, 2, 0, 5) }),
+        );
+        const followUpLiveUsage = expected(
+          firstTokenUsage.inputTokens + 10,
+          firstTokenUsage.cachedInputTokens + 2,
+          firstTokenUsage.cacheCreationTokens,
+          firstTokenUsage.outputTokens + 5,
+        );
+        yield* harness.until(
+          () =>
+            latestChild()?.executedModel === liveModel &&
+            latestChild()?.tokenUsage?.inputTokens === followUpLiveUsage.inputTokens,
+        );
+        assert.deepEqual(latestChild()?.tokenUsage, followUpLiveUsage);
+        const followUpDisk = line("msg-two", "req-4", diskModel, usage(11, 5, 0, 6));
+        if (source === "partial transcript") {
+          const filler = `${JSON.stringify({ type: "progress", padding: "x".repeat(3_500_000) })}\n`;
+          yield* fileSystem.writeFileString(transcript, filler.repeat(5) + followUpDisk, {
+            flag: "a",
+          });
+        }
+        yield* harness.offerAndWait(settle(sendMessage, "Follow-up audit."));
+        yield* harness.until(() => latestChild()?.result === "Follow-up audit.");
+        assert.equal(latestChild()?.id, first?.id);
+        assert.deepInclude(latestChild(), {
+          status: "completed",
+          executedModel: liveModel,
+          executionInstanceId: followUpTurn.modelSelection.instanceId,
+          tokenUsage: followUpLiveUsage,
+        });
+        if (source === "transcript") {
+          yield* fileSystem.writeFileString(transcript, followUpDisk, { flag: "a" });
+        }
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: uuid(),
+            result: "Audit complete.",
+            usage: usage(2, 3, 4, 5),
+            modelUsage: {
+              [turnInput.modelSelection.model]: ledgerUsage(3, 3, 4, 6),
+              [liveModel]: ledgerUsage(1, 6, 2, 8),
+            },
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        const refreshedFromDisk = source === "transcript" || source === "partial transcript";
+        assert.deepInclude(latestChild(), {
+          executedModel: refreshedFromDisk ? diskModel : liveModel,
+          tokenUsage: refreshedFromDisk ? expected(54, 29, 7, 18) : followUpLiveUsage,
+        });
+        const providerTurns = harness.events
+          .slice(firstTurnEventCount)
+          .flatMap((event) => (event.type === "provider_turn.updated" ? [event.providerTurn] : []));
+        assert.lengthOf(new Set(providerTurns.map((turn) => turn.id)), 1);
+        assert.isTrue(providerTurns.every((turn) => turn.nodeId === followUpTurn.rootNodeId));
+        assert.deepEqual(providerTurns.at(-1)?.turnTokenUsage?.otherUsage, {
+          inputTokens: 9,
+          cachedInputTokens: 6,
+          cacheCreationTokens: 2,
+          outputTokens: 8,
+        });
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "omits partial tokenUsage on a post-restart SendMessage reopen when the transcript is unavailable",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const configDir = yield* fileSystem.makeTempDirectoryScoped();
+        const taskId = "task-restart-missing-transcript";
+        const sendMessage = "toolu-send-after-restart";
+        const liveModel = "claude-native-live";
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        const turnInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: { ...harness.providerThread, status: "active" },
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-restart-missing-transcript"),
+          text: "Follow up on the prior subagent after restart.",
+          attachments: [],
+          providerTurnOrdinal: 2,
+          nativeThreadHasTurns: true,
+        });
+        yield* harness.runtime.startTurn(turnInput);
+        let sequence = 0;
+        const uuid = () => `00000000-0000-4000-8001-${String(++sequence).padStart(12, "0")}`;
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-root-send-restart",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendMessage,
+                  name: "SendMessage",
+                  input: { to: taskId, message: "Continue." },
+                },
+              ],
+            },
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeSubagentTaskStartedFrame({ taskId, toolUseId: sendMessage, uuid: uuid() }),
+        );
+        const latestChild = () =>
+          harness.events.findLast((event) => event.type === "subagent.updated")?.subagent;
+        yield* harness.until(() => latestChild()?.status === "running");
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: sendMessage,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-wake-two",
+              model: liveModel,
+              content: [],
+              usage: {
+                input_tokens: 8,
+                cache_read_input_tokens: 2,
+                cache_creation_input_tokens: 0,
+                output_tokens: 5,
+              },
+            },
+          }),
+        );
+        yield* harness.until(() => latestChild()?.executedModel === liveModel);
+        assert.isUndefined(latestChild()?.tokenUsage);
+        yield* harness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId,
+            toolUseId: sendMessage,
+            summary: "Follow-up complete.",
+            uuid: uuid(),
+          }),
+        );
+        yield* harness.until(() => latestChild()?.status === "completed");
+        assert.deepInclude(latestChild(), {
+          status: "completed",
+          executedModel: liveModel,
+          executionInstanceId: turnInput.modelSelection.instanceId,
+        });
+        assert.isUndefined(latestChild()?.tokenUsage);
+        const subagentUpdates = harness.events.flatMap((event) =>
+          event.type === "subagent.updated" ? [event.subagent] : [],
+        );
+        assert.isTrue(subagentUpdates.every((subagent) => subagent.tokenUsage === undefined));
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "reconciles post-restart SendMessage usage without double counting Wake 2 or promoting stale Wake 1 transcripts",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const configDir = yield* fileSystem.makeTempDirectoryScoped();
+        const transcriptDir = NodePath.join(
+          configDir,
+          "projects",
+          "-workspace",
+          WAKE_NATIVE_SESSION,
+          "subagents",
+        );
+        yield* fileSystem.makeDirectory(transcriptDir, { recursive: true });
+        const line = (id: string, requestId: string, model: string, output: number) =>
+          JSON.stringify({
+            type: "assistant",
+            uuid: `uuid-${id}-${requestId}`,
+            requestId,
+            message: {
+              id,
+              model,
+              content: [{ type: "text", text: "Audit" }],
+              usage: { input_tokens: 1, output_tokens: output },
+            },
+          }) + "\n";
+
+        // Case 1: transcript already contains Wake 1 (100) + Wake 2 (5) when recovery runs.
+        const taskAlreadyFlushed = "task-restart-already-flushed";
+        const launchFlushed = "toolu-launch-flushed";
+        const sendFlushed = "toolu-send-flushed";
+        const wake1Model = "claude-wake1-disk";
+        const wake2LiveModel = "claude-wake2-live";
+        const wake2DiskModel = "claude-wake2-disk";
+        yield* fileSystem.writeFileString(
+          NodePath.join(transcriptDir, `agent-${taskAlreadyFlushed}.jsonl`),
+          line("msg-w1", "req-w1", wake1Model, 100) + line("msg-w2", "req-w2", wake2DiskModel, 5),
+        );
+        const flushedHarness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+          subagentLaunchToolUseId: launchFlushed,
+        });
+        yield* flushedHarness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: flushedHarness.threadId,
+            providerThread: { ...flushedHarness.providerThread, status: "active" },
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-restart-already-flushed"),
+            text: "Continue subagent after restart.",
+            attachments: [],
+            providerTurnOrdinal: 2,
+            nativeThreadHasTurns: true,
+          }),
+        );
+        let sequence = 0;
+        const uuid = () => `00000000-0000-4000-8002-${String(++sequence).padStart(12, "0")}`;
+        const latestIn = (harness: Effect.Success<typeof makeWakeHarness>, taskId: string) => {
+          const event = harness.events.findLast(
+            (
+              entry,
+            ): entry is Extract<
+              ProviderAdapter.ProviderAdapterV2Event,
+              { readonly type: "subagent.updated" }
+            > =>
+              entry.type === "subagent.updated" &&
+              entry.subagent.nativeTaskRef?.nativeId === taskId,
+          );
+          return event?.subagent;
+        };
+
+        yield* flushedHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-root-restart-flushed",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendFlushed,
+                  name: "SendMessage",
+                  input: { to: taskAlreadyFlushed, message: "Continue." },
+                },
+              ],
+            },
+          }),
+        );
+        yield* flushedHarness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId: taskAlreadyFlushed,
+            toolUseId: sendFlushed,
+            uuid: uuid(),
+          }),
+        );
+        yield* flushedHarness.until(
+          () => latestIn(flushedHarness, taskAlreadyFlushed)?.status === "running",
+        );
+        yield* flushedHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: launchFlushed,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-w2",
+              model: wake2LiveModel,
+              content: [],
+              usage: { input_tokens: 1, output_tokens: 5 },
+            },
+          }),
+        );
+        yield* flushedHarness.until(
+          () => latestIn(flushedHarness, taskAlreadyFlushed)?.executedModel === wake2LiveModel,
+        );
+        assert.isUndefined(latestIn(flushedHarness, taskAlreadyFlushed)?.tokenUsage);
+        yield* flushedHarness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId: taskAlreadyFlushed,
+            toolUseId: sendFlushed,
+            summary: "Done flushed.",
+            uuid: uuid(),
+          }),
+        );
+        yield* flushedHarness.until(
+          () => latestIn(flushedHarness, taskAlreadyFlushed)?.status === "completed",
+        );
+        // Reconciles to exact 105 (not double-counted 110).
+        assert.deepInclude(latestIn(flushedHarness, taskAlreadyFlushed), {
+          executedModel: wake2DiskModel,
+          tokenUsage: { inputTokens: 2, outputTokens: 105, includedInParentTurnUsage: true },
+        });
+
+        // Case 2: Wake-1-only transcript is restored before Wake 2 settles; must not override Wake 2 live model.
+        const taskStaleDisk = "task-restart-stale-disk";
+        const sendStale = "toolu-send-stale";
+        const staleTranscript = NodePath.join(transcriptDir, `agent-${taskStaleDisk}.jsonl`);
+        const staleHarness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        yield* staleHarness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: staleHarness.threadId,
+            providerThread: { ...staleHarness.providerThread, status: "active" },
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-restart-stale-disk"),
+            text: "Continue subagent after restart with stale disk.",
+            attachments: [],
+            providerTurnOrdinal: 2,
+            nativeThreadHasTurns: true,
+          }),
+        );
+        yield* staleHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-root-restart-stale",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendStale,
+                  name: "SendMessage",
+                  input: { to: taskStaleDisk, message: "Continue." },
+                },
+              ],
+            },
+          }),
+        );
+        yield* staleHarness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId: taskStaleDisk,
+            toolUseId: sendStale,
+            uuid: uuid(),
+          }),
+        );
+        yield* staleHarness.until(
+          () => latestIn(staleHarness, taskStaleDisk)?.status === "running",
+        );
+        yield* staleHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: sendStale,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-stale-w2",
+              model: wake2LiveModel,
+              content: [],
+              usage: { input_tokens: 1, output_tokens: 5 },
+            },
+          }),
+        );
+        yield* staleHarness.until(
+          () => latestIn(staleHarness, taskStaleDisk)?.executedModel === wake2LiveModel,
+        );
+        assert.isUndefined(latestIn(staleHarness, taskStaleDisk)?.tokenUsage);
+        yield* fileSystem.writeFileString(
+          staleTranscript,
+          line("msg-stale-w1", "req-sw1", wake1Model, 100) +
+            line("msg-stale-w2", "req-sw2", wake1Model, 2),
+        );
+        yield* staleHarness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId: taskStaleDisk,
+            toolUseId: sendStale,
+            summary: "Done stale.",
+            uuid: uuid(),
+          }),
+        );
+        yield* staleHarness.until(
+          () => latestIn(staleHarness, taskStaleDisk)?.status === "completed",
+        );
+        // Early 2-token disk copy for msg-stale-w2 does not cover the 5-token live copy.
+        assert.equal(latestIn(staleHarness, taskStaleDisk)?.executedModel, wake2LiveModel);
+        assert.isUndefined(latestIn(staleHarness, taskStaleDisk)?.tokenUsage);
+        // Once the full 5-token copy flushes, root result reconciles to exact 105.
+        yield* fileSystem.writeFileString(
+          staleTranscript,
+          line("msg-stale-w2", "req-sw2", wake2DiskModel, 5),
+          { flag: "a" },
+        );
+        yield* staleHarness.offerAndWait(makeResultFrame({ uuid: uuid(), result: "Done." }));
+        yield* Queue.take(staleHarness.terminalReceipts);
+        assert.deepInclude(latestIn(staleHarness, taskStaleDisk), {
+          executedModel: wake2DiskModel,
+          tokenUsage: { inputTokens: 2, outputTokens: 105, includedInParentTurnUsage: true },
+        });
+
+        // Case 3: in-process resume when Wake 1 settled without tokenUsage must omit Wake 2 partial totals.
+        const taskNoBaseline = "task-inprocess-no-baseline";
+        const launchNoBaseline = "toolu-launch-no-baseline";
+        const sendNoBaseline = "toolu-send-no-baseline";
+        const noBaselineHarness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        yield* noBaselineHarness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: noBaselineHarness.threadId,
+            providerThread: noBaselineHarness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-inprocess-no-baseline-1"),
+            text: "Start subagent.",
+            attachments: [],
+          }),
+        );
+        yield* noBaselineHarness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId: taskNoBaseline,
+            toolUseId: launchNoBaseline,
+            uuid: uuid(),
+          }),
+        );
+        yield* noBaselineHarness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId: taskNoBaseline,
+            toolUseId: launchNoBaseline,
+            summary: "Wake 1 settled without usage.",
+            uuid: uuid(),
+          }),
+        );
+        yield* noBaselineHarness.until(
+          () => latestIn(noBaselineHarness, taskNoBaseline)?.status === "completed",
+        );
+        assert.isUndefined(latestIn(noBaselineHarness, taskNoBaseline)?.tokenUsage);
+        yield* noBaselineHarness.offerAndWait(makeResultFrame({ uuid: uuid(), result: "Turn 1." }));
+        yield* Queue.take(noBaselineHarness.terminalReceipts);
+        yield* noBaselineHarness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: noBaselineHarness.threadId,
+            providerThread: { ...noBaselineHarness.providerThread, status: "active" },
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-inprocess-no-baseline-2"),
+            text: "Follow up.",
+            attachments: [],
+            providerTurnOrdinal: 2,
+            nativeThreadHasTurns: true,
+          }),
+        );
+        yield* noBaselineHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-root-send-no-baseline",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendNoBaseline,
+                  name: "SendMessage",
+                  input: { to: taskNoBaseline, message: "Continue." },
+                },
+              ],
+            },
+          }),
+        );
+        yield* noBaselineHarness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId: taskNoBaseline,
+            toolUseId: sendNoBaseline,
+            uuid: uuid(),
+          }),
+        );
+        yield* noBaselineHarness.until(
+          () => latestIn(noBaselineHarness, taskNoBaseline)?.status === "running",
+        );
+        yield* noBaselineHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: launchNoBaseline,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-nb-w2",
+              model: wake2LiveModel,
+              content: [],
+              usage: { input_tokens: 1, output_tokens: 5 },
+            },
+          }),
+        );
+        yield* noBaselineHarness.until(
+          () => latestIn(noBaselineHarness, taskNoBaseline)?.executedModel === wake2LiveModel,
+        );
+        assert.isUndefined(latestIn(noBaselineHarness, taskNoBaseline)?.tokenUsage);
+        yield* noBaselineHarness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId: taskNoBaseline,
+            toolUseId: sendNoBaseline,
+            summary: "Wake 2 done without transcript.",
+            uuid: uuid(),
+          }),
+        );
+        yield* noBaselineHarness.until(
+          () => latestIn(noBaselineHarness, taskNoBaseline)?.status === "completed",
+        );
+        assert.equal(latestIn(noBaselineHarness, taskNoBaseline)?.executedModel, wake2LiveModel);
+        assert.isUndefined(latestIn(noBaselineHarness, taskNoBaseline)?.tokenUsage);
+
+        // Case 4: post-restart reopen settling before any live frame must not overwrite SQLite with older disk totals.
+        const taskNoLive = "task-restart-no-live";
+        const sendNoLive = "toolu-send-no-live";
+        yield* fileSystem.writeFileString(
+          NodePath.join(transcriptDir, `agent-${taskNoLive}.jsonl`),
+          line("msg-nl-w1", "req-nl1", wake1Model, 100),
+        );
+        const noLiveHarness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        yield* noLiveHarness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: noLiveHarness.threadId,
+            providerThread: { ...noLiveHarness.providerThread, status: "active" },
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-restart-no-live"),
+            text: "Follow up after restart without live frames.",
+            attachments: [],
+            providerTurnOrdinal: 2,
+            nativeThreadHasTurns: true,
+          }),
+        );
+        yield* noLiveHarness.offerAndWait(
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: uuid(),
+            session_id: WAKE_NATIVE_SESSION,
+            message: {
+              role: "assistant",
+              id: "msg-root-send-no-live",
+              model: "claude-opus-4-6",
+              content: [
+                {
+                  type: "tool_use",
+                  id: sendNoLive,
+                  name: "SendMessage",
+                  input: { to: taskNoLive, message: "Continue." },
+                },
+              ],
+            },
+          }),
+        );
+        yield* noLiveHarness.offerAndWait(
+          makeSubagentTaskStartedFrame({
+            taskId: taskNoLive,
+            toolUseId: sendNoLive,
+            uuid: uuid(),
+          }),
+        );
+        yield* noLiveHarness.offerAndWait(
+          makeSubagentNotificationFrame({
+            taskId: taskNoLive,
+            toolUseId: sendNoLive,
+            summary: "Settled before any live assistant frame.",
+            uuid: uuid(),
+          }),
+        );
+        yield* noLiveHarness.until(
+          () => latestIn(noLiveHarness, taskNoLive)?.status === "completed",
+        );
+        assert.isUndefined(latestIn(noLiveHarness, taskNoLive)?.tokenUsage);
+        assert.isUndefined(latestIn(noLiveHarness, taskNoLive)?.executedModel);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   const subagentRouting = (
     events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
     nativeToolIds: ReadonlyArray<string>,
@@ -19787,6 +21506,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     Effect.gen(function* () {
       const harness = yield* makeWorkflowHarness;
       const now = yield* DateTime.now;
+      const executionInstanceId = ProviderInstanceId.make("claude-workflow-seat");
       const coordinatorTurnItems = () =>
         harness.events.filter(
           (event) =>
@@ -19803,6 +21523,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           attemptId: RunAttemptId.make("attempt-claude-workflow-members"),
           text: "Run the alpha workflow.",
           attachments: [],
+          modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, instanceId: executionInstanceId },
         }),
       );
       yield* launchWorkflow({
@@ -19829,6 +21550,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.equal(first?.title, "alpha:one");
       assert.equal(first?.prompt, "Reply with exactly: A1");
       assert.equal(first?.model, "claude-opus-5[1m]");
+      assert.equal(first?.executionInstanceId, executionInstanceId);
+      assert.equal(second?.executionInstanceId, executionInstanceId);
       assert.equal(first?.threadId, coordinator?.childThreadId);
       assert.equal(second?.threadId, coordinator?.childThreadId);
       assert.notEqual(first?.childThreadId, second?.childThreadId);
