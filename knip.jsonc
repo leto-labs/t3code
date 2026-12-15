@@ -50,6 +50,7 @@
         "sign-macos.ts",
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
+        "update-fork-readme.mjs",
         "verify-windows-desktop-artifact.ts",
       ],
       // The `t3` npm package's files: copied into the package, never imported.
@@ -65,6 +66,7 @@
         "scripts/cli.ts",
         "scripts/fetch-expo-schema.ts",
         "scripts/update-test-shard-weights.ts",
+        "scripts/responsiveness-e2e.ts",
         "scripts/verify-background-live.ts",
         "src/provider/testFixtures/*.mjs",
         // graphqlgen reads its config.
