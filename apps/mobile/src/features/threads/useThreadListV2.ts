@@ -1,3 +1,8 @@
+import { useSidebarRouteFamily, useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
+import { useAtomValue } from "@effect/atom-react";
+import { buildThreadHierarchy } from "@t3tools/client-runtime/state/thread-hierarchy";
+import { connectedEnvironmentIdsAtom } from "../../state/presentation";
+import { steadyHierarchyDelegatedUnderParentAtom } from "../../state/threads";
 import {
   buildBoringProjectFolderScopes,
   resolveProjectFolderNewThreadProject,
@@ -188,11 +193,51 @@ export function useThreadListV2(input: {
   readonly projectFolders?: ThreadListV2ProjectFolders | null;
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
-  readonly selectedThreadKey: string | null;
+  readonly openThreadKey: string | null;
+  readonly collapsedBranchKeys: ReadonlySet<string>;
 }) {
   // Rows hold resolved text, so two builds of an unchanged row compare equal; a language switch rebuilds them.
   const messages = useMessages();
   const { threads, workingShelfEnabled, projectFolders = null } = input;
+  const connectedEnvironmentIds = useAtomValue(connectedEnvironmentIdsAtom);
+  const delegatedUnderParent = useAtomValue(steadyHierarchyDelegatedUnderParentAtom);
+  const hierarchy = useMemo(
+    () =>
+      input.searchQuery.trim() === ""
+        ? buildThreadHierarchy(threads, {
+            environmentId: input.environmentId,
+            scopedProjectKeys:
+              input.projectRefs == null
+                ? null
+                : new Set(
+                    input.projectRefs.map((ref) =>
+                      scopedProjectKey(ref.environmentId, ref.projectId),
+                    ),
+                  ),
+            connectedEnvironmentIds: new Set(connectedEnvironmentIds),
+            delegatedUnderParent,
+          })
+        : null,
+    [
+      threads,
+      input.searchQuery,
+      input.environmentId,
+      input.projectRefs,
+      connectedEnvironmentIds,
+      delegatedUnderParent,
+    ],
+  );
+  const selectedThreadKey = useSidebarRowThreadKey(input.openThreadKey, hierarchy);
+  useSidebarRouteFamily(
+    input.openThreadKey,
+    hierarchy !== null &&
+      input.openThreadKey !== null &&
+      !hierarchy.rowsByKey.has(input.openThreadKey) &&
+      !threads.some(
+        (thread) => scopedThreadKey(thread.environmentId, thread.id) === input.openThreadKey,
+      ),
+  );
+  const roots = hierarchy?.roots ?? threads;
   const activeReorderDisabled = workingShelfEnabled || projectFolders !== null;
   const layoutTime = useMemo(
     () => threadListV2LayoutTime({ threads, now: input.now, searchQuery: input.searchQuery }),
@@ -212,7 +257,8 @@ export function useThreadListV2(input: {
   const orderedReorderSections = useMemo(
     () => ({
       pinned: getThreadListV2OrderedSection({
-        threads,
+        threads: roots,
+        threadsAlreadyVisible: hierarchy !== null,
         section: "pinned",
         pendingOrder: input.pendingOrder,
         now: layoutTime,
@@ -223,7 +269,8 @@ export function useThreadListV2(input: {
       active: activeReorderDisabled
         ? []
         : getThreadListV2OrderedSection({
-            threads,
+            threads: roots,
+            threadsAlreadyVisible: hierarchy !== null,
             section: "active",
             pendingOrder: input.pendingOrder,
             now: layoutTime,
@@ -233,7 +280,8 @@ export function useThreadListV2(input: {
           }),
     }),
     [
-      threads,
+      roots,
+      hierarchy,
       input.pendingOrder,
       layoutTime,
       input.settlementEnvironmentIds,
@@ -260,7 +308,7 @@ export function useThreadListV2(input: {
       ordered.length === 0
         ? []
         : computeThreadMoveAvailability({
-            allThreads: threads,
+            allThreads: roots,
             section,
             pendingOrder: input.pendingOrder,
             reorderableEnvironmentIds: reorderableEnvironmentIdsForMask(ordered, reorderMask),
@@ -273,7 +321,7 @@ export function useThreadListV2(input: {
         : sectionAvailability("active", orderedReorderSections.active, activeReorderMask)),
     ]);
   }, [
-    threads,
+    roots,
     input.pendingOrder,
     orderedReorderSections,
     pinnedReorderMask,
@@ -303,6 +351,7 @@ export function useThreadListV2(input: {
     () =>
       buildThreadListV2Items({
         pendingOrder: input.pendingOrder,
+        hierarchy,
         threads: threads.filter((thread) => thread.archivedAt === null),
         environmentId: input.environmentId,
         projectRefs: input.projectRefs,
@@ -326,7 +375,7 @@ export function useThreadListV2(input: {
         isWorking: inbox.isWorking,
         snoozedShelfExpanded: input.snoozedShelfExpanded,
         settledShelfExpanded: input.settledShelfExpanded,
-        selectedThreadKey: input.selectedThreadKey,
+        selectedThreadKey,
         isListedSettled: isListed,
         unloadedSettledCount: unloadedCount(
           threads.filter(
@@ -361,7 +410,8 @@ export function useThreadListV2(input: {
       inbox.isWorking,
       input.snoozedShelfExpanded,
       input.settledShelfExpanded,
-      input.selectedThreadKey,
+      selectedThreadKey,
+      hierarchy,
       isListed,
       unloadedCount,
       scopes,
@@ -400,6 +450,11 @@ export function useThreadListV2(input: {
     );
     return buildThreadListV2ListItems({
       items: layout.items,
+      hierarchy,
+      collapsedBranchKeys: input.collapsedBranchKeys,
+      selectedThreadKey,
+      hierarchyNow: layoutTime,
+      settlementEnvironmentIds: input.settlementEnvironmentIds,
       pendingTasks,
       projectFolders: layout.projectFolders,
       workingCount: layout.workingCount,
@@ -423,6 +478,11 @@ export function useThreadListV2(input: {
     });
   }, [
     layout,
+    hierarchy,
+    input.collapsedBranchKeys,
+    selectedThreadKey,
+    layoutTime,
+    input.settlementEnvironmentIds,
     pendingTasks,
     input.workingShelfExpanded,
     input.snoozedShelfExpanded,
@@ -436,7 +496,7 @@ export function useThreadListV2(input: {
     input.shelfPreferencesLoaded,
     messages,
   ]);
-  return { layout, items, contentOnlyThreadKeys, olderSettledShelf };
+  return { layout, items, selectedThreadKey, contentOnlyThreadKeys, olderSettledShelf };
 }
 
 const EMPTY_PROJECT_SCOPES: ReadonlyMap<string, HomeProjectScope> = new Map();

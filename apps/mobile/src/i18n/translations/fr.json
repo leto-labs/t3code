@@ -14201,5 +14201,10 @@
         "other": [["reconnects"], " reconnects"]
       }
     ]
-  ]
+  ],
+  "25f093d9940b44c6": ["Replier les fils sous ", ["title"]],
+  "7044e3139964f45b": ["Déplier les fils sous ", ["title"]],
+  "d3626660e0a2d565": ["Fils bloqués : ", ["count"]],
+  "7510539023d3b2a8": ["Fils actifs : ", ["count"]],
+  "c22fd8a4cf46980d": ["Fils non lus : ", ["count"]]
 }

@@ -1678,6 +1678,8 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projects = yield* ProjectStore.ProjectStoreV2;
     const projectService = yield* ProjectService.ProjectService;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+    const shellEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
+    const shellEnvironmentId = yield* shellEnvironment.getEnvironmentId;
     let subagentThreadIds = new Set<string>();
     const filterSubagentTranscript = (stored: ApplicationStoredEvent) =>
       shouldPublishShellApplicationEvent(stored, subagentThreadIds);
@@ -1710,6 +1712,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         listProjects: projects.listShells(),
         latestSequence: applicationEvents.latestApplicationSequence,
         options: {
+          environmentId: shellEnvironmentId,
           omitIdleSubagents: input.omitIdleSubagents === true,
           omitOlderSettled: input.omitOlderSettled === true,
         },
@@ -1993,6 +1996,8 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
                   projectEnrichment,
                 ),
               ),
+              shellEnvironmentId,
+              input.omitIdleSubagents === true,
             ),
           )
         : stream;

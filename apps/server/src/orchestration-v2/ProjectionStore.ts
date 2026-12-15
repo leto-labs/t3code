@@ -674,6 +674,8 @@ export interface ActiveShellIndexEntry extends Pick<
   | "lineage"
   | "managedChild"
   | "managedParent"
+  | "launchedBy"
+  | "delegationSealedAt"
   | "delegatedFrom"
   | "settledOverride"
   | "settledAt"
@@ -2137,6 +2139,7 @@ function managedHierarchyShellFields(thread: OrchestrationV2AppThread) {
   const managedParent = getManagedLaunchParent(thread);
   return {
     ...(managedParent === undefined ? {} : { managedParent }),
+    ...(thread.launchedBy === undefined ? {} : { launchedBy: thread.launchedBy }),
     ...(thread.managedLaunch !== undefined &&
     thread.delegationSealedAt == null &&
     (thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom != null)
@@ -12361,6 +12364,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly pinned_at: string | null;
         readonly pin_order_key: string | null;
         readonly snoozed_until: string | null;
+        readonly launched_by_thread_id: string | null;
+        readonly launched_by_environment_id: string | null;
+        readonly delegation_sealed_at: string | null;
         readonly managed_child: number;
         readonly is_managed: number;
         readonly managed_parent_thread_id: string | null;
@@ -12384,6 +12390,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${indexedField("$.pinnedAt")} AS pinned_at,
           ${indexedField("$.pinOrderKey")} AS pin_order_key,
           ${indexedField("$.snoozedUntil")} AS snoozed_until,
+          ${indexedField("$.launchedBy.threadId")} AS launched_by_thread_id,
+          ${indexedField("$.launchedBy.environmentId")} AS launched_by_environment_id,
+          t.delegation_sealed_at,
           (t.managed_launch_json IS NOT NULL AND t.delegation_sealed_at IS NULL AND (
             ${indexedField("$.lineage.relationshipToParent")} IS 'subagent'
             OR ${indexedField("$.delegatedFrom.threadId")} IS NOT NULL
@@ -12445,6 +12454,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           lineage,
           ...(delegatedFrom === undefined ? {} : { delegatedFrom }),
           ...(managedParent === undefined ? {} : { managedParent }),
+          ...(row.launched_by_thread_id === null
+            ? {}
+            : {
+                launchedBy: {
+                  threadId: ThreadId.make(row.launched_by_thread_id),
+                  ...(row.launched_by_environment_id === null
+                    ? {}
+                    : { environmentId: EnvironmentId.make(row.launched_by_environment_id) }),
+                },
+              }),
+          ...(row.delegation_sealed_at === null
+            ? {}
+            : { delegationSealedAt: DateTime.makeUnsafe(row.delegation_sealed_at) }),
           settledOverride:
             row.settled_override === "settled" || row.settled_override === "active"
               ? row.settled_override

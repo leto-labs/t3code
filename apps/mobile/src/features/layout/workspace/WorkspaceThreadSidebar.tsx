@@ -60,7 +60,7 @@ export function WorkspaceThreadSidebar() {
       width={layout.listPaneWidth ?? 0}
       visible={panes.primarySidebarVisible && tabActive}
       onRequestVisibility={revealPrimarySidebar}
-      selectedThreadKey={selectedThread}
+      openThreadKey={selectedThread}
       onOpenSettings={() => openWorkspaceTab("settings")}
       onOpenEnvironmentSettings={() => openSettings(navigation, "SettingsEnvironments")}
       onNewThreadInProject={(project: EnvironmentProject) =>

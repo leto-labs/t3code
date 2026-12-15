@@ -1023,9 +1023,10 @@ describe("v2 thread shell lists", () => {
     }
   });
 
-  it("decodes a compact managed parent and retains it in quiet shells across sealing", () => {
+  it("retains compact managed parent and launcher references in quiet shells across sealing", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const managedParent = { threadId: ThreadId.make("mcp:parent"), title: "Epic checkout" };
+    const launchedBy = { threadId: ThreadId.make("mcp:launcher"), environmentId };
     const codec = Schema.toCodecJson(OrchestrationV2ShellHttpSnapshot);
     const encode = Schema.encodeSync(codec);
     const decode = Schema.decodeUnknownSync(codec);
@@ -1044,20 +1045,32 @@ describe("v2 thread shell lists", () => {
         ),
       );
     try {
-      setThread({ ...v2ThreadShell, managedChild: true, managedParent });
+      setThread({ ...v2ThreadShell, managedChild: true, managedParent, launchedBy });
       const first = registry.get(quiet);
+      expect(first?.launchedBy).toEqual(launchedBy);
       expect(resolveThreadParent(environmentId, first)).toEqual({
         environmentId,
         ...managedParent,
       });
-      setThread({ ...v2ThreadShell, managedChild: true, managedParent: { ...managedParent } });
+      setThread({
+        ...v2ThreadShell,
+        managedChild: true,
+        managedParent: { ...managedParent },
+        launchedBy: { ...launchedBy },
+      });
       expect(registry.get(quiet)).toBe(first);
       const updatedParent = { ...managedParent, title: "Launch-time epic title" };
-      setThread({ ...v2ThreadShell, managedChild: true, managedParent: updatedParent });
+      setThread({ ...v2ThreadShell, managedChild: true, managedParent: updatedParent, launchedBy });
       expect(registry.get(quiet)?.managedParent).toEqual(updatedParent);
-      setThread({ ...v2ThreadShell, managedParent: updatedParent, delegationSealedAt: v2Now });
+      setThread({
+        ...v2ThreadShell,
+        managedParent: updatedParent,
+        launchedBy,
+        delegationSealedAt: v2Now,
+      });
       expect(registry.get(quiet)?.managedParent).toEqual(updatedParent);
       expect(registry.get(quiet)?.source.managedChild).toBeUndefined();
+      expect(registry.get(quiet)?.launchedBy).toEqual(launchedBy);
     } finally {
       dispose();
       registry.dispose();

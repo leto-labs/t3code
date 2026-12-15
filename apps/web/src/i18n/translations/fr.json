@@ -23569,5 +23569,11 @@
   "45766dce5ddd3271": "Auto offers only models and options supported by every selected account. Manage model visibility and favorites in Models below.",
   "6f5221c14546c678": "Choose the accounts Auto may use. Selected accounts are hidden from the composer and direct agent access. Each keeps its own Claude home; Auto copies a thread's conversation to the account that runs its next turn.",
   "bfa201fb422e86c2": ["Remove ", ["name"], " from Claude Auto"],
-  "e08e3bad90ac410c": "This selected account is missing or is no longer a direct Claude subscription. Remove it to repair the pool."
+  "e08e3bad90ac410c": "This selected account is missing or is no longer a direct Claude subscription. Remove it to repair the pool.",
+  "25f093d9940b44c6": ["Replier les fils sous ", ["title"]],
+  "7044e3139964f45b": ["Déplier les fils sous ", ["title"]],
+  "d3626660e0a2d565": ["Fils bloqués : ", ["count"]],
+  "7510539023d3b2a8": ["Fils actifs : ", ["count"]],
+  "c22fd8a4cf46980d": ["Fils non lus : ", ["count"]],
+  "4e7c2a355bae7758": ["Sous-agent de ", ["title"]]
 }

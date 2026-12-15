@@ -49,7 +49,7 @@ import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contra
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { findSearchTokenRanges, splitSearchText } from "@t3tools/shared/paletteSearch";
 import { msg, type Msg } from "gt-i18n";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Platform } from "nitro-ui-core";
@@ -321,6 +321,7 @@ export interface ThreadRowContext {
   readonly multiSelected: boolean;
   readonly onStartMultiSelect: (thread: EnvironmentThreadShell) => void;
   readonly onToggleMultiSelect: (thread: EnvironmentThreadShell) => void;
+  readonly onToggleBranch: (key: string, expanded: boolean) => void;
   /** The list is the sidebar of an expanded split view, on the drawer surface. */
   readonly sidebarPane: boolean;
   /** The thread's environment is checking in, so the row can be out of date. */
@@ -1635,8 +1636,82 @@ function ThreadListRowView(props: ThreadRowData) {
       ) : null}
     </>
   );
-  if (selectionMode) {
+  const withHierarchy = (row: ReactNode) => {
+    const hierarchy = item.hierarchy;
+    if (hierarchy === undefined) return row;
+    const { expanded, disclosureLabel, cue, fallbackParentLabel } = hierarchy;
     return (
+      <View
+        layout={{
+          flexDirection: "row",
+          alignItems: "flex-start",
+          marginLeft: hierarchy.depth * 12,
+        }}
+      >
+        {expanded === undefined ? (
+          hierarchy.depth > 0 && <View layout={{ width: 40 }} />
+        ) : (
+          <View
+            layout={{
+              minHeight: 44,
+              width: 40,
+              paddingHorizontal: 4,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 4,
+            }}
+          >
+            <Icon
+              name={expanded ? "chevron.down" : "chevron.right"}
+              size={13}
+              color={tone.tertiary}
+            />
+            {cue && (
+              <Text
+                fontSize={12}
+                numberOfLines={1}
+                color={
+                  cue.kind === "blocked"
+                    ? theme.warning
+                    : cue.kind === "active"
+                      ? theme.working
+                      : tone.foreground
+                }
+              >
+                {String(cue.count)}
+              </Text>
+            )}
+            <MenuOverlay
+              items={[]}
+              onSelect={() => {}}
+              onPress={() =>
+                context.onToggleBranch(`${thread.environmentId}:${thread.id}`, expanded)
+              }
+              accessibilityTitle={
+                cue ? `${disclosureLabel}. ${cue.label}` : (disclosureLabel ?? "")
+              }
+            />
+          </View>
+        )}
+        <View layout={FLEX_ONE_LAYOUT}>
+          {row}
+          {fallbackParentLabel !== undefined && (
+            <Text
+              fontSize={12}
+              color={tone.tertiary}
+              numberOfLines={1}
+              layout={{ marginLeft: 20, marginBottom: 4 }}
+            >
+              {fallbackParentLabel}
+            </Text>
+          )}
+        </View>
+      </View>
+    );
+  };
+  if (selectionMode) {
+    return withHierarchy(
       <View style={background} {...(sidebarPane ? { layout: SIDEBAR_ROW_LAYOUT } : {})}>
         <View isUserInteractionEnabled={false}>{rowContent}</View>
         <MenuOverlay
@@ -1649,7 +1724,7 @@ function ThreadListRowView(props: ThreadRowData) {
               : m(msg`${{ title: thread.title }} (not selected)`)
           }
         />
-      </View>
+      </View>,
     );
   }
   const row = (
@@ -1660,7 +1735,7 @@ function ThreadListRowView(props: ThreadRowData) {
 
   // The swipe view stays mounted while the row cannot swipe: swiping becomes available once the
   // host answers, and a row whose root changed then would be built a second time.
-  return (
+  return withHierarchy(
     <SwipeActions
       actions={swipeActionSpecs}
       hasActions={canSwipe}
@@ -1675,7 +1750,7 @@ function ThreadListRowView(props: ThreadRowData) {
       <ContextMenu items={menuItems} onSelect={(id) => void handleAction(id)}>
         {row}
       </ContextMenu>
-    </SwipeActions>
+    </SwipeActions>,
   );
 }
 

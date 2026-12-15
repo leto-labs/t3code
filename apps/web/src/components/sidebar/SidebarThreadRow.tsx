@@ -1,3 +1,9 @@
+import {
+  threadHierarchyDisclosureLabel,
+  threadHierarchyParentLabel,
+  threadHierarchyRollupCue,
+  type ThreadHierarchyRollup,
+} from "@t3tools/client-runtime/state/thread-hierarchy";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -46,6 +52,8 @@ import {
   ArrowRightLeftIcon,
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -577,13 +585,21 @@ export const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 // Takes the row's props rather than a render function: a closure from the
 // sidebar body is new on every sidebar render, which rebuilt the bag and
 // re-rendered every memoized row with it.
-export function SortableThreadRow(
-  props: Omit<SidebarThreadRowProps, "sortable"> & {
-    sortableId: string;
-    sortableDisabled: boolean;
-    contextDrag: boolean;
-  },
-) {
+type SortableThreadRowProps = Omit<SidebarThreadRowProps, "sortable"> & {
+  sortableId: string;
+  sortableDisabled: boolean;
+  contextDrag: boolean;
+};
+
+export function SortableThreadRow(props: SortableThreadRowProps) {
+  return props.hierarchyDepth ? (
+    <SidebarThreadRow key={props.variant} {...props} />
+  ) : (
+    <SidebarSortableRootRow {...props} />
+  );
+}
+
+function SidebarSortableRootRow(props: SortableThreadRowProps) {
   const { sortableId, sortableDisabled, contextDrag, ...rowProps } = props;
   const canOperateThread = useEnvironmentScope(
     rowProps.thread.environmentId,
@@ -690,6 +706,11 @@ type SidebarThreadRowProps = {
   activeGroup?: boolean | undefined;
   layout: SidebarRowLayout;
   navigationParent?: string | undefined;
+  hierarchyDepth?: 0 | 1 | 2 | undefined;
+  hierarchyExpanded?: boolean | undefined;
+  hierarchyRollup?: ThreadHierarchyRollup | undefined;
+  fallbackParentTitle?: string | undefined;
+  onToggleHierarchy?: ((key: string, expanded: boolean) => void) | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
   section?: SidebarSection | undefined;
   variantAction: SidebarSweepAction;
@@ -1238,6 +1259,61 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
+
+  const hierarchyExpanded = props.hierarchyExpanded;
+  const hierarchyCue =
+    hierarchyExpanded === false && props.hierarchyRollup !== undefined
+      ? threadHierarchyRollupCue(props.hierarchyRollup, messages)
+      : null;
+  const hierarchyClasses = cn(
+    props.hierarchyDepth === 1 && "ms-3",
+    props.hierarchyDepth === 2 && "ms-6",
+    (hierarchyExpanded !== undefined || (props.hierarchyDepth ?? 0) > 0) && "relative ps-6",
+  );
+  const hierarchyDisclosure =
+    hierarchyExpanded === undefined ? null : (
+      <button
+        type="button"
+        data-sidebar-action-for={threadKey}
+        data-sidebar-disclosure
+        aria-label={threadHierarchyDisclosureLabel(hierarchyExpanded, thread.title, messages)}
+        aria-expanded={hierarchyExpanded}
+        aria-description={hierarchyCue?.label}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={() => props.onToggleHierarchy?.(threadKey, hierarchyExpanded)}
+        className="absolute start-0 top-1 flex size-6 items-center justify-center rounded text-sidebar-muted-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {hierarchyExpanded ? (
+          <ChevronDownIcon aria-hidden className="size-3.5" />
+        ) : (
+          <ChevronRightIcon aria-hidden className="size-3.5 rtl:rotate-180" />
+        )}
+      </button>
+    );
+  const hierarchyCount =
+    hierarchyCue === null ? null : (
+      <span
+        aria-hidden
+        className={cn(
+          "shrink-0 tabular-nums text-2xs",
+          hierarchyCue.kind === "blocked" && "text-warning",
+          hierarchyCue.kind === "active" && "text-primary",
+          hierarchyCue.kind === "unread" && "font-semibold text-sidebar-foreground",
+        )}
+      >
+        {hierarchyCue.count}
+      </span>
+    );
+  const fallbackParentLabel =
+    props.fallbackParentTitle === undefined
+      ? undefined
+      : threadHierarchyParentLabel(props.fallbackParentTitle, messages);
+  const hierarchyParentLabel =
+    fallbackParentLabel === undefined ? null : (
+      <span className="max-w-[35%] shrink-0 truncate text-2xs text-sidebar-muted-foreground">
+        {fallbackParentLabel}
+      </span>
+    );
 
   // A spacer on the title's line takes the free space, so the title keeps its natural width.
   const titleStretches =
@@ -1794,6 +1870,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           // A dragged row sits at the depth the drop gives it.
           (props.dragInGroup ?? outline) && "ps-5",
           outline && "relative",
+          hierarchyClasses,
         )}
       >
         {outline && props.dragInGroup !== false ? (
@@ -1814,6 +1891,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
           </span>
         ) : null}
+        {hierarchyDisclosure}
         <ThreadHoverCardTrigger
           card={detailsTooltip}
           disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview}
@@ -1824,6 +1902,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               tabIndex={0}
               data-sidebar-row={threadKey}
               data-sidebar-parent={props.navigationParent}
+              aria-description={fallbackParentLabel}
               aria-label={accessibility.label}
               aria-current={accessibility.current}
               data-testid={
@@ -1875,6 +1954,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {outline ? projectFavicon : null}
             {draftIndicator}
             {title}
+            {hierarchyCount}
+            {hierarchyParentLabel}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">
@@ -2080,9 +2161,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         "list-none py-0.5 [content-visibility:auto]",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
+        hierarchyClasses,
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >
+      {hierarchyDisclosure}
       <ThreadHoverCardTrigger
         card={detailsTooltip}
         disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview}
@@ -2093,6 +2176,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             tabIndex={0}
             data-sidebar-row={threadKey}
             data-sidebar-parent={props.navigationParent}
+            aria-description={fallbackParentLabel}
             aria-label={accessibility.label}
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"
@@ -2138,6 +2222,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {pinIndicator}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}
+              {hierarchyCount}
+              {hierarchyParentLabel}
             </div>
             {sortable?.isDragging ? (
               dragDestination

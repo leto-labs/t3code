@@ -14194,5 +14194,10 @@
         "other": [["reconnects"], " reconnects"]
       }
     ]
-  ]
+  ],
+  "25f093d9940b44c6": ["Threads unter ", ["title"], " einklappen"],
+  "7044e3139964f45b": ["Threads unter ", ["title"], " ausklappen"],
+  "d3626660e0a2d565": ["Blockierte Threads: ", ["count"]],
+  "7510539023d3b2a8": ["Aktive Threads: ", ["count"]],
+  "c22fd8a4cf46980d": ["Ungelesene Threads: ", ["count"]]
 }

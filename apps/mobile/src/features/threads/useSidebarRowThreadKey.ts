@@ -1,10 +1,23 @@
-import { useAtomValue } from "@effect/atom-react";
+import type { ThreadHierarchy } from "@t3tools/client-runtime/state/thread-hierarchy";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 import { Atom } from "effect/reactivity";
+import { useState } from "react";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { environmentThreadShells } from "../../state/threads";
+import { environmentThreadShells, threadFamilies } from "../../state/threads";
+
+/** Keeps an omitted route's family loaded until the selection changes. */
+export function useSidebarRouteFamily(openThreadKey: string | null, missing: boolean) {
+  const [mountedKey, setMountedKey] = useState<string | null>(null);
+  const next = missing || mountedKey === openThreadKey ? openThreadKey : null;
+  if (next !== mountedKey) setMountedKey(next);
+  const ref = next === null ? null : parseScopedThreadKey(next);
+  useAtomMount(
+    ref === null ? NULL_ROW_KEY_ATOM : threadFamilies.mountAtom(ref.environmentId, ref.threadId),
+  );
+}
 
 const NULL_ROW_KEY_ATOM = Atom.make<string | null>(null);
 
@@ -21,9 +34,16 @@ const sidebarRowThreadKeyAtom = Atom.family((openThreadKey: string) =>
   }),
 );
 
-/** An open subagent, side chat or delegated task has no row; its listed ancestor's row is selected. */
-export function useSidebarRowThreadKey(openThreadKey: string | null): string | null {
-  return useAtomValue(
-    openThreadKey === null ? NULL_ROW_KEY_ATOM : sidebarRowThreadKeyAtom(openThreadKey),
+/** Uses the routed row when listed, with ancestor selection for native subagents and side chats. */
+export function useSidebarRowThreadKey(
+  openThreadKey: string | null,
+  hierarchy: ThreadHierarchy | null,
+): string | null {
+  const directlyListed = openThreadKey !== null && hierarchy?.rowsByKey.has(openThreadKey);
+  const legacyKey = useAtomValue(
+    directlyListed || openThreadKey === null
+      ? NULL_ROW_KEY_ATOM
+      : sidebarRowThreadKeyAtom(openThreadKey),
   );
+  return directlyListed ? openThreadKey : legacyKey;
 }

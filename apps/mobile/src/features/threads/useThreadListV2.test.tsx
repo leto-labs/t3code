@@ -19,8 +19,14 @@ import { useThreadListV2, useThreadListV2SnoozePresets } from "./useThreadListV2
 vi.mock("../../state/threads", () => ({
   olderSettledThreads: { shelfAtom: vi.fn() },
   threadFamilies: { mountRows: () => () => {} },
+  steadyHierarchyDelegatedUnderParentAtom: Atom.make(new Set<string>()),
+}));
+vi.mock("../../state/presentation", () => ({
+  connectedEnvironmentIdsAtom: Atom.make<readonly EnvironmentId[]>([]),
 }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: undefined }));
+
+const collapsedBranchKeys = new Set<string>();
 
 it("reuses a large thread list across tab renders and updates when its inputs change", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -63,7 +69,8 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
     workingShelfExpanded: false,
     snoozedShelfExpanded: false,
     settledShelfExpanded: true,
-    selectedThreadKey: null,
+    openThreadKey: null,
+    collapsedBranchKeys,
   };
   const seen: Array<ReturnType<typeof useThreadListV2>> = [];
   function Probe(props: { input: typeof input; tab: string }) {
@@ -343,7 +350,8 @@ it("keeps list layout, resolvers, and unaffected rows stable across 12 hosts bec
       workingShelfExpanded: false,
       snoozedShelfExpanded: false,
       settledShelfExpanded: false,
-      selectedThreadKey: null,
+      openThreadKey: null,
+      collapsedBranchKeys,
     });
     useLayoutEffect(() => {
       seen.push({ list, snoozePresets, providerResolver, firstProvider });
@@ -548,7 +556,8 @@ it("computes per-row reorderSupported accurately across single pinned, active, s
       workingShelfExpanded: false,
       snoozedShelfExpanded: true,
       settledShelfExpanded: true,
-      selectedThreadKey: null,
+      openThreadKey: null,
+      collapsedBranchKeys,
     });
     useLayoutEffect(() => {
       latest = result;

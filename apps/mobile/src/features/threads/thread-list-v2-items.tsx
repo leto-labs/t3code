@@ -59,6 +59,7 @@ import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import type {
   ProjectFolderDot,
+  ThreadListV2HierarchyPresentation,
   ThreadListV2ProjectFolderListItem,
   ThreadListV2ProjectFolderMoreListItem,
   ThreadListV2Variant,
@@ -1072,6 +1073,8 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
 
 export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly outline?: ThreadGroupRow | undefined;
+  readonly hierarchy?: ThreadListV2HierarchyPresentation | undefined;
+  readonly onToggleBranch?: (key: string, expanded: boolean) => void;
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListV2Variant;
   readonly hasQueuedMessages?: boolean;
@@ -2298,10 +2301,66 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       </RowPressable>
     );
 
-  if (props.preview || selectionMode || !canSwipe)
-    return <View style={rowAppearance.swipeContainerStyle}>{rowContent(() => {})}</View>;
+  const hierarchy = props.hierarchy;
+  const withHierarchy = (row: ReactNode) => {
+    if (hierarchy === undefined) return row;
+    const { expanded, disclosureLabel, cue, fallbackParentLabel } = hierarchy;
+    return (
+      <View className="flex-row items-start" style={{ marginStart: hierarchy.depth * 12 }}>
+        {expanded === undefined ? (
+          hierarchy.depth > 0 && <View className="w-11" />
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={disclosureLabel}
+            accessibilityHint={cue?.label}
+            accessibilityState={{ expanded }}
+            className="min-h-11 w-11 flex-row items-center justify-center gap-1 px-1"
+            onPress={() => props.onToggleBranch?.(`${thread.environmentId}:${thread.id}`, expanded)}
+          >
+            <SymbolView
+              name={expanded ? "chevron.down" : "chevron.right"}
+              size={13}
+              tintColorClassName={rowAppearance.tertiaryForegroundClassName}
+            />
+            {cue && (
+              <Text
+                className={cn(
+                  "text-xs font-medium tabular-nums",
+                  cue.kind === "blocked"
+                    ? "text-adaptive-amber-600-400"
+                    : cue.kind === "active"
+                      ? "text-adaptive-sky-600-400"
+                      : rowAppearance.foregroundClassName,
+                )}
+                numberOfLines={1}
+              >
+                {cue.count}
+              </Text>
+            )}
+          </Pressable>
+        )}
+        <View className="min-w-0 flex-1">
+          {row}
+          {fallbackParentLabel !== undefined && (
+            <Text
+              className={cn("px-5 pb-1 text-xs", rowAppearance.tertiaryForegroundClassName)}
+              numberOfLines={1}
+            >
+              {fallbackParentLabel}
+            </Text>
+          )}
+        </View>
+      </View>
+    );
+  };
 
-  return (
+  if (props.preview || selectionMode || !canSwipe)
+    return withHierarchy(
+      <View style={rowAppearance.swipeContainerStyle}>{rowContent(() => {})}</View>,
+    );
+
+  return withHierarchy(
     <View collapsable={false}>
       {customSnoozeOpen && (
         <CustomSnoozeSheet onClose={() => setCustomSnoozeOpen(false)} onSnooze={handleSnooze} />
@@ -2340,7 +2399,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           </Menu>
         )}
       </ThreadSwipeable>
-    </View>
+    </View>,
   );
 });
 

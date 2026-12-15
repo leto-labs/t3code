@@ -21,7 +21,7 @@ import { useProjects } from "../../state/entities";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import {
   searchThreadShellsAtom,
-  steadyNavigationThreadShellsAtom,
+  steadyHierarchyThreadShellsAtom,
   useThreadListOnScreen,
 } from "../../state/threads";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
@@ -77,7 +77,7 @@ export function HomeRouteScreen() {
   );
   const threads = useLaunchingThreads(
     useAtomValueWhileVisible(
-      searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
+      searching ? searchThreadShellsAtom : steadyHierarchyThreadShellsAtom,
       visible,
     ),
   );

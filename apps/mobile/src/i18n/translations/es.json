@@ -14160,5 +14160,10 @@
         "other": [["reconnects"], " reconnects"]
       }
     ]
-  ]
+  ],
+  "25f093d9940b44c6": ["Contraer los hilos de ", ["title"]],
+  "7044e3139964f45b": ["Expandir los hilos de ", ["title"]],
+  "d3626660e0a2d565": ["Hilos bloqueados: ", ["count"]],
+  "7510539023d3b2a8": ["Hilos activos: ", ["count"]],
+  "c22fd8a4cf46980d": ["Hilos sin leer: ", ["count"]]
 }

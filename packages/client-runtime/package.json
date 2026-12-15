@@ -497,6 +497,10 @@
       "types": "./src/state/threadGroups.ts",
       "default": "./src/state/threadGroups.ts"
     },
+    "./state/thread-hierarchy": {
+      "types": "./src/state/threadHierarchy.ts",
+      "default": "./src/state/threadHierarchy.ts"
+    },
     "./state/thread-list": {
       "types": "./src/state/threadList.ts",
       "default": "./src/state/threadList.ts"

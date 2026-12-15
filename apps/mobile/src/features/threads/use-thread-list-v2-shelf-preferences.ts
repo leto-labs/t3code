@@ -25,6 +25,20 @@ export function useThreadListV2ShelfPreferences() {
     [collapsedFolders],
   );
 
+  const collapsedBranches = loaded ? preferencesResult.value.threadListCollapsedBranches : null;
+  const collapsedBranchKeys = useMemo(() => new Set(collapsedBranches ?? []), [collapsedBranches]);
+  const toggleBranch = (key: string, expanded: boolean) => {
+    if (!loaded) return;
+    void savePreferences({
+      transform: (current) => {
+        const next = new Set(current.threadListCollapsedBranches);
+        if (expanded) next.add(key);
+        else next.delete(key);
+        return { threadListCollapsedBranches: [...next] };
+      },
+    });
+  };
+
   // Transforms read optimistic state so same-frame presses toggle twice.
   const toggleSnoozedShelf = () => {
     if (!loaded) return;
@@ -69,6 +83,8 @@ export function useThreadListV2ShelfPreferences() {
     workingShelfExpanded,
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
+    collapsedBranchKeys,
+    toggleBranch,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,

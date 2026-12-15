@@ -16288,7 +16288,10 @@ it.effect("keeps the delegation seal and creation stamps through replayed thread
       parentThreadId,
       parentTitle: "Epic checkout",
     } as const;
-    const launchedBy = { threadId: ThreadId.make("launcher") };
+    const launchedBy = {
+      threadId: ThreadId.make("launcher"),
+      environmentId: EnvironmentId.make("launcher-host"),
+    };
     const payload = {
       ...created.payload,
       managedLaunch,
@@ -16308,6 +16311,7 @@ it.effect("keeps the delegation seal and creation stamps through replayed thread
         (yield* store.listActiveShellIndex()).find(({ id }) => id === threadId),
         ProjectionStore.threadShellFromProjection(projection),
       ]) {
+        assert.deepEqual(shell?.launchedBy, launchedBy);
         assert.deepEqual(shell?.managedParent, {
           threadId: parentThreadId,
           title: "Epic checkout",

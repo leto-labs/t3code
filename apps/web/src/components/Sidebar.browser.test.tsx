@@ -230,6 +230,130 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
   });
 }
 
+it("keeps collapsed branches across reloads and reveals a directly opened worker", async () => {
+  using stack = new DisposableStack();
+  const storageKey = "t3code:sidebar:collapsed-branches";
+  const previous = localStorage.getItem(storageKey);
+  localStorage.removeItem(storageKey);
+  stack.defer(() => {
+    if (previous === null) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, previous);
+  });
+
+  const activeProject = project("hierarchy");
+  const orchestrator = { ...threadShell(activeProject.id, 0), title: "Orchestrator" };
+  const epic = {
+    ...threadShell(activeProject.id, 1),
+    title: "Epic checkout",
+    launchedBy: { threadId: orchestrator.id },
+  };
+  const workerId = ThreadId.make("managed-worker");
+  const worker = makeThreadFixture({
+    id: workerId,
+    title: "Managed worker",
+    environmentId: orchestrator.environmentId,
+    projectId: activeProject.id,
+    lineage: {
+      rootThreadId: epic.id,
+      parentThreadId: epic.id,
+      relationshipToParent: "subagent",
+    },
+    managedParent: { threadId: epic.id, title: epic.title },
+    hasPendingApprovals: true,
+  });
+  const threads = [orchestrator, epic, worker];
+  vi.mocked(useProjects).mockReturnValue([activeProject]);
+  vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+  vi.mocked(useThreadRouteTarget).mockReset();
+  stack.defer(() => {
+    vi.mocked(useProjects).mockReset();
+    vi.mocked(useQuietThreadShells).mockReset();
+  });
+
+  const routeReveal = { observedKey: null, pendingKey: null };
+  const root = createRootRoute({
+    component: () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={routeReveal} />
+      </SidebarProvider>
+    ),
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([
+      createRoute({ getParentRoute: () => root, path: "/" }),
+      createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+    ]),
+    history: createMemoryHistory({ initialEntries: ["/local/thread-0"] }),
+    disableGlobalCatchBoundary: true,
+  });
+  const app = () => (
+    <I18nProvider>
+      <RouterProvider router={router} />
+    </I18nProvider>
+  );
+  // The actual router drives selection, deep links, and the back button.
+  await using screen = await render(app(), { router: false });
+  const row = (id: string) =>
+    page.elementLocator(screen.container.querySelector(`[data-sidebar-row="local:${id}"]`)!);
+  const disclosure = (name: string) => screen.getByRole("button", { name, exact: true });
+  await expect.element(row(workerId)).toHaveAttribute("data-sidebar-parent", "local:thread-1");
+  await disclosure("Collapse threads under Epic checkout").click();
+  await expect
+    .element(disclosure("Expand threads under Epic checkout"))
+    .toHaveAttribute("aria-description", "Blocked threads: 1");
+  await disclosure("Collapse threads under Orchestrator").click();
+  await expect
+    .element(disclosure("Expand threads under Orchestrator"))
+    .toHaveAttribute("aria-description", "Blocked threads: 1");
+  expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual([
+    "local:thread-1",
+    "local:thread-0",
+  ]);
+  await screen.rerender(<div />);
+  await screen.rerender(app());
+  await expect
+    .element(disclosure("Expand threads under Orchestrator"))
+    .toHaveAttribute("aria-expanded", "false");
+  await act(() => row(orchestrator.id).element().focus());
+  await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+  await expect.element(row(epic.id)).toHaveFocus();
+  await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+  await expect.element(row(workerId)).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(row(workerId)).toHaveAttribute("aria-current", "page");
+  expect(router.state.location.pathname).toBe("/local/managed-worker");
+
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "local", threadId: orchestrator.id },
+    }),
+  );
+  await disclosure("Collapse threads under Epic checkout").click();
+  await disclosure("Collapse threads under Orchestrator").click();
+  const saved = localStorage.getItem(storageKey);
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "local", threadId: workerId },
+    }),
+  );
+  await expect.element(row(workerId)).toHaveAttribute("aria-current", "page");
+  await expect
+    .element(disclosure("Collapse threads under Epic checkout"))
+    .toHaveAttribute("aria-expanded", "true");
+  expect(localStorage.getItem(storageKey)).toBe(saved);
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "local", threadId: orchestrator.id },
+    }),
+  );
+  await expect
+    .element(disclosure("Expand threads under Orchestrator"))
+    .toHaveAttribute("aria-expanded", "false");
+});
+
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {

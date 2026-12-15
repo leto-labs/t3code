@@ -1,3 +1,4 @@
+import { buildThreadHierarchy } from "@t3tools/client-runtime/state/thread-hierarchy";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentProject,
@@ -101,6 +102,7 @@ import type { DetailRoutes } from "../../routes.ts";
 import { beginNewChat, selectNewChatProject } from "../../state/newChat.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import {
+  connectedEnvironmentIdsAtom,
   environmentOperateScopesAtom,
   threadShellSyncAtom,
   threadListEnvironmentsAtom,
@@ -120,10 +122,12 @@ import { pendingThreadOrderAtom } from "../../state/threadOrder.ts";
 import {
   environmentProjects,
   environmentThreadShells,
-  steadyNavigationThreadShellsAtom,
+  steadyHierarchyThreadShellsAtom,
+  steadyHierarchyDelegatedUnderParentAtom,
   staleThreadRowEnvironmentIdsAtom,
   syncingThreadsEnvironmentIdsAtom,
   useSidebarRowThreadKey,
+  useSidebarRouteFamily,
   useThreadListOnScreen,
 } from "../../state/threads.ts";
 import { type ChipButton, MenuChips } from "../../ui/MenuChips.tsx";
@@ -539,7 +543,6 @@ function ChatsContent() {
     typeof selectedSplitDetail.params.threadId === "string"
       ? `${selectedSplitDetail.params.environmentId}:${selectedSplitDetail.params.threadId}`
       : null;
-  const selectedThreadKey = useSidebarRowThreadKey(openSplitThreadKey);
   const [query, setQuery] = useState("");
   const searchQuery = query.trim();
   const searching = searchQuery !== "";
@@ -548,7 +551,7 @@ function ChatsContent() {
   const shells = useAtomValue(
     searching
       ? environmentThreadShells.liveNavigationThreadShellsAtom
-      : steadyNavigationThreadShellsAtom,
+      : steadyHierarchyThreadShellsAtom,
   );
   const launching = useAtomValue(launchingChatsAtom);
   const threads = useMemo(() => withLaunchingThreads(shells, launching), [shells, launching]);
@@ -765,6 +768,49 @@ function ChatsContent() {
     setSettledVisibleCount(THREAD_LIST_SETTLED_INITIAL_COUNT);
   }
 
+  const connectedEnvironmentIds = useAtomValue(connectedEnvironmentIdsAtom);
+  const delegatedUnderParent = useAtomValue(steadyHierarchyDelegatedUnderParentAtom);
+  const hierarchy = useMemo(
+    () =>
+      searching
+        ? null
+        : buildThreadHierarchy(threads, {
+            environmentId: environmentFilter === "all" ? null : environmentFilter,
+            scopedProjectKeys:
+              projectRefs === null
+                ? null
+                : new Set(projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`)),
+            connectedEnvironmentIds: new Set(connectedEnvironmentIds),
+            delegatedUnderParent,
+          }),
+    [
+      searching,
+      threads,
+      environmentFilter,
+      projectRefs,
+      connectedEnvironmentIds,
+      delegatedUnderParent,
+    ],
+  );
+  const selectedThreadKey = useSidebarRowThreadKey(openSplitThreadKey, hierarchy);
+  useSidebarRouteFamily(
+    openSplitThreadKey,
+    hierarchy !== null &&
+      openSplitThreadKey !== null &&
+      !hierarchy.rowsByKey.has(openSplitThreadKey) &&
+      !threads.some((thread) => `${thread.environmentId}:${thread.id}` === openSplitThreadKey),
+  );
+  const collapsedBranchKeys = useMemo(
+    () => new Set(preferences.threadListCollapsedBranches),
+    [preferences.threadListCollapsedBranches],
+  );
+  const toggleBranch = useCallback((key: string, expanded: boolean) => {
+    const next = new Set(readPreferences().threadListCollapsedBranches);
+    if (expanded) next.add(key);
+    else next.delete(key);
+    void savePreferences({ threadListCollapsedBranches: [...next] });
+  }, []);
+  const roots = hierarchy?.roots ?? threads;
   const now = useThreadListNow(threads);
   const layoutTime = threadListV2LayoutTime({ threads, now, searchQuery: query });
   const workingShelfEnabled = preferences.workingShelfEnabled;
@@ -818,13 +864,14 @@ function ChatsContent() {
     return new Map(
       sections.flatMap((section) => [
         ...computeThreadMoveAvailability({
-          allThreads: threads,
+          allThreads: roots,
           section,
           reorderableEnvironmentIds:
             section === "pinned" ? pinReorderEnvironmentIds : activeReorderEnvironmentIds,
           pendingOrder,
           ordered: getThreadListV2OrderedSection({
-            threads,
+            threads: roots,
+            threadsAlreadyVisible: hierarchy !== null,
             section,
             pendingOrder,
             now: layoutTime,
@@ -836,7 +883,8 @@ function ChatsContent() {
     );
   }, [
     activeReorderDisabled,
-    threads,
+    roots,
+    hierarchy,
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     pendingOrder,
@@ -854,6 +902,7 @@ function ChatsContent() {
       buildThreadListV2Items({
         pendingOrder,
         threads,
+        hierarchy,
         environmentId: environmentFilter === "all" ? null : environmentFilter,
         projectRefs,
         searchQuery: query,
@@ -878,6 +927,7 @@ function ChatsContent() {
     [
       pendingOrder,
       threads,
+      hierarchy,
       environmentFilter,
       projectRefs,
       query,
@@ -916,6 +966,11 @@ function ChatsContent() {
     () =>
       buildThreadListV2ListItems({
         items: layout.items,
+        hierarchy,
+        collapsedBranchKeys,
+        selectedThreadKey,
+        hierarchyNow: layoutTime,
+        settlementEnvironmentIds,
         pendingTasks,
         projectFolders: layout.projectFolders,
         workingCount: layout.workingCount,
@@ -934,6 +989,11 @@ function ChatsContent() {
       }),
     [
       layout,
+      hierarchy,
+      collapsedBranchKeys,
+      selectedThreadKey,
+      layoutTime,
+      settlementEnvironmentIds,
       pendingTasks,
       workingShelfExpanded,
       snoozedShelfExpanded,
@@ -1118,9 +1178,12 @@ function ChatsContent() {
           listEnvironments.autoSettleOptOutEnvironmentIds.has(environmentId),
         titleRegenerationSupported:
           listEnvironments.titleRegenerationEnvironmentIds.has(environmentId),
-        reorderSupported: pinned
-          ? pinReorderEnvironmentIds.has(environmentId)
-          : !activeReorderDisabled && activeReorderEnvironmentIds.has(environmentId),
+        reorderSupported:
+          !item.hierarchy?.depth &&
+          (pinned
+            ? pinReorderEnvironmentIds.has(environmentId)
+            : !activeReorderDisabled && activeReorderEnvironmentIds.has(environmentId)),
+        onToggleBranch: toggleBranch,
         // Only rows listed for their messages show one.
         searchMatch: layout.contentOnlyThreadKeys.has(matchKey)
           ? searchMatches.get(matchKey)
@@ -1158,6 +1221,7 @@ function ChatsContent() {
       selectedThreadKeys,
       startMultiSelect,
       toggleMultiSelect,
+      toggleBranch,
       inSidebar,
       syncingEnvironmentIds,
     ],

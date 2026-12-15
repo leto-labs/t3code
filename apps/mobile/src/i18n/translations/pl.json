@@ -15249,5 +15249,10 @@
         "other": [["reconnects"], " reconnects"]
       }
     ]
-  ]
+  ],
+  "25f093d9940b44c6": ["Zwiń wątki pod ", ["title"]],
+  "7044e3139964f45b": ["Rozwiń wątki pod ", ["title"]],
+  "d3626660e0a2d565": ["Zablokowane wątki: ", ["count"]],
+  "7510539023d3b2a8": ["Aktywne wątki: ", ["count"]],
+  "c22fd8a4cf46980d": ["Nieprzeczytane wątki: ", ["count"]]
 }

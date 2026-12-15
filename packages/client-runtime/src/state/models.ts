@@ -210,6 +210,7 @@ export interface EnvironmentThreadShell {
   readonly forkedFrom: OrchestrationV2ThreadShell["forkedFrom"];
   readonly linkOrigin: OrchestrationV2ThreadShell["linkOrigin"] | null;
   readonly managedParent?: OrchestrationV2ThreadShell["managedParent"];
+  readonly launchedBy?: OrchestrationV2ThreadShell["launchedBy"];
   /** The thread in a linked environment that delegated this one, if one did. */
   readonly delegatedFrom: OrchestrationV2ThreadShell["delegatedFrom"] | null;
   /** A move to a linked environment: waiting, under way, done, or failed. */
@@ -430,6 +431,7 @@ export function presentThreadShell(
     forkedFrom: thread.forkedFrom,
     linkOrigin: thread.linkOrigin ?? null,
     ...(thread.managedParent === undefined ? {} : { managedParent: thread.managedParent }),
+    ...(thread.launchedBy === undefined ? {} : { launchedBy: thread.launchedBy }),
     delegatedFrom: thread.delegatedFrom ?? null,
     handoff: thread.handoff ?? null,
     workflowRun: thread.workflowRun ?? null,

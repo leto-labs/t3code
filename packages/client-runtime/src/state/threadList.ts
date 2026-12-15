@@ -180,6 +180,7 @@ export type PartitionableThread = Pick<
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly threads: readonly T[];
+  readonly threadsAlreadyVisible?: boolean;
   readonly now: string;
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
@@ -216,11 +217,13 @@ export interface ThreadListPartition<T> {
 export function partitionThreadList<T extends PartitionableThread>(
   input: PartitionThreadListInput<T>,
 ): ThreadListPartition<T> {
-  const visibleThreads = filterVisibleThreadListThreads(input.threads, {
-    environmentId: input.environmentId,
-    scopedProjectKeys: input.scopedProjectKeys,
-    delegatedUnderParent: input.delegatedUnderParent,
-  });
+  const visibleThreads = input.threadsAlreadyVisible
+    ? input.threads
+    : filterVisibleThreadListThreads(input.threads, {
+        environmentId: input.environmentId,
+        scopedProjectKeys: input.scopedProjectKeys,
+        delegatedUnderParent: input.delegatedUnderParent,
+      });
   const workingShelfEnabled = input.workingShelfEnabled === true;
   const checkWorking = input.isWorking ?? isThreadWorking;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;

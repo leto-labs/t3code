@@ -110,7 +110,7 @@ export const layer = HttpApiBuilder.group(
             }),
           listProjects: projectStore.listShells(),
           latestSequence: applicationEvents.latestApplicationSequence,
-          options,
+          options: { ...options, environmentId: yield* environment.getEnvironmentId },
         });
         const projects = yield* enrichProjectShells(snapshot.projects);
         return {

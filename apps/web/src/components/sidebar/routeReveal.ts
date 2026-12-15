@@ -118,6 +118,7 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly findThread: (key: string) => T | undefined;
+  readonly hierarchyRow?: boolean;
 }): { readonly pendingKey: string | null; readonly widensScope: boolean } {
   const { reveal, routeKey, isSearching, scopedProjectKeys, delegatedUnderParent, findThread } =
     input;
@@ -127,8 +128,10 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
   const widensScope =
     thread !== undefined &&
     scopedProjectKeys !== null &&
-    filterVisibleThreadListThreads([thread], { scopedProjectKeys, delegatedUnderParent }).length ===
-      0 &&
-    filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
+    (input.hierarchyRow === true
+      ? !scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)
+      : filterVisibleThreadListThreads([thread], { scopedProjectKeys, delegatedUnderParent })
+          .length === 0 &&
+        filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1);
   return { pendingKey, widensScope };
 }

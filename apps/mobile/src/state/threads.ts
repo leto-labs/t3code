@@ -129,6 +129,9 @@ const steadyNavigationShells = createEnvironmentThreadShellAtoms({
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
+export const steadyHierarchyThreadShellsAtom = steadyNavigationShells.quietThreadShellsAtom;
+export const steadyHierarchyDelegatedUnderParentAtom =
+  steadyNavigationShells.delegatedUnderParentAtom;
 export const steadyNavigationThreadShellsAtom = steadyNavigationShells.navigationThreadShellsAtom;
 /** Search lists read the live rows, so a match that arrives while searching shows. */
 export const searchThreadShellsAtom = environmentThreadShells.liveNavigationThreadShellsAtom;

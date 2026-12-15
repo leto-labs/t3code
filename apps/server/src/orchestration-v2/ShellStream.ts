@@ -1,5 +1,6 @@
 import type {
   ApplicationStoredEvent,
+  EnvironmentId,
   OrchestrationProjectShell,
   OrchestrationV2OlderSettledCount,
   OrchestrationV2OlderSettledThreads,
@@ -204,11 +205,25 @@ function buildActiveShellSnapshot(input: {
 
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
-  "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
+  | "id"
+  | "projectId"
+  | "lineage"
+  | "settledOverride"
+  | "settledAt"
+  | "managedParent"
+  | "managedChild"
+  | "launchedBy"
+  | "delegationSealedAt"
 > & {
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
   readonly hasRemoteTasks?: boolean;
-};
+  readonly mayBeLive?: boolean;
+} & Partial<
+    Pick<
+      OrchestrationV2ThreadShell,
+      "status" | "activityRunStatus" | "pendingRuntimeRequest" | "pendingBackgroundTasks"
+    >
+  >;
 
 /**
  * What a subscriber's trims read across every active row. Computed from full shells or from the
@@ -218,6 +233,8 @@ interface ShellTrimFacts {
   readonly subagentThreadIds: Set<string>;
   /** Only the store's index knows these; shells alone leave it empty. */
   readonly remoteTaskParentIds: ReadonlySet<string>;
+  readonly recentManagedIds: ReadonlySet<string>;
+  readonly managedAncestorIds: ReadonlySet<string>;
   /**
    * The parent and root of every subagent with children of its own. Snapshots once kept those
    * subagents, and so the older settled threads above them; these ids keep those threads listed.
@@ -229,13 +246,51 @@ interface ShellTrimFacts {
 }
 
 const NEWEST_SETTLED_KEPT = 25;
+const NEWEST_SEALED_WORKERS_KEPT = 25;
 
-function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
+function sealedManagedWorkerAt(row: ShellTrimRow): number | undefined {
+  if (
+    row.lineage.relationshipToParent === "subagent" &&
+    row.managedParent !== undefined &&
+    row.delegationSealedAt != null
+  ) {
+    return DateTime.toEpochMillis(row.delegationSealedAt);
+  }
+}
+
+function localHierarchyParent(
+  parent: OrchestrationV2ThreadShell["launchedBy"],
+  environmentId: EnvironmentId | undefined,
+) {
+  return parent?.environmentId === undefined || parent.environmentId === environmentId
+    ? parent?.threadId
+    : undefined;
+}
+
+function managedEpicParent(thread: ShellTrimRow, environmentId: EnvironmentId | undefined) {
+  if (thread.managedParent !== undefined)
+    return localHierarchyParent(thread.managedParent, environmentId);
+  return (
+    localHierarchyParent(thread.launchedBy, environmentId) ??
+    localHierarchyParent(thread.delegatedFrom, environmentId) ??
+    thread.lineage.parentThreadId ??
+    undefined
+  );
+}
+
+function shellTrimFacts(
+  rows: ReadonlyArray<ShellTrimRow>,
+  environmentId?: EnvironmentId,
+): ShellTrimFacts {
   const subagentParentIds = new Set<string>();
   const subagentThreadIds = new Set<string>();
   const remoteTaskParentIds = new Set<string>();
   const settledTimes: Array<number> = [];
+  const sealedWorkers: { id: ThreadId; at: number }[] = [];
+  const byId = new Map(rows.map((row) => [row.id, row]));
   for (const row of rows) {
+    const sealedAt = sealedManagedWorkerAt(row);
+    if (sealedAt !== undefined) sealedWorkers.push({ id: row.id, at: sealedAt });
     if (row.hasRemoteTasks === true) remoteTaskParentIds.add(row.id);
     if (row.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(row.id);
@@ -252,6 +307,35 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
         settledTimes.push(DateTime.toEpochMillis(row.settledAt));
       }
     }
+  }
+  sealedWorkers.sort((left, right) => right.at - left.at);
+  const recentManagedIds = new Set(
+    sealedWorkers.slice(0, NEWEST_SEALED_WORKERS_KEPT).map((worker) => worker.id),
+  );
+  const managedAncestorIds = new Set<ThreadId>();
+  for (const row of rows) {
+    if (
+      row.managedParent === undefined ||
+      (row.delegationSealedAt != null &&
+        !recentManagedIds.has(row.id) &&
+        row.mayBeLive !== true &&
+        !(
+          row.status !== undefined &&
+          isLiveSubagentShell({
+            status: row.status,
+            activityRunStatus: row.activityRunStatus ?? null,
+            pendingRuntimeRequest: row.pendingRuntimeRequest ?? null,
+            pendingBackgroundTasks: row.pendingBackgroundTasks ?? [],
+          })
+        ))
+    )
+      continue;
+    const parentId = localHierarchyParent(row.managedParent, environmentId);
+    if (parentId === undefined || !byId.has(parentId)) continue;
+    managedAncestorIds.add(parentId);
+    const parent = byId.get(parentId)!;
+    const grandparentId = managedEpicParent(parent, environmentId);
+    if (grandparentId !== undefined) managedAncestorIds.add(grandparentId);
   }
   settledTimes.sort((left, right) => right - left);
   // With fewer than 25, the oldest one is the cut, so nothing is older.
@@ -273,6 +357,8 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   return {
     subagentThreadIds,
     remoteTaskParentIds,
+    recentManagedIds,
+    managedAncestorIds,
     nestedSubagentAncestorIds,
     olderSettledBeforeMs,
     olderSettledCounts: Array.from(counts, ([projectId, count]) => ({ projectId, count })),
@@ -315,12 +401,14 @@ function hiddenChildAncestorIds(
 
 function omitIdleSubagentShellsWith(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
-  facts: Pick<ShellTrimFacts, "remoteTaskParentIds">,
+  facts: Pick<ShellTrimFacts, "remoteTaskParentIds" | "recentManagedIds" | "managedAncestorIds">,
 ): ReadonlyArray<OrchestrationV2ThreadShell> {
   const kept = subagentChainIds(
     threads,
     (thread) =>
       thread.managedChild === true ||
+      facts.recentManagedIds.has(thread.id) ||
+      facts.managedAncestorIds.has(thread.id) ||
       isLiveSubagentShell(thread) ||
       facts.remoteTaskParentIds.has(thread.id),
   );
@@ -341,6 +429,7 @@ function omitOlderSettledShellsWith(
     | "olderSettledCounts"
     | "remoteTaskParentIds"
     | "nestedSubagentAncestorIds"
+    | "managedAncestorIds"
   >,
 ): {
   readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
@@ -357,6 +446,7 @@ function omitOlderSettledShellsWith(
       isLiveSubagentShell(thread) ||
       ancestorIds.has(thread.id) ||
       facts.nestedSubagentAncestorIds.has(thread.id) ||
+      facts.managedAncestorIds.has(thread.id) ||
       facts.remoteTaskParentIds.has(thread.id),
   );
   return {
@@ -370,9 +460,9 @@ function omitOlderSettledShellsWith(
 }
 
 /**
- * Idle subagents have no sidebar row; opted-in clients read them from their thread family. A child
- * stays while live, managed, or the parent of a linked environment's task, with every subagent above it, so
- * walks over shell rows never meet a gap. `guardShellChains` covers a dormant chain that wakes.
+ * Opted-in clients read older idle subagents from their thread family. A child stays while live,
+ * actively managed, recently sealed, or the parent of a linked task, with the rows above it.
+ * `guardShellChains` covers a dormant chain that wakes.
  */
 export function omitIdleSubagentShells(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
@@ -400,6 +490,7 @@ export function omitOlderSettledShells(input: {
 interface ShellSubscriberOptions {
   readonly omitIdleSubagents: boolean;
   readonly omitOlderSettled: boolean;
+  readonly environmentId?: EnvironmentId;
 }
 
 function trimShellSnapshot(
@@ -426,12 +517,14 @@ function shellSubscriberThreadIds(
   index: ReadonlyArray<ActiveShellIndexEntry>,
   options: ShellSubscriberOptions,
 ): ReadonlyArray<ThreadId> {
-  const facts = shellTrimFacts(index);
+  const facts = shellTrimFacts(index, options.environmentId);
   const keptSubagentIds = subagentChainIds(
     index,
     (entry) =>
       !options.omitIdleSubagents ||
       entry.managedChild === true ||
+      facts.recentManagedIds.has(entry.id) ||
+      facts.managedAncestorIds.has(entry.id) ||
       entry.mayBeLive ||
       entry.hasRemoteTasks,
   );
@@ -452,7 +545,8 @@ function shellSubscriberThreadIds(
           entry.mayBeLive ||
           entry.hasRemoteTasks ||
           ancestorIds.has(entry.id) ||
-          facts.nestedSubagentAncestorIds.has(entry.id)
+          facts.nestedSubagentAncestorIds.has(entry.id) ||
+          facts.managedAncestorIds.has(entry.id)
         ? [entry.id]
         : [],
   );
@@ -494,7 +588,7 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
       threads: yield* read.decodeThreads,
       snapshotSequence: read.snapshotSequence,
     });
-    const facts = shellTrimFacts(read.index ?? base.threads);
+    const facts = shellTrimFacts(read.index ?? base.threads, input.options.environmentId);
     return {
       snapshot: trimShellSnapshot(base, facts, { ...input.options, now: yield* DateTime.now }),
       subagentThreadIds: facts.subagentThreadIds,
@@ -1146,24 +1240,75 @@ const needsChain = (thread: OrchestrationV2ThreadShell) =>
   !isListedThreadLineage(thread.lineage) &&
   (thread.managedChild === true || isLiveSubagentShell(thread));
 
+interface ShellChainLink {
+  readonly lineageParent: ThreadId | null;
+  readonly managedEpicParent: ThreadId | undefined;
+  readonly needsChain: boolean;
+}
+
+const shellChainLink = (
+  thread: OrchestrationV2ThreadShell,
+  environmentId?: EnvironmentId,
+): ShellChainLink => ({
+  lineageParent: nextInWalk(thread),
+  managedEpicParent: managedEpicParent(thread, environmentId),
+  needsChain: needsChain(thread),
+});
+
+function reachesSealedWorker(
+  link: ShellChainLink,
+  held: ReadonlyMap<string, ShellChainLink>,
+  workers: ReadonlyMap<ThreadId, unknown>,
+): boolean {
+  const pending = [link.lineageParent, link.managedEpicParent];
+  const seen = new Set<ThreadId>();
+  while (pending.length > 0) {
+    const id = pending.pop();
+    if (id == null || seen.has(id)) continue;
+    if (workers.has(id)) return true;
+    seen.add(id);
+    const parent = held.get(id);
+    if (parent !== undefined) pending.push(parent.lineageParent, parent.managedEpicParent);
+  }
+  return false;
+}
+
 function firstMissingAncestor(
   thread: OrchestrationV2ThreadShell,
-  held: ReadonlyMap<string, string | null>,
+  held: ReadonlyMap<string, ShellChainLink>,
+  environmentId: EnvironmentId | undefined,
+  complete: boolean,
 ): string | undefined {
+  if (
+    complete &&
+    thread.managedParent !== undefined &&
+    (thread.delegationSealedAt == null || isLiveSubagentShell(thread))
+  ) {
+    const parentId = localHierarchyParent(thread.managedParent, environmentId);
+    if (parentId !== undefined && parentId !== thread.id) {
+      const parent = held.get(parentId);
+      if (parent === undefined) return parentId;
+      const grandparentId = parent.managedEpicParent;
+      if (grandparentId !== undefined && grandparentId !== thread.id && !held.has(grandparentId)) {
+        return grandparentId;
+      }
+    }
+  }
+  if (!needsChain(thread)) return undefined;
   const seen = new Set<string>();
-  let id: string | null = nextInWalk(thread);
+  let id = nextInWalk(thread);
   while (id !== null && !seen.has(id)) {
     seen.add(id);
     const next = held.get(id);
     if (next === undefined) return id;
-    id = next;
+    id = next.lineageParent;
   }
   return undefined;
 }
 
 interface ShellChainState {
   /** Rows the client holds, each with where its walk goes next. */
-  held: Map<string, string | null>;
+  held: Map<string, ShellChainLink>;
   /** Whether `held` is every row the client holds, as after a snapshot. */
   complete: boolean;
   /** The latest snapshot's sequence; items at or below it are already in it. */
@@ -1173,15 +1318,36 @@ interface ShellChainState {
    * so another snapshot would not hold them either.
    */
   absent: ReadonlySet<string>;
+  readonly sealedWorkers?: Map<ThreadId, { readonly at: number; readonly live: boolean }>;
 }
 
-function holdSnapshot(state: ShellChainState, snapshot: OrchestrationV2ShellSnapshot) {
-  state.held = new Map(snapshot.threads.map((thread) => [thread.id, nextInWalk(thread)]));
+function sealedWorkerRetention(thread: OrchestrationV2ThreadShell | undefined) {
+  const at = thread === undefined ? undefined : sealedManagedWorkerAt(thread);
+  return thread === undefined || at === undefined
+    ? undefined
+    : { at, live: isLiveSubagentShell(thread) };
+}
+
+function holdSnapshot(
+  state: ShellChainState,
+  snapshot: OrchestrationV2ShellSnapshot,
+  environmentId: EnvironmentId | undefined,
+) {
+  state.held = new Map(
+    snapshot.threads.map((thread) => [thread.id, shellChainLink(thread, environmentId)]),
+  );
   state.complete = true;
   state.coveredThrough = snapshot.snapshotSequence;
+  if (state.sealedWorkers !== undefined) {
+    state.sealedWorkers.clear();
+    for (const thread of snapshot.threads) {
+      const worker = sealedWorkerRetention(thread);
+      if (worker !== undefined) state.sealedWorkers.set(thread.id, worker);
+    }
+  }
   state.absent = new Set(
     snapshot.threads.flatMap((thread) => {
-      const missing = needsChain(thread) ? firstMissingAncestor(thread, state.held) : undefined;
+      const missing = firstMissingAncestor(thread, state.held, environmentId, true);
       return missing === undefined ? [] : [missing];
     }),
   );
@@ -1193,7 +1359,11 @@ function holdSnapshot(state: ShellChainState, snapshot: OrchestrationV2ShellSnap
  * parent after its child. A resumed stream knows only rows it sent, and trusts the root.
  */
 export const guardShellChains =
-  <E2, R2>(loadSnapshot: Effect.Effect<OrchestrationV2ShellSnapshot, E2, R2>) =>
+  <E2, R2>(
+    loadSnapshot: Effect.Effect<OrchestrationV2ShellSnapshot, E2, R2>,
+    environmentId?: EnvironmentId,
+    omitIdleSubagents = false,
+  ) =>
   <E, R>(stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>) =>
     stream.pipe(
       Stream.mapAccumArrayEffect(
@@ -1202,6 +1372,7 @@ export const guardShellChains =
           complete: false,
           coveredThrough: -1,
           absent: new Set(),
+          ...(omitIdleSubagents ? { sealedWorkers: new Map() } : {}),
         }),
         (state, items) =>
           Effect.gen(function* () {
@@ -1209,34 +1380,60 @@ export const guardShellChains =
             for (const item of items) {
               if (item.kind === "snapshot") {
                 if (item.resolvedRepositoryIdentityRoots === undefined) {
-                  holdSnapshot(state, item.snapshot);
+                  holdSnapshot(state, item.snapshot, environmentId);
                 }
                 sent.push(item);
                 continue;
               }
               if ("sequence" in item && item.sequence <= state.coveredThrough) continue;
-              if (item.kind === "thread.removed") state.held.delete(item.threadId);
-              if (item.kind === "thread.updated") {
-                const thread = item.thread;
-                if (item.location !== "active") {
-                  state.held.delete(thread.id);
-                } else {
-                  const missing = needsChain(thread)
-                    ? firstMissingAncestor(thread, state.held)
-                    : undefined;
-                  if (
-                    missing !== undefined &&
-                    !state.absent.has(missing) &&
-                    (state.complete || missing !== thread.lineage.rootThreadId)
-                  ) {
-                    const snapshot = yield* loadSnapshot;
-                    holdSnapshot(state, snapshot);
-                    sent.push({ kind: "snapshot", snapshot });
-                    if (item.sequence <= state.coveredThrough) continue;
-                  }
-                  state.held.set(thread.id, nextInWalk(thread));
-                }
+              if (item.kind !== "thread.updated" && item.kind !== "thread.removed") {
+                sent.push(item);
+                continue;
               }
+              const id = item.kind === "thread.updated" ? item.thread.id : item.threadId;
+              const thread =
+                item.kind === "thread.updated" && item.location === "active"
+                  ? item.thread
+                  : undefined;
+              const missing =
+                thread === undefined
+                  ? undefined
+                  : firstMissingAncestor(thread, state.held, environmentId, state.complete);
+              const workers = state.sealedWorkers;
+              const worker = workers === undefined ? undefined : sealedWorkerRetention(thread);
+              const previous = workers?.get(id);
+              const link = thread === undefined ? undefined : shellChainLink(thread, environmentId);
+              const previousHeld = state.held.get(id);
+              // One event cursor can't add a worker and evict another. The snapshot also
+              // handles live and ancestry exemptions, which can keep older sealed rows.
+              const retentionChanged =
+                workers !== undefined &&
+                ((worker !== undefined && !state.complete) ||
+                  (workers.size >= NEWEST_SEALED_WORKERS_KEPT &&
+                    (previous?.at !== worker?.at ||
+                      (previous?.live === true && worker?.live === false))) ||
+                  (workers.size > NEWEST_SEALED_WORKERS_KEPT &&
+                    previousHeld !== undefined &&
+                    (link === undefined ||
+                      (previousHeld.needsChain && !link.needsChain) ||
+                      previousHeld.lineageParent !== link.lineageParent ||
+                      previousHeld.managedEpicParent !== link.managedEpicParent) &&
+                    reachesSealedWorker(previousHeld, state.held, workers)));
+              if (
+                retentionChanged ||
+                (missing !== undefined &&
+                  !state.absent.has(missing) &&
+                  (state.complete || missing !== thread?.lineage.rootThreadId))
+              ) {
+                const snapshot = yield* loadSnapshot;
+                holdSnapshot(state, snapshot, environmentId);
+                sent.push({ kind: "snapshot", snapshot });
+                if (item.sequence <= state.coveredThrough) continue;
+              }
+              if (worker === undefined) workers?.delete(id);
+              else workers?.set(id, worker);
+              if (link === undefined) state.held.delete(id);
+              else state.held.set(id, link);
               sent.push(item);
             }
             return [state, sent] as const;

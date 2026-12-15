@@ -14140,5 +14140,10 @@
         "other": [["reconnects"], " reconnects"]
       }
     ]
-  ]
+  ],
+  "25f093d9940b44c6": ["Recolher as conversas de ", ["title"]],
+  "7044e3139964f45b": ["Expandir as conversas de ", ["title"]],
+  "d3626660e0a2d565": ["Conversas bloqueadas: ", ["count"]],
+  "7510539023d3b2a8": ["Conversas ativas: ", ["count"]],
+  "c22fd8a4cf46980d": ["Conversas não lidas: ", ["count"]]
 }

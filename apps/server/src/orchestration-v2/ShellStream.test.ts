@@ -226,6 +226,18 @@ describe("omitIdleSubagentShells", () => {
     ]);
   });
 
+  it("limits quiet sealed managed workers to the newest sidebar rows", () => {
+    const workers = Array.from({ length: 30 }, (_, index) =>
+      row(`sealed-${index}`, "root", {
+        managedParent: { threadId: ThreadId.make("root") },
+        delegationSealedAt: DateTime.makeUnsafe(index),
+      }),
+    );
+    expect(
+      omitIdleSubagentShells([row("root", null), ...workers]).map((thread) => thread.id),
+    ).toEqual(["root", ...workers.slice(5).map((worker) => worker.id)]);
+  });
+
   it.effect(
     "filters cross-host delegatedFrom transcript churn without omitting them from top-level rows",
     () =>
@@ -239,13 +251,19 @@ describe("omitIdleSubagentShells", () => {
             title: "Remote parent",
           },
         });
-        const managed = row("managed", "root", { managedChild: true });
-        const sealed = row("sealed-managed", "root");
-        const threads = [root, delegated, managed, sealed];
+        const epic = row("epic", null, { launchedBy: { threadId: root.id } });
+        const managedParent = { threadId: epic.id, title: "Epic checkout" };
+        const managed = row("managed", "epic", { managedChild: true, managedParent });
+        const sealed = row("sealed-managed", "epic", {
+          managedParent,
+          delegationSealedAt: DateTime.makeUnsafe(1),
+        });
+        const threads = [root, delegated, epic, managed, sealed];
         const result = yield* loadSubscriberShellSnapshot({
           sql,
           listShellIndex: Effect.succeed(
             threads.map((thread) => ({
+              ...thread,
               id: thread.id,
               projectId: thread.projectId,
               lineage: thread.lineage,
@@ -280,7 +298,9 @@ describe("omitIdleSubagentShells", () => {
         expect(result.snapshot.threads.map((thread) => thread.id)).toEqual([
           "root",
           "remote-child",
+          "epic",
           "managed",
+          "sealed-managed",
         ]);
         expect(result.subagentThreadIds.has("remote-child")).toBe(true);
         expect(
@@ -462,6 +482,152 @@ describe("guardShellChains", () => {
         sent: ["snapshot@4", "thread.removed", "snapshot@120", "child@121"],
       });
     }),
+  );
+
+  it.effect("restores a managed epic's listed launcher without chasing a remote parent", () =>
+    Effect.gen(function* () {
+      const epic = { ...thread("epic", null), launchedBy: { threadId: root.id } };
+      const worker = {
+        ...thread("worker", "epic", true),
+        managedParent: { threadId: epic.id },
+      };
+      expect(yield* run([snapshotOf(4, [epic]), updated(worker, 5)], [root, epic, worker])).toEqual(
+        { loads: 1, sent: ["snapshot@4", "snapshot@120"] },
+      );
+
+      const remoteWorker = {
+        ...thread("remote-worker", null, true),
+        managedParent: { threadId: epic.id, environmentId: EnvironmentId.make("other-host") },
+      };
+      expect(yield* run([snapshotOf(4, []), updated(remoteWorker, 5)], [remoteWorker])).toEqual({
+        loads: 0,
+        sent: ["snapshot@4", "remote-worker@5"],
+      });
+    }),
+  );
+
+  it.effect("keeps live seals and removals in sync with the snapshot's 25-worker cap", () =>
+    Effect.gen(function* () {
+      const active = Array.from({ length: 30 }, (_, index) => ({
+        ...thread(`worker-${index}`, root.id),
+        managedChild: true as const,
+        managedParent: { threadId: root.id },
+      }));
+      const sealed = active.map(({ managedChild: _, ...worker }, index) => ({
+        ...worker,
+        delegationSealedAt: DateTime.makeUnsafe(index),
+      }));
+      const rows = new Map<ThreadId, OrchestrationV2ThreadShell>(
+        [root, ...active].map((row) => [row.id, row]),
+      );
+      const newest = sealed.at(-1)!;
+      const removed = {
+        kind: "thread.removed",
+        location: "active",
+        threadId: newest.id,
+        sequence: sealed.length + 1,
+      } as const;
+      let sequence = 0;
+      const loadSnapshot = () => snapshotOf(sequence, omitIdleSubagentShells([...rows.values()]));
+      const initial = loadSnapshot();
+      const client = new Map<ThreadId, OrchestrationV2ThreadShell>();
+      const sealedIds = (rows: Iterable<OrchestrationV2ThreadShell>) =>
+        Array.from(rows)
+          .filter((row) => row.delegationSealedAt != null)
+          .map((row) => row.id)
+          .sort();
+      yield* Stream.concat(
+        Stream.make(initial),
+        Stream.fromIterable([...sealed.map((row, index) => updated(row, index + 1)), removed]).pipe(
+          Stream.rechunk(1),
+          Stream.tap((item) =>
+            Effect.sync(() => {
+              sequence = item.sequence;
+              if (item.kind === "thread.updated") rows.set(item.thread.id, item.thread);
+              else rows.delete(item.threadId);
+            }),
+          ),
+        ),
+      ).pipe(
+        guardShellChains(
+          Effect.sync(() => loadSnapshot().snapshot),
+          undefined,
+          true,
+        ),
+        Stream.runForEach((item) =>
+          Effect.sync(() => {
+            if (item.kind === "snapshot") {
+              client.clear();
+              for (const row of item.snapshot.threads) client.set(row.id, row);
+            } else if (item.kind === "thread.updated") client.set(item.thread.id, item.thread);
+            else if (item.kind === "thread.removed") client.delete(item.threadId);
+            expect(sealedIds(client.values())).toEqual(sealedIds(loadSnapshot().snapshot.threads));
+            expect(sealedIds(client.values())).toHaveLength(Math.min(sequence, 25));
+          }),
+        ),
+      );
+      expect(sealedIds(client.values())).toEqual(sealedIds(sealed.slice(4, -1)));
+    }),
+  );
+
+  it.effect.each(["removed", "idle", "lineage reparented", "managed reparented"] as const)(
+    "reloads the snapshot when an older sealed worker loses its exemption (%s)",
+    (change) =>
+      Effect.gen(function* () {
+        const sealed = Array.from({ length: 26 }, (_, index) => ({
+          ...thread(`worker-${index}`, root.id),
+          managedParent: { threadId: root.id },
+          delegationSealedAt: DateTime.makeUnsafe(index),
+        }));
+        const oldestId = sealed[0]!.id;
+        const child =
+          change === "managed reparented"
+            ? {
+                ...thread("worker-child", root.id, true),
+                managedParent: { threadId: oldestId },
+              }
+            : thread("worker-child", oldestId, true);
+        const nextChild = {
+          removed: undefined,
+          idle: { ...child, activityRunStatus: null },
+          "lineage reparented": {
+            ...child,
+            lineage: { ...child.lineage, parentThreadId: root.id },
+          },
+          "managed reparented": { ...child, managedParent: { threadId: root.id } },
+        }[change];
+        const delta =
+          nextChild === undefined
+            ? ({
+                kind: "thread.removed",
+                location: "active",
+                threadId: child.id,
+                sequence: 2,
+              } as const)
+            : updated(nextChild, 2);
+        const initial = snapshotOf(1, omitIdleSubagentShells([root, ...sealed, child]));
+        const authoritative = snapshotOf(
+          2,
+          omitIdleSubagentShells([
+            root,
+            ...sealed,
+            ...(nextChild === undefined ? [] : [nextChild]),
+          ]),
+        );
+        expect(initial.snapshot.threads.filter((row) => row.delegationSealedAt != null)).toEqual(
+          sealed,
+        );
+        expect(
+          authoritative.snapshot.threads.filter((row) => row.delegationSealedAt != null),
+        ).toEqual(sealed.slice(1));
+
+        const sent = yield* Stream.make(initial, delta).pipe(
+          guardShellChains(Effect.succeed(authoritative.snapshot), undefined, true),
+          Stream.runCollect,
+        );
+        expect(sent.map((item) => item.kind)).toEqual(["snapshot", "snapshot"]);
+        expect(sent).toEqual([initial, authoritative]);
+      }),
   );
 
   it.effect("fails before the child's batch goes out when the snapshot does not load", () =>
@@ -1240,8 +1406,13 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
         threadId: ThreadId.make("mcp:parent"),
         title: "Epic checkout",
       };
-      const active = fullShell("managed-child", { managedChild: true, managedParent });
-      const sealed = fullShell("managed-child", { managedParent, delegationSealedAt: at(1) });
+      const launchedBy = { threadId: ThreadId.make("orchestrator") };
+      const active = fullShell("managed-child", { managedChild: true, managedParent, launchedBy });
+      const sealed = fullShell("managed-child", {
+        managedParent,
+        launchedBy,
+        delegationSealedAt: at(1),
+      });
       const [snapshot, update] = yield* runWithOptions(
         [
           {
@@ -1255,11 +1426,11 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
       const decode = Schema.decodeUnknownEffect(Schema.toCodecJson(ShellStreamItemSchema));
       expect(yield* decode(encodeStreamItem(snapshot!))).toMatchObject({
         kind: "snapshot",
-        snapshot: { threads: [{ managedParent, managedChild: true }] },
+        snapshot: { threads: [{ managedParent, launchedBy, managedChild: true }] },
       });
       expect(yield* decode(encodeStreamItem(update!))).toMatchObject({
         kind: "thread.updated",
-        thread: { managedParent, delegationSealedAt: at(1) },
+        thread: { managedParent, launchedBy, delegationSealedAt: at(1) },
       });
       expect(
         diffThreadShell(active, {

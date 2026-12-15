@@ -13933,5 +13933,10 @@
         "other": [["reconnects"], " reconnects"]
       }
     ]
-  ]
+  ],
+  "25f093d9940b44c6": ["Collapse threads under ", ["title"]],
+  "7044e3139964f45b": ["Expand threads under ", ["title"]],
+  "d3626660e0a2d565": ["Blocked threads: ", ["count"]],
+  "7510539023d3b2a8": ["Active threads: ", ["count"]],
+  "c22fd8a4cf46980d": ["Unread threads: ", ["count"]]
 }

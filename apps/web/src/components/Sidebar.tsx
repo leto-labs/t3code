@@ -1,3 +1,9 @@
+import {
+  buildThreadHierarchy,
+  revealThreadHierarchyAncestors,
+  threadHierarchyRowIsExpanded,
+  type ThreadHierarchyRow,
+} from "@t3tools/client-runtime/state/thread-hierarchy";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
@@ -360,6 +366,8 @@ export const sidebarProviderEntriesAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("sidebar-provider-entries"));
 
 // Most sidebar renders, such as each environment's reconnect, leave a row's props unchanged.
+const CollapsedBranchKeys = Schema.Array(Schema.String);
+const EMPTY_COLLAPSED_BRANCH_KEYS: readonly string[] = [];
 const MemoSortableThreadRow = memo(SortableThreadRow);
 
 // A new strategy changes SortableContext's value, which re-renders every row. React Compiler can't
@@ -421,6 +429,7 @@ type SidebarOptimisticDrop = {
 
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly threadsAlreadyVisible?: boolean;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
@@ -458,6 +467,17 @@ function resolveDraggedSettledOrder(
   ]).map(threadShellKey);
 }
 
+function sidebarThreadsByKeyWithHierarchy(
+  roots: ReadonlyMap<string, EnvironmentThreadShell>,
+  rows: ReadonlyMap<string, ThreadHierarchyRow>,
+) {
+  const result = new Map(roots);
+  for (const [key, row] of rows) {
+    if (row.depth !== 0) result.set(key, row.thread);
+  }
+  return result;
+}
+
 function routeThreadOnly(
   threads: readonly EnvironmentThreadShell[],
   routeThreadKey: string | null,
@@ -475,6 +495,7 @@ function useSidebarThreads(input: {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly threadsAlreadyVisible?: boolean;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
   readonly departingThreadKey: string | null;
@@ -540,6 +561,7 @@ function useSidebarThreads(input: {
 
   const partition = partitionSidebarThreads({
     threads,
+    threadsAlreadyVisible: input.threadsAlreadyVisible === true,
     scopedProjectKeys,
     delegatedUnderParent,
     serverConfigs,
@@ -705,6 +727,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   // Availability gates dragging only; sorting stays consistent across clients.
   const partition = partitionThreadList({
     threads,
+    threadsAlreadyVisible: input.threadsAlreadyVisible === true,
     now: preciseNow,
     scopedProjectKeys,
     delegatedUnderParent,
@@ -1180,10 +1203,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
+  const connectedHierarchyEnvironmentIds = new Set(connectedEnvironmentIds);
+  const allThreadHierarchy = buildThreadHierarchy(listedThreads, {
+    connectedEnvironmentIds: connectedHierarchyEnvironmentIds,
+    delegatedUnderParent,
+  });
+  const routeHierarchyRow =
+    routeThreadKey === null ? undefined : allThreadHierarchy.rowsByKey.get(routeThreadKey);
   const routeRowThreadKey =
-    routeThreadRef === null
+    routeHierarchyRow?.key ??
+    (routeThreadRef === null
       ? null
-      : scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads));
+      : scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads)));
   // The open draft's first send names its thread in place; a finalized draft reached by
   // navigation resolves through its redirect instead, and still reveals.
   const routeKeyInPlace = routeDraftThread?.promotedTo != null;
@@ -1207,12 +1238,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeKey: routeRevealKey,
     routeKeyInPlace,
     isSearching: isSearchingThreads,
+    hierarchyRow: routeHierarchyRow !== undefined,
     scopedProjectKeys: chosenScopeProjectKeys,
     delegatedUnderParent,
     // An unsent draft's key names no thread, so it never scans the list.
     findThread: (key) =>
       key === routeRowThreadKey
-        ? threads.find((candidate) => threadShellKey(candidate) === key)
+        ? (routeHierarchyRow?.thread ??
+          threads.find((candidate) => threadShellKey(candidate) === key))
         : undefined,
   });
   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
@@ -1247,6 +1280,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
   const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
+  const hierarchy =
+    scopedProjectKeys === null
+      ? allThreadHierarchy
+      : buildThreadHierarchy(listedThreads, {
+          scopedProjectKeys,
+          connectedEnvironmentIds: connectedHierarchyEnvironmentIds,
+          delegatedUnderParent,
+        });
+  const routeRootKey =
+    routeRowThreadKey === null
+      ? null
+      : (hierarchy.rowsByKey.get(routeRowThreadKey)?.rootKey ?? routeRowThreadKey);
+  const [collapsedBranchKeys, setCollapsedBranchKeys] = useLocalStorage(
+    "t3code:sidebar:collapsed-branches",
+    EMPTY_COLLAPSED_BRANCH_KEYS,
+    CollapsedBranchKeys,
+  );
+  const collapsedBranches = new Set(collapsedBranchKeys);
+  const revealedBranches = revealThreadHierarchyAncestors(hierarchy, routeRowThreadKey);
+  const toggleBranch = useStableCallback((key: string, expanded: boolean) => {
+    setCollapsedBranchKeys((keys) =>
+      expanded
+        ? [...keys.filter((candidate) => candidate !== key), key]
+        : keys.filter((candidate) => candidate !== key),
+    );
+  });
+  const expandHierarchyRow = (row: ThreadHierarchyRow): ThreadHierarchyRow[] =>
+    threadHierarchyRowIsExpanded(row, collapsedBranches, revealedBranches)
+      ? [row, ...row.children.flatMap(expandHierarchyRow)]
+      : [row];
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
       ? Object.fromEntries(
@@ -1372,7 +1435,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     visibleSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: allOrderedThreadKeys,
-    threadByKey,
+    threadByKey: rootThreadByKey,
     settledThreadKeys,
     snoozedThreadKeys,
     sectionByThreadKey,
@@ -1386,10 +1449,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
-    threads: listedThreads,
+    threads: isSearchingThreads ? listedThreads : hierarchy.roots,
+    threadsAlreadyVisible: !isSearchingThreads,
     delegatedUnderParent,
-    routeRowThreadKey,
-    departingThreadKey,
+    routeRowThreadKey: routeRootKey,
+    departingThreadKey:
+      departingThreadKey === routeRowThreadKey ? routeRootKey : departingThreadKey,
     folderGroups: boringSidebarEnabled
       ? scopedProjectGroups.length === 0
         ? // An archived project keeps a folder for its active threads, below the rest.
@@ -1401,19 +1466,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const setThreadGroups = useSetThreadGroups();
-  const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
-    useSidebarOutlines({
-      sections: [
-        ["pinned", pinnedThreads],
-        ["active", projectFolders === null ? activeThreads : []],
-        ["working", workingShelfExpanded ? visibleWorkingThreads : []],
-        ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
-        ["settled", settledShelfExpanded ? renderedSettledThreads : []],
-      ],
-      routeKey: routeRowThreadKey,
-      threadKeys: allOrderedThreadKeys,
-      settledThreads,
-    });
+  const {
+    outlines,
+    groupOutlines,
+    groupOutlinesByGroup,
+    toggleGroup,
+    orderedThreadKeys: orderedRootKeys,
+  } = useSidebarOutlines({
+    sections: [
+      ["pinned", pinnedThreads],
+      ["active", projectFolders === null ? activeThreads : []],
+      ["working", workingShelfExpanded ? visibleWorkingThreads : []],
+      ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
+      ["settled", settledShelfExpanded ? renderedSettledThreads : []],
+    ],
+    routeKey: routeRootKey,
+    threadKeys: allOrderedThreadKeys,
+    settledThreads,
+  });
+  const orderedThreadKeys = orderedRootKeys.flatMap((key) => {
+    const row = hierarchy.rowsByKey.get(key);
+    return row === undefined ? [key] : expandHierarchyRow(row).map((entry) => entry.key);
+  });
+  const threadByKey = sidebarThreadsByKeyWithHierarchy(rootThreadByKey, hierarchy.rowsByKey);
   // Unpin group also covers pinned members the outline hides (other projects, snoozed, settled),
   // since any of them would bring the group back to Pinned.
   const pinnedThreadsByGroup = threadGroups(
@@ -2305,7 +2380,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             section,
             group,
             // A collapsed group keeps the open thread's row, so the user can see where they are.
-            ...(outline.collapsed && key !== routeRowThreadKey ? { hidden: true } : {}),
+            ...(outline.collapsed && key !== routeRootKey ? { hidden: true } : {}),
           },
         ];
       });
@@ -2378,6 +2453,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Only order, section, or draft changes need layout reads and motion.
   const listMotionLayoutKey = [
     sidebarListItemsKey,
+    orderedThreadKeys.join("\n"),
     projectFolders
       ?.map(
         (folder) =>
@@ -2403,7 +2479,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const shelvesUnchanged = previousShelfLayoutKeyRef.current === shelfLayoutKey;
     previousShelfLayoutKeyRef.current = shelfLayoutKey;
     listMotionRef.current?.update(listMotionPass.animate && shelvesUnchanged);
-  }, [listMotionPass, shelfLayoutKey]);
+  }, [listMotionPass, shelfLayoutKey, shiftGuardRef, previousShelfLayoutKeyRef, listMotionRef]);
   const handleThreadDragOver = (event: DragOverEvent) => {
     const target = event.over
       ? resolveSidebarDropTarget(sidebarListItems, String(event.active.id), String(event.over.id))
@@ -3695,7 +3771,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 settledOrder={draggedSettledOrder}
                 settledExpanded={settledShelfExpanded}
                 settledVisibleCount={settledVisibleCount}
-                routeThreadKey={routeRowThreadKey}
+                routeThreadKey={routeRootKey}
                 snoozedThreadCount={snoozedThreads.length}
               >
                 <ul
@@ -3725,6 +3801,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       section: SidebarSection,
                       // The tree row of the project folder this row sits in.
                       folderRow?: string,
+                      hierarchyRow?: ThreadHierarchyRow,
                     ) => {
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
@@ -3732,15 +3809,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
                       const outline = outlines.get(threadKey);
-                      const rowVariant = outline
-                        ? "outline"
-                        : folderRow
-                          ? folderRowsMultiline
-                            ? "folder-multiline"
-                            : "folder"
-                          : isCard
-                            ? "card"
-                            : "slim";
+                      const nested = hierarchyRow !== undefined && hierarchyRow.depth > 0;
+                      const rowVariant = nested
+                        ? "slim"
+                        : outline
+                          ? "outline"
+                          : folderRow
+                            ? folderRowsMultiline
+                              ? "folder-multiline"
+                              : "folder"
+                            : isCard
+                              ? "card"
+                              : "slim";
+                      const rowSnoozed = nested
+                        ? serverConfigs.has(thread.environmentId) &&
+                          effectiveSnoozed(thread, { now: snoozeNow })
+                        : section === "snoozed";
+                      const expanded =
+                        hierarchyRow !== undefined &&
+                        threadHierarchyRowIsExpanded(
+                          hierarchyRow,
+                          collapsedBranches,
+                          revealedBranches,
+                        );
                       return (
                         <MemoSortableThreadRow
                           key={threadKey}
@@ -3751,6 +3842,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             !draggableThreadKeys.has(threadKey) ||
                             optimisticDrop !== null
                           }
+                          hierarchyDepth={hierarchyRow?.depth}
+                          hierarchyExpanded={hierarchyRow?.children.length ? expanded : undefined}
+                          hierarchyRollup={
+                            !expanded && hierarchyRow?.children.length
+                              ? hierarchyRow.rollup
+                              : undefined
+                          }
+                          fallbackParentTitle={hierarchyRow?.fallbackParentTitle}
+                          onToggleHierarchy={toggleBranch}
                           thread={thread}
                           variant={rowVariant}
                           lastInGroup={
@@ -3767,6 +3867,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           layout={rowLayout}
                           section={section}
                           navigationParent={
+                            hierarchyRow?.parentKey ??
                             outline?.id ??
                             folderRow ??
                             (section === "working" || section === "snoozed" || section === "settled"
@@ -3774,9 +3875,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               : undefined)
                           }
                           variantAction={
-                            section === "snoozed"
+                            rowSnoozed
                               ? "unsnooze"
-                              : section === "settled"
+                              : (
+                                    nested
+                                      ? thread.settledOverride === "settled"
+                                      : section === "settled"
+                                  )
                                 ? "unsettle"
                                 : "settle"
                           }
@@ -3795,9 +3900,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           sweepAction={actionSweep?.keys.has(threadKey) ? actionSweep.action : null}
                           snoozeWakeLabelText={
-                            section === "snoozed" &&
-                            !outline?.sharedWakeAt &&
-                            thread.snoozedUntil != null
+                            rowSnoozed && !outline?.sharedWakeAt && thread.snoozedUntil != null
                               ? snoozeWakeLabel(
                                   thread.snoozedUntil,
                                   { now: new Date().toISOString() },
@@ -3850,6 +3953,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onFileDropThreads={handleThreadFileDrop}
                         />
                       );
+                    };
+                    const renderBranch = (
+                      root: EnvironmentThreadShell,
+                      section: SidebarSection,
+                      folderRow?: string,
+                    ) => {
+                      const row = hierarchy.rowsByKey.get(threadShellKey(root));
+                      return row === undefined
+                        ? [renderThreadRow(root, section, folderRow)]
+                        : expandHierarchyRow(row).map((entry) =>
+                            renderThreadRow(
+                              entry.depth === 0 ? root : entry.thread,
+                              section,
+                              folderRow,
+                              entry,
+                            ),
+                          );
                     };
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
@@ -3958,7 +4078,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         // Folders draw active rows in their own place below.
                         if (projectFolders !== null && item.section === "active") continue;
                         if (!item.hidden)
-                          items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                          items.push(...renderBranch(threadByKey.get(item.key)!, item.section));
                         continue;
                       }
                       if (projectFolders !== null && item.marker === "active-placeholder") {
@@ -3977,7 +4097,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           for (const thread of folder.threads) {
-                            items.push(renderThreadRow(thread, "active", folderRow));
+                            items.push(...renderBranch(thread, "active", folderRow));
                           }
                           if (showMore || folder.canShowLess) {
                             items.push(

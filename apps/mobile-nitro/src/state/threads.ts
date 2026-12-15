@@ -1,3 +1,4 @@
+import type { ThreadHierarchy } from "@t3tools/client-runtime/state/thread-hierarchy";
 import {
   type ActiveTurnComposerAction,
   resolveComposerDispatchMode,
@@ -32,6 +33,7 @@ import {
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useState } from "react";
 
 import { createForegroundReturnTracker } from "../connection/appStateWakeups.ts";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
@@ -176,6 +178,17 @@ export function useLiveThreadRows() {
   useAtomMount(liveThreadRowView.mount);
 }
 
+/** Keeps an omitted route's family loaded until the selection changes. */
+export function useSidebarRouteFamily(openThreadKey: string | null, missing: boolean) {
+  const [mountedKey, setMountedKey] = useState<string | null>(null);
+  const next = missing || mountedKey === openThreadKey ? openThreadKey : null;
+  if (next !== mountedKey) setMountedKey(next);
+  const ref = next === null ? null : parseScopedThreadKey(next);
+  useAtomMount(
+    ref === null ? noViewAtom : threadFamilies.mountAtom(ref.environmentId, ref.threadId),
+  );
+}
+
 const NULL_ROW_KEY_ATOM = Atom.make<string | null>(null).pipe(
   Atom.keepAlive,
   Atom.withLabel("nitro:sidebar-row-thread-key:none"),
@@ -194,15 +207,22 @@ const sidebarRowThreadKeyAtom = Atom.family((openThreadKey: string) =>
   }),
 );
 
-/** An open subagent, side chat or delegated task has no row; its listed ancestor's row is selected. */
-export function useSidebarRowThreadKey(openThreadKey: string | null): string | null {
-  return useAtomValue(
-    openThreadKey === null ? NULL_ROW_KEY_ATOM : sidebarRowThreadKeyAtom(openThreadKey),
+/** Uses the routed row when listed, with ancestor selection for native subagents and side chats. */
+export function useSidebarRowThreadKey(
+  openThreadKey: string | null,
+  hierarchy: ThreadHierarchy | null,
+): string | null {
+  const directlyListed = openThreadKey !== null && hierarchy?.rowsByKey.has(openThreadKey);
+  const legacyKey = useAtomValue(
+    directlyListed || openThreadKey === null
+      ? NULL_ROW_KEY_ATOM
+      : sidebarRowThreadKeyAtom(openThreadKey),
   );
+  return directlyListed ? openThreadKey : legacyKey;
 }
 
 /** The threads that lists arrange; see `steadyShellsHoldingAtom`. Search reads the live rows. */
-export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtoms({
+const steadyNavigationShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: steadyShells.snapshotAtom,
@@ -210,7 +230,11 @@ export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtom
   threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
-}).navigationThreadShellsAtom;
+});
+export const steadyNavigationThreadShellsAtom = steadyNavigationShells.navigationThreadShellsAtom;
+export const steadyHierarchyThreadShellsAtom = steadyNavigationShells.quietThreadShellsAtom;
+export const steadyHierarchyDelegatedUnderParentAtom =
+  steadyNavigationShells.delegatedUnderParentAtom;
 
 export const environmentProjects = createEnvironmentProjectAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

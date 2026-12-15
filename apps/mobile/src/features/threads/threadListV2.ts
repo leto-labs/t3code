@@ -1,3 +1,4 @@
+import type { ThreadHierarchy } from "@t3tools/client-runtime/state/thread-hierarchy";
 import {
   adjacentGroupMembers,
   threadGroupRows,
@@ -26,6 +27,9 @@ import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
 import { createInboxReturnTracker } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   buildProjectFolderSections,
+  createThreadListV2HierarchyExpander,
+  threadListV2HierarchyPresentationsEqual,
+  type ThreadListV2HierarchyPresentation,
   createMemoizedSettledThreadSorter,
   deriveThreadListShelves,
   filterVisibleThreadListThreads,
@@ -309,6 +313,7 @@ export const resolveThreadListV2RowStatus = resolveThreadListRowStatus;
 
 export function getThreadListV2OrderedSection(input: {
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly threadsAlreadyVisible?: boolean;
   readonly section: "pinned" | "active";
   readonly pendingOrder?: PendingThreadOrder | null;
   readonly now: string;
@@ -318,9 +323,11 @@ export function getThreadListV2OrderedSection(input: {
   readonly queuedThreadKeys?: ReadonlySet<string>;
 }): EnvironmentThreadShell[] {
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
-  const visible = filterVisibleThreadListThreads(input.threads, {
-    delegatedUnderParent: input.delegatedUnderParent,
-  });
+  const visible = input.threadsAlreadyVisible
+    ? input.threads
+    : filterVisibleThreadListThreads(input.threads, {
+        delegatedUnderParent: input.delegatedUnderParent,
+      });
   const threads = visible.filter((thread) => {
     const snoozed =
       (input.snoozeEnvironmentIds?.has(thread.environmentId) ?? true) &&
@@ -383,6 +390,7 @@ export interface ThreadListV2ThreadListItem {
   readonly type: "v2-thread";
   readonly key: string;
   readonly item: ThreadListV2Item;
+  readonly hierarchy?: ThreadListV2HierarchyPresentation;
   readonly snoozeWakeLabelText: string | undefined;
   readonly timeLabel: string;
   readonly snoozePresetMinute: string | undefined;
@@ -461,6 +469,7 @@ export function threadListV2ListItemsAreEqual(
         previous.type === "v2-thread" &&
         previous.key === item.key &&
         previous.item.thread === item.item.thread &&
+        threadListV2HierarchyPresentationsEqual(previous.hierarchy, item.hierarchy) &&
         groupRowsEqual(previous.item.outline, item.item.outline) &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
@@ -535,6 +544,11 @@ function resolveThreadListV2ItemTimeLabel(
 
 export function buildThreadListV2ListItems(input: {
   readonly items: ReadonlyArray<ThreadListV2Item>;
+  readonly hierarchy?: ThreadHierarchy | null;
+  readonly collapsedBranchKeys?: ReadonlySet<string>;
+  readonly selectedThreadKey?: string | null;
+  readonly hierarchyNow?: string;
+  readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly projectFolders?: ThreadListV2Layout["projectFolders"];
   readonly workingCount?: number;
@@ -558,7 +572,10 @@ export function buildThreadListV2ListItems(input: {
 }): ThreadListV2ListItem[] {
   const resolve = input.resolve ?? m;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
-  const threadItems = input.items.map((item): ThreadListV2ListItem => {
+  const threadItem = (
+    item: ThreadListV2Item,
+    hierarchy?: ThreadListV2HierarchyPresentation,
+  ): ThreadListV2ThreadListItem => {
     const snoozeWakeLabelText =
       item.snoozed && item.thread.snoozedUntil != null && input.snoozeLabelNow !== undefined
         ? snoozeWakeLabel(item.thread.snoozedUntil, { now: input.snoozeLabelNow }, resolve)
@@ -572,10 +589,11 @@ export function buildThreadListV2ListItems(input: {
         ? input.snoozeLabelNow
         : undefined;
     const move =
-      item.variant === "card"
+      item.variant === "card" && !hierarchy?.depth
         ? input.moveAvailability?.get(`${item.thread.environmentId}:${item.thread.id}`)
         : undefined;
     const reorderSupported =
+      !hierarchy?.depth &&
       !item.snoozed &&
       (item.pinned
         ? input.pinReorderEnvironmentIds?.has(item.thread.environmentId) === true
@@ -585,6 +603,7 @@ export function buildThreadListV2ListItems(input: {
       type: "v2-thread",
       key: `v2-thread:${item.thread.environmentId}:${item.thread.id}`,
       item,
+      ...(hierarchy === undefined ? {} : { hierarchy }),
       snoozeWakeLabelText,
       timeLabel: resolveThreadListV2ItemTimeLabel(item, snoozeWakeLabelText !== undefined, resolve),
       snoozePresetMinute,
@@ -595,7 +614,8 @@ export function buildThreadListV2ListItems(input: {
       canMoveUp: move?.canMoveUp === true,
       canMoveDown: move?.canMoveDown === true,
     };
-  });
+  };
+  const threadItems = input.items.map((item) => threadItem(item));
   const pendingItems = input.pendingTasks.map((pendingTask, index): ThreadListV2ListItem => ({
     type: "v2-pending",
     key: `v2-${pendingTask.key}`,
@@ -649,9 +669,21 @@ export function buildThreadListV2ListItems(input: {
     });
     result.push(...threadItems.slice(settledShelfHeaderIndex));
   }
-  return result.map((entry, index) => {
+  const expand = createThreadListV2HierarchyExpander({
+    ...input,
+    now: input.hierarchyNow,
+    resolve,
+    threadItem,
+  });
+  const visible =
+    input.hierarchy == null
+      ? result
+      : result.flatMap<ThreadListV2ListItem>((entry) =>
+          entry.type === "v2-thread" ? expand(entry) : [entry],
+        );
+  return visible.map((entry, index) => {
     if (entry.type !== "v2-thread" && entry.type !== "v2-pending") return entry;
-    const next = result[index + 1];
+    const next = visible[index + 1];
     const showTrailingDivider =
       next?.type === "v2-thread" || (next?.type === "v2-pending" && !next.showPendingDivider);
     return showTrailingDivider === entry.showTrailingDivider
@@ -665,6 +697,7 @@ const sortSettledThreadsReusingLast = createMemoizedSettledThreadSorter<Environm
 export function buildThreadListV2Items(input: {
   readonly pendingOrder?: PendingThreadOrder | null;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly hierarchy?: ThreadHierarchy | null;
   readonly environmentId: EnvironmentId | null;
   readonly projectRefs?: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -694,6 +727,7 @@ export function buildThreadListV2Items(input: {
   readonly unloadedSettledCount?: number;
 }): ThreadListV2Layout {
   const now = input.now;
+  const threads = input.hierarchy?.roots ?? input.threads;
   const pending =
     input.pendingOrder == null
       ? null
@@ -701,6 +735,8 @@ export function buildThreadListV2Items(input: {
           input.pendingOrder,
           getThreadListV2OrderedSection({
             ...input,
+            threads,
+            threadsAlreadyVisible: input.hierarchy != null,
             section: input.pendingOrder.section,
             pendingOrder: null,
           }),
@@ -711,7 +747,8 @@ export function buildThreadListV2Items(input: {
   const projectFolders = input.projectFolders ?? null;
   const workingShelfEnabled = input.workingShelfEnabled === true && projectFolders === null;
   const partition = partitionThreadList({
-    threads: input.threads,
+    threads,
+    threadsAlreadyVisible: input.hierarchy != null,
     now,
     environmentId: input.environmentId,
     scopedProjectKeys,
@@ -792,7 +829,11 @@ export function buildThreadListV2Items(input: {
           applyPendingThreadOrder(partition.activeThreads, "active", pending),
           true,
         );
-  const selectedThreadKey = input.selectedThreadKey ?? null;
+  const selectedThreadKey =
+    input.selectedThreadKey == null
+      ? null
+      : (input.hierarchy?.rowsByKey.get(input.selectedThreadKey)?.rootKey ??
+        input.selectedThreadKey);
   const shelves = deriveThreadListShelves({
     workingThreads: partition.workingThreads,
     snoozedThreads: partition.snoozedThreads,

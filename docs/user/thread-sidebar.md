@@ -64,6 +64,12 @@ While the setting is off for a machine, its threads list as normal threads on ev
 
 Mobile shows groups. Create and edit them on web or desktop. Threads on a machine with an older server cannot join a group until you update it. Rename and ungroup do not reach archived threads, or older settled threads this device has not loaded.
 
+### Navigate managed workers
+
+Expand a parent thread to see its managed workers. An orchestrator can also show an epic with its own workers. A collapsed branch counts workers that need attention first, followed by active or unread workers.
+
+Opening a worker link reveals its row and keeps your saved collapse preferences. If a parent is outside your current scope, its worker appears separately with the saved parent name.
+
 ### Group threads by project (beta)
 
 Enable **Settings → Labs → Boring sidebar (group by project)** on web, desktop, or mobile (per device) to group active threads into collapsible project folders. Pinned threads stay above; Snoozed and Settled stay below. In this mode, the Working section and active thread reordering are disabled (dragging a thread onto the composer on web/desktop still works). On web and desktop, drop a thread on another project's folder to open **Move to project…** with that project chosen.
