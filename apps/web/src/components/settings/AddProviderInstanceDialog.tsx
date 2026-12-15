@@ -16,6 +16,10 @@ import {
   deriveProviderInstanceRows,
   managedInstanceLocks,
 } from "@t3tools/client-runtime/provider-instance-settings";
+import {
+  deriveAvailableInstanceId,
+  deriveInstanceId,
+} from "@t3tools/client-runtime/provider-instance-ids";
 import { deriveProviderSettingsFields } from "@t3tools/client-runtime/provider-settings-form";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { AcpRegistrySearchAgent } from "@t3tools/contracts/acpRegistry";
@@ -54,6 +58,8 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { WizardFooter, WizardHeader, WizardPanel, WizardPopup, WizardSteps } from "../ui/wizard";
 import { AcpRegistrySearchStep, useAcpRegistrySearch } from "./AcpRegistrySearchStep";
+import { AutoPoolSection } from "./AutoPoolSection";
+import { readAutoPoolMembers } from "./AutoPoolSection.logic";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
 import { MultipleAccountsNote } from "./MultipleAccountsNote";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
@@ -68,8 +74,20 @@ import { SettingsRow } from "./settingsLayout";
 const CODEX_DRIVER_KIND = ProviderDriverKind.make("codex");
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 const ACP_DEFINITION = providerClients.get(ACP_DRIVER_KIND)!;
-const PROVIDER_OPTIONS = [
+/** An Auto pool is an instance of its driver whose config lists member accounts. */
+const AUTO_POOL_OPTIONS = [
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
+  { driverKind: CODEX_DRIVER_KIND, label: "Codex Auto", value: "codex-auto", id: "codex_auto" },
+].flatMap(({ driverKind, label, value, id }) => {
+  const definition = providerClients.get(driverKind);
+  return definition ? [{ ...definition, label, optionValue: value, autoInstanceId: id }] : [];
+});
+type AutoPoolOption = (typeof AUTO_POOL_OPTIONS)[number];
+type ProviderOption = ProviderClientDefinition & { readonly optionValue?: string };
+const optionValueOf = (option: ProviderOption): string => option.optionValue ?? option.driverKind;
+const PROVIDER_OPTIONS: ReadonlyArray<ProviderOption> = [
   ...NEW_PROVIDER_DEFINITIONS.filter((option) => option.featured !== false),
+  ...AUTO_POOL_OPTIONS,
   ...NEW_PROVIDER_DEFINITIONS.filter((option) => option.featured === false),
 ];
 
@@ -84,19 +102,29 @@ const ACP_COMMAND_FORM = pickAcpFields("commandPath");
 const ACP_ID_FORM = pickAcpFields("agentId");
 const ACP_ID_ADVANCED_FORM = pickAcpFields("commandPath", "authMethodId");
 
-/** What is being added: a built-in provider, or one of the three ways to add another agent. */
+/** What is being added: a built-in provider, an Auto pool, or one of the three ways to add another agent. */
 type Choice =
   | { readonly kind: "provider"; readonly driver: ProviderDriverKind }
+  | { readonly kind: "pool"; readonly pool: AutoPoolOption }
   | { readonly kind: "agent"; readonly agent: AcpRegistrySearchAgent }
   | { readonly kind: "command" }
   | { readonly kind: "agentId" };
 
+const optionChoice = (value: string): Choice => {
+  const pool = AUTO_POOL_OPTIONS.find((option) => option.optionValue === value);
+  return pool
+    ? { kind: "pool", pool }
+    : { kind: "provider", driver: ProviderDriverKind.make(value) };
+};
+
 const choiceKey = (choice: Choice): string =>
   choice.kind === "provider"
     ? choice.driver
-    : choice.kind === "agent"
-      ? `agent:${choice.agent.id}`
-      : choice.kind;
+    : choice.kind === "pool"
+      ? choice.pool.optionValue
+      : choice.kind === "agent"
+        ? `agent:${choice.agent.id}`
+        : choice.kind;
 
 interface Draft {
   /** Null while the name is the suggested one. */
@@ -117,7 +145,9 @@ const newDraft = (choice: Choice): Draft => ({
       ? acpRegistryAgentConfig(choice.agent)
       : choice.kind === "command"
         ? { source: "local", commandArgs: [] }
-        : undefined,
+        : choice.kind === "pool"
+          ? { autoPoolMemberIds: [] }
+          : undefined,
   environment: [],
 });
 
@@ -128,9 +158,9 @@ function ProviderOptionGrid({
   disabled,
   onValueChange,
 }: {
-  readonly options: ReadonlyArray<ProviderClientDefinition>;
+  readonly options: ReadonlyArray<ProviderOption>;
   readonly added: ReadonlySet<string>;
-  readonly value: ProviderDriverKind | null;
+  readonly value: string | null;
   readonly disabled: boolean;
   readonly onValueChange: (value: string) => void;
 }) {
@@ -147,8 +177,8 @@ function ProviderOptionGrid({
     >
       {options.map((option) => (
         <RadioPrimitive.Root
-          key={option.driverKind}
-          value={option.driverKind}
+          key={optionValueOf(option)}
+          value={optionValueOf(option)}
           className="relative flex min-h-11 cursor-pointer items-center gap-3 rounded-lg bg-card px-3 py-2 text-left text-muted-foreground outline-none ring-1 ring-black/5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-checked:bg-primary/8 data-checked:text-foreground data-checked:ring-2 data-checked:ring-inset data-checked:ring-primary data-checked:hover:bg-primary/8 dark:bg-white/3 dark:ring-white/5 dark:hover:bg-white/5 dark:data-checked:bg-primary/15 dark:data-checked:ring-primary dark:data-checked:hover:bg-primary/15"
         >
           <ProviderInstanceIcon
@@ -164,7 +194,7 @@ function ProviderOptionGrid({
               {option.badgeLabel}
             </Badge>
           ) : null}
-          {added.has(option.driverKind) ? (
+          {added.has(optionValueOf(option)) ? (
             <span className="text-xs text-muted-foreground">
               {gt({ context: "provider is already set up" })`Added`}
             </span>
@@ -306,19 +336,27 @@ export function AddProviderInstanceDialog({
     isManagedDriverAllowed(managedPolicy, option.driverKind),
   );
   const agentsAllowed = isManagedDriverAllowed(managedPolicy, ACP_DRIVER_KIND);
-  const addedDrivers = new Set<string>(
-    deriveProviderInstanceRows(settings, serverProviders).map((row) => row.driver),
+  const addedOptions = new Set<string>(
+    deriveProviderInstanceRows(settings, serverProviders).map(
+      (row) =>
+        (readAutoPoolMembers(row.explicitInstance?.config) &&
+          AUTO_POOL_OPTIONS.find((option) => option.driverKind === row.driver)?.optionValue) ??
+        row.driver,
+    ),
   );
 
   const [step, setStep] = useState(0);
   const [choice, setChoice] = useState<Choice>(() => ({
     kind: "provider",
     driver:
-      (options.find((option) => !addedDrivers.has(option.driverKind)) ?? options[0])?.driverKind ??
-      CODEX_DRIVER_KIND,
+      (
+        options.find(
+          (option) => option.optionValue === undefined && !addedOptions.has(option.driverKind),
+        ) ?? options[0]
+      )?.driverKind ?? CODEX_DRIVER_KIND,
   }));
   // The tile Back returns to after an agent was opened from the list below the tiles.
-  const [selectedDriver, setSelectedDriver] = useState(
+  const [selectedOption, setSelectedOption] = useState<string>(
     choice.kind === "provider" ? choice.driver : CODEX_DRIVER_KIND,
   );
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -347,8 +385,9 @@ export function AddProviderInstanceDialog({
   const isPreparingAgent = registry.preparingId !== null;
 
   const key = choiceKey(choice);
-  const driver = choice.kind === "provider" ? choice.driver : ACP_DRIVER_KIND;
-  const definition = providerClients.get(driver) ?? ACP_DEFINITION;
+  const pool = choice.kind === "pool" ? choice.pool : null;
+  const driver = choice.kind === "provider" ? choice.driver : (pool?.driverKind ?? ACP_DRIVER_KIND);
+  const definition = pool ?? providerClients.get(driver) ?? ACP_DEFINITION;
   const draft = drafts[key] ?? newDraft(choice);
   const updateDraft = (patch: Partial<Draft>) => {
     setSaveError(null);
@@ -364,17 +403,26 @@ export function AddProviderInstanceDialog({
       ? defaultNewProviderName(driver, taken)
       : choice.kind === "agent"
         ? choice.agent.name
-        : "";
+        : (pool?.label ?? "");
   const label = draft.label ?? suggestedLabel;
-  const instanceId = newProviderInstanceId(
-    {
-      driver,
-      // The suggestion already carries the free number, which the ID would otherwise repeat.
-      label: draft.label ?? (choice.kind === "provider" ? definition.label : suggestedLabel),
-      instanceIdOverride: draft.instanceIdOverride,
-    },
-    taken,
-  );
+  const instanceId = pool
+    ? (draft.instanceIdOverride ??
+      deriveAvailableInstanceId(
+        (candidate) =>
+          (candidate === pool.label ? "" : deriveInstanceId(driver, candidate)) ||
+          pool.autoInstanceId,
+        label,
+        taken,
+      ))
+    : newProviderInstanceId(
+        {
+          driver,
+          // The suggestion already carries the free number, which the ID would otherwise repeat.
+          label: draft.label ?? (choice.kind === "provider" ? definition.label : suggestedLabel),
+          instanceIdOverride: draft.instanceIdOverride,
+        },
+        taken,
+      );
   const idProblem = newProviderInstanceIdProblem(instanceId, taken, m);
   const shownIdProblem = attempted || draft.instanceIdOverride !== null ? idProblem : null;
   const nameProblem =
@@ -397,6 +445,7 @@ export function AddProviderInstanceDialog({
   const driverLocks = managedInstanceLocks(managedPolicy, driver, m);
   const choosesCodexAccount =
     driver === CODEX_DRIVER_KIND &&
+    pool === null &&
     offerChatGptAccount &&
     !driverLocks?.configKeys.has("setupMode");
   const usesChatGpt = choosesCodexAccount && codexAccount === "chatgpt";
@@ -481,7 +530,9 @@ export function AddProviderInstanceDialog({
     if (
       signInAfterAdding &&
       !closed.current &&
-      (driver === CODEX_DRIVER_KIND || choice.kind === "agent" || choice.kind === "agentId")
+      ((driver === CODEX_DRIVER_KIND && pool === null) ||
+        choice.kind === "agent" ||
+        choice.kind === "agentId")
     ) {
       setCreated({ instanceId: id, name });
       return;
@@ -516,7 +567,7 @@ export function AddProviderInstanceDialog({
   }
 
   const choiceName =
-    choice.kind === "provider"
+    choice.kind === "provider" || choice.kind === "pool"
       ? definition.label
       : choice.kind === "agent"
         ? choice.agent.name
@@ -579,7 +630,7 @@ export function AddProviderInstanceDialog({
                 onStepChange={(next) => {
                   if (next === step) return;
                   if (next === 0) goBack();
-                  else openDetails({ kind: "provider", driver: selectedDriver });
+                  else openDetails(optionChoice(selectedOption));
                 }}
               />
             </WizardHeader>
@@ -590,10 +641,10 @@ export function AddProviderInstanceDialog({
                   {options.length > 0 ? (
                     <ProviderOptionGrid
                       options={options}
-                      added={addedDrivers}
-                      value={selectedDriver}
+                      added={addedOptions}
+                      value={selectedOption}
                       disabled={isPreparingAgent}
-                      onValueChange={(value) => setSelectedDriver(ProviderDriverKind.make(value))}
+                      onValueChange={setSelectedOption}
                     />
                   ) : null}
                   {agentsAllowed ? (
@@ -642,7 +693,9 @@ export function AddProviderInstanceDialog({
                     onChange={setCodexAccount}
                   />
                 ) : null}
-                <MultipleAccountsNote environmentId={environmentId} driver={driver} />
+                {pool === null ? (
+                  <MultipleAccountsNote environmentId={environmentId} driver={driver} />
+                ) : null}
 
                 {usesChatGpt ? null : (
                   <>
@@ -716,6 +769,17 @@ export function AddProviderInstanceDialog({
                         }
                       />
                     </SettingsGroup>
+
+                    {pool ? (
+                      <SettingsGroup>
+                        <AutoPoolSection
+                          environmentId={environmentId}
+                          driver={driver}
+                          value={draft.config}
+                          onChange={setConfig}
+                        />
+                      </SettingsGroup>
+                    ) : null}
 
                     <Collapsible
                       data-advanced
@@ -863,7 +927,7 @@ export function AddProviderInstanceDialog({
                   key="next"
                   size="sm"
                   disabled={isPreparingAgent}
-                  onClick={() => openDetails({ kind: "provider", driver: selectedDriver })}
+                  onClick={() => openDetails(optionChoice(selectedOption))}
                 >
                   <T>Next</T>
                 </Button>

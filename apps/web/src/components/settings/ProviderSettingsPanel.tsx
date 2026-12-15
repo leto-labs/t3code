@@ -125,6 +125,8 @@ import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
 import { ProviderSetupSection, useProviderProgramActions } from "./ProviderSetupSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
+import { AutoPoolSection } from "./AutoPoolSection";
+import { readAutoPoolMembers } from "./AutoPoolSection.logic";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { providerClients } from "./providerDriverMeta";
 import { useSearchableSetting } from "./settingsSearch";
@@ -1058,7 +1060,9 @@ function ProviderInstanceEntry({
         };
 
   const enabled = resolveProviderInstanceEnabled(instance);
-  const codexSetupMode = driver === "codex" ? readCodexSetupMode(instance.config) : null;
+  const isAutoPool = readAutoPoolMembers(instance.config) !== undefined;
+  const codexSetupMode =
+    driver === "codex" && !isAutoPool ? readCodexSetupMode(instance.config) : null;
   const setupProps = {
     environmentId,
     environmentLabel,
@@ -1076,6 +1080,7 @@ function ProviderInstanceEntry({
     ...setupProps,
     readOnly:
       readOnly ||
+      isAutoPool ||
       codexSetupMode === "managed" ||
       (driver !== "antigravity" && liveProvider?.setup?.canInstall !== true),
   });
@@ -1083,7 +1088,7 @@ function ProviderInstanceEntry({
     signInKey,
     keyRow,
   }) =>
-    driver === "antigravity" ? (
+    isAutoPool ? null : driver === "antigravity" ? (
       <ProviderSetupSection {...setupProps} />
     ) : codexSetupMode === "managed" ? (
       <CodexSetupSection
@@ -1143,7 +1148,16 @@ function ProviderInstanceEntry({
       secretSources={secretSources}
       account={account}
       managedRuntime={
-        codexSetupMode === "managed" ? (
+        isAutoPool ? (
+          <AutoPoolSection
+            environmentId={environmentId}
+            driver={driver}
+            value={instance.config}
+            onChange={async (config) => {
+              await onUpdate({ ...instance, config });
+            }}
+          />
+        ) : codexSetupMode === "managed" ? (
           <CodexManagedRuntimeFields
             environmentId={environmentId}
             instanceId={instanceId}

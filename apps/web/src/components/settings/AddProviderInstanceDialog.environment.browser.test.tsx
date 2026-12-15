@@ -203,6 +203,35 @@ describe("AddProviderInstanceDialog environment routing", () => {
     expect(input("#add-provider-instance-id").value).toBe("claude_work");
   });
 
+  it("adds a Codex Auto pool, and drops its draft when another provider is chosen", async () => {
+    setup();
+    await using _screen = await render(dialog());
+    await choose("Codex Auto");
+    await click("Next");
+    await click("Add provider");
+    expect(settingsHooks.mutate).toHaveBeenLastCalledWith({
+      operation: "create",
+      instanceId: "codex_auto",
+      instance: {
+        driver: "codex",
+        enabled: true,
+        displayName: "Codex Auto",
+        config: { autoPoolMemberIds: [], setupMode: "existing" },
+      },
+    });
+    expect(signInStep()).toBeNull();
+
+    await click("Back");
+    await choose("fx");
+    await click("Next");
+    await click("Add provider");
+    expect(settingsHooks.mutate).toHaveBeenLastCalledWith({
+      operation: "create",
+      instanceId: "fx",
+      instance: { driver: "fx", enabled: true, displayName: "fx" },
+    });
+  });
+
   it("awaits an atomic create before closing and retains prepared ACP metadata", async () => {
     setup();
     const mutation = deferred<{ readonly _tag: "Success"; readonly value: unknown }>();

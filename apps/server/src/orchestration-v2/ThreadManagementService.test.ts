@@ -340,74 +340,85 @@ const startRunningTurn = Effect.fn(function* (threadId: ThreadId) {
 it.effect.each([
   { label: "fails a send that starts a turn", running: false },
   { label: "still steers a running turn", running: true },
-])("sendToThread with an unrecoverable missing worktree $label", ({ running }) => {
-  const projectId = ProjectId.make(`project:worktree-gone:${running}`);
-  const threadId = ThreadId.make(`thread:worktree-gone:${running}`);
-  const layer = makeLayer({
-    worktreeRestore: Layer.succeed(ThreadWorktreeRestore, {
-      markSetupPending: () => Effect.void,
-      pendingSetup: () => Effect.undefined,
-      setupDone: () => Effect.void,
-      runSetupOnce: (_worktreePath, setup) => setup,
-      restoreLeased: () => Effect.void,
-      restore: () =>
-        Effect.fail(
-          new WorktreeRecreateError({
-            worktreePath: "/worktrees/gone",
-            branch: "t3/gone",
-            cause: new Error("branch_checked_out_in_worktree"),
-          }),
-        ),
-    }),
-  });
-
-  return Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const threads = yield* ThreadManagementService.ThreadManagementService;
-
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make(`${threadId}:create`),
-      threadId,
-      projectId,
-      title: "Missing worktree",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: "t3/gone",
-      worktreePath: "/worktrees/gone",
-      createdBy: "user",
-      creationSource: "web",
+  { label: "fails a fresh send while a turn runs", running: true, freshContext: true },
+  {
+    label: "fails an output-schema send while a turn runs",
+    running: true,
+    outputSchema: { type: "object" },
+  },
+])(
+  "sendToThread with an unrecoverable missing worktree $label",
+  ({ running, freshContext, outputSchema }) => {
+    const projectId = ProjectId.make(`project:worktree-gone:${running}`);
+    const threadId = ThreadId.make(`thread:worktree-gone:${running}`);
+    const layer = makeLayer({
+      worktreeRestore: Layer.succeed(ThreadWorktreeRestore, {
+        markSetupPending: () => Effect.void,
+        pendingSetup: () => Effect.undefined,
+        setupDone: () => Effect.void,
+        runSetupOnce: (_worktreePath, setup) => setup,
+        restoreLeased: () => Effect.void,
+        restore: () =>
+          Effect.fail(
+            new WorktreeRecreateError({
+              worktreePath: "/worktrees/gone",
+              branch: "t3/gone",
+              cause: new Error("branch_checked_out_in_worktree"),
+            }),
+          ),
+      }),
     });
 
-    if (running) {
-      yield* startRunningTurn(threadId);
-    }
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
 
-    const result = yield* Effect.result(
-      threads.sendToThread({
-        projectId,
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}:create`),
         threadId,
-        commandId: CommandId.make(`${threadId}:send`),
-        messageId: MessageId.make(`${threadId}:send`),
-        text: "Reply with ok.",
-        attachments: [],
-        mode: "auto",
-        createdBy: "agent",
-        creationSource: "mcp",
-      }),
-    );
+        projectId,
+        title: "Missing worktree",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "t3/gone",
+        worktreePath: "/worktrees/gone",
+        createdBy: "user",
+        creationSource: "web",
+      });
 
-    if (running) {
-      expect(result._tag).toBe("Success");
-    } else {
-      expect(result._tag).toBe("Failure");
-      if (result._tag === "Failure") {
-        expect(result.failure._tag).toBe("ThreadManagementWorktreeRestoreError");
+      if (running) {
+        yield* startRunningTurn(threadId);
       }
-    }
-  }).pipe(Effect.provide(layer));
-});
+
+      const result = yield* Effect.result(
+        threads.sendToThread({
+          projectId,
+          threadId,
+          commandId: CommandId.make(`${threadId}:send`),
+          messageId: MessageId.make(`${threadId}:send`),
+          text: "Reply with ok.",
+          attachments: [],
+          mode: "auto",
+          ...(freshContext === undefined ? {} : { freshContext }),
+          ...(outputSchema === undefined ? {} : { outputSchema }),
+          createdBy: "agent",
+          creationSource: "mcp",
+        }),
+      );
+
+      if (running && freshContext === undefined && outputSchema === undefined) {
+        expect(result._tag).toBe("Success");
+      } else {
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure") {
+          expect(result.failure._tag).toBe("ThreadManagementWorktreeRestoreError");
+        }
+      }
+    }).pipe(Effect.provide(layer));
+  },
+);
 
 it.effect("sendToThread steer starts one turn when no turn is running", () => {
   const projectId = ProjectId.make("project:steer-idle");

@@ -87,6 +87,7 @@ import {
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import type { SignInKeyChoice } from "./ProviderAuthenticationSection";
 import { ProviderSettingsForm } from "./ProviderSettingsForm";
+import { readAutoPoolMembers } from "./AutoPoolSection.logic";
 import type { ProviderMenuAction } from "./ProviderSetupSection";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SaveMark, useSaveFeedback } from "./SaveFeedback";
@@ -255,6 +256,8 @@ export function ProviderInstanceDetail({
 }) {
   const gt = useGT();
   const m = useMessages();
+  // An Auto pool runs on its member accounts, so it has no sign-in or environment of its own.
+  const isAutoPool = readAutoPoolMembers(instance.config) !== undefined;
   const { name, enabled, tone, summary, versionLabel, version, ...view } = providerInstanceView(
     { instance, provider, projectOverride, isUpdateDispatching },
     m,
@@ -589,7 +592,7 @@ export function ProviderInstanceDetail({
         className="has-[>[data-slot=settings-group]:empty]:hidden"
       >
         {accountRows}
-        {driverOption ? (
+        {driverOption && !isAutoPool ? (
           <div {...inertWhenReadOnly} className={cn("empty:hidden", inertWhenReadOnly.className)}>
             <ProviderSettingsForm
               definition={driverOption}
@@ -659,34 +662,36 @@ export function ProviderInstanceDetail({
               }
             />
           ))}
-        <div inert={instanceLocks?.wholeEnvironment}>
-          {instanceLocks?.wholeEnvironment ? (
-            <div className="px-3 pt-3 sm:px-4">
-              <ManagedNotice>{instanceLocks.reason}</ManagedNotice>
-            </div>
-          ) : null}
-          <div className={instanceLocks?.wholeEnvironment ? "opacity-50" : undefined}>
-            <ProviderEnvironmentSection
-              environment={providerEnvironmentWithoutNames(
-                instance.environment,
-                environmentFieldNames,
-              )}
-              onChange={(environment) =>
-                onUpdate(
-                  withGenericProviderEnvironment(instance, environmentFieldNames, environment),
-                )
-              }
-              secretSources={secretSources}
-              environmentId={environmentId}
-              managed={
-                instanceLocks && {
-                  names: instanceLocks.environmentNames,
-                  reason: instanceLocks.reason,
+        {isAutoPool ? null : (
+          <div inert={instanceLocks?.wholeEnvironment}>
+            {instanceLocks?.wholeEnvironment ? (
+              <div className="px-3 pt-3 sm:px-4">
+                <ManagedNotice>{instanceLocks.reason}</ManagedNotice>
+              </div>
+            ) : null}
+            <div className={instanceLocks?.wholeEnvironment ? "opacity-50" : undefined}>
+              <ProviderEnvironmentSection
+                environment={providerEnvironmentWithoutNames(
+                  instance.environment,
+                  environmentFieldNames,
+                )}
+                onChange={(environment) =>
+                  onUpdate(
+                    withGenericProviderEnvironment(instance, environmentFieldNames, environment),
+                  )
                 }
-              }
-            />
+                secretSources={secretSources}
+                environmentId={environmentId}
+                managed={
+                  instanceLocks && {
+                    names: instanceLocks.environmentNames,
+                    reason: instanceLocks.reason,
+                  }
+                }
+              />
+            </div>
           </div>
-        </div>
+        )}
       </SettingsSection>
 
       <SettingsSection title={gt`Appearance`}>
@@ -743,7 +748,7 @@ export function ProviderInstanceDetail({
 
       {driverOption !== undefined ? (
         <ProviderModelsSection
-          canManageCustomModels={!readOnly}
+          canManageCustomModels={!readOnly && !isAutoPool}
           canWritePreferences={canWriteSettings}
           instanceId={instanceId}
           driverKind={isProviderDriverKind(instance.driver) ? instance.driver : null}

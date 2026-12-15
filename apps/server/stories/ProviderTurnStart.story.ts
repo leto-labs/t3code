@@ -303,8 +303,9 @@ describe("Regressions: Provider turn startup", () => {
     "[#64835] an import with $carriesOver to carry over, whose load fails, moves to a fresh session: $recovers",
     ({ recovers }) => {
       const thread = Thread.ref("imported-session");
+      // Codex keeps its native thread when a load fails, so another driver covers the fresh session.
       const ref = {
-        driver: ProviderDriverKind.make("codex"),
+        driver: ProviderDriverKind.make("claudeAgent"),
         nativeId: "original",
         strength: "strong",
       } as const;
@@ -322,7 +323,7 @@ describe("Regressions: Provider turn startup", () => {
       ];
       return Story.make({
         name: "imported-session",
-        providers: { codex: { scriptResumeThread: true } },
+        providers: { codex: { driver: "claudeAgent", scriptResumeThread: true } },
       })(
         Story.when(Thread.create(thread, { importedNativeThread: { ref } })),
         ...(recovers
@@ -360,7 +361,8 @@ describe("Regressions: Provider turn startup", () => {
       const thread = Thread.ref("resume-older-prompts");
       return Story.make({
         name: "resume-older-prompts",
-        providers: { codex: { scriptResumeThread: true } },
+        // Codex keeps its native thread when a resume fails, so another driver covers the handoff.
+        providers: { codex: { driver: "claudeAgent", scriptResumeThread: true } },
       })(
         Story.runningTurn(parent, "Original constraints"),
         Story.emit(Provider.turnCompleted(parent)),
@@ -412,50 +414,66 @@ describe("Regressions: Provider turn startup", () => {
     },
   );
 
-  it.effect("[PR #21045] does not replace a native conversation held by another client", () => {
-    const thread = Thread.ref("native-in-use");
-    const detail = "This conversation is open in another Codex client.";
-    const held = [
-      Story.call(Provider.resumeThread, {
-        threadId: thread,
-        nativeThreadId: `native:codex:${thread}`,
-      }),
-      Story.fail(
-        Provider.resumeThread,
-        ({ driver, providerThreadId }) =>
-          new ProviderAdapter.ProviderAdapterThreadInUseError({
-            driver,
-            providerThreadId,
-            detail,
-            cause: new Error("Native conversation already has a writer"),
-          }),
-      ),
-    ];
-    return scripted(
-      Story.when(Thread.create(thread)),
-      Story.when(Thread.send(thread, "Establish conversation")),
-      Story.call(Provider.openSession, { threadId: thread }),
-      Story.succeed(Provider.openSession),
-      Story.turnStarts(thread, "Establish conversation"),
-      Story.emit(Provider.turnCompleted(thread)),
-      Story.emit(Provider.streamEnded(thread)),
+  it.effect.each(["in use", "thread not found", "database is locked"])(
+    "preserves a native Codex conversation when resume fails: %s",
+    (failure) => {
+      const thread = Thread.ref("native-resume-failure");
+      const detail =
+        failure === "in use" ? "This conversation is open in another Codex client." : failure;
+      const resume = [
+        Story.call(Provider.resumeThread, {
+          threadId: thread,
+          nativeThreadId: `native:codex:${thread}`,
+        }),
+        Story.fail(Provider.resumeThread, ({ driver, providerThreadId }) =>
+          failure === "in use"
+            ? new ProviderAdapter.ProviderAdapterThreadInUseError({
+                driver,
+                providerThreadId,
+                detail,
+                cause: new Error("Native conversation already has a writer"),
+              })
+            : new ProviderAdapter.ProviderAdapterResumeThreadError({
+                driver,
+                providerSessionId: ProviderSessionId.make("native-resume-failure"),
+                providerThreadId,
+                cause: detail,
+              }),
+        ),
+      ];
+      return scripted(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "Establish conversation")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(thread, "Establish conversation"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.emit(Provider.streamEnded(thread)),
 
-      Story.when(Thread.send(thread, "Continue here")),
-      Story.call(Provider.openSession, { threadId: thread }),
-      Story.succeed(Provider.openSession),
-      held,
-      ...retryDelays.map((delay) => [Story.advance(delay), ...held]),
-      Story.runs(thread, ["completed", "failed"]),
-      Story.projection(thread, ({ contextHandoffs, providerThreads, turnItems }) => {
-        assert.deepEqual(
-          providerThreads.map((item) => item.nativeThreadRef?.nativeId),
-          [`native:codex:${thread}`],
-        );
-        assert.isEmpty(contextHandoffs);
-        assert.equal(turnItems.findLast((item) => item.type === "error")?.failure?.message, detail);
-      }),
-    );
-  });
+        Story.when(Thread.send(thread, "Continue here")),
+        Story.call(Provider.openSession, { threadId: thread }),
+        Story.succeed(Provider.openSession),
+        resume,
+        ...retryDelays.map((delay) => [
+          Story.runs(thread, ["completed", "starting"]),
+          Story.advance(delay),
+          ...resume,
+        ]),
+        Story.runs(thread, ["completed", "failed"]),
+        Story.projection(thread, ({ contextHandoffs, providerThreads, turnItems }) => {
+          assert.deepEqual(
+            providerThreads.map((item) => item.nativeThreadRef?.nativeId),
+            [`native:codex:${thread}`],
+          );
+          assert.isEmpty(contextHandoffs);
+          assert.equal(
+            turnItems.findLast((item) => item.type === "error")?.failure?.message,
+            detail,
+          );
+        }),
+      );
+    },
+  );
 
   it.effect("[PR #15784] drops stale startup work after stop", () => {
     const thread = Thread.ref("stale-start-stop");

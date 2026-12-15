@@ -13,7 +13,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerConfig as T3ServerConfig } from "@t3tools/contracts/server";
-import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
+import { resolveReportedProviderEnabled, autoPoolOwnerId } from "@t3tools/contracts/settings";
 import { normalizeSelectionOptions } from "@t3tools/shared/model";
 import { withStoredModelOptions } from "@t3tools/client-runtime/model-option-memory";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
@@ -90,9 +90,17 @@ function isProviderEnabledForProject(
   if (!provider) {
     return false;
   }
+  if (isAutoPoolMember(config, provider.instanceId)) return false;
   return config?.settings
     ? resolveReportedProviderEnabled(config.settings, projectId, provider)
     : provider.enabled;
+}
+
+function isAutoPoolMember(
+  config: T3ServerConfig | null | undefined,
+  instanceId: ModelSelection["instanceId"],
+): boolean {
+  return autoPoolOwnerId(config?.settings?.providerInstances ?? {}, instanceId) !== undefined;
 }
 
 function isProjectDisabledOverride(
@@ -188,6 +196,7 @@ export function isModelSelectionUnavailable(
   if (!config || !selection) {
     return false;
   }
+  if (isAutoPoolMember(config, selection.instanceId)) return true;
   const provider = config.providers.find(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
