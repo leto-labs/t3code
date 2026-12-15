@@ -509,6 +509,7 @@ const forkMigrations = {
   TurnItemsUpdatedAtIndex: () => import("./ForkMigrations/002_TurnItemsUpdatedAtIndex.ts"),
   DelegatedBeadProjection: () => import("./ForkMigrations/003_DelegatedBeadProjection.ts"),
   DelegationExitFence: () => import("./ForkMigrations/004_DelegationExitFence.ts"),
+  ManagedLaunch: () => import("./ForkMigrations/005_ManagedLaunch.ts"),
 };
 const forkMigrationEntries = forkMigrationManifest.map(
   ([id, name]) => [id, name, forkMigrations[name]] as const,
@@ -677,6 +678,16 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
     ).pipe(Effect.annotateLogs({ divergent }));
   }
   return result;
+});
+
+export const hasManagedLaunchTables = Effect.fn("hasManagedLaunchTables")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT 1 FROM sqlite_schema
+    WHERE type = 'table' AND name GLOB 'managed_launch_*'
+    LIMIT 1
+  `;
+  return tables.length > 0;
 });
 
 export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {

@@ -32,6 +32,15 @@ const UNMATCHED_WAIT_CODES = {
 } as const;
 
 const handlers = {
+  t3_managed_subagent_register: McpToolAccess.writesThreads(
+    (input) => [input.parentThreadId],
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const remote = yield* RemoteDelegation.RemoteDelegation;
+        return yield* remote.registerManagedSubagent(scope, input);
+      }),
+  ),
   provider_usage_limits: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const registry = yield* ProviderRegistry.ProviderRegistry;

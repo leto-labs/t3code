@@ -21,8 +21,14 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
+import { manualAdmissionFixture } from "../../../managedLaunch/manualAdmission.testkit.ts";
+import { sha256Prefixed } from "../../../managedLaunch/Signing.ts";
+import * as ManagedLaunch from "../../../managedLaunch/ManagedLaunchService.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
-import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorRuntimeModeAboveCeilingError,
+  ThreadLaunchCreation,
+} from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -52,6 +58,9 @@ const clientLaunchHarness = (input: {
   readonly overrideModel?: ModelSelection;
   readonly defaultAutoPull?: boolean;
   readonly launched: Array<ThreadLaunch.ThreadLaunchInput>;
+  readonly origins?: Array<typeof ThreadLaunchCreation.Service>;
+  readonly newWorktreesStartFromOrigin?: boolean;
+  readonly managedAdmission?: Layer.Layer<ManagedLaunch.ManagedLaunchService>;
   readonly workspaceRoot?: string;
   readonly checkWorktreeBase?: ThreadLaunch.ThreadLaunchService["Service"]["checkWorktreeBase"];
   readonly hostedAppUrl?: string;
@@ -82,6 +91,11 @@ const clientLaunchHarness = (input: {
       capabilities: { repositoryIdentity: false },
     },
     settings: {
+      ...(input.newWorktreesStartFromOrigin === undefined
+        ? {}
+        : {
+            newWorktreesStartFromOrigin: input.newWorktreesStartFromOrigin,
+          }),
       fallbackModelSelection: input.fallbackModel ?? null,
       ...(input.defaultAutoPull === undefined ? {} : { defaultAutoPull: input.defaultAutoPull }),
       ...(input.defaultRuntimeMode === undefined
@@ -158,27 +172,26 @@ const clientLaunchHarness = (input: {
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
         checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
-        launch: (launch) => {
+        launch: Effect.fn("ProjectHandlersTest.launch")(function* (launch) {
           input.launched.push(launch);
+          input.origins?.push(yield* ThreadLaunchCreation);
           if (input.refusedByCeiling) {
-            return Effect.fail(
-              new ThreadLaunch.ThreadLaunchError({
-                operation: "create-thread",
+            return yield* new ThreadLaunch.ThreadLaunchError({
+              operation: "create-thread",
+              commandId: launch.commandId,
+              projectId: launch.projectId,
+              cause: new OrchestratorRuntimeModeAboveCeilingError({
                 commandId: launch.commandId,
-                projectId: launch.projectId,
-                cause: new OrchestratorRuntimeModeAboveCeilingError({
-                  commandId: launch.commandId,
-                  threadId: launch.threadId ?? ThreadId.make("thread:refused"),
-                  refused: "mode",
-                  runtimeMode: launch.runtimeMode,
-                  maxRuntimeMode: "approval-required",
-                  organization: "Example Corp",
-                }),
+                threadId: launch.threadId ?? ThreadId.make("thread:refused"),
+                refused: "mode",
+                runtimeMode: launch.runtimeMode,
+                maxRuntimeMode: "approval-required",
+                organization: "Example Corp",
               }),
-            );
+            });
           }
           const launchedThreadId = launch.threadId ?? ThreadId.make("thread:launched");
-          return Effect.succeed({
+          return {
             threadId: launchedThreadId,
             projection: idleThreadProjection({
               ...liveThreadShell(launchedThreadId, {
@@ -190,8 +203,8 @@ const clientLaunchHarness = (input: {
               modelSelection: launch.modelSelection ?? modelSelection,
             }),
             resumed: false,
-          });
-        },
+          };
+        }),
       }),
     ),
   ).pipe(Layer.provide(layerSupport));
@@ -240,6 +253,7 @@ const clientLaunchHarness = (input: {
 
   const layerDependencies = Layer.mergeAll(
     layerSupport,
+    input.managedAdmission ?? Layer.empty,
     ProviderRegistryMock.layer(input.providers ?? []),
     layerWrappedThreads,
     layerWrappedLaunch,
@@ -517,14 +531,16 @@ it.effect("launches a review only with PR access and a recognized URL", () =>
   ),
 );
 
-it.effect("a worker launched by a thread starts with that thread's tool overrides", () =>
+it.effect("keyed and unkeyed worker launches keep caller provenance and tool overrides", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      const origins: Array<typeof ThreadLaunchCreation.Service> = [];
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
       const toolOverrides = { mcpServers: { github: true }, skills: { "grill-me": false } };
       const { projectId, modelSelection, call } = yield* clientLaunchHarness({
         runtimeModeCeiling: "full-access",
         launched,
+        origins,
         callerThread: {
           ...liveThreadShell(ThreadId.make("thread:bot"), {
             runtimeMode: "full-access",
@@ -542,7 +558,22 @@ it.effect("a worker launched by a thread starts with that thread's tool override
       });
       yield* call("t3_thread_launch", { projectId, title: "Worker", modelSelection });
 
-      expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
+      yield* call("t3_thread_launch", {
+        projectId,
+        title: "Worker",
+        modelSelection,
+        clientRequestId: "worker",
+      });
+      expect(launched.map((launch) => launch.toolOverrides)).toEqual([
+        toolOverrides,
+        toolOverrides,
+      ]);
+      expect(origins).toEqual(
+        launched.map(({ threadId }) => ({
+          threadId,
+          launchedBy: { threadId: ThreadId.make("thread:bot") },
+        })),
+      );
     }),
   ),
 );
@@ -728,6 +759,70 @@ it.effect("a launch retried with the same clientRequestId replays the first one"
       expect(ids[3]).not.toEqual(ids[4]);
     }),
   ),
+);
+
+it.effect("enforces signed fields on linked-host managed delegation", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const admission = yield* manualAdmissionFixture(
+      ProjectId.make("project:client-target"),
+      environmentId,
+      ProviderInstanceId.make("claudeAgent"),
+    );
+    const { projectId, modelSelection, call } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      linked: true,
+      launched,
+      managedAdmission: admission.layer,
+      newWorktreesStartFromOrigin: true,
+      checkWorktreeBase: () => Effect.void,
+    });
+    const task = "Run the focused checks.";
+    const beadId = "linked-managed-bead";
+    const dispatchRequestId = "linked-managed-dispatch";
+    const baseRef = "main";
+    const options = [{ id: "effort", value: "high" }];
+    const target = { options };
+    const envelope = admission.sign({
+      beadId,
+      dispatchRequestId,
+      taskSha256: sha256Prefixed(task),
+      isolation: "worktree",
+      baseRef,
+      target,
+    });
+    const args = {
+      projectId,
+      title: "Managed worker",
+      modelSelection: { ...modelSelection, options },
+      workspaceStrategy: { type: "worktree", baseRef, startFromOrigin: false } as const,
+      message: task,
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("calling-environment"),
+        threadId: ThreadId.make("calling-thread"),
+        title: "Parent",
+        beadId,
+        dispatchRequestId,
+      },
+      managedDelegation: { task, target, isolation: "worktree", baseRef, ...envelope } as const,
+    };
+    for (const invalid of [
+      { ...args, managedDelegation: { task, target, isolation: "worktree" as const, baseRef } },
+      { ...args, workspaceStrategy: { ...args.workspaceStrategy, startFromOrigin: true } },
+      { ...args, managedDelegation: { ...args.managedDelegation, isolation: "shared" as const } },
+      { ...args, modelSelection: { ...modelSelection, options: [{ id: "effort", value: "low" }] } },
+    ]) {
+      const results = yield* call("t3_thread_launch", invalid);
+      expect(results.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: "grant_invalid",
+      });
+    }
+    expect(launched).toHaveLength(0);
+    expect((yield* call("t3_thread_launch", args)).at(-1)?.result).toMatchObject({ projectId });
+    expect(launched).toHaveLength(1);
+    expect(launched[0]?.workspaceStrategy).toEqual(args.workspaceStrategy);
+  }),
 );
 
 it.effect("a launch binds only an existing checkout that is one of the project's worktrees", () =>

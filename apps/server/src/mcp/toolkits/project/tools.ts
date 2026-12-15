@@ -19,6 +19,7 @@ import {
   ProjectUpdatePayload,
   ProjectId,
   OrchestratorMcpClientRequestId,
+  OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
@@ -211,6 +212,20 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+    managedDelegation: Schema.optional(
+      Schema.Struct({
+        task: OrchestratorMcpDelegateTaskInput.fields.task,
+        target: OrchestratorMcpDelegateTaskInput.fields.target,
+        isolation: OrchestratorMcpDelegateTaskInput.fields.isolation,
+        baseRef: OrchestratorMcpDelegateTaskInput.fields.baseRef,
+        startFromOrigin: OrchestratorMcpDelegateTaskInput.fields.startFromOrigin,
+        runtimeMode: OrchestratorMcpDelegateTaskInput.fields.runtimeMode,
+        interactionMode: OrchestratorMcpDelegateTaskInput.fields.interactionMode,
+        role: OrchestratorMcpDelegateTaskInput.fields.role,
+        startGrant: OrchestratorMcpDelegateTaskInput.fields.startGrant,
+        startDeadline: OrchestratorMcpDelegateTaskInput.fields.startDeadline,
+      }),
+    ),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   }),

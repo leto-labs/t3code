@@ -1,3 +1,4 @@
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -9,10 +10,9 @@ import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import { EnvironmentId, ProjectId, ThreadId, type OtlpEndpointSource } from "@t3tools/contracts";
-import * as Config from "effect/Config";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import { sweepStalePendingAttachments } from "./attachmentStore.ts";
 import { markNoCopyOnWrite } from "./noCopyOnWrite.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   DEFAULT_SIGNAL_EXPORT,
   nodeProcessRuntimeAttributes,
@@ -109,9 +109,14 @@ export class ServerConfig extends Context.Service<
     readonly otlpLogsSource?: OtlpEndpointSource;
     readonly otlpLogsVariable?: string;
     readonly otelEnvironment: OtelEnvironment.OtelEnvironment;
+    readonly orchestrationControlThreads?: typeof ControlThreads.Type;
+    readonly managedLaunchStoreEpochFile?: string | undefined;
+    readonly managedLaunchPolicyFile?: string | undefined;
+    readonly managedLaunchPubkeysFile?: string | undefined;
+    readonly managedLaunchClaimKeyFile?: string | undefined;
+    readonly managedLaunchClaimKeyId?: string | undefined;
     readonly mode: RuntimeMode;
     readonly port: number;
-    readonly orchestrationControlThreads?: typeof ControlThreads.Type;
     readonly host: string | undefined;
     /** Set when the host was defaulted to a private-network listener for the service. */
     readonly privateNetworkOnly?: boolean | undefined;

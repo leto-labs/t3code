@@ -351,6 +351,8 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    readonly getCachedSettings?: Effect.Effect<ServerSettings | undefined>;
+
     readonly getCachedAutoPools: Effect.Effect<readonly AutoPoolConfig[]>;
 
     readonly updateSettings: (
@@ -431,6 +433,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
+    getCachedSettings: getSettings,
     getCachedAutoPools: Effect.map(getSettings, (settings) =>
       readAutoPools(settings.providerInstances),
     ),
@@ -1750,18 +1753,20 @@ const make = Effect.gen(function* () {
     yield* Deferred.succeed(startedDeferred, undefined).pipe(Effect.orDie);
   });
 
+  const getCachedSettings = Cache.getSuccess(settingsCache, cacheKey).pipe(
+    Effect.map((cached) =>
+      Option.isSome(cached) ? toEffective(cached.value.settings) : materialized?.value,
+    ),
+  );
+
   return {
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
-    getCachedAutoPools: Cache.getSuccess(settingsCache, cacheKey).pipe(
-      Effect.map((cached) =>
-        readAutoPools(
-          (Option.isSome(cached) ? toEffective(cached.value.settings) : materialized?.value)
-            ?.providerInstances ?? {},
-        ),
-      ),
+    getCachedSettings,
+    getCachedAutoPools: getCachedSettings.pipe(
+      Effect.map((settings) => readAutoPools(settings?.providerInstances ?? {})),
     ),
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>

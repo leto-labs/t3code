@@ -270,6 +270,17 @@ const make = Effect.gen(function* () {
           message: "The linked environment does not support passive probes.",
         });
       }
+      if (
+        input.tool === "t3_thread_organize" &&
+        input.arguments.action === "seal" &&
+        resolved.capabilities.linkedDelegationSeal !== true
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "The linked environment does not enforce seal authorization. Update it before sealing threads there.",
+        });
+      }
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };

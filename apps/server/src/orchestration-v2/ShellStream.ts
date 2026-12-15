@@ -327,7 +327,10 @@ function omitIdleSubagentShellsWith(
 ): ReadonlyArray<OrchestrationV2ThreadShell> {
   const kept = subagentChainIds(
     threads,
-    (thread) => isLiveSubagentShell(thread) || facts.remoteTaskParentIds.has(thread.id),
+    (thread) =>
+      thread.managedChild === true ||
+      isLiveSubagentShell(thread) ||
+      facts.remoteTaskParentIds.has(thread.id),
   );
   return threads.filter(
     (thread) => thread.lineage.relationshipToParent !== "subagent" || kept.has(thread.id),
@@ -378,7 +381,7 @@ function omitOlderSettledShellsWith(
 
 /**
  * Idle subagents have no sidebar row; opted-in clients read them from their thread family. A child
- * stays while live or the parent of a linked environment's task, with every subagent above it, so
+ * stays while live, managed, or the parent of a linked environment's task, with every subagent above it, so
  * walks over shell rows never meet a gap. `guardShellChains` covers a dormant chain that wakes.
  */
 export function omitIdleSubagentShells(
@@ -436,7 +439,11 @@ function selectSubscriberThreads(
   const facts = shellTrimFacts(index);
   const keptSubagentIds = subagentChainIds(
     index,
-    (entry) => !options.omitIdleSubagents || entry.mayBeLive || entry.hasRemoteTasks,
+    (entry) =>
+      !options.omitIdleSubagents ||
+      entry.managedChild === true ||
+      entry.mayBeLive ||
+      entry.hasRemoteTasks,
   );
   const ancestorIds = hiddenChildAncestorIds(
     index.filter((entry) => keptSubagentIds.has(entry.id) || entry.lineage.sideChat === true),
@@ -1165,7 +1172,8 @@ const nextInWalk = (thread: OrchestrationV2ThreadShell) =>
 
 /** A live child row's walk must reach its listed ancestor to show what it is doing there. */
 const needsChain = (thread: OrchestrationV2ThreadShell) =>
-  !isListedThreadLineage(thread.lineage) && isLiveSubagentShell(thread);
+  !isListedThreadLineage(thread.lineage) &&
+  (thread.managedChild === true || isLiveSubagentShell(thread));
 
 function firstMissingAncestor(
   thread: OrchestrationV2ThreadShell,

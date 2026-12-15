@@ -19,6 +19,7 @@ import type { authCommand } from "./cli/auth.ts";
 import type { browserCommand } from "./cli/browser.ts";
 import type { claudeHistoryCommand } from "./cli/claudeHistory.ts";
 import type { mcpCommand } from "./cli/connect.ts";
+import type { managedLaunchCommand } from "./cli/managedLaunch.ts";
 import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
@@ -140,6 +141,7 @@ type LoadedCliSubcommand =
   | typeof themeCommand
   | typeof traceCommand
   | typeof doctorCommand
+  | typeof managedLaunchCommand
   | typeof policyCommand
   | typeof triageCommand
   | typeof connectCommand
@@ -312,6 +314,11 @@ function makeSubcommandEntries(
       name: "policy",
       description: "Inspect the administrator's managed policy.",
       load: () => import("./cli/policy.ts").then((m) => m.policyCommand),
+    },
+    {
+      name: "managed-launch",
+      description: "Manage the local managed launch store.",
+      load: () => import("./cli/managedLaunch.ts").then((m) => m.managedLaunchCommand),
     },
     {
       name: "triage",

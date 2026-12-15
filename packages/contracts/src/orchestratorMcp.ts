@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { ManagedLaunchStartGrant, ManagedLaunchUtcTimestamp } from "./managedLaunch.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { EnvironmentHostMetrics } from "./environment.ts";
 import {
@@ -60,6 +61,20 @@ import {
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+
+export const OrchestratorMcpManagedSubagentRegisterInput = Schema.Struct({
+  parentThreadId: ThreadId,
+  childThreadId: ThreadId,
+  runId: RunId,
+  beadId: OrchestrationV2BeadId,
+  dispatchRequestId: OrchestrationV2DispatchRequestId,
+  title: TrimmedNonEmptyString,
+  modelSelection: ModelSelection,
+});
+export type OrchestratorMcpManagedSubagentRegisterInput =
+  typeof OrchestratorMcpManagedSubagentRegisterInput.Type;
+
+export const OrchestratorMcpManagedSubagentRegisterResult = Schema.Struct({ taskId: NodeId });
 
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
 const OrchestratorMcpTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
@@ -198,6 +213,8 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  startGrant: Schema.optional(ManagedLaunchStartGrant),
+  startDeadline: Schema.optional(ManagedLaunchUtcTimestamp),
   beadId: Schema.optional(OrchestrationV2BeadId),
   dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
   clientTag: Schema.optional(OrchestrationV2ClientTag),

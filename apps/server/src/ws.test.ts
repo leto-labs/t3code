@@ -3969,7 +3969,16 @@ it.effect.each(["thread", "shell"] as const)(
         Effect.forkChild,
       );
       const fiber = yield* subscription;
-      yield* Deferred.await(readStarted);
+      yield* Effect.raceFirst(
+        Deferred.await(readStarted),
+        Fiber.join(fiber).pipe(
+          Effect.flatMap((exit) =>
+            Exit.isFailure(exit)
+              ? Effect.failCause(exit.cause)
+              : Effect.die("Replay finished before its paged read"),
+          ),
+        ),
+      );
       // A pass publishes its boundary, then deletes the rows it covers.
       yield* sql`
         INSERT INTO orchestration_v2_projection_metadata (

@@ -660,7 +660,20 @@ const ThreadLaunchOrigin = Schema.Struct({
   environmentId: Schema.optionalKey(EnvironmentId),
 });
 
+const ManagedLaunchThreadStamp = Schema.Struct({
+  launchPath: Schema.Literals(["daemon", "manual"]),
+  beadId: OrchestrationV2BeadId,
+  dispatchRequestId: OrchestrationV2DispatchRequestId,
+  projectId: ProjectId,
+  parentThreadId: Schema.optionalKey(ThreadId),
+  parentEnvironmentId: Schema.optionalKey(EnvironmentId),
+  parentTitle: Schema.optionalKey(Schema.String),
+  notifyParentOnComplete: Schema.optional(Schema.Literals(["never", "on_failure", "always"])),
+  autoPoolThreadClass: Schema.optional(Schema.Literals(["ephemeral", "long_lived"])),
+});
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  managedLaunch: Schema.optional(ManagedLaunchThreadStamp),
   launchedBy: Schema.optional(ThreadLaunchOrigin),
   beadId: Schema.optional(OrchestrationV2BeadId),
   dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
@@ -1113,6 +1126,7 @@ export type OrchestrationV2RunAttempt = typeof OrchestrationV2RunAttempt.Type;
 export const OrchestrationV2ExecutionNode = Schema.Struct({
   beadId: Schema.optional(OrchestrationV2BeadId),
   dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+  baseRef: Schema.optional(TrimmedNonEmptyString),
   completionOutcome: Schema.optional(OrchestrationV2DelegatedCompletionOutcome),
   id: NodeId,
   threadId: ThreadId,
@@ -1355,6 +1369,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   runId: Schema.NullOr(RunId),
   parentNodeId: NodeId,
   origin: Schema.Literals(["provider_native", "app_owned"]),
+  fleetManaged: Schema.optionalKey(Schema.Literal(true)),
   createdBy: OrchestrationV2Actor,
   driver: ProviderDriverKind,
   providerInstanceId: ProviderInstanceId,
@@ -2958,6 +2973,51 @@ export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
 export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
+const ManagedParent = Schema.Struct({
+  threadId: ThreadId,
+  environmentId: Schema.optionalKey(EnvironmentId),
+  title: Schema.optionalKey(Schema.String),
+});
+type ManagedParent = typeof ManagedParent.Type;
+
+export function getManagedLaunchParent(thread: {
+  readonly managedLaunch?:
+    | Pick<
+        typeof ManagedLaunchThreadStamp.Type,
+        "parentThreadId" | "parentEnvironmentId" | "parentTitle"
+      >
+    | undefined;
+  readonly lineage: Pick<
+    OrchestrationV2AppThreadLineage,
+    "parentThreadId" | "relationshipToParent"
+  >;
+  readonly delegatedFrom?:
+    | Pick<OrchestrationV2DelegatedFrom, "threadId" | "environmentId" | "title">
+    | null
+    | undefined;
+}): ManagedParent | undefined {
+  const { managedLaunch, lineage, delegatedFrom } = thread;
+  if (managedLaunch === undefined) return undefined;
+  const threadId =
+    managedLaunch.parentThreadId ??
+    (lineage.relationshipToParent === "subagent" ? lineage.parentThreadId : null) ??
+    delegatedFrom?.threadId;
+  if (threadId === undefined) return undefined;
+  const matchingDelegate =
+    delegatedFrom?.threadId === threadId &&
+    (managedLaunch.parentEnvironmentId === undefined ||
+      managedLaunch.parentEnvironmentId === delegatedFrom.environmentId)
+      ? delegatedFrom
+      : undefined;
+  const environmentId = managedLaunch.parentEnvironmentId ?? matchingDelegate?.environmentId;
+  const title = managedLaunch.parentTitle ?? matchingDelegate?.title;
+  return {
+    threadId,
+    ...(environmentId === undefined ? {} : { environmentId }),
+    ...(title === undefined ? {} : { title }),
+  };
+}
+
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -2979,6 +3039,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
+  managedChild: Schema.optionalKey(Schema.Literal(true)),
+  managedParent: Schema.optionalKey(ManagedParent),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
@@ -3081,6 +3143,8 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   ),
   historyOrigin: OrchestrationV2ThreadShell.fields.historyOrigin,
   linkOrigin: OrchestrationV2ThreadShell.fields.linkOrigin,
+  managedChild: OrchestrationV2ThreadShell.fields.managedChild,
+  managedParent: OrchestrationV2ThreadShell.fields.managedParent,
   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
   handoff: OrchestrationV2ThreadShell.fields.handoff,
@@ -4381,10 +4445,11 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 const OrchestrationV2InternalCommand = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.delegation.seal"),
-    mcpCaller: Schema.optionalKey(Schema.NullOr(ThreadLaunchOrigin)),
     linkSessionId: Schema.optionalKey(Schema.String),
     commandId: CommandId,
     threadId: ThreadId,
+    // Receipt-scoped server calls omit this. An MCP call without a verified caller sends null.
+    mcpCaller: Schema.optionalKey(Schema.NullOr(ThreadLaunchOrigin)),
   }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
@@ -4533,6 +4598,19 @@ const OrchestrationV2InternalCommand = Schema.Union([
     remoteChild: OrchestrationV2RemoteTaskChild,
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     /** Its run there is queued: the task is pending until `delegated_task.remote.start`. */
+    queued: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("delegated_task.fleet.register"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    beadId: Schema.optional(OrchestrationV2BeadId),
+    dispatchRequestId: Schema.optional(OrchestrationV2DispatchRequestId),
+    task: Schema.String,
+    title: TrimmedNonEmptyString,
+    driver: ProviderDriverKind,
+    modelSelection: ModelSelection,
+    remoteChild: OrchestrationV2RemoteTaskChild,
     queued: Schema.optional(Schema.Boolean),
   }),
   /** The queued run there of a pending remote task started: the task runs. */

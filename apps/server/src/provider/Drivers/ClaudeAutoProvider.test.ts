@@ -6,6 +6,7 @@ import {
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
   defaultInstanceIdForDriver,
+  EnvironmentId,
   MessageId,
   NodeId,
   ProjectId,
@@ -305,6 +306,7 @@ const harness = Effect.fn("ClaudeAutoProvider.test.harness")(function* (turns: {
   readonly sam: readonly Turn[];
   readonly failedProbe?: boolean;
   readonly requireTranscript?: boolean;
+  readonly rotateIdentity?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -313,6 +315,24 @@ const harness = Effect.fn("ClaudeAutoProvider.test.harness")(function* (turns: {
   const transcript = (member: keyof typeof homes) =>
     path.join(homes[member], "projects", PROJECT, `${SESSION}.jsonl`);
   const records: Record[] = [];
+  const identityTokens: Array<string | undefined> = [];
+  const threadId = ThreadId.make("claude-auto-thread");
+  const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const setIdentity = (token: string) =>
+    mcpSessions.set({
+      environmentId: EnvironmentId.make("claude-auto-test"),
+      threadId,
+      providerInstanceId: poolId,
+      providerSessionId: token,
+      endpoint: "http://127.0.0.1:43123/mcp",
+      authorizationHeader: `Bearer mcp-${token}`,
+      browserToolsAvailable: true,
+      identityAssertion: {
+        url: "http://127.0.0.1:43123/api/managed-launches/identity-assertion",
+        token,
+      },
+    });
+  if (turns.rotateIdentity) yield* setIdentity("t3id_initial");
   const hints = makeAutoPoolRoutingHintsStore();
   const accounts = {
     // Alice's weekly allowance resets first, so new threads start there.
@@ -349,9 +369,10 @@ const harness = Effect.fn("ClaudeAutoProvider.test.harness")(function* (turns: {
     return makeFakeClaudeQueryRunner({
       sessionId: SESSION,
       manual: true,
-      onOpen: ({ options }) =>
+      onOpen: ({ options, claimEnvironment }) =>
         Effect.sync(() => {
           records.push({ type: "open", member, resume: options.resume });
+          identityTokens.push(claimEnvironment?.T3CODE_IDENTITY_ASSERTION_TOKEN);
           sessionId = options.resume ?? options.sessionId ?? SESSION;
         }),
       onOffer: (message, controller, processIndex) =>
@@ -364,6 +385,7 @@ const harness = Effect.fn("ClaudeAutoProvider.test.harness")(function* (turns: {
           }).pipe(Effect.orDie);
           const turn = remaining[member].shift() ?? "done";
           held = turn === "pause";
+          if (turns.rotateIdentity && turn === "limit") yield* setIdentity("t3id_rotated");
           yield* controller.emitInit({ session_id: sessionId }, processIndex);
           if (turn === "done") {
             yield* appendLine(member, {
@@ -455,7 +477,6 @@ const harness = Effect.fn("ClaudeAutoProvider.test.harness")(function* (turns: {
         return yield* native.openSession(session);
       }).pipe(Effect.provideContext(services)),
   });
-  const threadId = ThreadId.make("claude-auto-thread");
   const runtime = yield* adapter
     .openSession({
       threadId,
@@ -519,6 +540,7 @@ const harness = Effect.fn("ClaudeAutoProvider.test.harness")(function* (turns: {
     homes,
     transcript,
     records,
+    identityTokens,
     runtime,
     threadId,
     terminals,
@@ -538,7 +560,7 @@ it.layer(layer)("Claude Auto account switching", (it) => {
     "moves the conversation to the next account after a confirmed limit, without a second writer",
     () =>
       Effect.gen(function* () {
-        const h = yield* harness({ alice: ["limit"], sam: ["done"] });
+        const h = yield* harness({ alice: ["limit"], sam: ["done"], rotateIdentity: true });
         const providerThread = yield* h.runtime.ensureThread({
           threadId: h.threadId,
           modelSelection: selection,
@@ -560,6 +582,7 @@ it.layer(layer)("Claude Auto account switching", (it) => {
             text: "Continue from the latest native conversation state. Previous completed tool actions and results are already in the conversation; do not repeat them.",
           },
         ]);
+        expect(h.identityTokens).toEqual(["t3id_initial", "t3id_rotated"]);
         const samLines = (yield* h.fs.readFileString(h.transcript("sam"))).trim().split("\n");
         expect(samLines.map((line) => JSON.parse(line).message.content)).toEqual([
           "Fix the failing test.",

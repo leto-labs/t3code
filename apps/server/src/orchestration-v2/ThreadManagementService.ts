@@ -175,6 +175,7 @@ function existingThreadIdsForCommand(
     case "delegated_task.wake-policy":
     case "delegated_task.completion-delivery.acknowledge":
     case "delegated_task.completion-delivery.dispose":
+    case "delegated_task.fleet.register":
     case "delegated_task.remote.request":
     case "delegated_task.remote.complete":
     case "delegated_task.remote.start":
@@ -609,14 +610,9 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly runId: RunId;
   }) => Effect.Effect<void, ThreadManagementFailure>;
-  readonly sealDelegation: (input: {
-    readonly commandId: CommandId;
-    readonly threadId: ThreadId;
-    readonly mcpCaller?: NonNullable<
-      OrchestrationV2ThreadProjection["thread"]["launchedBy"]
-    > | null;
-    readonly linkSessionId?: string;
-  }) => Effect.Effect<
+  readonly sealDelegation: (
+    input: Omit<Extract<OrchestrationV2ServerCommand, { type: "thread.delegation.seal" }>, "type">,
+  ) => Effect.Effect<
     { readonly threadId: ThreadId; readonly sealedAt: string },
     Orchestrator.OrchestratorV2Error
   >;
@@ -2377,6 +2373,7 @@ const make = Effect.gen(function* () {
           task.runId !== null &&
           isOrchestrationV2WorkActive(task.status)) ||
         (task.origin === "app_owned" &&
+          task.fleetManaged !== true &&
           (isOrchestrationV2WorkActive(task.status) ||
             (task.runId !== null &&
               task.completionDelivery?.state !== "acknowledged" &&
@@ -2392,6 +2389,7 @@ const make = Effect.gen(function* () {
         latestRun,
         providerThreads: child.providerThreads,
         turnItems: child.turnItems,
+        subagents: child.subagents,
         activeProviderThreadId: child.thread.activeProviderThreadId,
         runs: child.runs,
       }).length > 0 ||
@@ -2412,6 +2410,7 @@ const make = Effect.gen(function* () {
     const activeChildThreadIds = new Set(
       subagents.flatMap((task) =>
         task.origin === "app_owned" &&
+        task.fleetManaged !== true &&
         task.childThreadId !== null &&
         isOrchestrationV2WorkActive(task.status)
           ? [task.childThreadId]
@@ -2420,7 +2419,7 @@ const make = Effect.gen(function* () {
     );
     const stoppedChildThreadIds = new Set<ThreadId>();
     for (const task of subagents) {
-      if (task.origin !== "app_owned") continue;
+      if (task.origin !== "app_owned" || task.fleetManaged === true) continue;
       if (task.childThreadId === null) {
         // A task in a linked environment ends here; its follower then stops it there.
         // One with its result keeps it, but its thread there may run follow-up work.

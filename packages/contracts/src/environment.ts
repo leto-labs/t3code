@@ -211,6 +211,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadGroups: Schema.optionalKey(Schema.Boolean),
   /** Peer honors `T3-Passive-Probe: 1` on `/mcp` so metrics probes never renew idle link credentials. */
   passiveMetricsProbe: Schema.optionalKey(Schema.Boolean),
+  /** Enforces caller authorization before sealing a thread over a link. */
+  linkedDelegationSeal: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so
       a linked environment's calls keep its agent's limits. Another environment
       links to this one only when it is set. */

@@ -3,6 +3,7 @@ import {
   backgroundWorkNeedsUserAction,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { isThreadPullRequestDismissed, threadPullRequestsOf } from "../threadPullRequests.ts";
+import { getManagedLaunchParent } from "@t3tools/contracts";
 import type {
   ThreadLinkedPullRequest,
   EnvironmentId,
@@ -208,6 +209,7 @@ export interface EnvironmentThreadShell {
   readonly lineage: OrchestrationV2ThreadShell["lineage"];
   readonly forkedFrom: OrchestrationV2ThreadShell["forkedFrom"];
   readonly linkOrigin: OrchestrationV2ThreadShell["linkOrigin"] | null;
+  readonly managedParent?: OrchestrationV2ThreadShell["managedParent"];
   /** The thread in a linked environment that delegated this one, if one did. */
   readonly delegatedFrom: OrchestrationV2ThreadShell["delegatedFrom"] | null;
   /** A move to a linked environment: waiting, under way, done, or failed. */
@@ -331,6 +333,39 @@ export function scopeProject(
 
 export type PendingSubagentRequest = "approval" | "user_input";
 
+export function resolveThreadParent(
+  environmentId: EnvironmentId,
+  shell:
+    | {
+        readonly managedParent?: OrchestrationV2ThreadShell["managedParent"];
+        readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"] | null;
+      }
+    | null
+    | undefined,
+  detail?: Parameters<typeof getManagedLaunchParent>[0],
+) {
+  const managed = shell?.managedParent ?? (detail && getManagedLaunchParent(detail));
+  const delegated = shell?.delegatedFrom ?? detail?.delegatedFrom;
+  const parent = managed ?? delegated;
+  if (parent == null) return null;
+  const parentEnvironmentId = parent.environmentId ?? environmentId;
+  const delegatedTitle =
+    delegated?.threadId === parent.threadId && delegated.environmentId === parentEnvironmentId
+      ? delegated.title.trim()
+      : undefined;
+  const title = parent.title?.trim();
+  return {
+    threadId: parent.threadId,
+    environmentId: parentEnvironmentId,
+    title:
+      title && title !== parent.threadId
+        ? title
+        : delegatedTitle && delegatedTitle !== parent.threadId
+          ? delegatedTitle
+          : undefined,
+  };
+}
+
 export function presentThreadShell(
   environmentId: EnvironmentId,
   thread: OrchestrationV2ThreadShell,
@@ -394,6 +429,7 @@ export function presentThreadShell(
     lineage: thread.lineage,
     forkedFrom: thread.forkedFrom,
     linkOrigin: thread.linkOrigin ?? null,
+    ...(thread.managedParent === undefined ? {} : { managedParent: thread.managedParent }),
     delegatedFrom: thread.delegatedFrom ?? null,
     handoff: thread.handoff ?? null,
     workflowRun: thread.workflowRun ?? null,

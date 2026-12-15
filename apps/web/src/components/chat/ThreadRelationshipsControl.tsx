@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { resolveThreadParent } from "@t3tools/client-runtime/state/models";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -37,7 +38,6 @@ import {
   isProviderNativeSubagentThread,
   NodeId,
   type EnvironmentId,
-  type OrchestrationV2DelegatedFrom,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
   type ScopedThreadRef,
@@ -422,27 +422,22 @@ function RemoteSubagentRow(props: {
   );
 }
 
-/**
- * The thread on a linked environment whose agent delegated this one. It opens
- * there when this client is connected to that environment.
- */
-function DelegatedFromRow(props: {
-  readonly delegatedFrom: OrchestrationV2DelegatedFrom;
+function ParentThreadRow(props: {
+  readonly parentRef: ScopedThreadRef;
+  readonly fallbackTitle: string | undefined;
   readonly fallbackLabel: string | undefined;
   readonly anyInstanceBadge: boolean;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
   const router = useRouter();
-  const { delegatedFrom } = props;
-  const environment = useEnvironment(delegatedFrom.environmentId);
-  const parentRef = scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
-  // The title it had at delegation, until this client sees the parent itself.
+  const { parentRef } = props;
+  const environment = useEnvironment(parentRef.environmentId);
   const parentTitle = useQuietThreadShellSelector(parentRef, selectShellTitle);
   const readParent = useAtomCommand(threadTitlesRead);
   const [opening, setOpening] = useState(false);
   const label = environment?.label ?? props.fallbackLabel;
-  const title = parentTitle ?? delegatedFrom.title;
+  const title = parentTitle ?? props.fallbackTitle ?? gt`Parent thread`;
   // The parent may have been deleted there since delegation, and the shell can't
   // tell a deleted parent from one this client never loaded, so ask its environment.
   const openParent = async () => {
@@ -450,8 +445,8 @@ function DelegatedFromRow(props: {
     setOpening(true);
     const location = router.latestLocation;
     const result = await readParent({
-      environmentId: delegatedFrom.environmentId,
-      input: { threadIds: [delegatedFrom.threadId] },
+      environmentId: parentRef.environmentId,
+      input: { threadIds: [parentRef.threadId] },
     });
     setOpening(false);
     // The read can outlast the user's stay on this thread; a late answer must not pull them back.
@@ -461,7 +456,7 @@ function DelegatedFromRow(props: {
       return;
     }
     // Deleted and unknown threads are absent from the titles.
-    if (result.value[delegatedFrom.threadId] === undefined) {
+    if (result.value[parentRef.threadId] === undefined) {
       toastManager.add({ type: "info", title: gt`The parent thread was deleted` });
       return;
     }
@@ -546,10 +541,11 @@ export function ThreadRelationshipsPanel(props: {
   const archivedShells = archived.snapshots.find(
     (entry) => entry.environmentId === props.environmentId,
   )?.snapshot.threads;
-  const currentThread =
-    projection?.thread ??
+  const currentShell =
     relationshipShells.find((thread) => thread.id === props.threadId) ??
     archivedShells?.find((thread) => thread.id === props.threadId);
+  const currentThread = projection?.thread ?? currentShell;
+  const parent = resolveThreadParent(props.environmentId, currentShell, projection?.thread);
   const parentThreadId =
     currentThread?.forkedFrom?.type === "run"
       ? currentThread.forkedFrom.threadId
@@ -774,8 +770,16 @@ export function ThreadRelationshipsPanel(props: {
     active.filter(({ edge }) => edge.status === "running").length +
     remoteActive.filter(({ remote }) => remote.status === "running").length;
 
-  // A linked environment's agent may have delegated this thread from there.
-  const delegatedFrom = currentThread?.delegatedFrom;
+  const standaloneParent =
+    parent !== null &&
+    (parent.environmentId !== props.environmentId ||
+      (!isHiddenRelation(parent.threadId) &&
+        !related.some(
+          ({ threadId, edge }) =>
+            threadId === parent.threadId && isParentThreadRelationship(edge, props.threadId),
+        )))
+      ? parent
+      : null;
   const hasProjectionSubagents = partitionProjectionSubagents(projection).eligible.length > 0;
 
   const lineageVisible =
@@ -787,7 +791,7 @@ export function ThreadRelationshipsPanel(props: {
       remoteActive.length > 0 ||
       remotePrevious.length > 0 ||
       hasProjectionSubagents ||
-      delegatedFrom !== undefined ||
+      standaloneParent !== null ||
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
       (canDetach && sideChats.length > 0));
   const sideChatsVisible = props.showSideChats && sideChats.length > 0;
@@ -957,6 +961,9 @@ export function ThreadRelationshipsPanel(props: {
           ? resolvedThreadTitles[threadId]
           : undefined) ??
         childThread?.title ??
+        (isParent && threadId === parent?.threadId && parent.environmentId === props.environmentId
+          ? (parent.title ?? gt`Parent thread`)
+          : undefined) ??
         agent?.title ??
         threadId,
       isSubagent,
@@ -1202,7 +1209,7 @@ export function ThreadRelationshipsPanel(props: {
             related.length > 0 ||
             active.length > 0 ||
             remoteActive.length > 0 ||
-            delegatedFrom !== undefined
+            standaloneParent !== null
           }
           data-thread-relationships-panel
           actions={
@@ -1254,10 +1261,11 @@ export function ThreadRelationshipsPanel(props: {
             ) : null
           }
         >
-          {delegatedFrom === undefined ? null : (
+          {standaloneParent === null ? null : (
             <ThreadLineageRowList hiddenCount={0} onShowMore={() => {}}>
-              <DelegatedFromRow
-                delegatedFrom={delegatedFrom}
+              <ParentThreadRow
+                parentRef={standaloneParent}
+                fallbackTitle={standaloneParent.title}
                 fallbackLabel={currentThread?.linkOrigin?.label}
                 anyInstanceBadge={hasInstanceBadge(providerEntries)}
               />

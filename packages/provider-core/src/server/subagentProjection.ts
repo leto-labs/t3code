@@ -73,6 +73,7 @@ export function makeSubagentChildThread(input: {
     launchedBy: _launchedBy,
     beadId: _beadId,
     dispatchRequestId: _dispatchRequestId,
+    managedLaunch: _managedLaunch,
     delegatedBaseRef: _delegatedBaseRef,
     handoff: _handoff,
     group: _group,
@@ -426,8 +427,12 @@ function resultOfRun(
 }
 
 export function subagentHoldsCompletion(
-  task: Pick<OrchestrationV2ThreadProjection["subagents"][number], "status" | "completionDelivery">,
+  task: Pick<
+    OrchestrationV2ThreadProjection["subagents"][number],
+    "status" | "completionDelivery" | "fleetManaged"
+  >,
 ): boolean {
+  if (task.fleetManaged === true) return false;
   return (
     isOrchestrationV2WorkActive(task.status) ||
     // Publishing a child's result precedes scheduling its parent's wake.
@@ -450,7 +455,10 @@ export function delegatedTaskProgress(
       Pick<OrchestrationV2ConversationMessage, "runId" | "notification" | "createdBy">
     >;
     readonly subagents: ReadonlyArray<
-      Pick<OrchestrationV2ThreadProjection["subagents"][number], "status" | "completionDelivery">
+      Pick<
+        OrchestrationV2ThreadProjection["subagents"][number],
+        "status" | "completionDelivery" | "fleetManaged"
+      >
     >;
     readonly providerThreads: ReadonlyArray<
       Pick<OrchestrationV2ThreadProjection["providerThreads"][number], "pendingBackgroundTasks">

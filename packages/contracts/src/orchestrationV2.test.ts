@@ -88,6 +88,41 @@ describe("orchestration V2 contracts", () => {
     expect(encodeSubagentJson(subagent)).toEqual(stored);
   });
 
+  it("keeps fleet-managed subagents wire-compatible with clients that omit the fleet flag", () => {
+    const ordinary = {
+      id: "task",
+      threadId: "parent",
+      runId: null,
+      parentNodeId: "parent-node",
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: "codex",
+      providerInstanceId: "codex",
+      providerThreadId: null,
+      childThreadId: "worker",
+      nativeTaskRef: null,
+      prompt: "Check the output",
+      title: "Check the output",
+      model: "example-model",
+      completionDelivery: { state: "disposed", observedByRunId: null },
+      status: "running",
+      result: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: DateTime.formatIso(now),
+    };
+    const flag = { fleetManaged: true } as const;
+    const fleet = decodeSubagentJson({ ...ordinary, ...flag });
+    expect(fleet.fleetManaged).toBe(true);
+    expect(decodeSubagentJson(ordinary).fleetManaged).toBeUndefined();
+    const previousShape = OrchestrationV2SubagentJson.mapFields(
+      ({ fleetManaged: _, ...fields }) => fields,
+    );
+    expect(Schema.decodeSync(previousShape)(encodeSubagentJson(fleet))).toEqual(
+      decodeSubagentJson(ordinary),
+    );
+  });
+
   it("decodes thread event types from a newer server as skippable items", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),

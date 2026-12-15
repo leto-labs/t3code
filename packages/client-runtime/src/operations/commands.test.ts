@@ -1265,7 +1265,7 @@ describe("V2 environment commands", () => {
           [
             { fields: ["providerSessions"] },
             { fields: ["subagents"], subagentId },
-            { fields: ["runs", "providerThreads", "turnItems"] },
+            { fields: ["runs", "providerThreads", "turnItems", "subagents"] },
             { fields: ["checkpoints", "checkpointScopes"], omitCheckpointFiles: true },
             { fields: [] },
           ].map((options) => ({

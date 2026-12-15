@@ -1,6 +1,8 @@
 import { FetchHttpClient } from "effect/http";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as StoreEpoch from "../managedLaunch/StoreEpoch.ts";
+import { ManagedLaunchCreation } from "../managedLaunch/threadStamp.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -532,7 +534,7 @@ const layerScheduledTasksForCleanup = RuntimeLayer.layerScheduledTask.pipe(
   ),
 );
 
-const layerProjectDeletionTest = Layer.mergeAll(
+const layerProjectDeletionRuntime = Layer.mergeAll(
   layerBaseRuntime,
   layerScheduledTasksForCleanup,
 ).pipe(
@@ -553,13 +555,23 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
+);
+
+const provideProjectDeletionTestDependencies = (config = layerServerConfig) =>
+  Layer.provideMerge(
+    Layer.mergeAll(
+      config,
+      ServerSettings.layerTest(),
+      layerTestProviderInstanceRegistry,
+      layerPlatformTest,
+    ),
+  );
+
+const layerProjectDeletionTest = layerProjectDeletionRuntime.pipe(
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   // Exposed so tests can reach the attachments directory that resource cleanup removes from.
-  Layer.provideMerge(layerServerConfig),
-  Layer.provideMerge(ServerSettings.layerTest()),
-  Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provideMerge(layerPlatformTest),
+  provideProjectDeletionTestDependencies(),
 );
 
 it.layer(layerProjectDeletionTest)("project deletion during thread commands", (it) => {
@@ -1215,7 +1227,7 @@ const layerSharedApplicationDataPlaneTest = Layer.mergeAll(
   Layer.provide(McpProviderSessions.layer),
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
-  Layer.provide(layerServerConfig),
+  Layer.provideMerge(layerServerConfig),
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerPlatformTest),
@@ -6181,17 +6193,678 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
   },
 );
 
-it.layer(Layer.fresh(layerProjectDeletionTest))("delegation exit fence", (it) => {
+const sealProject = ProjectId.make("project:seal-authority");
+const sealControl = ThreadId.make("seal:control");
+const otherSealProject = ProjectId.make("project:other-seal");
+const otherSealControl = ThreadId.make("seal:other-control");
+const remoteSealEnvironment = EnvironmentId.make("environment:seal-remote");
+const remoteSealControl = ThreadId.make("seal:remote-control");
+
+const layerManagedLaunchConfig = Layer.effect(
+  ServerConfig.ServerConfig,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    return {
+      ...config,
+      managedLaunchStoreEpochFile: path.join(config.baseDir, "epoch.json"),
+      orchestrationControlThreads: [
+        { projectId: sealProject, threadId: sealControl },
+        { projectId: otherSealProject, threadId: otherSealControl },
+        {
+          projectId: sealProject,
+          threadId: remoteSealControl,
+          environmentId: remoteSealEnvironment,
+        },
+      ],
+    };
+  }),
+).pipe(Layer.provide(layerServerConfig), Layer.provide(NodeServices.layer));
+
+const layerManagedLaunchRuntimeTest = layerProjectDeletionRuntime.pipe(
+  Layer.provideMerge(
+    StoreEpoch.layer.pipe(
+      Layer.provide(
+        Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("managed-launch-runtime-test")),
+        }),
+      ),
+      Layer.provide(NodeServices.layer),
+    ),
+  ),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  provideProjectDeletionTestDependencies(layerManagedLaunchConfig),
+  Layer.provideMerge(NodeServices.layer),
+);
+
+it.layer(Layer.fresh(layerManagedLaunchRuntimeTest))("delegation exit fence", (it) => {
+  it.effect(
+    "registers idle managed launches natively and keeps fleet work independent of delegation",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const events = yield* EventSink.EventSinkV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor.pipe(
+          Effect.provide(DelegatedTaskQuestionReactor.layer),
+        );
+        const parentId = ThreadId.make("managed-native:parent");
+        const workerId = ThreadId.make("managed-native:worker");
+        const projectId = ProjectId.make("managed-native:project");
+        yield* (yield* ProjectService.ProjectService).create({
+          commandId: CommandId.make("managed-native:project"),
+          projectId,
+          title: "Native managed launch",
+          workspaceRoot: "/tmp/managed-native",
+        });
+        const threadCreate = (threadId: ThreadId) => ({
+          type: "thread.create" as const,
+          commandId: CommandId.make(`create:${threadId}`),
+          threadId,
+          projectId,
+          title: threadId,
+          modelSelection,
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          branch: null,
+          worktreePath: null,
+          createdBy: "agent" as const,
+          creationSource: "server" as const,
+        });
+        yield* orchestrator.dispatch(threadCreate(parentId));
+        const launch = orchestrator
+          .dispatch({
+            ...threadCreate(workerId),
+            initialMessage: {
+              messageId: MessageId.make("managed-native:brief"),
+              text: "Run the managed work.",
+              attachments: [],
+            },
+          })
+          .pipe(
+            Effect.provideService(ManagedLaunchCreation, {
+              threadId: workerId,
+              stamp: {
+                launchPath: "daemon",
+                projectId,
+                beadId: "managed-native-bead",
+                dispatchRequestId: "managed-native-dispatch",
+                parentThreadId: parentId,
+                notifyParentOnComplete: "never",
+              },
+              lineage: {
+                parentThreadId: parentId,
+                rootThreadId: parentId,
+                relationshipToParent: "subagent",
+              },
+            }),
+          );
+        const first = yield* launch;
+        const repeated = yield* launch;
+        assert.isTrue(repeated.replayed);
+        assert.sameMembers(
+          [...new Set(first.storedEvents.map(({ event }) => event.threadId))],
+          [parentId, workerId],
+        );
+        const parent = yield* orchestrator.getThreadProjection(parentId);
+        const child = yield* orchestrator.getThreadProjection(workerId);
+        const task = parent.subagents[0]!;
+        const childRun = child.runs[0]!;
+        assert.lengthOf(parent.subagents, 1);
+        assert.isEmpty(parent.runs);
+        assert.deepEqual(child.thread.forkedFrom, { type: "node", nodeId: task.id });
+        assert.equal(child.thread.lineage.relationshipToParent, "subagent");
+        assert.deepInclude(task, {
+          runId: null,
+          origin: "app_owned",
+          childThreadId: workerId,
+          fleetManaged: true,
+          completionDelivery: { state: "disposed", observedByRunId: null },
+        });
+        assert.include(
+          parent.nodes.find((node) => node.id === task.id),
+          {
+            runId: null,
+            parentNodeId: task.parentNodeId,
+            kind: "subagent",
+            countsForRun: false,
+          },
+        );
+        assert.include(
+          parent.nodes.find((node) => node.id === task.parentNodeId),
+          {
+            kind: "system",
+            runId: null,
+          },
+        );
+        assert.include(
+          parent.turnItems.find((item) => item.nodeId === task.id),
+          {
+            type: "subagent",
+            runId: null,
+            childThreadId: workerId,
+          },
+        );
+        const finish = Effect.fnUntraced(function* (run: OrchestrationV2Run, taskId: NodeId) {
+          const afterSequence = yield* threads.getThreadEventSequence(parentId);
+          const now = yield* DateTime.now;
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make(`finish:${run.id}`),
+                type: "run.updated",
+                threadId: run.threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: { ...run, status: "completed", completedAt: now },
+              },
+            ],
+          });
+          return yield* threads
+            .streamStoredEventsFrom({
+              threadId: parentId,
+              afterSequence,
+              eventType: "subagent.updated",
+            })
+            .pipe(
+              Stream.filterMap((stored) =>
+                stored.event.type === "subagent.updated" &&
+                stored.event.payload.id === taskId &&
+                stored.event.payload.result !== null
+                  ? Result.succeed(stored.event.payload)
+                  : Result.failVoid,
+              ),
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+            );
+        });
+        const finished = yield* finish(childRun, task.id);
+        assert.equal(finished.status, "completed");
+        assert.isString(finished.result);
+        assert.include(finished.completionOutcome, {
+          status: "completed",
+          childThreadId: workerId,
+        });
+        assert.isEmpty((yield* orchestrator.getThreadProjection(parentId)).runs);
+
+        const send = (threadId: ThreadId, text: string) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`message:${threadId}`),
+            threadId,
+            messageId: MessageId.make(`message:${threadId}`),
+            text,
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: "start_immediately" },
+          });
+        yield* send(parentId, "Delegate more work.");
+        yield* send(workerId, "Continue managed work.");
+        const parentRun = (yield* orchestrator.getThreadProjection(parentId)).runs[0]!;
+        const followup = (yield* orchestrator.getThreadProjection(workerId)).runs.at(-1)!;
+        const managedFollowup = (yield* orchestrator.getThreadProjection(parentId)).subagents.find(
+          (row) => row.id === followup.delegatedTaskId,
+        );
+        assert.deepInclude(managedFollowup, {
+          fleetManaged: true,
+          runId: null,
+          parentNodeId: parentRun.rootNodeId!,
+          completionDelivery: { state: "disposed", observedByRunId: null },
+        });
+
+        const delegate = (dispatchRequestId: string) => {
+          const commandId = CommandId.make(dispatchRequestId);
+          const threadId = IdAllocator.derive.delegatedTaskThread({ commandId });
+          return orchestrator
+            .dispatch({
+              type: "delegated_task.request",
+              createdBy: "agent",
+              creationSource: "mcp",
+              commandId,
+              parentThreadId: parentId,
+              parentRunId: parentRun.id,
+              parentNodeId: parentRun.rootNodeId!,
+              task: "Run an ordinary task.",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              completionWake: "always",
+            })
+            .pipe(
+              Effect.provideService(ManagedLaunchCreation, {
+                threadId,
+                stamp: {
+                  launchPath: "manual",
+                  dispatchRequestId,
+                  beadId: dispatchRequestId,
+                  projectId,
+                },
+              }),
+              Effect.map(
+                ({ storedEvents }) =>
+                  storedEvents.flatMap(({ event }) =>
+                    event.type === "subagent.updated" ? [event.payload] : [],
+                  )[0]!,
+              ),
+            );
+        };
+        const ordinary = yield* delegate("managed-native:ordinary");
+        assert.isUndefined(ordinary.fleetManaged);
+        const ordinaryRun = (yield* orchestrator.getThreadProjection(ordinary.childThreadId!))
+          .runs[0]!;
+        const ask = Effect.fnUntraced(function* (
+          run: OrchestrationV2Run,
+          kind: "user_input" | "command",
+        ) {
+          const now = yield* DateTime.now;
+          const id = RuntimeRequestId.make(`question:${run.id}:${kind}`);
+          const event = {
+            id: EventId.make(id),
+            type: "runtime-request.updated",
+            threadId: run.threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id,
+              nodeId: run.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind,
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("managed-native:session"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          } as const;
+          yield* events.write({ events: [event] });
+          yield* reactor.handle(event);
+          return MessageId.make(`message:delegated-task-question:${parentId}:${id}`);
+        });
+        for (const kind of ["user_input", "command"] as const) {
+          const fleetWake = yield* ask(followup, kind);
+          const ordinaryWake = yield* ask(ordinaryRun, kind);
+          const { messages } = yield* orchestrator.getThreadProjection(parentId);
+          assert.isFalse(messages.some((message) => message.id === fleetWake));
+          assert.isTrue(messages.some((message) => message.id === ordinaryWake));
+        }
+        assert.lengthOf((yield* orchestrator.getThreadProjection(workerId)).runtimeRequests, 2);
+
+        const reporting = yield* delegate("managed-native:reporting");
+        const reportingRun = (yield* orchestrator.getThreadProjection(reporting.childThreadId!))
+          .runs[0]!;
+        yield* finish(reportingRun, reporting.id);
+        const parentAfterReport = yield* orchestrator.getThreadProjection(parentId);
+        const delivery = parentAfterReport.runs.find(({ id }) => id === parentRun.id)
+          ?.delegatedCompletion?.delivery;
+        assert.deepEqual(delivery?.taskIds, [reporting.id]);
+        yield* events
+          .stream({ threadId: parentId, afterSequence: 0, eventType: "message.updated" })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "message.updated" && event.payload.id === delivery?.messageId,
+            ),
+            Stream.runHead,
+          );
+        const now = yield* DateTime.now;
+        const providerThread = parentAfterReport.providerThreads.find(
+          (thread) => thread.id === parentRun.providerThreadId,
+        )!;
+        const attempt = parentAfterReport.attempts.find(
+          (attempt) => attempt.id === parentRun.activeAttemptId,
+        )!;
+        const providerSessionId = ProviderSessionId.make("managed-native:parent-session");
+        const providerTurn = {
+          id: ProviderTurnId.make("managed-native:parent-turn"),
+          providerThreadId: providerThread.id,
+          runAttemptId: attempt.id,
+          nodeId: parentRun.rootNodeId!,
+          nativeTurnRef: null,
+          ordinal: parentRun.ordinal,
+          status: "running" as const,
+          startedAt: now,
+          completedAt: null,
+        };
+        const parentEvent = {
+          threadId: parentId,
+          runId: parentRun.id,
+          occurredAt: now,
+        };
+        const currentRun = parentAfterReport.runs.find((run) => run.id === parentRun.id)!;
+        yield* events.write({
+          events: [
+            {
+              ...parentEvent,
+              id: EventId.make("managed-native:parent-provider-thread"),
+              type: "provider-thread.updated",
+              payload: { ...providerThread, providerSessionId, status: "active" },
+            },
+            {
+              ...parentEvent,
+              id: EventId.make("managed-native:parent-running"),
+              type: "run.updated",
+              payload: { ...currentRun, status: "running", startedAt: now },
+            },
+            {
+              ...parentEvent,
+              id: EventId.make("managed-native:parent-attempt-running"),
+              type: "run-attempt.updated",
+              payload: { ...attempt, status: "running", startedAt: now },
+            },
+            {
+              ...parentEvent,
+              id: EventId.make("managed-native:parent-turn-running"),
+              type: "provider-turn.updated",
+              payload: providerTurn,
+            },
+          ],
+        });
+        const interruptTurn = vi.fn(() =>
+          events
+            .write({
+              events: [
+                {
+                  ...parentEvent,
+                  id: EventId.make("managed-native:parent-turn-interrupted"),
+                  type: "provider-turn.updated",
+                  payload: { ...providerTurn, status: "interrupted", completedAt: now },
+                },
+                {
+                  ...parentEvent,
+                  id: EventId.make("managed-native:parent-attempt-interrupted"),
+                  type: "run-attempt.updated",
+                  payload: { ...attempt, status: "interrupted", startedAt: now, completedAt: now },
+                },
+              ],
+            })
+            .pipe(Effect.orDie, Effect.asVoid),
+        );
+        using _session = vi.spyOn(sessions, "get").mockImplementation((id) =>
+          Effect.succeed(
+            id === providerSessionId
+              ? Option.some({
+                  providerSession: { capabilities: CodexProviderCapabilities },
+                  interruptTurn,
+                } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime)
+              : Option.none(),
+          ),
+        );
+        for (const threadId of [
+          parentId,
+          workerId,
+          ordinary.childThreadId!,
+          reporting.childThreadId!,
+        ]) {
+          yield* outbox.cancelUnsettled({
+            threadId,
+            effectTypes: ["provider-turn.start"],
+            reason: "Provider state is supplied by the test fixture.",
+          });
+        }
+        yield* threads.dispatch({
+          type: "thread.stop",
+          threadId: parentId,
+          commandId: CommandId.make("managed-native:parent-stop"),
+        });
+        yield* worker.drain();
+        assert.equal(interruptTurn.mock.calls.length, 1);
+        const stopped = yield* orchestrator.getThreadProjection(ordinary.childThreadId!);
+        assert.include(["interrupted", "cancelled"], stopped.runs[0]?.status);
+        const unaffected = yield* orchestrator.getThreadProjection(workerId);
+        assert.equal(unaffected.runs.at(-1)?.status, followup.status);
+        const before = yield* orchestrator.getThreadProjection(parentId);
+        assert.equal(before.runs.find((run) => run.id === parentRun.id)?.status, "interrupted");
+        assert.equal(before.subagents.find(({ id }) => id === ordinary.id)?.status, "interrupted");
+        assert.equal(
+          before.turnItems.find(({ nodeId }) => nodeId === ordinary.id)?.status,
+          "interrupted",
+        );
+        assert.equal(
+          before.subagents.find(({ id }) => id === managedFollowup?.id)?.status,
+          "running",
+        );
+        assert.equal(
+          before.turnItems.find(({ nodeId }) => nodeId === managedFollowup?.id)?.status,
+          "running",
+        );
+        const completed = yield* finish(followup, managedFollowup!.id);
+        assert.deepEqual(completed.completionDelivery, {
+          state: "disposed",
+          observedByRunId: null,
+        });
+        assert.lengthOf(
+          (yield* orchestrator.getThreadProjection(parentId)).messages,
+          before.messages.length,
+        );
+      }),
+  );
+
+  it.effect(
+    "authorizes a launch ancestor or project control and protects pinned and control targets",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const projects = yield* ProjectService.ProjectService;
+        const events = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const launcher = ThreadId.make("seal:launcher");
+        const worker = ThreadId.make("seal:worker");
+        const target = ThreadId.make("mcp:launch:eligible");
+        const remote = ThreadId.make("mcp:remote-launch");
+        const remoteControlTarget = ThreadId.make("mcp:remote-control-target");
+        const linkSessionId = "seal-authority-peer";
+        const human = ThreadId.make("seal:human");
+        const proven = ThreadId.make("mcp:legacy-proven");
+        const unproven = ThreadId.make("mcp:launch:legacy-unproven");
+        for (const projectId of [sealProject, otherSealProject]) {
+          yield* projects.create({
+            commandId: CommandId.make(`create:${projectId}`),
+            projectId,
+            title: projectId,
+            workspaceRoot: `/workspace/${projectId}`,
+          });
+        }
+        const create = (
+          threadId: ThreadId,
+          options?: {
+            readonly launchedBy?: {
+              readonly threadId: ThreadId;
+              readonly environmentId?: EnvironmentId;
+            };
+          },
+        ) =>
+          orchestrator
+            .dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`create:${threadId}`),
+              threadId,
+              projectId: threadId === otherSealControl ? otherSealProject : sealProject,
+              title: threadId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              ...(threadId === remote || threadId === remoteControlTarget
+                ? { linkOrigin: { sessionId: linkSessionId, label: "Peer", access: "full-access" } }
+                : {}),
+              ...(threadId === human
+                ? { createdBy: "user", creationSource: "web" }
+                : { createdBy: "agent", creationSource: "mcp" }),
+            })
+            .pipe(
+              Effect.provideService(
+                Orchestrator.ThreadLaunchCreation,
+                options?.launchedBy === undefined
+                  ? undefined
+                  : { threadId, launchedBy: options.launchedBy },
+              ),
+            );
+        yield* create(launcher);
+        yield* create(worker, { launchedBy: { threadId: launcher } });
+        yield* create(sealControl, { launchedBy: { threadId: launcher } });
+        yield* create(otherSealControl);
+        yield* create(target, { launchedBy: { threadId: worker } });
+        yield* create(remote, {
+          launchedBy: { threadId: launcher, environmentId: remoteSealEnvironment },
+        });
+        yield* create(remoteControlTarget, { launchedBy: { threadId: worker } });
+        yield* create(human);
+        const seal = (
+          threadId: ThreadId,
+          mcpCaller: { readonly threadId: ThreadId; readonly environmentId?: EnvironmentId } | null,
+          attempt = "first",
+          callerLinkSessionId?: string,
+        ) =>
+          threads.sealDelegation({
+            commandId: CommandId.make(`seal:${threadId}:${mcpCaller?.threadId}:${attempt}`),
+            threadId,
+            mcpCaller,
+            ...(callerLinkSessionId === undefined ? {} : { linkSessionId: callerLinkSessionId }),
+          });
+        const refusal = (action: ReturnType<typeof seal>) => Effect.flip(action);
+        for (const caller of [otherSealControl, target, null]) {
+          assert.include(
+            yield* refusal(seal(target, caller === null ? null : { threadId: caller })),
+            {
+              code: "capability_denied",
+            },
+          );
+        }
+        assert.include(yield* refusal(seal(target, { threadId: remoteControlTarget })), {
+          code: "capability_denied",
+        });
+        assert.include(yield* refusal(seal(sealControl, { threadId: launcher })), {
+          code: "not_delegated",
+          message: "This orchestration control thread is protected from sealing.",
+        });
+        assert.include(yield* refusal(seal(human, { threadId: sealControl })), {
+          code: "not_delegated",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pin",
+          commandId: CommandId.make("pin:eligible"),
+          threadId: target,
+        });
+        assert.include(yield* refusal(seal(target, { threadId: launcher })), { code: "pinned" });
+        yield* orchestrator.dispatch({
+          type: "thread.unpin",
+          commandId: CommandId.make("unpin:eligible"),
+          threadId: target,
+        });
+        const sealed = yield* seal(target, { threadId: launcher });
+        yield* orchestrator.dispatch({
+          type: "thread.pin",
+          commandId: CommandId.make("re-pin:eligible"),
+          threadId: target,
+        });
+        assert.deepEqual(yield* seal(target, { threadId: sealControl }), sealed);
+        assert.include(yield* refusal(seal(target, { threadId: target }, "after-seal")), {
+          code: "capability_denied",
+        });
+        assert.include(yield* refusal(seal(remote, { threadId: launcher })), {
+          code: "capability_denied",
+        });
+        const remoteLauncher = { threadId: launcher, environmentId: remoteSealEnvironment };
+        for (const [attempt, session] of [
+          ["missing-link", undefined],
+          ["wrong-link", "different-peer-session"],
+        ] as const) {
+          assert.include(yield* refusal(seal(remote, remoteLauncher, attempt, session)), {
+            code: "capability_denied",
+          });
+        }
+        assert.equal(
+          (yield* seal(remote, remoteLauncher, "linked", linkSessionId)).threadId,
+          remote,
+        );
+        assert.equal(
+          (yield* seal(
+            remoteControlTarget,
+            { threadId: remoteSealControl, environmentId: remoteSealEnvironment },
+            "linked",
+            linkSessionId,
+          )).threadId,
+          remoteControlTarget,
+        );
+
+        yield* create(unproven);
+        for (const threadId of [proven, unproven]) {
+          const payload = {
+            ...(yield* orchestrator.getThreadProjection(unproven)).thread,
+            id: threadId,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          };
+          yield* events.write({
+            commandId: CommandId.make(`legacy:${threadId}`),
+            events: [
+              ...(threadId === proven
+                ? [
+                    {
+                      id: EventId.make(`event:legacy-create:${threadId}`),
+                      type: "thread.created" as const,
+                      threadId,
+                      occurredAt: now,
+                      payload,
+                    },
+                  ]
+                : []),
+              {
+                id: EventId.make(`event:legacy-message:${threadId}`),
+                type: "message.updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  id: MessageId.make(`legacy-message:${threadId}`),
+                  threadId,
+                  runId: null,
+                  nodeId: null,
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  role: "user",
+                  senderThreadId: launcher,
+                  text: "Start work",
+                  attachments: [],
+                  streaming: false,
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+        }
+        assert.equal((yield* seal(proven, { threadId: launcher })).threadId, proven);
+        assert.include(yield* refusal(seal(unproven, { threadId: sealControl })), {
+          code: "not_delegated",
+        });
+      }),
+  );
+
   it.effect("rejects top-level and busy threads, then seals the delegated child once", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threads = yield* ThreadManagementService.ThreadManagementService;
       const tasks = yield* ScheduledTaskService.ScheduledTaskService;
       const sql = yield* SqlClient.SqlClient;
+      const epoch = yield* StoreEpoch.StoreEpochService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      assert.isDefined(config.managedLaunchStoreEpochFile);
+      const sidecar = fs.readFileString(config.managedLaunchStoreEpochFile!);
+      yield* epoch.reconcileOnStartup();
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const parentId = ThreadId.make("thread:seal-parent");
       const childId = ThreadId.make("thread:seal-child");
+      const managedId = ThreadId.make("thread:seal-managed-root");
       const projectId = ProjectId.make("project:seal");
       const create = (threadId: ThreadId) =>
         orchestrator.dispatch({
@@ -6207,7 +6880,7 @@ it.layer(Layer.fresh(layerProjectDeletionTest))("delegation exit fence", (it) =>
           worktreePath: null,
           createdBy: "agent",
           creationSource: "mcp",
-          ...(threadId === parentId
+          ...(threadId === parentId || threadId === managedId
             ? {}
             : {
                 delegatedFrom: {
@@ -6238,6 +6911,25 @@ it.layer(Layer.fresh(layerProjectDeletionTest))("delegation exit fence", (it) =>
       const refusal = (effect: ReturnType<typeof seal>) => Effect.flip(effect);
       const topRefusal = yield* refusal(seal(parentId, "parent"));
       assert.include(topRefusal, { code: "not_delegated" });
+      yield* create(managedId).pipe(
+        Effect.provideService(ManagedLaunchCreation, {
+          threadId: managedId,
+          stamp: {
+            launchPath: "daemon",
+            beadId: "example-bead",
+            dispatchRequestId: "example-dispatch",
+            projectId,
+          },
+        }),
+      );
+      const managed = yield* orchestrator.getThreadProjection(managedId);
+      assert.isNull(managed.thread.lineage.parentThreadId);
+      assert.equal(managed.thread.managedLaunch?.dispatchRequestId, "example-dispatch");
+      assert.equal((yield* seal(managedId, "managed-root")).threadId, managedId);
+      const managedSealEpoch = yield* epoch.getSnapshot();
+      assert.equal(managedSealEpoch.highWaterLaunchSeq, 1);
+      const sealedSidecar = yield* sidecar;
+      assert.include(sealedSidecar, `"highWaterEventSeq":${managedSealEpoch.maxEventSequence}`);
       const now = yield* DateTime.now;
       const nativeId = ThreadId.make("thread:seal-provider-native");
       yield* eventSink.write({
@@ -6316,6 +7008,223 @@ it.layer(Layer.fresh(layerProjectDeletionTest))("delegation exit fence", (it) =>
         checkpointId: null,
         contextHandoffId: null,
       };
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      for (const [launchPath, trigger, status] of [
+        ["daemon", "shutdown", "queued"],
+        ["daemon", "startup", "queued"],
+        ["manual", "startup", "queued"],
+        ["daemon", "startup", "running"],
+        ["daemon", "shutdown", "running"],
+      ] as const) {
+        const recoveryId = `${launchPath}:${trigger}:${status}`;
+        const running = status === "running";
+        const interruptedId = ThreadId.make(`thread:managed-interrupted:${recoveryId}`);
+        const interruptedRunId = RunId.make(`run:${recoveryId}`);
+        const continuationId = CommandId.make(`command:managed-continue:${recoveryId}`);
+        const providerThreadId = ProviderThreadId.make(`provider-thread:${recoveryId}`);
+        const backgroundTaskId = `managed-background:${recoveryId}`;
+        yield* create(interruptedId).pipe(
+          Effect.provideService(ManagedLaunchCreation, {
+            threadId: interruptedId,
+            stamp: {
+              launchPath,
+              beadId: `bead-${recoveryId}`,
+              dispatchRequestId: `dispatch-${recoveryId}`,
+              projectId,
+            },
+          }),
+        );
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:managed-interrupted:${recoveryId}`),
+              type: "run.created",
+              threadId: interruptedId,
+              occurredAt: now,
+              payload: {
+                ...run,
+                id: interruptedRunId,
+                threadId: interruptedId,
+                status,
+                ...(running ? { startedAt: now, providerThreadId } : { queueHeld: true }),
+              },
+            },
+          ],
+        });
+        if (running) {
+          const driver = ProviderDriverKind.make("codex");
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`event:managed-provider:${recoveryId}`),
+                type: "provider-thread.updated",
+                threadId: interruptedId,
+                driver,
+                providerInstanceId: modelSelection.instanceId,
+                occurredAt: now,
+                payload: {
+                  id: providerThreadId,
+                  driver,
+                  providerInstanceId: modelSelection.instanceId,
+                  providerSessionId: null,
+                  appThreadId: interruptedId,
+                  ownerNodeId: null,
+                  nativeThreadRef: null,
+                  nativeConversationHeadRef: null,
+                  status: "active",
+                  firstRunOrdinal: 1,
+                  lastRunOrdinal: 1,
+                  pendingBackgroundTasks: [
+                    {
+                      kind: "background_task",
+                      taskId: backgroundTaskId,
+                      description: "Test command",
+                    },
+                  ],
+                  handoffIds: [],
+                  forkedFrom: null,
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+        }
+        yield* outbox.enqueue([
+          {
+            id: continuationId,
+            commandId: continuationId,
+            threadId: interruptedId,
+            request: { type: "provider-runtime.continue", sourceRunId: interruptedRunId },
+          },
+        ]);
+        const before = yield* epoch.getSnapshot();
+        yield* recovery.reconcile(trigger);
+        const after = yield* epoch.getSnapshot();
+        const recovered = yield* orchestrator.getThreadProjection(interruptedId);
+        assert.isNotNull(recovered.thread.delegationSealedAt);
+        assert.equal(recovered.runs[0]?.status, "cancelled");
+        if (running) {
+          assert.deepEqual(recovered.runs[0]?.startedAt, now);
+          assert.deepInclude(recovered.providerThreads[0], {
+            id: providerThreadId,
+            status: "idle",
+            pendingBackgroundTasks: [],
+          });
+          assert.include(
+            JSON.stringify(recovered.runs[0]?.restartCancelledBackgroundWork),
+            backgroundTaskId,
+          );
+          const [backgroundCancelled] = yield* sql<{ readonly runId: string }>`
+            SELECT json_extract(payload_json, '$.runId') AS runId FROM orchestration_events
+            WHERE stream_id = ${interruptedId} AND event_type = 'run.background-work-cancelled'
+          `;
+          assert.equal(backgroundCancelled?.runId, interruptedRunId);
+        }
+        const [continuation] = yield* outbox.listByCommandId(continuationId);
+        assert.equal(continuation?.status, "cancelled");
+        assert.deepEqual(
+          yield* sql`
+            SELECT effect_id FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${interruptedId} AND status IN ('pending', 'running')
+          `,
+          [],
+        );
+        assert.equal(after.highWaterLaunchSeq, before.highWaterLaunchSeq + 1);
+        assert.include(yield* sidecar, `"highWaterLaunchSeq":${after.highWaterLaunchSeq}`);
+        yield* recovery.reconcile("startup");
+        assert.equal((yield* epoch.getSnapshot()).highWaterLaunchSeq, after.highWaterLaunchSeq);
+      }
+
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:scrub-delegate-tool-input"),
+            type: "turn-item.updated",
+            threadId: childId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("turn-item:scrub-delegate-tool-input"),
+              type: "dynamic_tool",
+              threadId: childId,
+              toolName: "tool_call",
+              input: {
+                tool: "delegate_task",
+                arguments: JSON.stringify({ task: "Keep me", startGrant: { sig: "secret" } }),
+                managedDelegation: { startGrant: { sig: "secret" }, isolation: "shared" },
+              },
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              updatedAt: now,
+              completedAt: now,
+            },
+          },
+        ],
+      });
+      const recorded = yield* sql<{ payload: string }>`
+        SELECT payload_json AS payload FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = 'turn-item:scrub-delegate-tool-input'
+        UNION ALL
+        SELECT payload_json AS payload FROM orchestration_events
+        WHERE event_id = 'event:scrub-delegate-tool-input'
+      `;
+      assert.lengthOf(recorded, 2);
+      for (const { payload } of recorded) {
+        assert.notInclude(payload, "startGrant");
+        assert.notInclude(payload, "secret");
+        assert.include(payload, "Keep me");
+      }
+      const unrelatedJson = '{ "note": "mentions startGrant", "amount": 1.00 }';
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:preserve-unrelated-start-grant-json"),
+            type: "turn-item.updated",
+            threadId: childId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("turn-item:preserve-unrelated-start-grant-json"),
+              type: "dynamic_tool",
+              threadId: childId,
+              toolName: "tool_call",
+              input: { rawJson: unrelatedJson },
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              updatedAt: now,
+              completedAt: now,
+            },
+          },
+        ],
+      });
+      const preserved = yield* sql<{ rawJson: string }>`
+        SELECT json_extract(payload_json, '$.input.rawJson') AS rawJson
+        FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = 'turn-item:preserve-unrelated-start-grant-json'
+        UNION ALL
+        SELECT json_extract(payload_json, '$.input.rawJson') AS rawJson
+        FROM orchestration_events
+        WHERE event_id = 'event:preserve-unrelated-start-grant-json'
+      `;
+      assert.deepEqual(
+        preserved.map((row) => row.rawJson),
+        [unrelatedJson, unrelatedJson],
+      );
       for (const status of ["queued", "running", "completed"] as const) {
         yield* eventSink.write({
           events: [

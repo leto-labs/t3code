@@ -108,6 +108,8 @@ const migrateTo = (toMigrationInclusive?: number) =>
     );
   });
 
+const COMBINED_FORK_PREFIX_HEAD = 2;
+
 const latestRecordedMigrationId = Effect.gen(function* () {
   const { dbPath } = yield* ServerConfig.ServerConfig;
   const rows = yield* Effect.gen(function* () {
@@ -150,7 +152,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         const sql = yield* SqlClient.SqlClient;
         yield* Migrator.make({})({
           table: FORK_MIGRATION_TABLE,
-          loader: makeForkMigrationLoader(2),
+          loader: makeForkMigrationLoader(COMBINED_FORK_PREFIX_HEAD),
         });
         yield* sql`
           INSERT INTO effect_sql_migrations (migration_id, created_at, name)
@@ -165,7 +167,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         Effect.flip,
       );
       assert.instanceOf(error, SqlitePersistence.ServerOwnsDatabaseError);
-      assert.strictEqual(yield* latestRecordedMigrationId, 139);
+      assert.strictEqual(yield* latestRecordedMigrationId, 135 + COMBINED_FORK_PREFIX_HEAD);
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 

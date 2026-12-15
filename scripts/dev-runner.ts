@@ -329,7 +329,17 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   const isDesktopMode = mode === "dev:desktop";
 
   const output: NodeJS.ProcessEnv = {
-    ...baseEnv,
+    ...Object.fromEntries(
+      Object.entries(baseEnv).filter(([key]) => {
+        const name = key.toUpperCase();
+        return (
+          name !== "T3_ORCHESTRATION_CONTROL_THREADS" &&
+          name !== "T3CODE_CLAIM_CREDENTIAL" &&
+          name !== "T3CODE_IDENTITY_ASSERTION_URL" &&
+          name !== "T3CODE_IDENTITY_ASSERTION_TOKEN"
+        );
+      }),
+    ),
     PORT: String(webPort),
     // Vite's loadRepoEnv can restore HOST, or this, from .env; set in every mode, it keeps
     // Vite's bind on the announced URL.
@@ -351,6 +361,11 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   // Dev-runner servers are never launcher-managed (serviceLauncherClient.ts resolveStartup).
   delete output.T3_SERVICE_LAUNCHER_CONTEXT;
   delete output.T3_BOOT_SERVICE_UNIT;
+  delete output.T3_STORE_EPOCH_FILE;
+  delete output.T3_MANAGED_LAUNCH_POLICY_FILE;
+  delete output.T3_MANAGED_LAUNCH_PUBKEYS_FILE;
+  delete output.T3_MANAGED_LAUNCH_CLAIM_KEY_FILE;
+  delete output.T3_MANAGED_LAUNCH_CLAIM_KEY_ID;
 
   // Each worktree has its own state, so a dev server would count as a new
   // install of the developer's real accounts. Set it explicitly to opt in.

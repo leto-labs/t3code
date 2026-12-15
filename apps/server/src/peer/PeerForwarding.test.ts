@@ -42,6 +42,10 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  OrchestratorDelegationFenceError,
+  ThreadLaunchCreation,
+} from "../orchestration-v2/Orchestrator.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
@@ -66,7 +70,7 @@ import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
-const box = descriptorOf("environment-box", "Box");
+const box = descriptorOf("environment-box", "Box", { linkedDelegationSeal: true });
 const boxProject = ProjectId.make("project:box");
 const boxThread = ThreadId.make("thread:box-auto");
 const boxRun = RunId.make("run:box-auto");
@@ -82,6 +86,8 @@ interface Seen {
   /** Commands dispatched and delegated-task stops, as `<type> <threadId>`. */
   readonly stops: ReadonlyArray<string>;
   readonly seals: ReadonlyArray<ThreadId>;
+  readonly pinned: boolean;
+  readonly launchOrigins: ReadonlyArray<typeof ThreadLaunchCreation.Service>;
 }
 const nothingSeen: Seen = {
   sends: [],
@@ -92,6 +98,8 @@ const nothingSeen: Seen = {
   clones: [],
   stops: [],
   seals: [],
+  pinned: false,
+  launchOrigins: [],
 };
 
 const makeRun = (threadId: ThreadId, status: OrchestrationV2Run["status"]): OrchestrationV2Run => ({
@@ -202,10 +210,25 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
                 ),
               ),
             ),
-        sealDelegation: ({ threadId }) =>
-          Ref.update(seen, (current) => ({ ...current, seals: [...current.seals, threadId] })).pipe(
-            Effect.as({ threadId, sealedAt: "2026-01-01T00:00:00.000Z" }),
-          ),
+        sealDelegation: Effect.fn("PeerForwardingTest.seal")(function* ({ threadId, mcpCaller }) {
+          if (
+            mcpCaller?.threadId !== "thread:laptop-full" ||
+            mcpCaller.environmentId !== laptop.environmentId
+          ) {
+            return yield* new OrchestratorDelegationFenceError({
+              threadId,
+              code: "capability_denied",
+            });
+          }
+          if ((yield* Ref.get(seen)).pinned) {
+            return yield* new OrchestratorDelegationFenceError({ threadId, code: "pinned" });
+          }
+          yield* Ref.update(seen, (current) => ({
+            ...current,
+            seals: [...current.seals, threadId],
+          }));
+          return { threadId, sealedAt: "2026-01-01T00:00:00.000Z" };
+        }),
         getTimelinePage: (threadId, options) =>
           Ref.update(seen, (current) => ({ ...current, reads: [...current.reads, options] })).pipe(
             Effect.andThen(real.getTimelinePage(threadId, options)),
@@ -306,26 +329,29 @@ const wrapBoxLaunches = (seen: Ref.Ref<Seen>) =>
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
         launch: (input) =>
-          Ref.update(seen, (current) => ({
-            ...current,
-            launches: [...current.launches, input],
-          })).pipe(
-            Effect.as({
-              threadId: input.threadId!,
-              projection: idleThreadProjection({
-                ...liveThreadShell(input.threadId!, {
-                  runtimeMode: input.runtimeMode,
-                  interactionMode: input.interactionMode,
+          Effect.flatMap(ThreadLaunchCreation, (origin) =>
+            Ref.update(seen, (current) => ({
+              ...current,
+              launches: [...current.launches, input],
+              launchOrigins: [...current.launchOrigins, origin],
+            })).pipe(
+              Effect.as({
+                threadId: input.threadId!,
+                projection: idleThreadProjection({
+                  ...liveThreadShell(input.threadId!, {
+                    runtimeMode: input.runtimeMode,
+                    interactionMode: input.interactionMode,
+                  }),
+                  projectId: input.projectId,
+                  title: input.title,
+                  modelSelection: input.modelSelection ?? {
+                    instanceId: ProviderInstanceId.make("codex"),
+                    model: "gpt-5.4",
+                  },
                 }),
-                projectId: input.projectId,
-                title: input.title,
-                modelSelection: input.modelSelection ?? {
-                  instanceId: ProviderInstanceId.make("codex"),
-                  model: "gpt-5.4",
-                },
+                resumed: false,
               }),
-              resumed: false,
-            }),
+            ),
           ),
       }),
     ),
@@ -618,6 +644,7 @@ const makeLaptop = Effect.gen(function* () {
     );
   return {
     links: Context.get(linking, PeerLinks.PeerLinks),
+    peers: Context.get(linking, PeerMcpClient.PeerMcpClient),
     sql: Context.get(linking, SqlClient.SqlClient),
     call,
     callAsClient,
@@ -998,6 +1025,12 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
       // link's full access, and a retry asks for the same thread.
       expect(launched).toMatchObject({ runtimeMode: "full-access", interactionMode: "plan" });
       expect(relaunched?.threadId).toBe(launched?.threadId);
+      expect((yield* Ref.get(seen)).launchOrigins).toEqual(
+        [launched, relaunched].map((input) => ({
+          threadId: input?.threadId,
+          launchedBy: { environmentId: laptop.environmentId, threadId: "thread:laptop-plan" },
+        })),
+      );
       expect(retried.structuredContent).toEqual(first.structuredContent);
 
       // An escalation past the caller's own modes is refused here.
@@ -1114,7 +1147,7 @@ it.effect("runs any tool that takes a linked environment there", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.live("returns the linked seal receipt and fails when the peer is unreachable", () =>
+it.live("binds a linked seal to its caller and preserves typed refusals", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const seen = yield* Ref.make<Seen>(nothingSeen);
@@ -1123,12 +1156,35 @@ it.live("returns the linked seal receipt and fails when the peer is unreachable"
       const a = yield* makeLaptop;
       yield* linkTo(a.links, b, "auto");
       yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
-      const seal = () =>
-        a.call("thread:laptop-full", "t3_thread_organize", {
-          environmentId: box.environmentId,
-          threadId: boxThread,
-          action: "seal",
-        });
+      const args = { threadId: boxThread, action: "seal" };
+      const seal = (caller = "thread:laptop-full") =>
+        a.call(caller, "t3_thread_organize", { ...args, environmentId: box.environmentId });
+      expect(failureOf(yield* seal("thread:laptop-other"))).toMatchObject({
+        code: "capability_denied",
+      });
+      for (const sender of [
+        undefined,
+        {
+          threadId: ThreadId.make("thread:laptop-full"),
+          environmentId: EnvironmentId.make("environment:impostor"),
+          title: "Caller",
+        },
+      ]) {
+        const refused = yield* a.peers
+          .call({
+            environmentId: box.environmentId,
+            tool: "t3_thread_organize",
+            arguments: args,
+            limits: { runtimeMode: "full-access", interactionMode: "default" },
+            ...(sender === undefined ? {} : { sender }),
+            success: Schema.Struct({ threadId: ThreadId, sealedAt: Schema.String }),
+          })
+          .pipe(Effect.flip);
+        expect(refused.code).toBe("capability_denied");
+      }
+      yield* Ref.update(seen, (state) => ({ ...state, pinned: true }));
+      expect(failureOf(yield* seal())).toMatchObject({ code: "pinned" });
+      yield* Ref.update(seen, (state) => ({ ...state, pinned: false }));
       const result = yield* seal();
       expect(result.isError).toBe(false);
       expect(result.structuredContent).toEqual({
@@ -1136,6 +1192,12 @@ it.live("returns the linked seal receipt and fails when the peer is unreachable"
         sealedAt: "2026-01-01T00:00:00.000Z",
       });
       expect((yield* Ref.get(seen)).seals).toEqual([boxThread]);
+      yield* Ref.set(b.descriptor, {
+        ...box,
+        capabilities: { ...box.capabilities, linkedDelegationSeal: false },
+      });
+      expect(failureOf(yield* seal())).toMatchObject({ code: "capability_denied" });
+      yield* Ref.set(b.descriptor, box);
       yield* a.sql`
         UPDATE peer_environment_links SET urls_json = ${JSON.stringify(["http://127.0.0.1:1"])}
         WHERE environment_id = ${box.environmentId}

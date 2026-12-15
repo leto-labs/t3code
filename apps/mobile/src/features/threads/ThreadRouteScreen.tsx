@@ -1,4 +1,5 @@
 import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
+import { resolveThreadParent } from "@t3tools/client-runtime/state/models";
 import * as Dialog from "../../components/ui/Dialog";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -71,7 +72,6 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { connectionRetryLabel } from "./floating-working-status";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useQuietThreadShell } from "../../state/entities";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { connectionTone } from "../connection/connectionTone";
@@ -927,17 +927,14 @@ function ThreadRouteContent(
     : null;
 
   const usesNativeHeaderGlass = NATIVE_LIQUID_GLASS_SUPPORTED;
-  const delegatedFrom = selectedThread?.delegatedFrom ?? null;
-  const delegatedFromRef =
-    delegatedFrom === null
+  const parentRef =
+    environmentId === null
       ? null
-      : scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
-  // The title it had at delegation, until this client sees the parent itself.
-  const delegatedFromThread = useQuietThreadShell(delegatedFromRef);
-  // A linked environment's delegated task names its parent; other linked work its origin.
+      : resolveThreadParent(environmentId, selectedThread, selectedThreadDetail?.thread);
+  const parentThread = useQuietThreadShell(parentRef);
   const headerOriginLabel =
-    delegatedFrom !== null
-      ? gt`Subagent of ${{ title: delegatedFromThread?.title ?? delegatedFrom.title }}`
+    parentRef !== null
+      ? gt`Subagent of ${{ title: parentThread?.title ?? parentRef.title ?? gt`Untitled thread` }}`
       : selectedThread?.linkOrigin
         ? gt`From ${{ origin: selectedThread.linkOrigin.label }}`
         : null;

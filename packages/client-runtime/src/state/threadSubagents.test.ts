@@ -63,6 +63,33 @@ const run = (
 const activeRun = run("run-1", "running");
 const finishedRun = run("run-1", "completed");
 
+it("shows runless managed workers through the native active and previous agent rows", () => {
+  const local = subagent({ id: "local", runId: null, fleetManaged: true });
+  const remote = subagent({
+    id: "remote",
+    runId: null,
+    fleetManaged: true,
+    childThreadId: null,
+    remoteChild: {
+      environmentId: EnvironmentId.make("linked-environment"),
+      threadId: ThreadId.make("linked-child"),
+      label: "Linked environment",
+    },
+    status: "completed",
+    result: "Done",
+    completedAt: at("2026-06-20T00:01:00.000Z"),
+  });
+  const projection = { runs: [], subagents: [remote, local] };
+  expect(deriveThreadTurnSubagents(projection)?.liveCount).toBe(1);
+  const overview = deriveThreadSubagentsOverview({
+    currentThreadId: local.threadId,
+    shells: [],
+    projection,
+  });
+  expect(overview.rows.map((row) => row.subagent)).toEqual([local, remote]);
+  expect(overview.liveCount).toBe(1);
+});
+
 it("keeps a question-bearing remote child and clears stale results for a reopened child on another environment", () => {
   const child = {
     environmentId: EnvironmentId.make("host-a"),

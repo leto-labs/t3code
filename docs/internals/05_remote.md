@@ -39,6 +39,11 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   layout command still runs only with a person's approval of its text, and for an agent only from
   a thread in Full access, both checked in
   [`TaskFolders`](../../apps/server/src/workspace/TaskFolders.ts) at every run.
+- **Sealing across links requires a bound peer identity.** Pairing binds the source environment ID
+  to the receiving host's link session. The source server checks the calling agent is live and
+  forwards its thread ID. The destination checks that identity against the target's ancestry or
+  configured project controls. Links created before this change lack a bound environment ID until
+  re-paired. Pairing again issues a new session ID, so [same-link enforcement](../../apps/server/src/mcp/linkOrigin.ts) still uses the original session ID for older threads.
 - **Namespace idempotency keys.** All callers on the linking side share one session on the receiving
   side, so idempotency keys must be hashed with the caller's namespace before forwarding.
 - **Clients read linked threads as standard thread streams.**

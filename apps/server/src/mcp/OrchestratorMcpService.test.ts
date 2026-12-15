@@ -1,3 +1,5 @@
+import { manualAdmissionFixture } from "../managedLaunch/manualAdmission.testkit.ts";
+import { sha256Prefixed } from "../managedLaunch/Signing.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -2491,102 +2493,135 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     );
   });
 
-  it.effect.each(["already advertised", "newly advertised", "still unavailable"] as const)(
-    "rechecks a delegated model that is %s",
-    (availability) =>
-      Effect.gen(function* () {
-        const museInstanceId = ProviderInstanceId.make("muse");
-        const model = "muse-wonder-1.0";
-        const provider = (advertisedModel: string) =>
-          providerSnapshot({
-            instanceId: museInstanceId,
-            driver: ProviderDriverKind.make("muse"),
-            model: advertisedModel,
-          });
-        const commands: Array<OrchestrationV2ServerCommand> = [];
-        const refreshedInstances: Array<ProviderInstanceId> = [];
-        const task = makeSubagent({
-          id: taskId,
-          threadId: parentThreadId,
-          childThreadId,
-          providerInstanceId: museInstanceId,
+  it.effect.each([
+    "already advertised",
+    "newly advertised",
+    "still unavailable",
+    "managed admission",
+  ] as const)("rechecks a delegated model that is %s", (availability) =>
+    Effect.gen(function* () {
+      const museInstanceId = ProviderInstanceId.make("muse");
+      const model = "muse-wonder-1.0";
+      const provider = (advertisedModel: string) =>
+        providerSnapshot({
+          instanceId: museInstanceId,
           driver: ProviderDriverKind.make("muse"),
-          model,
-          status: "running",
+          model: advertisedModel,
         });
-        yield* Effect.gen(function* () {
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          const delegation = service.delegateTask(scope, {
-            task: "Review the change.",
-            target: { providerInstanceId: museInstanceId, model },
-            mode: "async",
-            clientRequestId: availability,
+      const commands: Array<OrchestrationV2ServerCommand> = [];
+      const refreshedInstances: Array<ProviderInstanceId> = [];
+      const task = makeSubagent({
+        id: taskId,
+        threadId: parentThreadId,
+        childThreadId,
+        providerInstanceId: museInstanceId,
+        driver: ProviderDriverKind.make("muse"),
+        model,
+        status: "running",
+      });
+      const managed =
+        availability === "managed admission"
+          ? yield* manualAdmissionFixture(
+              parentProjection([]).thread.projectId,
+              scope.environmentId,
+              museInstanceId,
+            )
+          : undefined;
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const text = "Review the change.";
+        const target = { providerInstanceId: museInstanceId, model } as const;
+        const beadId = "review-bead";
+        const dispatchRequestId = "review-dispatch";
+        const base = { task: text, target, mode: "async" as const, clientRequestId: availability };
+        const granted =
+          managed === undefined
+            ? base
+            : { ...base, beadId, dispatchRequestId, role: "review" as const };
+        if (managed !== undefined) {
+          const refused = yield* service.delegateTask(scope, granted).pipe(Effect.flip);
+          assert.equal(refused.message, "grant_invalid");
+          assert.isEmpty(commands);
+        }
+        const delegation = service.delegateTask(scope, {
+          ...granted,
+          ...managed?.sign({
+            beadId,
+            dispatchRequestId,
+            isolation: "shared",
+            taskSha256: sha256Prefixed(text),
+            target,
+          }),
+        });
+        if (availability === "still unavailable") {
+          const error = yield* delegation.pipe(Effect.flip);
+          assert.equal(error.code, "model_unavailable");
+          assert.deepEqual(commands, []);
+        } else {
+          const result = yield* delegation;
+          assert.equal(result.model, model);
+          assert.equal(commands.length, 1);
+          assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
+            instanceId: museInstanceId,
+            model,
           });
-          if (availability === "still unavailable") {
-            const error = yield* delegation.pipe(Effect.flip);
-            assert.equal(error.code, "model_unavailable");
-            assert.deepEqual(commands, []);
-          } else {
-            const result = yield* delegation;
-            assert.equal(result.model, model);
-            assert.equal(commands.length, 1);
-            assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
-              instanceId: museInstanceId,
-              model,
-            });
-          }
-          assert.deepEqual(
-            refreshedInstances,
-            availability === "already advertised" ? [] : [museInstanceId],
-          );
-        }).pipe(
-          Effect.provide(
-            layerOrchestratorMcp({
-              providers: [
-                provider(availability === "already advertised" ? model : "muse-spark-1.3"),
-              ],
-              wrapProviderRegistry: (real) =>
-                ProviderRegistry.ProviderRegistry.of({
-                  ...real,
-                  refreshInstance: (instanceId) =>
-                    Effect.sync(() => {
-                      refreshedInstances.push(instanceId);
-                      return [
-                        provider(availability === "still unavailable" ? "muse-spark-1.3" : model),
-                      ];
-                    }),
-                }),
-              adapterInstanceIds: [museInstanceId],
-              wrapThreads: (real) =>
-                ThreadManagementService.ThreadManagementService.of({
-                  ...real,
-                  hasReceipt: () => Effect.succeed(false),
-                  getThreadRecords: (threadId) =>
-                    Effect.succeed(
-                      threadId === parentThreadId
-                        ? parentProjection(commands.length > 0 ? [task] : [])
-                        : {
-                            ...childProjection,
-                            thread: {
-                              ...childProjection.thread,
-                              providerInstanceId: museInstanceId,
-                              modelSelection: { instanceId: museInstanceId, model },
-                            },
-                          },
-                    ),
-                  dispatch: (command) =>
-                    Effect.sync(() => {
-                      commands.push(command);
-                      return {
-                        sequence: 1,
-                        storedEvents: [subagentUpdatedEvent(1, task)],
-                      };
-                    }),
-                }),
-            }),
-          ),
+        }
+        assert.deepEqual(
+          refreshedInstances,
+          availability === "already advertised" || managed !== undefined ? [] : [museInstanceId],
         );
-      }),
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorMcp({
+            providers: [
+              provider(
+                availability === "already advertised" || managed !== undefined
+                  ? model
+                  : "muse-spark-1.3",
+              ),
+            ],
+            wrapProviderRegistry: (real) =>
+              ProviderRegistry.ProviderRegistry.of({
+                ...real,
+                refreshInstance: (instanceId) =>
+                  Effect.sync(() => {
+                    refreshedInstances.push(instanceId);
+                    return [
+                      provider(availability === "still unavailable" ? "muse-spark-1.3" : model),
+                    ];
+                  }),
+              }),
+            adapterInstanceIds: [museInstanceId],
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                hasReceipt: () => Effect.succeed(false),
+                getThreadRecords: (threadId) =>
+                  Effect.succeed(
+                    threadId === parentThreadId
+                      ? parentProjection(commands.length > 0 ? [task] : [])
+                      : {
+                          ...childProjection,
+                          thread: {
+                            ...childProjection.thread,
+                            providerInstanceId: museInstanceId,
+                            modelSelection: { instanceId: museInstanceId, model },
+                          },
+                        },
+                  ),
+                dispatch: (command) =>
+                  Effect.sync(() => {
+                    commands.push(command);
+                    return {
+                      sequence: 1,
+                      storedEvents: [subagentUpdatedEvent(1, task)],
+                    };
+                  }),
+              }),
+          }).pipe(Layer.provide(managed?.layer ?? Layer.empty)),
+        ),
+      );
+    }),
   );
 
   it.effect("re-probes a signed-out provider before reporting it unable to run a child task", () =>
@@ -3269,6 +3304,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.equal(first.threads.length, 1);
           assert.equal(child.providerInstanceId, selection.instanceId);
           assert.equal(child.model, selection.model);
+          assert.match(child.threadId, /^thread:mcp:/);
+          const createdThread = (yield* orchestrator.getThreadProjection(child.threadId)).thread;
+          assert.deepEqual(createdThread.launchedBy, { threadId: scope.thread!.threadId });
           assert.deepEqual(yield* service.createThreads(scope, request), first);
 
           // The creation receipt exists, but this prompt has not been accepted yet.

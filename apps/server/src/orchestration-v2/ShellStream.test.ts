@@ -194,6 +194,7 @@ describe("omitIdleSubagentShells", () => {
     const threads = [
       row("root", null),
       row("idle", "root"),
+      row("silent-managed", "root", { managedChild: true }),
       row("running", "root", { activityRunStatus: "running" }),
       row("queued", "root", { status: "queued" }),
       row("asking", "root", {
@@ -215,6 +216,7 @@ describe("omitIdleSubagentShells", () => {
     ];
     expect(omitIdleSubagentShells(threads).map((thread) => thread.id)).toEqual([
       "root",
+      "silent-managed",
       "running",
       "queued",
       "asking",
@@ -237,7 +239,9 @@ describe("omitIdleSubagentShells", () => {
             title: "Remote parent",
           },
         });
-        const threads = [root, delegated];
+        const managed = row("managed", "root", { managedChild: true });
+        const sealed = row("sealed-managed", "root");
+        const threads = [root, delegated, managed, sealed];
         const result = yield* loadSubscriberShellSnapshot({
           sql,
           listShellIndex: Effect.succeed(
@@ -252,6 +256,7 @@ describe("omitIdleSubagentShells", () => {
               snoozedUntil: thread.snoozedUntil ?? null,
               settledOverride: thread.settledOverride ?? null,
               settledAt: thread.settledAt ?? null,
+              ...(thread.managedChild === true ? { managedChild: true as const } : {}),
               mayBeLive: false,
               hasRemoteTasks: false,
             })),
@@ -275,6 +280,7 @@ describe("omitIdleSubagentShells", () => {
         expect(result.snapshot.threads.map((thread) => thread.id)).toEqual([
           "root",
           "remote-child",
+          "managed",
         ]);
         expect(result.subagentThreadIds.has("remote-child")).toBe(true);
         expect(
@@ -1291,6 +1297,43 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
         sequence: 2,
         project,
       });
+    }),
+  );
+
+  it.effect("keeps the compact managed parent on snapshots and after sealing", () =>
+    Effect.gen(function* () {
+      const managedParent = {
+        environmentId: EnvironmentId.make("peer"),
+        threadId: ThreadId.make("mcp:parent"),
+        title: "Epic checkout",
+      };
+      const active = fullShell("managed-child", { managedChild: true, managedParent });
+      const sealed = fullShell("managed-child", { managedParent, delegationSealedAt: at(1) });
+      const [snapshot, update] = yield* runWithOptions(
+        [
+          {
+            kind: "snapshot",
+            snapshot: { ...emptyShellSnapshot, snapshotSequence: 1, threads: [active] },
+          },
+          { kind: "thread.updated", sequence: 2, location: "active", thread: sealed },
+        ],
+        { compactShell: true, compactIds: true, acceptShellDeltas: true },
+      );
+      const decode = Schema.decodeUnknownEffect(Schema.toCodecJson(ShellStreamItemSchema));
+      expect(yield* decode(encodeStreamItem(snapshot!))).toMatchObject({
+        kind: "snapshot",
+        snapshot: { threads: [{ managedParent, managedChild: true }] },
+      });
+      expect(yield* decode(encodeStreamItem(update!))).toMatchObject({
+        kind: "thread.updated",
+        thread: { managedParent, delegationSealedAt: at(1) },
+      });
+      expect(
+        diffThreadShell(active, {
+          ...active,
+          managedParent: { ...managedParent, title: "Updated" },
+        }),
+      ).toEqual({ managedParent: { ...managedParent, title: "Updated" } });
     }),
   );
 

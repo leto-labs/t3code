@@ -204,6 +204,7 @@ const serve = Effect.gen(function* () {
               }),
             resolve: (presented) =>
               Effect.succeed(presented === threadToken ? threadScope : undefined),
+            resolveIdentityAssertion: () => Effect.undefined,
             touch: () => Effect.void,
             revokeProviderSession: () => Effect.void,
             revokeThread: () => Effect.void,

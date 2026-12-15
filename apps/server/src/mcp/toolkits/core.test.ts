@@ -244,7 +244,7 @@ const layerOrchestratorServer = (options: CoreSupportOptions = {}) =>
     Layer.provide(layerCoreSupport(options)),
   );
 
-it.effect("checks capability through the production registration", () =>
+it.effect("checks organize capability and requires a verified seal caller", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     expect(server.tools.some(({ tool }) => tool.name === "t3_thread_organize")).toBe(true);
@@ -260,6 +260,16 @@ it.effect("checks capability through the production registration", () =>
     expect(declaredFailure(result)).toMatchObject({ code: "capability_denied" });
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toBeUndefined();
+    const outsideSeal = yield* server
+      .callTool({ name: "t3_thread_organize", arguments: { action: "seal", threadId } })
+      .pipe(
+        Effect.provideService(
+          McpInvocationContext.McpInvocationContext,
+          clientScope("full-access"),
+        ),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(declaredFailure(outsideSeal)).toMatchObject({ code: "capability_denied" });
   }).pipe(
     Effect.provide(
       layerThreadServer({ seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)] }),
@@ -353,7 +363,13 @@ it.effect.each(["approval-required", "auto-accept-edits", "auto", "full-access"]
       const declined = yield* target.call({ action: "respond", decision: "decline" });
       expect(declined.isError).not.toBe(true);
       expect(target.dispatched).toMatchObject([
-        { type: "runtime-request.respond", requestId: target.requestId, decision: "decline" },
+        {
+          type: "runtime-request.respond",
+          requestId: target.requestId,
+          decision: "decline",
+          createdBy: "agent",
+          creationSource: "mcp",
+        },
       ]);
     }).pipe(Effect.provide(target.layer));
   },

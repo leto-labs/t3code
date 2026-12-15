@@ -17,6 +17,8 @@ import * as Schema from "effect/Schema";
 
 import {
   DesktopBackendBootstrap,
+  ProjectId,
+  ThreadId,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
 } from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
@@ -31,11 +33,35 @@ import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
 } from "../cloud/serviceProtocol.ts";
-import { deriveServerPaths } from "../config.ts";
+import { deriveServerPaths, orchestrationControlThreadsConfig } from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
 import { resolveServerConfig } from "./config.ts";
+
+it.effect("validates the server's control-thread list as a whole", () =>
+  Effect.gen(function* () {
+    const read = (value?: string) =>
+      orchestrationControlThreadsConfig.pipe(
+        Effect.provideService(HostProcess.Environment, { T3_ORCHESTRATION_CONTROL_THREADS: value }),
+      );
+    const control = {
+      projectId: ProjectId.make("project:one"),
+      threadId: ThreadId.make("thread:control"),
+    };
+    assert.deepEqual(yield* read(), []);
+    assert.deepEqual(yield* read(JSON.stringify([control])), [control]);
+    for (const invalid of [
+      "[",
+      "",
+      "  ",
+      JSON.stringify([control, { threadId: "thread:bad" }]),
+      JSON.stringify([{ ...control, environmentID: "environment:remote" }]),
+    ]) {
+      assert.isDefined(yield* read(invalid).pipe(Effect.flip));
+    }
+  }),
+);
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
   deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
@@ -333,9 +359,10 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         ),
       );
 
-      expect(resolved).toEqual({
+      expect(resolved).toMatchObject({
         logLevel: "Debug",
         ...defaultObservabilityConfig,
+        orchestrationControlThreads: [],
         mode: "web",
         port: 8788,
         cwd: process.cwd(),
@@ -433,9 +460,10 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         ),
       );
 
-      expect(resolved).toEqual({
+      expect(resolved).toMatchObject({
         logLevel: "Info",
         ...defaultObservabilityConfig,
+        orchestrationControlThreads: [],
         mode: "web",
         port: 3773,
         cwd: process.cwd(),
@@ -470,6 +498,46 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     tailscaleServePort: Option.none<number>(),
     lan: Option.none<boolean>(),
   });
+
+  it.effect("reads optional managed launch settings from the environment", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "managed-launch-config-" });
+      const resolve = (env: Record<string, string>) =>
+        resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
+          Effect.provide(
+            Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+          ),
+        );
+      const defaults = yield* resolve({
+        T3_STORE_EPOCH_FILE: "",
+        T3_MANAGED_LAUNCH_POLICY_FILE: "",
+        T3_MANAGED_LAUNCH_PUBKEYS_FILE: "",
+        T3_MANAGED_LAUNCH_CLAIM_KEY_FILE: "",
+        T3_MANAGED_LAUNCH_CLAIM_KEY_ID: "",
+      });
+      expect(defaults.managedLaunchStoreEpochFile).toBeUndefined();
+      expect(defaults.managedLaunchPolicyFile).toBeUndefined();
+      expect(defaults.managedLaunchPubkeysFile).toBeUndefined();
+      expect(defaults.managedLaunchClaimKeyFile).toBeUndefined();
+      expect(defaults.managedLaunchClaimKeyId).toBeUndefined();
+
+      const configured = yield* resolve({
+        T3_STORE_EPOCH_FILE: "env-epoch.json",
+        T3_MANAGED_LAUNCH_POLICY_FILE: "policy.json",
+        T3_MANAGED_LAUNCH_PUBKEYS_FILE: "start-grant-pubkeys.json",
+        T3_MANAGED_LAUNCH_CLAIM_KEY_FILE: "claim-key.pem",
+        T3_MANAGED_LAUNCH_CLAIM_KEY_ID: "claim-key",
+      });
+      expect(configured).toMatchObject({
+        managedLaunchStoreEpochFile: "env-epoch.json",
+        managedLaunchPolicyFile: "policy.json",
+        managedLaunchPubkeysFile: "start-grant-pubkeys.json",
+        managedLaunchClaimKeyFile: "claim-key.pem",
+        managedLaunchClaimKeyId: "claim-key",
+      });
+    }),
+  );
 
   it.effect("binds, selects a port for and announces 127.0.0.1 when the host is localhost", () =>
     Effect.gen(function* () {

@@ -1,3 +1,4 @@
+import { isGrantBackedManagedThread } from "../managedLaunch/threadStamp.ts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -52,6 +53,7 @@ function restartContinuationBlockReason(
   settled: boolean,
 ) {
   const { thread } = projection;
+  if (isGrantBackedManagedThread(thread)) return "managed-launch";
   if (thread.delegationSealedAt != null) return "settled";
   if (thread.archivedAt !== null) return "archived";
   if (thread.deletedAt !== null) return "deleted";

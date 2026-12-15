@@ -20,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -186,6 +187,8 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 } & ClaudeAgentSdkThreadIdentity;
 
 export interface ClaudeAgentSdkQueryOpenInput {
+  readonly claimEnvironment?: ProviderAdapter.ClaimProcessEnvironmentVariables &
+    ReturnType<typeof McpProviderSession.identityAssertionEnvironment>;
   readonly delegation?: Pick<OrchestrationV2AppThread, "beadId" | "dispatchRequestId">;
   readonly resume?: true;
   /** A helper process beside the thread's agent: Force stop and OOM reports keep the agent's. */

@@ -1,0 +1,104 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Claims use a fresh cryptographic nonce.
+import {
+  ManagedLaunchClaimCredentialKind,
+  type OrchestrationV2AppThread,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as NodeCrypto from "node:crypto";
+
+import { ServerConfig } from "../config.ts";
+import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import * as Signing from "./Signing.ts";
+
+export const makeClaimProcessEnvironmentIssuer = Effect.gen(function* () {
+  const config = yield* Effect.serviceOption(ServerConfig);
+  const identity = yield* Effect.serviceOption(ServerEnvironmentIdentity);
+  return Effect.fn("ManagedLaunch.issueClaimProcessEnvironment")(function* (
+    thread: OrchestrationV2AppThread,
+  ) {
+    const stamp = thread.managedLaunch;
+    if (stamp === undefined) return {};
+    if (Option.isNone(config) || config.value.managedLaunchClaimKeyFile === undefined) return {};
+    if (Option.isNone(identity)) return {};
+    const { managedLaunchClaimKeyFile: path, managedLaunchClaimKeyId: kid } = config.value;
+    const key = yield* Effect.tryPromise({
+      try: () => Signing.loadHostClaimSigningKey(path, kid),
+      catch: () => "invalid_claim_key" as const,
+    }).pipe(Effect.option);
+    if (Option.isNone(key)) {
+      yield* Effect.logError("Managed launch claim key could not be loaded.");
+      return {};
+    }
+    const environmentId = yield* identity.value.getEnvironmentId;
+    const credential = Signing.signManagedLaunchEnvelope({
+      kind: ManagedLaunchClaimCredentialKind,
+      kid: key.value.kid,
+      privateKeySeed: key.value.privateKeySeed,
+      payload: {
+        environmentId,
+        threadId: thread.id,
+        threadOrigin: stamp.launchPath === "daemon" ? "managed_daemon" : "managed_manual",
+        beadId: stamp.beadId,
+        dispatchRequestId: stamp.dispatchRequestId,
+        nonce: NodeCrypto.randomBytes(16).toString("base64url"),
+        issuedAt: DateTime.formatIso(yield* DateTime.now),
+      },
+    });
+    return { T3CODE_CLAIM_CREDENTIAL: Signing.encodeClaimCredentialEnv(credential) };
+  });
+});
+
+export const issueClaimProcessEnvironment = Effect.fnUntraced(function* (
+  thread: OrchestrationV2AppThread,
+) {
+  const issue = yield* makeClaimProcessEnvironmentIssuer;
+  return yield* issue(thread);
+});
+
+export function scrubClaimCredential<T>(input: T): T {
+  if (typeof input === "string") {
+    if (
+      !input.includes("CLAIM_CREDENTIAL") &&
+      !input.includes("IDENTITY_ASSERTION_TOKEN") &&
+      !input.includes("eyJ") &&
+      !input.includes("t3id_")
+    )
+      return input;
+    return input
+      .replace(/(T3CODE_CLAIM_CREDENTIAL["']?\s*[:=]\s*)[^\s,}]+/gi, "$1[redacted]")
+      .replace(
+        /(T3CODE_IDENTITY_ASSERTION_TOKEN["']?\s*[:=]\s*)(?:(["']).*?\2|[^\s,}]+)/gi,
+        (_match, prefix: string, quote = "") => `${prefix}${quote}[redacted]${quote}`,
+      )
+      .replace(/t3id_[A-Za-z0-9_-]{32,}/g, "[redacted]")
+      .replace(/eyJ[A-Za-z0-9_-]{125,}/g, (token) =>
+        Buffer.from(token, "base64url").toString("utf8").includes("t3.claim_credential.v1")
+          ? "[redacted]"
+          : token,
+      ) as T;
+  }
+  if (input === null || typeof input !== "object") return input;
+  if (Array.isArray(input)) {
+    const values = input.map(scrubClaimCredential);
+    return (values.some((value, index) => value !== input[index]) ? values : input) as T;
+  }
+  if ("kind" in input && input.kind === "t3.claim_credential.v1") return "[redacted]" as T;
+  const record = input as Record<string, unknown>;
+  let copy: Record<string, unknown> | undefined;
+  for (const [key, value] of Object.entries(record)) {
+    const name = key.toUpperCase().split(".").at(-1);
+    if (name === "T3CODE_CLAIM_CREDENTIAL" || name === "T3CODE_IDENTITY_ASSERTION_TOKEN") {
+      copy ??= { ...record };
+      delete copy[key];
+      continue;
+    }
+    const clean = scrubClaimCredential(value);
+    if (clean !== value) {
+      copy ??= { ...record };
+      copy[key] = clean;
+    }
+  }
+  return (copy ?? input) as T;
+}

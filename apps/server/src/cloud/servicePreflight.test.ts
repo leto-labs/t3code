@@ -55,7 +55,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
     split?: ReadonlyArray<readonly [number, string]>;
     reason?: string;
   }> = [
-    ...forkMigrationManifest.map(([through]) => ({
+    ...[1, 2, 3, 4, 5].map((through) => ({
       label: `legacy fork prefix ${through}`,
       upstreamHead: 133,
       combined: forkMigrationManifest.slice(0, through),

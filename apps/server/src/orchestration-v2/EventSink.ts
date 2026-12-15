@@ -1,3 +1,5 @@
+import { scrubClaimCredential } from "../managedLaunch/claimProcessEnvironment.ts";
+import { StoreEpochService } from "../managedLaunch/StoreEpoch.ts";
 import {
   CommandId,
   mergeOrchestrationV2SubagentTelemetry,
@@ -93,6 +95,59 @@ const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefi
   "t3/orchestration-v2/EventSink/CurrentProviderBatch",
   { defaultValue: () => undefined },
 );
+function scrubStartGrantValue(input: unknown): {
+  readonly value: unknown;
+  readonly changed: boolean;
+} {
+  if (Array.isArray(input)) {
+    let changed = false;
+    const next = input.map((item) => {
+      const scrubbed = scrubStartGrantValue(item);
+      if (scrubbed.changed) changed = true;
+      return scrubbed.value;
+    });
+    return changed ? { value: next, changed: true } : { value: input, changed: false };
+  }
+  if (typeof input === "string" && input.includes("startGrant")) {
+    try {
+      const parsed: unknown = JSON.parse(input);
+      if (typeof parsed === "object" && parsed !== null) {
+        const scrubbed = scrubStartGrantValue(parsed);
+        return scrubbed.changed
+          ? { value: JSON.stringify(scrubbed.value), changed: true }
+          : { value: input, changed: false };
+      }
+    } catch {
+      return /"startGrant"\s*:/.test(input)
+        ? { value: "[redacted]", changed: true }
+        : { value: input, changed: false };
+    }
+  }
+  if (input === null || typeof input !== "object") return { value: input, changed: false };
+  let changed = false;
+  const entries: Array<[string, unknown]> = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (key === "startGrant") {
+      changed = true;
+      continue;
+    }
+    const scrubbed = scrubStartGrantValue(value);
+    if (scrubbed.changed) changed = true;
+    entries.push([key, scrubbed.value]);
+  }
+  return changed
+    ? { value: Object.fromEntries(entries), changed: true }
+    : { value: input, changed: false };
+}
+
+const scrubDynamicToolInput = (event: OrchestrationV2DomainEvent): OrchestrationV2DomainEvent => {
+  if (event.type !== "turn-item.updated" || event.payload.type !== "dynamic_tool") return event;
+  const scrubbed = scrubStartGrantValue(event.payload.input);
+  return scrubbed.changed
+    ? { ...event, payload: { ...event.payload, input: scrubbed.value } }
+    : event;
+};
+
 // Projecting `provider-thread.updated` also rewrites its app thread's row.
 const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
   events.flatMap((event) =>
@@ -312,6 +367,7 @@ const layerBase: Layer.Layer<
   EventSinkV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const epochs = yield* Effect.serviceOption(StoreEpochService);
     const threadViewers = yield* ThreadViewers.ThreadViewers;
     const commandReceipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
@@ -576,7 +632,7 @@ const layerBase: Layer.Layer<
         (input) =>
           Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
             const event = yield* keepNewerContextUsage(
-              yield* keepRecordedAnswer(input),
+              yield* keepRecordedAnswer(scrubDynamicToolInput(scrubClaimCredential(input))),
               keepStoredContextUsage,
             );
             if (event.type === "subagent.updated") {
@@ -615,6 +671,43 @@ const layerBase: Layer.Layer<
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
         yield* projectionStore.applyStoredEvents(storedEvents);
+        if (Option.isSome(epochs)) {
+          for (const { event } of storedEvents) {
+            if (
+              event.type !== "provider-turn.updated" ||
+              event.payload.ordinal !== 1 ||
+              event.payload.startedAt === null ||
+              event.payload.promptDropped === true
+            )
+              continue;
+
+            const { executionInstanceId, model, nodeId, serviceTier } = event.payload;
+            yield* sql`
+              UPDATE managed_launch_requests
+              SET payload_json = json_patch(payload_json, json_object('realizedRoute',
+                json_object(
+                  'model', COALESCE(${model ?? null}, json_extract(payload_json, '$.realizedRoute.model')),
+                  'serviceTier', COALESCE(${serviceTier ?? null}, json_extract(payload_json, '$.realizedRoute.serviceTier')),
+                  'accountRef', COALESCE(${executionInstanceId ?? null}, json_extract(payload_json, '$.realizedRoute.accountRef'))
+                )
+              ))
+              WHERE thread_id = ${event.threadId} AND node_id = ${nodeId}
+                AND launch_path = 'daemon' AND state IN ('pending', 'started')
+            `;
+          }
+          const sealed = storedEvents.filter(
+            ({ event }) =>
+              event.type === "thread.delegation-sealed" &&
+              event.payload.managedLaunch !== undefined,
+          );
+          if (sealed.length > 0) {
+            const snapshot = yield* epochs.value.getSnapshot();
+            yield* epochs.value.advanceLaunchWatermark(
+              snapshot.highWaterLaunchSeq + sealed.length,
+              sealed.at(-1)?.sequence,
+            );
+          }
+        }
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.
         return yield* runOutcomes.prepare(storedEvents);
       });
@@ -784,15 +877,16 @@ const layerBase: Layer.Layer<
           event.type === "plan.updated" ||
           (event.type === "provider-turn.updated" && event.payload.tokenUsage !== undefined)
         ) {
-          const insert = yield* prepareInsert(event, position?.ordinal, input.skipUnchangedNode);
+          const scrubbed = scrubDynamicToolInput(scrubClaimCredential(event));
+          const insert = yield* prepareInsert(scrubbed, position?.ordinal, input.skipUnchangedNode);
           const projections = yield* projectionStore.prepareProgress(
-            event,
+            scrubbed,
             insert.payloadJson,
             position?.ordinal,
           );
           return yield* coordinator.barrier(
             writeProgress({
-              event,
+              event: scrubbed,
               prefix: position?.writes ?? [],
               insert: insert.statement,
               payloadLength: insert.payloadJson.length,

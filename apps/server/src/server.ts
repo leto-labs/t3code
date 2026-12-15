@@ -1,4 +1,6 @@
+import * as ManagedLaunch from "./managedLaunch/ManagedLaunchService.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as StoreEpoch from "./managedLaunch/StoreEpoch.ts";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
 import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
 import * as Random from "effect/Random";
@@ -704,7 +706,10 @@ const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(layerGitWorkflow),
 );
 
+const layerPeerMcp = PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer));
+
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(ServerEnvironment.layerIdentity),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -712,6 +717,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
       Layer.provide(RuntimeLayer.layerProjectService),
     ),
   ),
+  Layer.provide(layerPeerMcp),
   Layer.provide(UsageLimitSources.layerResetFallback),
   Layer.provide(layerTaskFolders),
   Layer.provide(layerScheduledTaskWebhookOrigin),
@@ -1033,6 +1039,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerAutoPoolHintsRoutes,
+    ServerHttp.layerManagedLaunchRoutes,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
@@ -1058,6 +1065,15 @@ const layerMakeRoutes = Layer.mergeAll(
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
+  ),
+  Layer.effectDiscard(
+    ManagedLaunch.ManagedLaunchService.pipe(
+      Effect.flatMap((managed) =>
+        ServerActivation.forkParked(
+          managed.reconcileRemoteParents().pipe(Effect.ignoreCause({ log: true })),
+        ),
+      ),
+    ),
   ),
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
@@ -1095,8 +1111,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(
     Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
-      Layer.provideMerge(PeerMcpClient.layer),
-      Layer.provideMerge(PeerLinks.layer),
+      Layer.provideMerge(layerPeerMcp),
     ),
   ),
   // Grouped because `.pipe` is only typed up to 20 steps.
@@ -1486,6 +1501,17 @@ const layerMakeServer = Layer.unwrap(
     );
 
     return layerServerApplication.pipe(
+      Layer.provideMerge(
+        ManagedLaunch.layer.pipe(
+          Layer.provide(layerPeerMcp),
+          Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+          Layer.provide(layerServerSettings),
+          Layer.provide(GitVcsDriver.layer),
+          Layer.provide(ProjectionStoreV2.layer),
+          Layer.provide(RuntimeLayer.layerProjectService),
+          Layer.provide(ServerEnvironment.layerIdentity),
+        ),
+      ),
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
       Layer.provideMerge(layerRuntimeServices),
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
@@ -1503,7 +1529,14 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(
         RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
       ),
-      Layer.provideMerge(layerHttpServer),
+      ServerRuntimeStartup.provideStartupShell(
+        layerHttpServer,
+        ServerRuntimeStartup.layerReconcileStoreEpoch.pipe(
+          Layer.provideMerge(StoreEpoch.layer),
+          Layer.provide(layerPersistence),
+          Layer.provide(ServerEnvironment.layerIdentity),
+        ),
+      ),
       Layer.provide(DatabaseMigrationProgress.layer),
       Layer.provide(layerApplicationObservability),
       Layer.provideMerge(FetchHttpClient.layer),

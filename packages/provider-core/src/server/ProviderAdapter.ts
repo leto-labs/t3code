@@ -7,6 +7,7 @@ import {
   OrchestrationV2DispatchRequestId,
   type AgentFeedbackMode,
   type AutoPoolThreadClass,
+  type ServerSettings,
   ChatAttachment,
   CheckpointId,
   MessageId,
@@ -49,7 +50,7 @@ import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
@@ -85,15 +86,41 @@ export function delegatedProcessEnvironment(
       };
 }
 
+export interface ClaimProcessEnvironmentVariables {
+  readonly T3CODE_CLAIM_CREDENTIAL?: string;
+}
+
+export const ClaimProcessEnvironment = Context.Reference<
+  ClaimProcessEnvironmentVariables & { readonly threadId?: ThreadId }
+>("t3/provider/ClaimProcessEnvironment", { defaultValue: () => ({}) });
+
+export const claimProcessEnvironmentFor = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const { threadId: owner, T3CODE_CLAIM_CREDENTIAL } = yield* ClaimProcessEnvironment;
+  return owner === threadId && T3CODE_CLAIM_CREDENTIAL !== undefined
+    ? { T3CODE_CLAIM_CREDENTIAL }
+    : {};
+});
+
+export function isDelegatedProcessEnvironmentKey(key: string): boolean {
+  const name = key.toUpperCase();
+  return (
+    name === "T3CODE_CLAIM_CREDENTIAL" ||
+    name === "T3CODE_IDENTITY_ASSERTION_URL" ||
+    name === "T3CODE_IDENTITY_ASSERTION_TOKEN" ||
+    name === "T3CODE_BEAD_ID" ||
+    name === "T3CODE_DISPATCH_REQUEST_ID" ||
+    name === "T3CODE_THREAD_ID" ||
+    name === "T3_STORE_EPOCH_FILE" ||
+    name.startsWith("T3_MANAGED_LAUNCH_")
+  );
+}
+
 export function withoutDelegatedProcessEnvironment(
   environment: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
-  const {
-    T3CODE_BEAD_ID: _beadId,
-    T3CODE_DISPATCH_REQUEST_ID: _dispatchRequestId,
-    ...rest
-  } = environment;
-  return rest;
+  return Object.fromEntries(
+    Object.entries(environment).filter(([key]) => !isDelegatedProcessEnvironmentKey(key)),
+  );
 }
 
 export const ProviderAdapterRuntimePolicy = Schema.Struct({
@@ -1151,6 +1178,15 @@ export class ProviderAdapter extends Context.Service<
     readonly getCapabilities: () => Effect.Effect<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterError
+    >;
+    readonly supportsClaimProcessEnvironment?: true;
+    readonly previewPoolSelection?: (
+      selection: ModelSelection,
+      projectId: ProjectId,
+      threadClass: AutoPoolThreadClass,
+      settings: ServerSettings,
+    ) => Effect.Effect<
+      { accountRef: ProviderInstanceId; modelSelection: ModelSelection } | undefined
     >;
     readonly validateModelSelection?: (
       selection: ModelSelection,

@@ -1074,7 +1074,7 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
   }
   if (runId === undefined) {
     const projection = yield* getProjection(threadId, {
-      fields: ["runs", "providerThreads", "turnItems"],
+      fields: ["runs", "providerThreads", "turnItems", "subagents"],
     });
     runId = projection.runs.findLast(
       (run) =>
@@ -1090,6 +1090,7 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
           latestRun,
           providerThreads: projection.providerThreads,
           turnItems: projection.turnItems,
+          subagents: projection.subagents,
           activeProviderThreadId: projection.thread.activeProviderThreadId,
           runs: projection.runs,
         }).length > 0
