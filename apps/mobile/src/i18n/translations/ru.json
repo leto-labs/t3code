@@ -15422,5 +15422,21 @@
   "eb1790e015a8b351": ["+", ["percent"], "% Сброс через мгновение"],
   "8e371011c030c973": ["+", ["percent"], "% через ", ["duration"]],
   "3184012ad84549b2": "Background pull request refresh",
-  "5c414d4b1d2af585": "Discover and refresh pull requests in the background. Turn off to reduce server and network activity. Manual PR commands remain available."
+  "5c414d4b1d2af585": "Discover and refresh pull requests in the background. Turn off to reduce server and network activity. Manual PR commands remain available.",
+  "02a98a0210e3a311": "n/a",
+  "6ad976020994d00d": "T3 connections",
+  "62c98e46519ac619": [
+    ["phase"],
+    " · RTT ",
+    ["rtt"],
+    " · ",
+    [
+      "reconnects",
+      "plural",
+      {
+        "one": [["reconnects"], " reconnect"],
+        "other": [["reconnects"], " reconnects"]
+      }
+    ]
+  ]
 }

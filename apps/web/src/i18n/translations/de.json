@@ -23866,5 +23866,22 @@
   "45766dce5ddd3271": "Auto offers only models and options supported by every selected account. Manage model visibility and favorites in Models below.",
   "6f5221c14546c678": "Choose the accounts Auto may use. Selected accounts are hidden from the composer and direct agent access. Each keeps its own Claude home; Auto copies a thread's conversation to the account that runs its next turn.",
   "bfa201fb422e86c2": ["Remove ", ["name"], " from Claude Auto"],
-  "e08e3bad90ac410c": "This selected account is missing or is no longer a direct Claude subscription. Remove it to repair the pool."
+  "e08e3bad90ac410c": "This selected account is missing or is no longer a direct Claude subscription. Remove it to repair the pool.",
+  "7abfd1ab9dd1d856": "The connection dropped while sending. Waiting for the server state before retrying.",
+  "80faa547528f1eb6": "Message delivered",
+  "ee497f3be15a3da1": "Checking message delivery",
+  "ff92756784580642": "The connection dropped after the server accepted it.",
+  "2374695e74e6be6a": "Copy client connection diagnostics",
+  "3b8f26d3a3460677": "Probe RTT",
+  "3f8e327875da0fd0": "Copy",
+  "562419630918bc92": ["Recent probes ", ["values"], " ms"],
+  "57ba79d1a45fef0c": "State",
+  "69991a67883a29d4": ["Last error ", ["kind"]],
+  "7d381fbf89b64a3d": "Reconnects",
+  "a0c116c2f51fe950": "T3 Connect relay",
+  "a31a67bc27d36529": "Path",
+  "b2164c2315003569": "Direct",
+  "b691c0d3b2c84dbb": "Client connection",
+  "c8d81c7c3831a885": ["Socket errors ", ["count"]],
+  "d8ae76dc996f000e": ["Stream failures ", ["count"]]
 }
