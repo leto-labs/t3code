@@ -3808,3 +3808,134 @@ describe("AntigravityAdapter forwarded child tool calls", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 });
+
+describe("Antigravity prompt holds before wire settlement", () => {
+  it.effect("detaches a long schedule after a normal prompt response and projects its wake", () =>
+    Effect.gen(function* () {
+      const scheduleId = "call_long_schedule";
+      const agy = yield* openAgyHarness({
+        runtime: {
+          onPrompt: (_input, _options, agent) =>
+            agent
+              .emitSessionUpdate(
+                u.tc(scheduleId, "Run schedule", "other", "in_progress", {
+                  DurationSeconds: 600,
+                }),
+              )
+              .pipe(Effect.as(END_TURN)),
+        },
+      });
+      const turn = yield* agy.thread.startTurn("Schedule a follow-up");
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      assert.isTrue(yield* agy.harness.session.hasPendingBackgroundWork!);
+      assert.equal(agy.controller().cancels(), 0);
+
+      yield* agy.send(u.tcu(scheduleId, "completed", { rawOutput: "Schedule fired" }));
+      const completion = yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        ({ turnItem }) =>
+          turnItem.nativeItemRef?.nativeId === scheduleId && turnItem.status === "completed",
+      );
+      assert.equal(completion.turnItem.runId, turn.runId);
+      yield* agy.send(u.msg("The scheduled check is done."));
+      yield* Queue.take(agy.offered);
+      assert.lengthOf(agy.offers, 1);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each(["schedule", "command"] as const)(
+    "cancels a held $0 after its silence bound and ignores its late output",
+    (kind) =>
+      Effect.gen(function* () {
+        const toolId = "call_hold";
+        let prompts = 0;
+        const agy = yield* openAgyHarness({
+          runtime: {
+            onPrompt: (_input, _options, agent) =>
+              Effect.gen(function* () {
+                if (++prompts > 1) {
+                  yield* agent.emitSessionUpdate(
+                    u.tcu(toolId, "completed", { rawOutput: "Late result" }),
+                  );
+                  yield* agent.emitSessionUpdate(u.msg("The new turn ran."));
+                  return END_TURN;
+                }
+                yield* agent.emitSessionUpdate(
+                  kind === "schedule"
+                    ? u.tc(toolId, "Run schedule", "other", "in_progress", { DurationSeconds: 600 })
+                    : u.tc(toolId, "Running command", "execute", "in_progress", {
+                        CommandLine: "generate-report",
+                        WaitMsBeforeAsync: 10000,
+                      }),
+                );
+                if (kind === "command")
+                  yield* agent.emitSessionUpdate(u.msg("The command yielded."));
+                yield* agent.emitSessionUpdate(AGY_USAGE);
+                return yield* Effect.never;
+              }),
+          },
+        });
+        const turn = yield* agy.thread.startTurn("Start background work");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          ({ turnItem }) =>
+            turnItem.nativeItemRef?.nativeId === toolId &&
+            (kind === "schedule" ||
+              (turnItem.type === "command_execution" && turnItem.yieldedAt !== undefined)),
+        );
+        yield* TestClock.adjust(kind === "schedule" ? "29 seconds" : "29 minutes");
+        assert.equal(agy.controller().cancels(), 0);
+        yield* TestClock.adjust(kind === "schedule" ? "1 second" : "1 minute");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(agy.controller().cancels(), 1);
+        assert.equal(
+          agy.harness.turnItems(turn).find((item) => item.nativeItemRef?.nativeId === toolId)
+            ?.status,
+          "failed",
+        );
+        assert.isAbove(
+          agy.harness.eventsOf("provider_turn.updated").at(-1)?.providerTurn.turnTiming
+            ?.backgroundHoldMs ?? 0,
+          0,
+        );
+
+        const next = yield* agy.thread.startTurn("Next task");
+        assert.equal((yield* next.awaitTerminal()).status, "completed");
+        assert.isFalse(
+          agy.harness.turnItems(next).some((item) => item.nativeItemRef?.nativeId === toolId),
+        );
+        assert.include(agy.harness.assistantText(next), "The new turn ran.");
+        assert.lengthOf(agy.offers, 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("bounds silent tools that have not yielded after sixty minutes", () =>
+    Effect.gen(function* () {
+      const toolId = "call_silent_tool";
+      const agy = yield* openAgyHarness({
+        runtime: {
+          onPrompt: (_input, _options, agent) =>
+            agent
+              .emitSessionUpdate(
+                u.tc(toolId, "Read file", "read", "in_progress", {
+                  FilePath: "/workspace/report.txt",
+                }),
+              )
+              .pipe(Effect.andThen(Effect.never)),
+        },
+      });
+      const turn = yield* agy.thread.startTurn("Read the report");
+      yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        ({ turnItem }) => turnItem.nativeItemRef?.nativeId === toolId,
+      );
+      for (const _ of [1, 2, 3]) {
+        yield* TestClock.adjust("15 minutes");
+        assert.equal(yield* Queue.take(agy.inactivityChecks), "rearm");
+      }
+      yield* TestClock.adjust("15 minutes");
+      assert.equal(yield* Queue.take(agy.inactivityChecks), "retired");
+      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+    }).pipe(Effect.provide(layerSession)),
+  );
+});

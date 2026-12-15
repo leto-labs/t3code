@@ -849,27 +849,20 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         yield* harness.provider.snapshot.refresh;
         expect(yield* Ref.get(reads)).toBe(1);
         yield* TestClock.adjust("5 minutes");
-        // The second health check is the one the failed background read triggers.
-        const checks = yield* Ref.make(0);
-        const failedReadApplied = yield* Deferred.make<void>();
-        yield* Ref.set(
-          harness.probe,
-          Ref.updateAndGet(checks, (count) => count + 1).pipe(
-            Effect.tap((count) =>
-              count === 2 ? Deferred.succeed(failedReadApplied, undefined) : Effect.void,
-            ),
-            Effect.as(initializeResult),
-          ),
+        const failedProbe = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits?.lastAttemptFailed === true,
         );
-
         yield* Ref.set(usage, {
           checkedAt: "2026-10-09T12:01:00.000Z",
           windows: [],
           unavailable: { reason: "probeFailed" },
         });
         yield* harness.provider.snapshot.refresh;
-        yield* Deferred.await(failedReadApplied);
-        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(limits);
+        expect((yield* failedProbe)?.usageLimits).toEqual({
+          ...limits,
+          lastAttemptAt: "2026-10-09T12:01:00.000Z",
+          lastAttemptFailed: true,
+        });
         // Refreshes are serialized: this one waits out the failed read's republish, so only
         // sign-out itself can clear the published limits below.
         yield* harness.provider.snapshot.refresh;
