@@ -14185,5 +14185,21 @@
     ")"
   ],
   "c868b348e6b2f4b0": "Retirer de la file d’attente",
-  "a8edc9a3b31cf829": "Retirer de la file d’attente ?"
+  "a8edc9a3b31cf829": "Retirer de la file d’attente ?",
+  "02a98a0210e3a311": "n/a",
+  "6ad976020994d00d": "T3 connections",
+  "62c98e46519ac619": [
+    ["phase"],
+    " · RTT ",
+    ["rtt"],
+    " · ",
+    [
+      "reconnects",
+      "plural",
+      {
+        "one": [["reconnects"], " reconnect"],
+        "other": [["reconnects"], " reconnects"]
+      }
+    ]
+  ]
 }
