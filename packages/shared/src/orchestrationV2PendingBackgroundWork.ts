@@ -176,7 +176,7 @@ type PendingBackgroundWorkTurnItem = {
   readonly monitor?: boolean | undefined;
   readonly prompt?: string | undefined;
   readonly childThreadId?: ThreadId | null;
-  readonly origin?: string;
+  readonly origin?: string | undefined;
   readonly subagentId?: string;
 };
 

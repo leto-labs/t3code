@@ -3,8 +3,13 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { BUILD_MIGRATION_HEAD, recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { skippedV2Migrations } from "../persistence/Migrations.ts";
+import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
+import {
+  BUILD_MIGRATION_HEAD,
+  MANAGED_LAUNCH_MIGRATION_ID,
+} from "../persistence/migrationBuild.ts";
+import { skippedUpstreamMigrations } from "../persistence/Migrations.ts";
+import { planForkMigrationHistory } from "../persistence/reconcileForkV0115Migrations.ts";
 import { reconciledV2PreviewHistory } from "../persistence/reconcileV2PreviewMigration.ts";
 import type * as ProcessRunner from "../processRunner.ts";
 import {
@@ -66,9 +71,26 @@ export function runServicePreflight(input: {
       reason: `Could not read this database to confirm t3@${version} supports it.`,
     };
   }
-  const newer = recorded
+  const incompatible = (detail: string): ServicePreflightResult => ({
+    status: "blocked",
+    version,
+    reason: `This database has incompatible migration history: ${detail} Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
+  });
+  const preview = reconciledV2PreviewHistory(recorded.upstream);
+  if (preview === null) return incompatible("Unexpected V2 preview history.");
+  const plan = planForkMigrationHistory(preview, recorded.fork);
+  if ("kind" in plan) {
+    return plan.kind === "incompatible"
+      ? incompatible(plan.message)
+      : {
+          status: "blocked",
+          version,
+          reason: `${plan.message} Stay on the newer release, or wait for a release that includes these migrations.`,
+        };
+  }
+  const newer = plan.upstream
     .filter(({ id }) => id > BUILD_MIGRATION_HEAD)
-    .map(({ id, name }) => `${id}_${name}`);
+    .map(({ id, name }) => `upstream:${id}_${name}`);
   if (newer.length > 0) {
     return {
       status: "blocked",
@@ -76,17 +98,23 @@ export function runServicePreflight(input: {
       reason: `This database has migrations that t3@${version} does not know: ${newer.join(", ")}. A newer build wrote them, and running t3@${version} on this database is not safe. Stay on the newer release, or wait for a release that includes these migrations.`,
     };
   }
-
-  // Startup reconciles V2 preview ids before it checks the history, so check what it will see.
-  const reconciled = reconciledV2PreviewHistory(recorded);
-  const incompatible =
-    reconciled === null ? ["an unexpected V2 preview history"] : skippedV2Migrations(reconciled);
-  if (incompatible.length > 0) {
-    return {
-      status: "blocked",
-      version,
-      reason: `This database has incompatible migration history: ${incompatible.join(", ")}. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
-    };
+  const invalid = plan.upstream
+    .filter(({ id }) => !Number.isSafeInteger(id) || id < 1)
+    .map(({ id, name }) => `upstream:${id}_${name}`);
+  const skipped = skippedUpstreamMigrations(plan.upstream);
+  if (invalid.length > 0 || skipped.length > 0) {
+    return incompatible(`${[...invalid, ...skipped].join(", ")}.`);
+  }
+  if (new Set(plan.upstream.map(({ id }) => id)).size !== plan.upstream.length) {
+    return incompatible("Duplicate upstream migration IDs.");
+  }
+  if (
+    recorded.hasManagedLaunchTables &&
+    !plan.fork.some(({ id }) => id === MANAGED_LAUNCH_MIGRATION_ID)
+  ) {
+    return incompatible(
+      `Managed-launch tables have no fork migration ${MANAGED_LAUNCH_MIGRATION_ID} (ManagedLaunch).`,
+    );
   }
 
   return { status: "ready", version, launcherProtocol };

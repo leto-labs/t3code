@@ -38,7 +38,12 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           setError(null);
           const result = await respond({
             environmentId: entry.thread.environmentId,
-            input: { threadId: entry.thread.threadId, requestId, decision },
+            input: {
+              threadId: entry.thread.threadId,
+              requestId,
+              decision,
+              creationSource: "mobile",
+            },
           });
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             const failure = squashAtomCommandFailure(result);

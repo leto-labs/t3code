@@ -606,6 +606,13 @@ const launchesThread = McpToolAccess.startsThreads(
                 messageId,
                 ...(caller === undefined ? {} : { senderThreadId: caller.id }),
                 text: input.message ?? "",
+                origin:
+                  linkOrigin !== undefined && input.workflowRun !== undefined
+                    ? "workflow"
+                    : linkOrigin !== undefined && input.delegatedFrom !== undefined
+                      ? "delegated_task"
+                      : "mcp_launch",
+                ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               },

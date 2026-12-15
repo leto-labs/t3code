@@ -18,6 +18,8 @@ import { vi } from "vite-plus/test";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
+import { BUILD_MIGRATION_HEAD, forkMigrationManifest } from "./migrationBuild.ts";
+import { readMigrationLedgers } from "./migrationLedgers.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -47,13 +49,14 @@ it.effect("upgrades an existing database on a read-write worker connection", () 
     const startedBefore = workerData.length;
 
     yield* Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-        SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
-      `;
+      const { upstream, fork } = yield* readMigrationLedgers();
       assert.deepStrictEqual(
-        rows.map((row) => [row.migration_id, row.name] as const),
+        upstream.map(({ id, name }) => [id, name] as const),
         migrationManifest,
+      );
+      assert.deepStrictEqual(
+        fork.map(({ id, name }) => [id, name] as const),
+        [...forkMigrationManifest],
       );
     }).pipe(
       Effect.provide(
@@ -105,22 +108,46 @@ const latestRecordedMigrationId = Effect.gen(function* () {
 const layerT3Home = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-cli-" });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig", (it) => {
-  it.effect("does not migrate a T3 home a running server owns", () =>
+  it.effect.each([BUILD_MIGRATION_HEAD - 1, BUILD_MIGRATION_HEAD])(
+    "does not migrate a T3 home a running server owns with upstream at %s",
+    (recorded) =>
+      Effect.gen(function* () {
+        yield* migrateTo(recorded);
+        yield* ownT3Home();
+
+        const opened = yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliConfig),
+          Effect.result,
+        );
+
+        assert.equal(yield* latestRecordedMigrationId, recorded);
+        assert.equal(opened._tag, "Failure");
+        if (opened._tag === "Failure") {
+          assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+  );
+
+  it.effect("requires ownership for a ledger-only transfer", () =>
     Effect.gen(function* () {
-      const recorded = Math.max(...migrationManifest.map(([id]) => id)) - 1;
-      yield* migrateTo(recorded);
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      yield* migrateTo();
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO effect_sql_migrations (migration_id, created_at, name)
+          SELECT migration_id + ${BUILD_MIGRATION_HEAD}, created_at, name FROM fork_sql_migrations
+        `;
+        yield* sql`DROP TABLE fork_sql_migrations`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
       yield* ownT3Home();
 
-      const opened = yield* Effect.void.pipe(
+      const error = yield* Effect.void.pipe(
         Effect.provide(SqlitePersistence.layerCliConfig),
-        Effect.result,
+        Effect.flip,
       );
-
-      assert.equal(yield* latestRecordedMigrationId, recorded);
-      assert.equal(opened._tag, "Failure");
-      if (opened._tag === "Failure") {
-        assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
-      }
+      assert.instanceOf(error, SqlitePersistence.ServerOwnsDatabaseError);
+      assert.strictEqual(yield* latestRecordedMigrationId, 137);
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 
