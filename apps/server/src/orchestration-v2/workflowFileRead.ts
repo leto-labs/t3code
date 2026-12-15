@@ -13,6 +13,16 @@ export interface WorkflowFileIdentity {
   readonly ino: number;
 }
 
+export function isPathStrictlyInside(root: string, resolved: string): boolean {
+  const relative = NodePath.relative(root, resolved);
+  return (
+    relative !== "" &&
+    relative !== ".." &&
+    !relative.startsWith(`..${NodePath.sep}`) &&
+    !NodePath.isAbsolute(relative)
+  );
+}
+
 function workflowFilesRoot(home: string, configDir?: string): string {
   return NodePath.join(configDir?.trim() || NodePath.join(home, ".claude"), "projects");
 }
@@ -56,7 +66,7 @@ export const readContainedWorkflowFile = Effect.fn("orchestration.readContainedW
       new OrchestrationWorkflowFileError({ reason: "not-found", path: input.path, cause }),
   });
 
-  if (resolved !== root && !resolved.startsWith(`${root}${NodePath.sep}`)) {
+  if (resolved !== root && !isPathStrictlyInside(root, resolved)) {
     return yield* new OrchestrationWorkflowFileError({ reason: "outside-root", path: resolved });
   }
   if (NodePath.extname(resolved) !== input.extension) {

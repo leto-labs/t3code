@@ -1925,7 +1925,8 @@ export const layer: Layer.Layer<
             return (
               terminal.status !== "failed" ||
               (yield* Ref.get(providerThreadOwnerLost)) ||
-              !(yield* threadHasPendingBackgroundWork)
+              (pendingBackgroundProviderTurns.size === 0 &&
+                !(yield* threadHasPendingBackgroundWork))
             );
           }
           // Newly owned items depend on adapters emitting a non-terminal event before the root

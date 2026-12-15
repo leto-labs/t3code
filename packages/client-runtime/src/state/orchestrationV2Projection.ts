@@ -3,6 +3,7 @@ import {
   preserveThreadDelegationSeal,
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
+  mergeOrchestrationV2SubagentTelemetry,
   preserveDelegationMetadata,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
@@ -545,14 +546,17 @@ export function applyOrchestrationV2ProjectionEvent(
         ...base,
         nodes: upsertEntity(base.nodes, event.payload, preserveDelegationMetadata),
       };
-    case "subagent.updated":
+    case "subagent.updated": {
+      const current = findEntity(base.subagents, event.payload.id);
+      const next = restoreSubagentBodies(event.payload, current);
       return {
         ...base,
         subagents: upsertEntity(
           base.subagents,
-          restoreSubagentBodies(event.payload, findEntity(base.subagents, event.payload.id)),
+          mergeOrchestrationV2SubagentTelemetry(next, current),
         ),
       };
+    }
     // Session lifecycle is not activity, as on the server.
     case "provider-session.attached":
     case "provider-session.updated":

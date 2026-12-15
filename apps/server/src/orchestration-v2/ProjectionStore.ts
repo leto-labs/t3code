@@ -26,6 +26,7 @@ import {
   idleCompactionOf,
   isProviderNativeSubagentThread,
   isQueuedProviderThreadPlaceholder,
+  mergeOrchestrationV2SubagentTelemetry,
   preserveDelegationMetadata,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
   OrchestrationV2DelegatedCompletionTaskDeliveryState as OrchestrationV2DelegatedCompletionTaskDeliveryStateSchema,
@@ -1601,7 +1602,7 @@ function preserveRunRecordedFields(
   };
 }
 
-function preserveCompletionDelivery(
+function preserveSubagentMetadata(
   current: OrchestrationV2Subagent | undefined,
   next: OrchestrationV2Subagent,
 ): OrchestrationV2Subagent {
@@ -1609,6 +1610,9 @@ function preserveCompletionDelivery(
   return {
     ...preserveDelegationMetadata(next, current),
     completionDelivery: next.completionDelivery ?? current.completionDelivery,
+    executedModel: next.executedModel ?? current.executedModel,
+    executionInstanceId: next.executionInstanceId ?? current.executionInstanceId,
+    tokenUsage: next.tokenUsage ?? current.tokenUsage,
   };
 }
 
@@ -1767,7 +1771,7 @@ export function applyToProjection(
         ...base,
         subagents: upsertById(
           base.subagents,
-          preserveCompletionDelivery(
+          preserveSubagentMetadata(
             base.subagents.find((task) => task.id === event.payload.id),
             event.payload,
           ),
@@ -2188,7 +2192,7 @@ const decodeRunAttemptPayload = Schema.decodeUnknownEffect(
 const decodeNodePayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ExecutionNodeJsonSchema),
 );
-const decodeSubagentPayload = Schema.decodeUnknownEffect(
+export const decodeSubagentPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2SubagentJsonSchema),
 );
 const decodeProviderSessionPayload = Schema.decodeUnknownEffect(
@@ -3966,7 +3970,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             }
             case "subagent.updated": {
-              const payloadJson = yield* encodeSubagentPayload(event.payload);
+              const existingRows = yield* sql<{ readonly payload_json: string }>`
+                SELECT payload_json
+                FROM orchestration_v2_projection_subagents
+                WHERE subagent_id = ${event.payload.id}
+                LIMIT 1
+              `;
+              const existing =
+                existingRows[0] === undefined
+                  ? undefined
+                  : yield* decodeSubagentPayload(existingRows[0].payload_json).pipe(
+                      Effect.orElseSucceed(() => undefined),
+                    );
+              const merged = mergeOrchestrationV2SubagentTelemetry(
+                existing?.completionDelivery !== undefined &&
+                  event.payload.completionDelivery === undefined
+                  ? { ...event.payload, completionDelivery: existing.completionDelivery }
+                  : event.payload,
+                existing,
+              );
+              const payloadJson = yield* encodeSubagentPayload(merged);
               const payload = parseEncodedPayload(payloadJson);
               writes.push(sql`
               INSERT INTO orchestration_v2_projection_subagents (
@@ -3988,21 +4011,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json
               )
               VALUES (
-                ${event.payload.id},
-                ${event.payload.threadId},
-                ${event.payload.runId},
-                ${event.payload.parentNodeId},
-                ${event.payload.providerInstanceId},
-                ${event.payload.driver},
-                ${event.payload.providerInstanceId},
-                ${event.payload.providerThreadId},
-                ${event.payload.childThreadId},
-                ${event.payload.origin},
-                ${event.payload.status},
+                ${merged.id},
+                ${merged.threadId},
+                ${merged.runId},
+                ${merged.parentNodeId},
+                ${merged.providerInstanceId},
+                ${merged.driver},
+                ${merged.providerInstanceId},
+                ${merged.providerThreadId},
+                ${merged.childThreadId},
+                ${merged.origin},
+                ${merged.status},
                 ${nullableStringField(payload, "startedAt")},
                 ${nullableStringField(payload, "completedAt")},
                 ${stringField(payload, "updatedAt")},
-                ${event.payload.completionDelivery?.state ?? null},
+                ${merged.completionDelivery?.state ?? null},
                 ${payloadJson}
               )
               ON CONFLICT(subagent_id)
@@ -4198,7 +4221,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }
             case "provider-turn.updated": {
               const existingRows =
-                event.payload.tokenUsage === undefined
+                event.payload.tokenUsage === undefined ||
+                event.payload.turnTokenUsage === undefined ||
+                event.payload.serviceTier === undefined ||
+                event.payload.turnTiming === undefined ||
+                event.payload.baseInstructionsHash === undefined ||
+                event.payload.toolCallCount === undefined
                   ? yield* readProjectionRow(
                       writes,
                       sql<PayloadRow>`

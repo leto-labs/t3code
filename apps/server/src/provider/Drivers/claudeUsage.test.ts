@@ -3,7 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { parseRateTable, priceUsageWithCacheSavings } from "../../usage/usagePricing.ts";
 import { claudeUsageFormat, parseClaudeLine } from "./claudeUsage.ts";
 
-function claudeLine(input: { messageId: string; contentType: string }): string {
+function claudeLine(input: { messageId: string; contentType: string; model?: string }): string {
   return JSON.stringify({
     type: "assistant",
     timestamp: "2026-08-07T04:05:13.944Z",
@@ -12,7 +12,7 @@ function claudeLine(input: { messageId: string; contentType: string }): string {
     message: {
       id: input.messageId,
       role: "assistant",
-      model: "claude-fable-5",
+      model: input.model ?? "claude-fable-5",
       content: [{ type: input.contentType }],
       usage: {
         input_tokens: 2,
@@ -49,6 +49,12 @@ describe("parseClaudeLine", () => {
 
     expect(text?.dedupeKey).toBe(toolUse?.dedupeKey);
     expect(text?.totals).toEqual(toolUse?.totals);
+  });
+
+  it("preserves whitespace in usage model buckets", () => {
+    const model = " claude-fable-5 ";
+    const line = claudeLine({ messageId: "msg_1", contentType: "text", model });
+    expect(parseClaudeLine(line)[0]?.model).toBe(model);
   });
 });
 

@@ -1,6 +1,9 @@
 import { McpServerName } from "@t3tools/contracts/agentTools";
 import { ProjectId, SecretRef, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
-import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import {
+  EnvironmentHostMetrics,
+  ExecutionEnvironmentDescriptor,
+} from "@t3tools/contracts/environment";
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -80,6 +83,7 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
     preferences: Schema.Struct(PreferenceFields),
     /** Absent from older servers. */
     machine: Schema.optionalKey(Machine),
+    metrics: Schema.optional(EnvironmentHostMetrics),
   }),
 })
   .annotate(Tool.Readonly, true)

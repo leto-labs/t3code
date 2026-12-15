@@ -764,7 +764,8 @@ export const layer: Layer.Layer<
             case "provider_turn.updated":
               if (yield* repeatsEndedRootTurn(input, input.event)) return [];
               return [
-                ...(isEndedProviderTurn(input.event.providerTurn.status)
+                ...(input.event.sessionScoped !== true &&
+                isEndedProviderTurn(input.event.providerTurn.status)
                   ? yield* dismissNativeRequests(
                       input,
                       input.event.providerTurn.id,
@@ -1180,6 +1181,11 @@ export const layer: Layer.Layer<
               ),
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {
+                  if (
+                    input.event.type === "provider_turn.updated" &&
+                    input.event.sessionScoped === true
+                  )
+                    return;
                   if (
                     input.event.type !== "provider_turn.updated" &&
                     input.event.type !== "turn.terminal"
