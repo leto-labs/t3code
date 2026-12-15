@@ -13507,17 +13507,109 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepStrictEqual(guessed, { matched: [], unmatchedKind: "never_listed" });
       yield* Queue.offer(
         harness.sdkMessages,
-        claudeSdkFrame({ ...wakeNotification, uuid: "00000000-0000-4000-8000-000000000306" }),
+        claudeSdkFrame({
+          ...wakeNotification,
+          summary: "Checks passed",
+          output_file: "/tmp/checks.log",
+          uuid: "00000000-0000-4000-8000-000000000305",
+        }),
       );
-      yield* nextRoster((tasks) => tasks.length === 1);
-      const late = yield* awaitBackgroundTasks({
+      yield* nextRoster((tasks) => tasks.length === 1 && tasks[0]?.taskId === "dev-server");
+      const alreadyDone = yield* awaitBackgroundTasks({
         providerThread: harness.providerThread,
-        taskIds: [WAKE_TASK_ID, "never-listed"],
+        taskIds: [WAKE_TASK_ID, "unknown-task"],
         awaited: true,
       });
-      assert.deepStrictEqual(late, { matched: [], unmatchedKind: "finished" });
+      assert.deepStrictEqual(alreadyDone, {
+        matched: [],
+        completed: [
+          {
+            taskId: WAKE_TASK_ID,
+            status: "completed",
+            summary: "Checks passed",
+            outputFile: "/tmp/checks.log",
+          },
+        ],
+      });
       yield* Queue.offer(harness.sdkMessages, turnOneResult);
       yield* Queue.take(harness.terminalReceipts);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("waits return only real background outcomes across Claude roster refreshes", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const awaitBackgroundTasks = harness.runtime.awaitBackgroundTasks!;
+      let frameNumber = 0;
+      const nextUuid = () => `00000000-0000-4000-8000-${String(++frameNumber).padStart(12, "0")}`;
+      const refreshRoster = (...taskIds: string[]) =>
+        harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "background_tasks_changed",
+            tasks: taskIds.map((taskId) => ({
+              task_id: taskId,
+              task_type: "local_bash",
+              description: taskId,
+            })),
+            uuid: nextUuid(),
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+      const waitFor = (...taskIds: string[]) =>
+        awaitBackgroundTasks({ providerThread: harness.providerThread, taskIds, awaited: true });
+
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-roster-outcomes"),
+          text: "Start three background tasks.",
+          attachments: [],
+        }),
+      );
+      const outcomes = [
+        { taskId: "checks", status: "completed", providerStatus: "completed" },
+        { taskId: "build", status: "failed", providerStatus: "failed" },
+        { taskId: "watcher", status: "cancelled", providerStatus: "stopped" },
+      ] as const;
+      const terminalIds = outcomes.map(({ taskId }) => taskId);
+      yield* refreshRoster("vanished", ...terminalIds);
+      yield* refreshRoster(...terminalIds);
+      assert.deepStrictEqual(yield* waitFor("vanished"), {
+        matched: [],
+        unmatchedKind: "finished",
+      });
+
+      for (const { taskId, providerStatus } of outcomes) {
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            ...wakeNotification,
+            task_id: taskId,
+            status: providerStatus,
+            summary: `${taskId} ended`,
+            output_file: `/tmp/${taskId}.log`,
+            uuid: nextUuid(),
+          }),
+        );
+      }
+      yield* refreshRoster("new-task");
+      assert.deepStrictEqual(yield* waitFor("new-task", ...terminalIds, "checks"), {
+        matched: ["new-task"],
+        completed: outcomes.map(({ taskId, status }) => ({
+          taskId,
+          status,
+          summary: `${taskId} ended`,
+          outputFile: `/tmp/${taskId}.log`,
+        })),
+      });
+
+      yield* refreshRoster("new-task", "checks");
+      assert.deepStrictEqual(yield* waitFor("checks"), { matched: ["checks"] });
+      yield* refreshRoster("new-task");
+      assert.deepStrictEqual(yield* waitFor("checks"), { matched: [], unmatchedKind: "finished" });
+      yield* harness.offerAndWait(turnOneResult);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

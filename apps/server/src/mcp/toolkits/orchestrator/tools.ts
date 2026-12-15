@@ -96,7 +96,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+    "Start one child agent with only `task`. No parent history. Use `isolation:'worktree'` for a separate checkout or PR. Linked worktrees require a `baseRef` that resolves there. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -165,6 +165,16 @@ const BackgroundWaitTool = Tool.make("t3_background_wait", {
   success: Schema.Struct({
     matched: Schema.Array(Schema.String),
     unmatched: Schema.Array(Schema.String),
+    completed: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          taskId: Schema.String,
+          status: Schema.Literals(["completed", "failed", "cancelled"]),
+          summary: Schema.optional(Schema.String),
+          outputFile: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
