@@ -315,6 +315,8 @@ describe("Regressions: Selection Restart & Workspace Handoff", () => {
             Thread.updateMetadata(t1, {
               branch: "repro-handoff",
               worktreePath: handoffCwd,
+              expectedWorktreePath: cwd,
+              claimWorktree: true,
               continuation: "resume",
             }),
           ),
