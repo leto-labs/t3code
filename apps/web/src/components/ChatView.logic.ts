@@ -1749,6 +1749,7 @@ export function deriveThreadPendingBackgroundTasks(
     turnItems: projection.turnItems.filter(
       (item) => item.runId === null || !liveRunIds.has(item.runId),
     ),
+    subagents: projection.subagents,
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     hasActiveRun: false,
     runs: projection.runs,

@@ -97,6 +97,7 @@ export const makeAutoPoolAdapter = (input: {
   const admissionQuota = input.isAdmissionQuotaError ?? (() => false);
   const prepareResume = input.prepareResume ?? (() => Effect.void);
   return ProviderAdapter.ProviderAdapterV2.of({
+    supportsClaimProcessEnvironment: true,
     instanceId: input.instanceId,
     driver,
     getCapabilities: Effect.fn("ProviderAdapter.ProviderAdapterV2.getCapabilities")(() =>
@@ -117,12 +118,27 @@ export const makeAutoPoolAdapter = (input: {
         ),
     ),
     hasUsageAllowance: input.router.hasUsageAllowance,
+    previewPoolSelection: Effect.fn("AutoPoolAdapter.previewPoolSelection")(
+      (selection, projectId, threadClass, settings) =>
+        input.router.preview(selection, projectId, threadClass, settings).pipe(
+          Effect.map((reservation) =>
+            reservation === undefined
+              ? undefined
+              : {
+                  accountRef: reservation.instance.instanceId,
+                  modelSelection: reservation.modelSelection,
+                },
+          ),
+          Effect.orElseSucceed(() => undefined),
+        ),
+    ),
     planSelectionTransition: Effect.fn("ProviderAdapter.ProviderAdapterV2.planSelectionTransition")(
       () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     ),
     openSession: Effect.fn("AutoPoolAdapter.openSession")(function* (sessionInput) {
       const sessionScope = yield* Scope.Scope;
       const threadId = sessionInput.threadId;
+      const claimEnvironment = yield* ProviderAdapter.claimProcessEnvironmentFor(threadId);
       const threadClass = sessionInput.autoPoolThreadClass ?? "long_lived";
       const hintsStore = yield* AutoPoolRoutingHintsStore;
       const recordQuotaFailure = Effect.fn("AutoPoolAdapter.recordQuotaFailure")(function* (
@@ -339,6 +355,10 @@ export const makeAutoPoolAdapter = (input: {
           })
           .pipe(
             Effect.provideService(Scope.Scope, scope),
+            Effect.provideService(ProviderAdapter.ClaimProcessEnvironment, {
+              threadId,
+              ...claimEnvironment,
+            }),
             Effect.onError(() => Scope.close(scope, Exit.void)),
           );
         const current: Native = { member, runtime, scope, loaded: false };

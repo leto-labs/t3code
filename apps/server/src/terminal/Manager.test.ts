@@ -2107,9 +2107,17 @@ it.layer(
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager(5, {
         env: {
+          T3_STORE_EPOCH_FILE: "live-server-setting",
+          T3_MANAGED_LAUNCH_POLICY_FILE: "live-server-setting",
+          T3_MANAGED_LAUNCH_PUBKEYS_FILE: "live-server-setting",
+          T3_MANAGED_LAUNCH_CLAIM_KEY_FILE: "live-server-setting",
+          T3_MANAGED_LAUNCH_CLAIM_KEY_ID: "live-server-setting",
           PORT: "5173",
           T3CODE_PORT: "3773",
           T3CODE_THREAD_ID: "server-thread",
+          T3CODE_CLAIM_CREDENTIAL: "inherited-test-credential",
+          T3CODE_IDENTITY_ASSERTION_URL: "http://127.0.0.1/api/managed-launches/identity-assertion",
+          T3CODE_IDENTITY_ASSERTION_TOKEN: "test-identity",
           VITE_DEV_SERVER_URL: "http://localhost:5173",
           TEST_TERMINAL_KEEP: "keep-me",
           TMUX: "/tmp/tmux-1000/default,1234,0",
@@ -2122,15 +2130,35 @@ it.layer(
       yield* manager.open(
         openInput({
           terminalId: "explicit",
-          env: { TMUX_PANE: "%9", T3CODE_THREAD_ID: "client-thread" },
+          env: {
+            TMUX_PANE: "%9",
+            T3CODE_THREAD_ID: "client-thread",
+            T3CODE_CLAIM_CREDENTIAL: "override-test-credential",
+            T3CODE_IDENTITY_ASSERTION_URL:
+              "http://127.0.0.1/api/managed-launches/identity-assertion",
+            T3CODE_IDENTITY_ASSERTION_TOKEN: "test-identity",
+            T3_MANAGED_LAUNCH_NEW_SETTING: "override-test-setting",
+          },
         }),
       );
       const spawnInput = ptyAdapter.spawnInputs[0];
       expect(spawnInput).toBeDefined();
       if (!spawnInput) return;
 
+      expect(spawnInput.env.T3_STORE_EPOCH_FILE).toBeUndefined();
+      expect(spawnInput.env.T3_MANAGED_LAUNCH_POLICY_FILE).toBeUndefined();
+      expect(spawnInput.env.T3_MANAGED_LAUNCH_PUBKEYS_FILE).toBeUndefined();
+      expect(spawnInput.env.T3_MANAGED_LAUNCH_CLAIM_KEY_FILE).toBeUndefined();
+      expect(spawnInput.env.T3_MANAGED_LAUNCH_CLAIM_KEY_ID).toBeUndefined();
       expect(spawnInput.env.PORT).toBeUndefined();
       expect(spawnInput.env.T3CODE_PORT).toBeUndefined();
+      expect(spawnInput.env.T3CODE_CLAIM_CREDENTIAL).toBeUndefined();
+      expect(ptyAdapter.spawnInputs[1]?.env.T3CODE_CLAIM_CREDENTIAL).toBeUndefined();
+      for (const spawn of ptyAdapter.spawnInputs) {
+        expect(spawn.env.T3CODE_IDENTITY_ASSERTION_URL).toBeUndefined();
+        expect(spawn.env.T3CODE_IDENTITY_ASSERTION_TOKEN).toBeUndefined();
+      }
+      expect(ptyAdapter.spawnInputs[1]?.env.T3_MANAGED_LAUNCH_NEW_SETTING).toBeUndefined();
       expect(spawnInput.env.T3CODE_THREAD_ID).toBe("thread-1");
       expect(ptyAdapter.spawnInputs[1]?.env.T3CODE_THREAD_ID).toBe("thread-1");
       expect(spawnInput.env.VITE_DEV_SERVER_URL).toBeUndefined();

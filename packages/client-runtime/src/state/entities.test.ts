@@ -6,7 +6,9 @@ import {
   ProviderThreadId,
   RunId,
   RuntimeRequestId,
+  ThreadId,
   TurnItemId,
+  type OrchestrationV2Subagent,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
@@ -18,7 +20,11 @@ import {
   workingDurationShownMs,
 } from "./models.ts";
 import { v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
-import { deriveLatestThreadRun, deriveThreadRuntime } from "./threadExecution.ts";
+import {
+  deriveLatestThreadRun,
+  deriveThreadRuntime,
+  deriveThreadStructureRuntime,
+} from "./threadExecution.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { derivePendingThreadRequests } from "./threadRequests.ts";
 
@@ -312,6 +318,44 @@ describe("V2 client presentation", () => {
         }),
       ).toMatchObject({ status, activeRunId: null });
     }
+
+    const fleetWorker: OrchestrationV2Subagent = {
+      id: backgroundItem.subagentId,
+      threadId: backgroundItem.threadId,
+      runId: null,
+      parentNodeId: NodeId.make("fleet-parent-node"),
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: backgroundItem.driver,
+      providerInstanceId: backgroundItem.providerInstanceId,
+      providerThreadId: null,
+      childThreadId: ThreadId.make("fleet-worker"),
+      nativeTaskRef: null,
+      prompt: backgroundItem.prompt,
+      title: backgroundItem.title,
+      model: null,
+      status: "running",
+      result: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      fleetManaged: true,
+    };
+    expect(
+      deriveThreadStructureRuntime({
+        ...v2Projection,
+        runs: [{ ...run, status: "completed", completedAt: now }],
+        subagents: [fleetWorker],
+        turnItems: [
+          {
+            ...backgroundItem,
+            runId: fleetWorker.runId,
+            origin: fleetWorker.origin,
+            childThreadId: fleetWorker.childThreadId,
+          },
+        ],
+      })?.status,
+    ).toBe("completed");
 
     for (const held of [{ kind: "monitor", awaited: true }, { kind: "background_task" }] as const) {
       const providerThread = {

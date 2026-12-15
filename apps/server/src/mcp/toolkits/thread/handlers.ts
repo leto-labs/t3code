@@ -541,11 +541,26 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
+      if (input.action === "seal") {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const mcpCaller = McpInvocationContext.authenticatedThread(scope);
+        if (mcpCaller === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Sealing a thread requires a verified calling thread.",
+          });
+        }
+        const { threads, projection } = yield* readThread(input.threadId);
+        return yield* threads
+          .sealDelegation({
+            commandId: yield* newCommandId(),
+            threadId: projection.thread.id,
+            mcpCaller,
+          })
+          .pipe(Effect.mapError(dispatchFailure));
+      }
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-      if (input.action === "seal") {
-        return yield* threads.sealDelegation(common).pipe(Effect.mapError(dispatchFailure));
-      }
       if (input.action === "settle") {
         return yield* threads
           .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })

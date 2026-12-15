@@ -2,6 +2,7 @@ import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
+  OrchestrationV2Subagent,
   OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
   ThreadId,
@@ -178,6 +179,7 @@ type PendingBackgroundWorkTurnItem = {
   readonly childThreadId?: ThreadId | null;
   readonly origin?: string | undefined;
   readonly subagentId?: string;
+  readonly fleetManaged?: true;
 };
 
 function isLatestRunSettledForBackgroundWait(
@@ -259,7 +261,7 @@ function nativeTaskIdFromTurnItem(item: PendingBackgroundWorkTurnItem): string {
   return String(item.id);
 }
 
-/** Items Stop ends, without the pending list's settled-run gate. */
+/** Active background items, without the pending list's settled-run gate. */
 export function pendingBackgroundTurnItems<Item extends PendingBackgroundWorkTurnItem>(input: {
   readonly turnItems: ReadonlyArray<Item>;
   readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
@@ -278,10 +280,32 @@ export function pendingBackgroundTurnItems<Item extends PendingBackgroundWorkTur
   );
 }
 
+export function pendingParentBackgroundTurnItems<
+  Item extends PendingBackgroundWorkTurnItem,
+>(input: {
+  readonly turnItems: ReadonlyArray<Item>;
+  readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
+  readonly subagents?: ReadonlyArray<Pick<OrchestrationV2Subagent, "id" | "fleetManaged">>;
+}): ReadonlyArray<Item> {
+  const fleetTaskIds = new Set<string>(
+    input.subagents?.filter((task) => task.fleetManaged === true).map((task) => task.id),
+  );
+  return pendingBackgroundTurnItems(input).filter(
+    (item) =>
+      item.fleetManaged !== true &&
+      !(
+        item.type === "subagent" &&
+        item.subagentId !== undefined &&
+        fleetTaskIds.has(item.subagentId)
+      ),
+  );
+}
+
 export function derivePendingBackgroundWork(input: {
   readonly latestRun: PendingBackgroundWorkRun | null | undefined;
   readonly providerThreads: ReadonlyArray<PendingBackgroundWorkProviderThread>;
   readonly turnItems: ReadonlyArray<PendingBackgroundWorkTurnItem>;
+  readonly subagents?: ReadonlyArray<Pick<OrchestrationV2Subagent, "id" | "fleetManaged">>;
   readonly activeProviderThreadId?: string | null;
   readonly hasActiveRun?: boolean;
   /** Excludes rolled-back runs; optional only when the caller already filtered them, as SQL shell reads do. */
@@ -329,7 +353,7 @@ export function derivePendingBackgroundWork(input: {
     }
   }
 
-  for (const item of pendingBackgroundTurnItems(input)) {
+  for (const item of pendingParentBackgroundTurnItems(input)) {
     const taskId = nativeTaskIdFromTurnItem(item);
     if (byTaskId.has(taskId)) {
       continue;

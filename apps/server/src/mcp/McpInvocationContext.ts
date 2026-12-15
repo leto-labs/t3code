@@ -46,6 +46,7 @@ export interface McpClientCaller {
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).
    */
   readonly linked?: boolean | undefined;
+  readonly peerEnvironmentId?: EnvironmentId | undefined;
   /** When a peer link's session ends unless it is used again, answered as `T3-Link-Expires-At`. */
   readonly linkExpiresAt?: DateTime.Utc | undefined;
   /**
@@ -210,6 +211,20 @@ export class McpInvocationContext extends Context.Service<
   McpInvocationContext,
   McpInvocationScope
 >()("t3/mcp/McpInvocationContext") {}
+
+export const authenticatedThread = (scope: McpInvocationScope) => {
+  if (scope.thread !== undefined) return { threadId: scope.thread.threadId };
+  const client = scope.client;
+  const sender = client?.senderThread;
+  if (
+    client?.linked !== true ||
+    sender === undefined ||
+    sender.environmentId !== client.peerEnvironmentId ||
+    sender.environmentId === scope.environmentId
+  )
+    return undefined;
+  return { threadId: sender.threadId, environmentId: sender.environmentId };
+};
 
 export const pendingUploadOwner = (scope: McpInvocationScope): string =>
   scope.thread?.threadId ?? scope.requestNamespace;

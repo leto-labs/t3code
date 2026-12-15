@@ -1051,15 +1051,18 @@ it.effect("bounds runtime provider-thread reads by ownership and preserves recov
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect.each([
-  ["a wake cut before it started", { status: "starting", startedAt: null }],
-] as const)("wakes the run whose subagent lost its shell, past %s", ([, later]) =>
+it.effect.each([false, true])("recovers a lost subagent shell (sealed %s)", (sealed) =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
     const sql = yield* SqlClient.SqlClient;
     const now = yield* DateTime.now;
-    const threadId = yield* createThread("subagent-shell");
+    const threadId = yield* createThread("subagent-shell", {
+      createdBy: "agent",
+      creationSource: "mcp",
+      launchedBy: { threadId: ThreadId.make("thread:launcher") },
+      ...(sealed ? { delegationSealedAt: now } : {}),
+    });
     const providerThreadId = ProviderThreadId.make(`provider-thread:${threadId}`);
     const providerSessionId = ProviderSessionId.make(`session:${threadId}`);
     yield* projections.apply({
@@ -1083,11 +1086,12 @@ it.effect.each([
       },
     });
     const settledRun = yield* createRun(threadId, "completed", { providerThreadId });
-    yield* createRun(threadId, later.status, {
+    // A provider wake admitted before the process stopped can still need cleanup.
+    yield* createRun(threadId, "starting", {
       ordinal: 2,
       providerThreadId,
       completedAt: null,
-      ...later,
+      startedAt: null,
     });
     yield* projections.apply({
       id: EventId.make(`event:${threadId}:roster`),
@@ -1123,8 +1127,12 @@ it.effect.each([
     const effects = yield* sql<{ readonly effect_id: string }>`
       SELECT effect_id FROM orchestration_v2_effect_outbox WHERE thread_id = ${threadId}
     `;
-    assert.deepEqual(effects, [{ effect_id: `effect:restart-continuation:${settledRun}` }]);
+    assert.deepEqual(
+      effects,
+      sealed ? [] : [{ effect_id: `effect:restart-continuation:${settledRun}` }],
+    );
     const projection = yield* projections.getThreadProjection(threadId);
+    assert.deepEqual(projection.thread.delegationSealedAt, sealed ? now : undefined);
     assert.deepEqual(projection.runs[0]?.restartCancelledBackgroundWork, [
       { kind: "subagent", label: "sleep 150 (subagent agent)", id: "agent" },
     ]);

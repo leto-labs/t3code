@@ -7,7 +7,7 @@ import {
   MAX_REMOTE_DELEGATED_TASK_QUESTION_ID_LENGTH,
   MessageId,
   NodeId,
-  type OrchestrationV2Command,
+  OrchestrationV2Command,
   type OrchestrationV2RuntimeRequest,
   OrchestrationV2ExecutionNodeJson,
   OrchestrationV2RuntimeRequestJson,
@@ -56,6 +56,8 @@ import {
   WorktreeRecreateError,
 } from "../workspace/restoreMissingWorktree.ts";
 
+const decodeCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
+
 it("stamps authoritative provenance on commands that create threads or messages", () => {
   const command: OrchestrationV2Command = {
     type: "thread.create",
@@ -95,7 +97,11 @@ it("stamps authoritative provenance on commands that create threads or messages"
     },
   };
 
-  const stamped = ThreadManagementService.withCreationProvenance(command, {
+  const fromClient = decodeCommand({
+    ...command,
+    launchedBy: { threadId: "thread:forged-launcher" },
+  });
+  const stamped = ThreadManagementService.withCreationProvenance(fromClient, {
     createdBy: "user",
     creationSource: "web",
   });
@@ -103,6 +109,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
     createdBy: "user",
     creationSource: "web",
   });
+  expect(stamped).not.toHaveProperty("launchedBy");
   expect(stamped).not.toHaveProperty("linkOrigin");
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
