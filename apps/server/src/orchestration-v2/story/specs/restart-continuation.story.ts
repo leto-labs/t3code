@@ -30,6 +30,45 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
     },
   );
 
+  it.effect("continues a cancelled run whose shutdown prepare could not write", () => {
+    const t1 = Thread.ref("failed-shutdown-prepare");
+    return autoContinueStory(
+      Story.runningTurn(t1, "refactor parser"),
+      Story.reconcile("shutdown", { failShutdownPrepare: true, deferEffects: true }),
+      Story.runs(t1, ["cancelled"]),
+      Story.reconcile("startup"),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+      Story.projection(t1, ({ runs }) => {
+        assert.equal(runs[1]?.restartContinuationOfRunId, runs[0]?.id);
+      }),
+    );
+  });
+
+  it.effect("continues a completed run with awaited work after failed shutdown prepare", () => {
+    const t1 = Thread.ref("failed-shutdown-prepare-awaited");
+    return autoContinueStory(
+      Story.runningTurn(t1, "Run the suite"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "test-suite", kind: "command", description: "Run tests", awaited: true },
+        ]),
+      ),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed"]),
+      Story.reconcile("shutdown", { failShutdownPrepare: true, deferEffects: true }),
+      Story.runs(t1, ["completed"]),
+      Story.reconcile("startup"),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "completed"]),
+      Story.projection(t1, ({ runs }) => {
+        assert.equal(runs[1]?.restartContinuationOfRunId, runs[0]?.id);
+      }),
+    );
+  });
+
   it.effect("cancels an interrupted turn without continuing when continuation is disabled", () => {
     const t1 = Thread.ref("restart-disabled");
     return noContinueStory(

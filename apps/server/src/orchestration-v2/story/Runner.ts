@@ -30,6 +30,7 @@ import * as EventSink from "../EventSink.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../ProviderRuntimeRecoveryService.ts";
+import * as SafeguardsRecoveryWorker from "../SafeguardsRecoveryWorker.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
@@ -98,6 +99,7 @@ const run = Effect.fn("Story.run")(function* (
     : undefined;
 
   const layerDatabase = SqlitePersistence.layerMemory;
+  const recoversSafeguards = steps.some((step) => step._tag === "RecoverSafeguards");
   const runtime = yield* Layer.build(
     Layer.merge(
       layerDatabase,
@@ -119,7 +121,10 @@ const run = Effect.fn("Story.run")(function* (
           },
         },
       ),
-    ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
+    ).pipe(
+      Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker)),
+      Layer.provide(Layer.succeed(Orchestrator.SafeguardsRecoveryActive, recoversSafeguards)),
+    ),
   ).pipe(Effect.orDie);
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
   const eventSink = Context.get(runtime, EventSink.EventSinkV2);
@@ -404,6 +409,38 @@ const run = Effect.fn("Story.run")(function* (
         }
         return;
       }
+      case "RecoverSafeguards": {
+        const threadId = resolve(step.threadId);
+        const failed = recorded.findLast(
+          ({ event }) =>
+            event.threadId === threadId &&
+            event.type === "run.updated" &&
+            event.payload.status === "failed",
+        )?.event;
+        if (
+          failed?.type !== "run.updated" ||
+          !(yield* orchestrator.restartContinuationPending(failed.payload))
+        ) {
+          return yield* new StepFailed({
+            message: `${threadId}: no safeguards continuation pending`,
+          });
+        }
+        const recovery = yield* SafeguardsRecoveryWorker.make.pipe(Effect.provideContext(runtime));
+        const continued = yield* recovery
+          .handleEvent(failed)
+          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        if (!continued) {
+          return yield* new StepFailed({
+            message: `${threadId}: safeguards continuation was declined`,
+          });
+        }
+        if (yield* orchestrator.restartContinuationPending(failed.payload)) {
+          return yield* new StepFailed({
+            message: `${threadId}: safeguards continuation still pending`,
+          });
+        }
+        return yield* settle;
+      }
       case "ResumeQueuedRuns": {
         yield* orchestrator.resumeQueuedRuns.pipe(
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
@@ -424,11 +461,24 @@ const run = Effect.fn("Story.run")(function* (
           }
           yield* FiberSet.clear(workers);
         }
+        if (step.failShutdownPrepare) {
+          yield* sql`
+            CREATE TRIGGER story_fail_shutdown_prepare
+            BEFORE INSERT ON orchestration_v2_effect_outbox
+            WHEN NEW.command_id LIKE 'command:restart-prepare:%'
+            BEGIN SELECT RAISE(FAIL, 'shutdown prepare write failed'); END
+          `.pipe(Effect.orDie);
+          yield* recovery.prepareForShutdown.pipe(
+            Effect.ensuring(sql`DROP TRIGGER story_fail_shutdown_prepare`.pipe(Effect.orDie)),
+            Effect.mapError((cause) => new StepFailed({ message: cause.message })),
+          );
+        }
         yield* recovery
           .reconcile(step.trigger)
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
         if (step.trigger === "startup") yield* orchestrator.recoverDelegatedTasks;
-        return yield* settle;
+        if (!step.deferEffects) yield* settle;
+        return;
       }
     }
   });
