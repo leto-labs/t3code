@@ -1040,7 +1040,7 @@ describe("orchestration v2 legacy v1 cutover", () => {
           String(log.message).includes("migration history diverges"),
         );
         assert.deepStrictEqual(divergenceLog?.annotations.divergent, [
-          "41:ThreadSummaryTimeline (this build: AuthSessionClientConnection)",
+          "upstream:41_ThreadSummaryTimeline (this build: AuthSessionClientConnection)",
         ]);
         assert.equal(firstBoot.migration41Name, "ThreadSummaryTimeline");
 

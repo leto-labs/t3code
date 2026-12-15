@@ -177,7 +177,7 @@ type PendingBackgroundWorkTurnItem = {
   readonly prompt?: string | undefined;
   readonly childThreadId?: ThreadId | null;
   readonly remoteChild?: { readonly environmentId: string; readonly threadId: string } | undefined;
-  readonly origin?: string;
+  readonly origin?: string | undefined;
   readonly subagentId?: string;
 };
 

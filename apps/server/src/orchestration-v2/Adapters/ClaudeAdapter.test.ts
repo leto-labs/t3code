@@ -10195,6 +10195,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
           wfThreadMessages(h, first?.childThreadId).map((e) => e.message.text),
           ["Reply with exactly: A1"],
         );
+        assert.equal(wfThreadMessages(h, first?.childThreadId)[0]?.message.origin, "workflow");
         assert.deepEqual(
           wfThreadMessages(h, second?.childThreadId).map((e) => e.message.text),
           ["Reply with exactly: A2"],

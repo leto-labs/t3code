@@ -1544,6 +1544,7 @@ export const layer = Layer.effect(
               commandId,
               threadId,
               messageId,
+              origin: "scheduled_task",
               scheduledTaskId: active.id,
               text: prompt,
               attachments: [],
@@ -1585,6 +1586,7 @@ export const layer = Layer.effect(
                       workspaceStrategy,
                       initialMessage: {
                         messageId,
+                        origin: "scheduled_task",
                         scheduledTaskId: active.id,
                         text: prompt,
                         attachments: [],

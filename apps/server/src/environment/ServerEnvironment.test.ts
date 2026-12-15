@@ -110,6 +110,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           Effect.provideService(HostProcess.IsExecutable, false),
           Effect.provideService(HostProcess.Environment, {}),
         );
+        expect(descriptor.databaseMigration).toBe(164);
         expect(descriptor.capabilities.serverInstallation).toEqual(
           mode === "web" && platform !== "win32" ? { kind: "npm-global", prefix } : undefined,
         );

@@ -5,6 +5,14 @@ import type { DatabaseMigrationProgress } from "@t3tools/contracts";
 export const DATABASE_MIGRATIONS_STARTED_MESSAGE = "Running database migrations";
 export const DATABASE_MIGRATION_PROGRESS_MESSAGE = "Upgrading database";
 export const DATABASE_MIGRATIONS_FINISHED_MESSAGE = "Migrations ran successfully";
+export const DATABASE_MIGRATIONS_FAILED_MESSAGE = "Database migrations failed";
+
+function lastMigrationEnd(output: string): number {
+  return Math.max(
+    output.lastIndexOf(DATABASE_MIGRATIONS_FINISHED_MESSAGE),
+    output.lastIndexOf(DATABASE_MIGRATIONS_FAILED_MESSAGE),
+  );
+}
 
 const LONG_STEP_SUFFIX = ", long step";
 
@@ -18,7 +26,7 @@ export function isRunningDatabaseMigrations(output: string): boolean {
     Math.max(
       output.lastIndexOf(DATABASE_MIGRATIONS_STARTED_MESSAGE),
       output.lastIndexOf(DATABASE_MIGRATION_PROGRESS_MESSAGE),
-    ) > output.lastIndexOf(DATABASE_MIGRATIONS_FINISHED_MESSAGE)
+    ) > lastMigrationEnd(output)
   );
 }
 
@@ -27,7 +35,7 @@ export function databaseMigrationProgress(
   previous: DatabaseMigrationProgress | null = null,
 ): DatabaseMigrationProgress | null {
   if (!isRunningDatabaseMigrations(output)) {
-    return output.includes(DATABASE_MIGRATIONS_FINISHED_MESSAGE) ? null : previous;
+    return lastMigrationEnd(output) >= 0 ? null : previous;
   }
   const start = output.lastIndexOf(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   const step = output.lastIndexOf(DATABASE_MIGRATION_PROGRESS_MESSAGE);

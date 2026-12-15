@@ -143,6 +143,29 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+
+  const message = ThreadManagementService.withCreationProvenance(
+    {
+      type: "message.dispatch",
+      commandId: command.commandId,
+      threadId: command.threadId,
+      messageId: MessageId.make("message:thread-management:tagged"),
+      text: "Send work",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "agent",
+      creationSource: "mcp",
+      origin: "mcp_send",
+      clientTag: "mobile-tag",
+    },
+    { createdBy: "user", creationSource: "mobile" },
+  );
+  expect(message).toMatchObject({
+    createdBy: "user",
+    creationSource: "mobile",
+    origin: "human_mobile",
+    clientTag: "mobile-tag",
+  });
 });
 
 it.effect(

@@ -161,6 +161,7 @@ export const make = Effect.gen(function* () {
         }
         yield* orchestrator.dispatch({
           type: "message.dispatch",
+          origin: "recovery",
           // One compaction per completed run, even across duplicate events.
           commandId: CommandId.make(`server:idle-compact:${threadId}:${run.id}`),
           messageId: MessageId.make(`idle-compact:${threadId}:${run.id}`),

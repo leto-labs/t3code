@@ -8868,6 +8868,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly role: "user" | "assistant";
           readonly text: string;
           readonly workflowScript?: boolean;
+          readonly origin?: "workflow";
           readonly ordinal: number;
           readonly now: DateTime.Utc;
         }) {
@@ -8893,6 +8894,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             role: input.role,
             text: input.text,
             ...(input.workflowScript === undefined ? {} : { workflowScript: input.workflowScript }),
+            ...(input.origin === undefined ? {} : { origin: input.origin }),
             ordinal: input.ordinal,
             now: input.now,
           });
@@ -9020,6 +9022,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 threadId: childThreadId,
                 rootNodeId: childRootNodeId,
                 role: "user",
+                origin: "workflow",
                 text: prompt,
                 ordinal: 100,
                 now,

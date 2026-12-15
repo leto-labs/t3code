@@ -8,6 +8,7 @@ import {
   ThreadId,
   OrchestrationV2RunStatus,
   OrchestratorMcpClientRequestId,
+  OrchestrationV2ClientTag,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
@@ -58,6 +59,7 @@ const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
     threadId: Schema.optional(ThreadId),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     message: Schema.optional(Schema.String.check(Schema.isMaxLength(120000))),
+    clientTag: Schema.optional(OrchestrationV2ClientTag),
     attachments: Schema.Array(McpAttachmentInput).check(
       Schema.isMinLength(1),
       Schema.isMaxLength(8),

@@ -146,6 +146,7 @@ export function respondToApproval(
         threadId: ref.threadId,
         requestId,
         decision,
+        creationSource: "mobile",
         ...(feedback === undefined ? {} : { feedback }),
       },
     }),
@@ -192,6 +193,7 @@ export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput)
         threadId: ref.threadId,
         requestId: request.requestId,
         answers,
+        creationSource: "mobile",
         ...selection,
       },
     });

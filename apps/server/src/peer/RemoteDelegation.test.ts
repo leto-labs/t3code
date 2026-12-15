@@ -117,7 +117,7 @@ interface BoxThread {
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
   /** The first message the thread there was launched with. */
-  readonly message: Ref.Ref<string | null>;
+  readonly message: Ref.Ref<ThreadLaunch.ThreadLaunchInitialMessage | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
   readonly reply: Ref.Ref<string | null>;
   readonly error: Ref.Ref<string | null>;
@@ -173,7 +173,7 @@ const makeBoxThread = Effect.gen(function* () {
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
-    message: yield* Ref.make<string | null>(null),
+    message: yield* Ref.make<ThreadLaunch.ThreadLaunchInitialMessage | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
     error: yield* Ref.make<string | null>(null),
@@ -696,7 +696,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
               Ref.set(thread.launched, input.threadId!).pipe(
                 Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
                 Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
-                Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
+                Effect.andThen(Ref.set(thread.message, input.initialMessage ?? null)),
                 Effect.andThen(
                   Ref.set(thread.launchedWith, {
                     modelSelection: input.modelSelection,
@@ -1103,6 +1103,7 @@ const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>)
       },
       mode: "async",
       clientRequestId: "suite-on-box",
+      clientTag: "remote-task-tag",
     })
     .pipe(
       Effect.map((result) => {
@@ -1200,6 +1201,10 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
       // The box launched it in the project with the same repository.
       expect(yield* Ref.get(thread.launched)).toBe(delegated.remoteChild.threadId);
+      expect(yield* Ref.get(thread.message)).toMatchObject({
+        origin: "delegated_task",
+        clientTag: "remote-task-tag",
+      });
       // Its link opens the thread there, so the parent can mention it like any other.
       expect(delegated.link).toBe(
         `[Laptop parent](t3-thread://v2/${box.environmentId}/${delegated.remoteChild.threadId})`,
@@ -1570,7 +1575,7 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       const { taskId } = result.structuredContent as { taskId: NodeId };
       // The role reaches the thread there, as it does a child here.
-      expect(yield* Ref.get(thread.message)).toBe(
+      expect((yield* Ref.get(thread.message))?.text).toBe(
         "Act as the review sub-agent for this task.\n\nReview the diff.",
       );
 

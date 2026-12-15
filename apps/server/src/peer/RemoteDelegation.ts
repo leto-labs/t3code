@@ -377,6 +377,7 @@ const make = Effect.gen(function* () {
             ? { workspaceStrategy: { type: "worktree" as const, startFromOrigin: true } }
             : {}),
           message: task,
+          ...(input.clientTag === undefined ? {} : { clientTag: input.clientTag }),
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
           // The thread there shows it is this thread's subagent, with a way back.
           delegatedFrom: {

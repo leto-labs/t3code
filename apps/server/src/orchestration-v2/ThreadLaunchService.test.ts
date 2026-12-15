@@ -412,8 +412,28 @@ it.live("a run asked for a result stores what its agent submits once it fits the
       });
       const launched = yield* launches.launch({
         ...input,
-        initialMessage: { ...input.initialMessage!, outputSchema },
+        initialMessage: {
+          ...input.initialMessage!,
+          origin: "human_web",
+          clientTag: "launch-tag",
+          outputSchema,
+        },
       });
+      assert.include(launched.projection.messages[0], {
+        origin: "human_web",
+        clientTag: "launch-tag",
+      });
+      assert.include(launched.projection.runs[0], {
+        triggerOrigin: "human_web",
+        clientTag: "launch-tag",
+      });
+      assert.include(
+        launched.projection.turnItems.find((item) => item.type === "user_message"),
+        {
+          origin: "human_web",
+          clientTag: "launch-tag",
+        },
+      );
       const submit = (command: string, json: string) =>
         threads.submitRunOutput({
           threadId: launched.threadId,
