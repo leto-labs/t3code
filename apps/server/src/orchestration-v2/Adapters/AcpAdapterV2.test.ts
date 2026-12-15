@@ -81,6 +81,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import {
   AcpProviderCapabilitiesV2,
   acpPerTurnPromptUsage,
+  acpProviderTurnTokenUsage,
   acpScopedNativeId,
   acpPostSettleWakeEvidence,
   acpToolCallDiffPatch,
@@ -1107,7 +1108,7 @@ describe("AcpAdapterV2", () => {
         runtimePolicy,
       });
       const now = yield* DateTime.now;
-      const completedUsage = (ordinal: number) =>
+      const completedTurn = (ordinal: number) =>
         Effect.gen(function* () {
           yield* runtime.startTurn(
             makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now, ordinal }),
@@ -1122,17 +1123,22 @@ describe("AcpAdapterV2", () => {
             (event) =>
               event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
           );
-          return completed?.type === "provider_turn.updated"
-            ? completed.providerTurn.turnTokenUsage
-            : null;
+          return completed?.type === "provider_turn.updated" ? completed.providerTurn : null;
         });
-      assert.deepEqual(yield* completedUsage(1), {
+      const firstTurn = yield* completedTurn(1);
+      assert.deepEqual(firstTurn?.turnTokenUsage, {
         usageScope: "main_agent",
         usageStatus: "complete",
         hasSubagents: false,
         inputTokens: 60,
         outputTokens: 15,
       });
+      assert.equal(firstTurn?.tokenUsage?.usedTokens, 75);
+      assert.equal(firstTurn?.tokenUsage?.inputTokens, 60);
+      assert.equal(firstTurn?.tokenUsage?.outputTokens, 15);
+      assert.equal(firstTurn?.serviceTier, "standard");
+      assert.isDefined(firstTurn?.turnTiming);
+      assert.isAtLeast(firstTurn?.turnTiming?.apiCallCount ?? 0, 1);
       // Continuation attach: drains wake traffic and finalizes without ever
       // dispatching session/prompt, so it must report unavailable usage.
       yield* runtime.startTurn(
@@ -1164,17 +1170,58 @@ describe("AcpAdapterV2", () => {
           : null,
         { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
       );
+      assert.isUndefined(
+        continuation?.type === "provider_turn.updated"
+          ? continuation.providerTurn.tokenUsage
+          : undefined,
+      );
       // The continuation must not disturb the next real prompt's sample.
-      assert.deepEqual(yield* completedUsage(3), {
+      const thirdTurn = yield* completedTurn(3);
+      assert.deepEqual(thirdTurn?.turnTokenUsage, {
         usageScope: "main_agent",
         usageStatus: "complete",
         hasSubagents: false,
         inputTokens: 130,
         outputTokens: 30,
       });
+      assert.equal(thirdTurn?.tokenUsage?.usedTokens, 160);
       assert.equal(promptOrdinal, 2, "continuation turn must not dispatch session/prompt");
     }).pipe(Effect.provide(layerTest)),
   );
+  it("merges ACP contextUsage window and per-turn prompt counters into providerTurn tokenUsage", () => {
+    const updatedAt = DateTime.makeUnsafe("2026-12-03T10:00:00.000Z");
+    assert.isUndefined(
+      acpProviderTurnTokenUsage(
+        null,
+        { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
+        updatedAt,
+      ),
+    );
+    assert.deepEqual(
+      acpProviderTurnTokenUsage(
+        { usedTokens: 42_000, maxTokens: 1_000_000 },
+        {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          hasSubagents: false,
+          inputTokens: 40_000,
+          cachedInputTokens: 30_000,
+          outputTokens: 1_200,
+          reasoningTokens: 400,
+        },
+        updatedAt,
+      ),
+      {
+        usedTokens: 42_000,
+        maxTokens: 1_000_000,
+        inputTokens: 40_000,
+        cachedInputTokens: 30_000,
+        outputTokens: 1_200,
+        reasoningOutputTokens: 400,
+        updatedAt: "2026-12-03T10:00:00.000Z",
+      },
+    );
+  });
   it.live("fails an end_turn the outcome check rejects and restarts before the next turn", () =>
     Effect.gen(function* () {
       const checking = yield* Deferred.make<void>();
@@ -5797,8 +5844,23 @@ describe("AcpAdapterV2", () => {
         requestId: pending.runtimeRequest.id,
         decision: "accept",
       });
-      const [approved] = yield* harness.terminals(1);
-      assert.equal(approved?.status, "completed");
+      const completedTurnEvents = Array.from(
+        yield* harness.runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+        ),
+      );
+      const completedTurn = completedTurnEvents.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      const terminal = completedTurnEvents.findLast((event) => event.type === "turn.terminal");
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      assert.equal(completedTurn?.type, "provider_turn.updated");
+      if (completedTurn?.type === "provider_turn.updated") {
+        assert.equal(completedTurn.providerTurn.turnTiming?.userWaitMs, 3_600_000);
+        assert.equal(completedTurn.providerTurn.turnTiming?.inferenceMs, 0);
+      }
       assert.lengthOf(harness.natives, 1);
     }).pipe(Effect.provide(layerTest)),
   );
@@ -10932,6 +10994,120 @@ describe("AcpAdapterV2", () => {
           Stream.runDrain,
         );
         assert.notInclude(prompts.at(-1) ?? "", "external_mcp_app_item-1");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live(
+    "declines a delegated-completion native flavor.steering call when the prompt wire settles unread",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const steerSent = yield* Deferred.make<void>();
+        const promptStarted = yield* Deferred.make<void>();
+        const promptGate = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+        const instanceId = ProviderInstanceId.make("acp-test-native-steer-delegated-decline");
+        const threadId = ThreadId.make("thread-acp-native-steer-delegated-decline");
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          selfInvocation,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: {
+              ...AcpProviderCapabilitiesV2,
+              turns: {
+                ...AcpProviderCapabilitiesV2.turns,
+                supportsActiveSteering: true,
+              },
+            },
+            steering: {
+              send: () =>
+                Deferred.succeed(steerSent, undefined).pipe(Effect.as("steer-unread-delegated-1")),
+              injectedSteerId: () => undefined,
+            },
+            makeRuntime: makeMockRuntime({
+              childProcessSpawner,
+              mockAgentPath,
+              wrapRuntime: (runtime) => ({
+                ...runtime,
+                prompt: (_payload, promptOptions) =>
+                  Effect.gen(function* () {
+                    if (promptOptions?.dispatched) {
+                      yield* Deferred.succeed(promptOptions.dispatched, undefined);
+                    }
+                    yield* Deferred.succeed(promptStarted, undefined);
+                    return yield* Deferred.await(promptGate);
+                  }),
+              }),
+            }),
+          },
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-native-steer-decline"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const sessionId = providerThread.nativeThreadRef!.nativeId;
+        const turnInput = makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+          ordinal: 1,
+          messageText: "Start native turn",
+        });
+        yield* runtime.startTurn(turnInput);
+        yield* Deferred.await(promptStarted);
+
+        const steerFiber = yield* Effect.forkScoped(
+          runtime
+            .steerTurn({
+              threadId,
+              runId: turnInput.runId,
+              providerThread,
+              providerTurnId: idAllocator.derive.providerTurn({
+                driver: ACP_TEST_DRIVER,
+                nativeTurnId: acpScopedNativeId(instanceId, `${sessionId}:turn:1`),
+              }),
+              isDelegatedCompletion: true,
+              message: {
+                messageId: MessageId.make("message-native-steer-delegated"),
+                text: "Delegated task completed",
+                attachments: [],
+                createdBy: "agent",
+                creationSource: "server",
+              },
+            })
+            .pipe(Effect.exit),
+        );
+        yield* Deferred.await(steerSent);
+        yield* Deferred.succeed(promptGate, { stopReason: "end_turn" });
+        const exit = yield* Fiber.join(steerFiber);
+        assert.isTrue(Exit.isFailure(exit));
+        if (Exit.isFailure(exit)) {
+          const failure = Cause.squash(exit.cause);
+          assert.equal(
+            typeof failure === "object" && failure !== null && "_tag" in failure
+              ? failure._tag
+              : undefined,
+            "ProviderAdapterSteerDeclinedError",
+          );
+        }
       }).pipe(Effect.provide(layerTest)),
   );
 });

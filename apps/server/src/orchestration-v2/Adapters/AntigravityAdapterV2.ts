@@ -47,11 +47,12 @@ import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTur
 import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
+  antigravityCommandOutlivesPrompt,
+  antigravityDetachedScheduleTool,
   antigravitySwarmAddChildSessionId,
   antigravitySwarmAddModel,
   antigravityToolMayChangeOutlivingSubagents,
   antigravityToolOutlivesPrompt,
-  antigravityCommandOutlivesPrompt,
   antigravitySubagentOutput,
   classifyAntigravitySubagentToolCall,
   createAntigravityPromptSteerBoundary,
@@ -326,8 +327,13 @@ export function makeAntigravityAcpAdapterFlavor(
     wakeOnDetachedRequest: true,
     replyEndsWithUsageUpdate: true,
     toolOutlivesPrompt: antigravityToolOutlivesPrompt,
-    // agy sometimes loses the terminal update or wake for a background command, which would
-    // hold the turn in Working forever. 30 minutes still leaves long commands room.
+    toolContinuesDetached: antigravityDetachedScheduleTool,
+    // agy ACP holds `session/prompt` open for non-daemon native `schedule` calls, blocking queued turns.
+    cancelDetachedScheduleHold: {
+      grace: "30 seconds",
+    },
+    // agy sometimes loses the terminal update or wake for a background command or short schedule,
+    // which would hold the turn in Working forever. 30 minutes still leaves long commands room.
     postSettleCommandHold: {
       timeout: "30 minutes",
       isCommand: antigravityCommandOutlivesPrompt,
@@ -384,8 +390,10 @@ export function makeAntigravityAcpAdapterFlavor(
     compactViaAdvertisedCommand: true,
     requiresSignIn: isAntigravitySignInRequiredError,
     checksVersionAtHandshake: true,
-    // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
+    // Antigravity can leave a prompt open without updates; long tools and approvals pause this,
+    // with a finite ceiling on silent tool/subagent holds so a wedged tool cannot stall forever.
     promptInactivityTimeout: "15 minutes",
+    promptInactivityMaxToolPause: "60 minutes",
     reportsPerTurnPromptUsage: true,
     geminiPromptUsage: true,
     ...(profileDirectory === undefined
