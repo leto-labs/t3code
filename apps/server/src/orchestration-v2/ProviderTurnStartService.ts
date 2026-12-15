@@ -3016,12 +3016,13 @@ export const layer: Layer.Layer<
         if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
         // Another client is still writing to the native thread, the provider may have resumed it
         // without answering, or it is an import with nothing to carry over. A fresh session would
-        // split the conversation.
+        // split the conversation, and a usage limit would bypass quota recovery.
         if (
           resumed._tag === "Failure" &&
           (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
             requireExistingSession ||
-            outcomeUnknown(resumed.failure))
+            outcomeUnknown(resumed.failure) ||
+            makeProviderFailure({ cause: resumed.failure }).class === "usage_limit")
         ) {
           return yield* loadFromProvider(Effect.fail(resumed.failure));
         }

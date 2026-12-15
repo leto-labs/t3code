@@ -1465,6 +1465,24 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
       runtimeInstructions: Schema.optional(Schema.String),
     }),
   ),
+  /** Per-model Claude `modelUsage` totals at `turnOrdinal`, carried across `--resume`. */
+  claudeModelLedger: Schema.optional(
+    Schema.Struct({
+      turnOrdinal: PositiveInt,
+      scope: Schema.Literals(["fresh", "cumulative", "process", "unknown"]),
+      claudeCodeVersion: Schema.optional(TrimmedNonEmptyString),
+      lastMessageUuid: Schema.optional(TrimmedNonEmptyString),
+      models: Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          inputTokens: NonNegativeInt,
+          outputTokens: NonNegativeInt,
+          cachedInputTokens: Schema.optional(NonNegativeInt),
+          cacheCreationTokens: Schema.optional(NonNegativeInt),
+        }),
+      ),
+    }),
+  ),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;

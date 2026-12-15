@@ -18,6 +18,7 @@ import {
   ProviderDriverKind,
 } from "@t3tools/contracts/providerInstance";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -48,6 +49,14 @@ export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
 export const CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL =
   "Claude provider query ended before the turn could start.";
 export const CLAUDE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CLAUDE_PROVIDER);
+
+export const CLAUDE_USAGE_LIMIT_PAUSE_ITEM = "usage-limit:";
+
+/** The notice for a turn Claude Code holds open until a spent usage window resets. */
+export const isClaudeUsageLimitPause = (event: ProviderAdapter.ProviderAdapterEvent): boolean =>
+  event.type === "turn_item.updated" &&
+  event.turnItem.type === "system_notice" &&
+  event.turnItem.nativeItemRef?.nativeId?.startsWith(CLAUDE_USAGE_LIMIT_PAUSE_ITEM) === true;
 
 export const ClaudeProviderCapabilities = {
   sessions: {

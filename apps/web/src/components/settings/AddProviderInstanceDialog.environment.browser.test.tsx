@@ -232,6 +232,32 @@ describe("AddProviderInstanceDialog environment routing", () => {
     });
   });
 
+  it("creates Claude Auto as a Claude instance that lists its accounts", async () => {
+    setup();
+    settingsHooks.read.mockReturnValue({
+      providerInstances: {
+        claudeAgent_claude_work: { driver: "claudeAgent", displayName: "Work" },
+      },
+    });
+    await using _screen = await render(dialog());
+    await choose("Claude Auto");
+    await click("Next");
+    await act(async () =>
+      document.querySelector<HTMLElement>('[aria-label="Include Work in Claude Auto"]')!.click(),
+    );
+    await click("Add provider");
+    expect(settingsHooks.mutate).toHaveBeenCalledWith({
+      operation: "create",
+      instanceId: "claude_auto",
+      instance: {
+        driver: "claudeAgent",
+        enabled: true,
+        displayName: "Claude Auto",
+        config: { autoPoolMemberIds: ["claudeAgent_claude_work"] },
+      },
+    });
+  });
+
   it("awaits an atomic create before closing and retains prepared ACP metadata", async () => {
     setup();
     const mutation = deferred<{ readonly _tag: "Success"; readonly value: unknown }>();

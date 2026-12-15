@@ -1,5 +1,15 @@
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { autoPoolMemberRejection, autoPoolOwnerId } from "@t3tools/contracts/settings";
+import {
+  defaultInstanceIdForDriver,
+  type ProviderDriverKind,
+  type ProviderInstanceConfigMap,
+  type ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
+import {
+  autoPoolMemberRejection,
+  autoPoolOwnerId,
+  resolveProviderInstanceEnabled,
+  readAutoPools,
+} from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -52,3 +62,24 @@ export const reserveAutoPoolMember = Effect.fn("reserveAutoPoolMember")(function
       ),
   } satisfies ProviderAdapter.ProviderAdapter["Service"];
 });
+
+export function currentAutoPool(
+  instances: ProviderInstanceConfigMap,
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+) {
+  const entry = instances[instanceId];
+  if (entry?.driver !== driver || !resolveProviderInstanceEnabled(entry)) return undefined;
+  const pool = readAutoPools({ [instanceId]: entry })[0];
+  if (
+    !pool ||
+    pool.memberIds.includes(instanceId) ||
+    new Set(pool.memberIds).size !== pool.memberIds.length
+  )
+    return undefined;
+  const defaultId = defaultInstanceIdForDriver(driver);
+  return {
+    ...pool,
+    memberIds: pool.memberIds.filter((id) => id === defaultId || Object.hasOwn(instances, id)),
+  };
+}
