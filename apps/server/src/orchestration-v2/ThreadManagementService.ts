@@ -1562,6 +1562,10 @@ const make = Effect.gen(function* () {
           if (wakesAreOthers) dropped.add(run.id);
           continue;
         }
+        if (run.safeguardsContinuationOfRunId !== undefined) {
+          if (dropped.has(run.safeguardsContinuationOfRunId)) dropped.add(run.id);
+          continue;
+        }
         const own = messagesByRun.get(run.id) ?? [];
         const wakes = own.flatMap((message) => {
           if (message.delegatedCompletion !== undefined) {
@@ -1802,7 +1806,8 @@ const make = Effect.gen(function* () {
             (input.runId !== undefined &&
               stored.event.payload.userMessageId === selectedRun.userMessageId) ||
             (input.runId === undefined && stored.event.payload.ordinal < selectedRun.ordinal) ||
-            stored.event.payload.restartContinuationOfRunId !== undefined,
+            stored.event.payload.restartContinuationOfRunId !== undefined ||
+            stored.event.payload.safeguardsContinuationOfRunId !== undefined,
         ),
       ),
       Stream.merge(

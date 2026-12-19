@@ -273,7 +273,11 @@ import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
-import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import {
+  planInteractiveQueueInsertion,
+  isAutomaticCompletionRun,
+  queuedRunsInDeliveryOrder,
+} from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
@@ -8806,8 +8810,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: {
-      readonly preserveQueueHold: boolean;
+      readonly preserveQueueHold?: boolean;
       readonly askingProviderThreadId?: ProviderThreadId | undefined;
+      readonly skipMessageQuestionSupersession?: boolean;
     },
   ) {
     const origin = deriveOrchestrationV2MessageOrigin(command);
@@ -9697,6 +9702,88 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    if (
+      options?.skipMessageQuestionSupersession !== true &&
+      (command.createdBy === "user" || command.creationSource === "mcp") &&
+      !automaticWake &&
+      !isNativeMaintenanceCommand(command) &&
+      command.idleCompaction === undefined &&
+      command.manualContinuationOfRunId === undefined &&
+      command.usageLimitContinuationOfRunId === undefined &&
+      command.restartContinuationOfRunId === undefined &&
+      command.steerFollowUpOfRunId === undefined
+    ) {
+      // Sending a follow-up or steering message supersedes open message-backed questions
+      // that were not answered through runtime-request.respond.
+      const openQuestions = projection.runtimeRequests.filter(
+        (request) =>
+          request.status === "pending" &&
+          request.kind === "user_input" &&
+          request.responseCapability.type === "message",
+      );
+      if (openQuestions.length > 0) {
+        const now = yield* DateTime.now;
+        const emitEvent = emit(events, command);
+        const questionItems = (yield* loadProjectionForCommand(command, ["turnItems"], {
+          turnItemTypes: ["user_input_request"],
+          turnItemStatuses: ["waiting"],
+        })).turnItems;
+        // A fresh scheduled run asked from its own session, which this message does not reach.
+        const askedElsewhere = new Set(
+          questionItems.flatMap((item) =>
+            item.type === "user_input_request" &&
+            askingScheduledSession(projection, item.providerThreadId ?? undefined) !== undefined
+              ? [item.requestId]
+              : [],
+          ),
+        );
+        const supersededQuestions = openQuestions.filter(
+          (request) => !askedElsewhere.has(request.id),
+        );
+        const supersededIds = new Set(supersededQuestions.map((request) => request.id));
+        for (const request of supersededQuestions) {
+          const requestNode = projection.nodes.find((candidate) => candidate.id === request.nodeId);
+          yield* emitEvent({
+            type: "runtime-request.updated",
+            threadId: command.threadId,
+            ...(requestNode?.runId == null ? {} : { runId: requestNode.runId }),
+            nodeId: request.nodeId,
+            occurredAt: now,
+            payload: {
+              ...request,
+              status: "resolved",
+              decision: "cancel",
+              resolvedAt: now,
+            },
+          });
+          if (
+            requestNode !== undefined &&
+            ["pending", "running", "waiting"].includes(requestNode.status)
+          ) {
+            yield* emitEvent({
+              type: "node.updated",
+              threadId: command.threadId,
+              ...(requestNode.runId === null ? {} : { runId: requestNode.runId }),
+              nodeId: requestNode.id,
+              occurredAt: now,
+              payload: { ...requestNode, status: "cancelled", completedAt: now },
+            });
+          }
+        }
+        for (const item of questionItems) {
+          if (item.type !== "user_input_request" || !supersededIds.has(item.requestId)) continue;
+          yield* emitEvent({
+            type: "turn-item.updated",
+            threadId: command.threadId,
+            ...(item.runId === null ? {} : { runId: item.runId }),
+            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+            occurredAt: now,
+            payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+          });
+        }
+        projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+      }
+    }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({
@@ -9990,7 +10077,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
               })
               .pipe(mapDispatchError(command)));
-      let steerFollowUpQueuePosition: number | undefined;
+      let insertedQueuePosition: number | undefined;
+      let interactiveInsertion: ReturnType<typeof planInteractiveQueueInsertion>;
       if (command.steerFollowUpAfterRunOrdinal !== undefined) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
         const steerOrdinal = existingItem?.ordinal ?? -1;
@@ -10000,7 +10088,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             item.type === "user_message" && item.ordinal < steerOrdinal ? [item.messageId] : [],
           ),
         );
-        steerFollowUpQueuePosition =
+        insertedQueuePosition =
           Math.max(
             0,
             ...projection.runs
@@ -10012,6 +10100,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               )
               .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
           ) + 1;
+      } else if (
+        queuedRunStop === undefined &&
+        command.scheduledTaskId === undefined &&
+        command.delegatedCompletion === undefined &&
+        command.notification === undefined &&
+        command.restartContinuationOfRunId === undefined &&
+        command.usageLimitContinuationOfRunId === undefined &&
+        command.idleCompaction === undefined &&
+        command.creationSource !== "provider"
+      ) {
+        const queuedRuns = projection.runs.filter((candidate) => candidate.status === "queued");
+        if (queuedRuns.length > 0) {
+          const queuedMessages = yield* projectionStore
+            .getMessagesById(
+              command.threadId,
+              queuedRuns.map((run) => run.userMessageId),
+            )
+            .pipe(mapDispatchError(command));
+          interactiveInsertion = planInteractiveQueueInsertion(
+            { runs: queuedRuns, messages: [...queuedMessages.values()] },
+            now,
+          );
+          insertedQueuePosition = interactiveInsertion?.queuePosition;
+        }
       }
       const run: OrchestrationV2Run = {
         id: runId,
@@ -10040,7 +10152,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuePosition:
           queuedRunStop !== undefined
             ? 1
-            : (steerFollowUpQueuePosition ??
+            : (insertedQueuePosition ??
               Math.max(
                 0,
                 ...projection.runs
@@ -10141,13 +10253,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: run,
       });
-      if (steerFollowUpQueuePosition !== undefined) {
+      if (insertedQueuePosition !== undefined) {
         for (const queued of projection.runs) {
-          if (
-            queued.status !== "queued" ||
-            (queued.queuePosition ?? queued.ordinal) < steerFollowUpQueuePosition
-          )
-            continue;
+          if (queued.status !== "queued") continue;
+          const previousPosition = queued.queuePosition ?? queued.ordinal;
+          const queuePosition =
+            interactiveInsertion !== undefined
+              ? interactiveInsertion.positionUpdates.get(queued.id)
+              : previousPosition >= insertedQueuePosition
+                ? previousPosition + 1
+                : undefined;
+          if (queuePosition === undefined) continue;
           yield* emitEvent({
             type: "run.updated",
             threadId: command.threadId,
@@ -10157,7 +10273,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: {
               ...queued,
               ...(heldRunsToRelease.includes(queued) ? { queueHeld: false } : {}),
-              queuePosition: (queued.queuePosition ?? queued.ordinal) + 1,
+              queuePosition,
             },
           });
         }
@@ -14333,6 +14449,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchMessage(answer, events, effects, {
           preserveQueueHold: true,
           askingProviderThreadId: approvalTurnItem?.providerThreadId ?? undefined,
+          skipMessageQuestionSupersession: true,
         });
         return yield* recordSubagentFollowup(answer, events, requestNode?.runId ?? undefined).pipe(
           mapDispatchError(answer),
@@ -21381,8 +21498,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));
       },
     ),
-    awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
-      return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
+    awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function* (run) {
+      yield* effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: dispatchWithReceipt,
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
