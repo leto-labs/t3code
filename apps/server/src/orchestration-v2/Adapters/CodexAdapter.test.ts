@@ -198,6 +198,50 @@ describe("CodexAdapter runtime policy", () => {
     assert.equal(params.config.model_reasoning_effort, "low");
   });
 
+  it("gives a thread's shell and stdio MCP servers its claim and identity variables", () => {
+    const build = (thread: string) =>
+      CodexAdapter.codexThreadRuntimeParams({
+        threadId: ThreadId.make(thread),
+        mcpSession: {
+          environmentId: EnvironmentId.make("test"),
+          threadId: ThreadId.make("thread-claimed"),
+          providerSessionId: "provider-session-claimed",
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test",
+          identityAssertion: { url: "http://127.0.0.1:43123/identity", token: "identity-token" },
+          browserToolsAvailable: true,
+        },
+        mcpServerNames: { stdio: ["tools"], all: ["tools"], defaultCompactLimit: false },
+        ...(thread === "thread-claimed"
+          ? {
+              delegation: { beadId: "bead-1", dispatchRequestId: "dispatch-1" },
+              claimEnvironment: { T3CODE_CLAIM_CREDENTIAL: "claim-secret" },
+            }
+          : {}),
+        backgroundCompaction: false,
+        lateBackgroundCompaction: false,
+      }).config;
+    const expected = {
+      T3CODE_THREAD_ID: "thread-claimed",
+      T3CODE_BEAD_ID: "bead-1",
+      T3CODE_DISPATCH_REQUEST_ID: "dispatch-1",
+      T3CODE_CLAIM_CREDENTIAL: "claim-secret",
+      T3CODE_IDENTITY_ASSERTION_URL: "http://127.0.0.1:43123/identity",
+      T3CODE_IDENTITY_ASSERTION_TOKEN: "identity-token",
+    };
+    const claimed = build("thread-claimed");
+    const sibling = build("thread-sibling");
+    for (const [key, value] of Object.entries(expected)) {
+      assert.equal(claimed[`shell_environment_policy.set.${key}`], value);
+      assert.equal(claimed[`mcp_servers.tools.env.${key}`], value);
+      if (key === "T3CODE_THREAD_ID") continue;
+      assert.notProperty(sibling, `shell_environment_policy.set.${key}`);
+      assert.notProperty(sibling, `mcp_servers.tools.env.${key}`);
+    }
+    assert.equal(sibling["shell_environment_policy.set.T3CODE_THREAD_ID"], "thread-sibling");
+  });
+
   it.effect.each([false, true])(
     "selects native collaboration modes without prompt overrides with hasT3Mcp=%s",
     (hasT3Mcp) =>
