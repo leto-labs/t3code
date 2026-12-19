@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Exercise Node PEM keys and the promise-based loaders against real files.
 import {
   ManagedLaunchCreateRequest,
+  ManagedLaunchReviewCreateRequest,
+  ManagedLaunchReviewVerdictCredentialKind,
   ManagedLaunchSignedEnvelope,
   ManagedLaunchStartGrantKind,
   ManagedLaunchIdentityAssertionKind,
@@ -12,19 +14,23 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import { expect, it } from "vite-plus/test";
+import reviewFixture from "../../../../packages/contracts/src/__fixtures__/managedLaunchReviewV1Vectors.json" with { type: "json" };
 import fixture from "../../../../packages/contracts/src/__fixtures__/managedLaunchV1Vectors.json" with { type: "json" };
 import {
   computeDaemonPayloadDigest,
   computeManualPayloadDigest,
+  computeReviewPayloadDigest,
   decodeClaimCredentialEnv,
   encodeClaimCredentialEnv,
   isClaimSigningKeyIsolated,
   issueManagedLaunchIdentityAssertion,
+  issueManagedLaunchReviewVerdictCredential,
   loadManagedLaunchTrustStore,
   sha256Prefixed,
   loadHostClaimSigningKey,
   signManagedLaunchEnvelope,
   verifyManagedLaunchEnvelope,
+  verifyManagedLaunchReviewStartGrant,
   verifyManagedLaunchStartGrant,
 } from "./Signing.ts";
 
@@ -217,6 +223,7 @@ it.each(["inline", "external"] as const)(
       expect(await verifyGrant()).toBe(true);
       expect(await loadManagedLaunchTrustStore(policyFilePath, pubkeysFilePath)).toEqual({
         ...policy,
+        approvedGitSources: {},
         keys: { [ledger.kid]: ledger.publicKeyBase64Url },
       });
       await writeKeys({});
@@ -310,4 +317,216 @@ it("issues a fresh nonce and a signed 60-second identity assertion", () => {
       publicKeyBase64Url: host.publicKeyBase64Url,
     }),
   ).toBe(true);
+});
+
+const { reviewMinimal, reviewWithOptionals, reviewVerdictCredential, reviewIdentityAssertion } =
+  reviewFixture;
+const decodeReviewRequest = Schema.decodeUnknownSync(ManagedLaunchReviewCreateRequest);
+
+it("verifies and regenerates all shared review signatures and digests", () => {
+  for (const [vector, key] of [
+    [reviewMinimal, ledger],
+    [reviewWithOptionals, ledger],
+    [reviewVerdictCredential, host],
+    [reviewIdentityAssertion, host],
+  ] as const) {
+    const { kind, kid, payload } = decode(vector.envelope);
+    expect(
+      verifyManagedLaunchEnvelope({
+        envelope: vector.envelope,
+        expectedKind: kind,
+        publicKeyBase64Url: key.publicKeyBase64Url,
+      }),
+    ).toBe(true);
+    expect(
+      signManagedLaunchEnvelope({
+        kind,
+        kid,
+        payload,
+        privateKeySeed: Buffer.from(key.seedHex, "hex"),
+      }),
+    ).toEqual(vector.envelope);
+  }
+  for (const vector of [reviewMinimal, reviewWithOptionals]) {
+    expect(sha256Prefixed(vector.brief)).toBe(vector.input.briefSha256);
+    expect(sha256Prefixed(vector.canonicalPayloadJson)).toBe(vector.payloadDigest);
+    const request = decodeReviewRequest({
+      ...vector.input,
+      brief: vector.brief,
+      verdictToken: "example-verdict-token",
+      startGrant: vector.envelope,
+    });
+    expect(computeReviewPayloadDigest(request)).toBe(vector.payloadDigest);
+    expect(computeReviewPayloadDigest({ ...request, brief: "changed" } as typeof request)).toBe(
+      vector.payloadDigest,
+    );
+    expect(vector.envelope.payload.payloadDigest).toBe(vector.payloadDigest);
+  }
+  const request = decodeReviewRequest({
+    ...reviewMinimal.explicitDefaultsInput,
+    brief: reviewMinimal.brief,
+    verdictToken: "example-verdict-token",
+    startGrant: reviewMinimal.envelope,
+  });
+  expect(computeReviewPayloadDigest(request)).toBe(reviewMinimal.payloadDigest);
+  for (const patch of [
+    { executionProfile: "read_only_docs" as const },
+    { reviewSubject: { ...request.reviewSubject, handoffRev: 2 } },
+    { reviewSubject: { ...request.reviewSubject, reviewDepth: "deep" as const } },
+    { fetchSourceIds: ["example-source"] },
+    { verdictDeadline: "2026-01-02T04:04:06Z" },
+  ]) {
+    expect(computeReviewPayloadDigest({ ...request, ...patch })).not.toBe(
+      reviewMinimal.payloadDigest,
+    );
+  }
+});
+
+it("verifies review start grants only under their own kind", async () => {
+  const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "managed-launch-"));
+  try {
+    const policyFilePath = NodePath.join(directory, "policy.json");
+    const { projectId } = reviewMinimal.envelope.payload;
+    await NodeFSP.writeFile(
+      policyFilePath,
+      JSON.stringify({
+        keys: { [ledger.kid]: ledger.publicKeyBase64Url },
+        projects: { [projectId]: { activeKeyIds: [ledger.kid] } },
+      }),
+    );
+    const trust = await loadManagedLaunchTrustStore(policyFilePath);
+    for (const vector of [reviewMinimal, reviewWithOptionals]) {
+      expect(
+        verifyManagedLaunchReviewStartGrant({ trust, envelope: vector.envelope, projectId }),
+      ).toBe(true);
+      expect(verifyManagedLaunchStartGrant({ trust, envelope: vector.envelope, projectId })).toBe(
+        false,
+      );
+    }
+    expect(
+      verifyManagedLaunchReviewStartGrant({
+        trust,
+        envelope: daemonMinimal.envelope,
+        projectId: daemonMinimal.envelope.payload.projectId,
+      }),
+    ).toBe(false);
+    expect(
+      verifyManagedLaunchReviewStartGrant({
+        trust,
+        envelope: reviewMinimal.envelope,
+        projectId: "other-project",
+      }),
+    ).toBe(false);
+    expect(
+      verifyManagedLaunchReviewStartGrant({
+        trust,
+        envelope: {
+          ...reviewMinimal.envelope,
+          payload: { ...reviewMinimal.envelope.payload, handoffRev: 2 },
+        },
+        projectId,
+      }),
+    ).toBe(false);
+    expect(
+      verifyManagedLaunchReviewStartGrant({
+        trust: { ...trust, projects: { [projectId]: { activeKeyIds: [] } } },
+        envelope: reviewMinimal.envelope,
+        projectId,
+      }),
+    ).toBe(false);
+  } finally {
+    await NodeFSP.rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("issues a fresh managed_review verdict credential", () => {
+  const { threadOrigin, nonce, issuedAt, ...identity } = reviewVerdictCredential.input;
+  const input = {
+    identity: { ...identity, reviewDepth: "light" as const },
+    kid: host.kid,
+    privateKeySeed: Buffer.from(host.seedHex, "hex"),
+    nowMs: Date.parse(issuedAt),
+  };
+  const envelope = issueManagedLaunchReviewVerdictCredential(input);
+  expect(envelope.kind).toBe(ManagedLaunchReviewVerdictCredentialKind);
+  expect(envelope.payload.threadOrigin).toBe(threadOrigin);
+  expect(envelope.payload.issuedAt).toBe(issuedAt);
+  expect(envelope.payload.nonce).not.toBe(nonce);
+  expect(Buffer.from(envelope.payload.nonce, "base64url")).toHaveLength(16);
+  expect(envelope.payload.nonce).not.toBe(
+    issueManagedLaunchReviewVerdictCredential(input).payload.nonce,
+  );
+  expect(
+    verifyManagedLaunchEnvelope({
+      envelope,
+      expectedKind: ManagedLaunchReviewVerdictCredentialKind,
+      publicKeyBase64Url: host.publicKeyBase64Url,
+    }),
+  ).toBe(true);
+  expect(
+    verifyManagedLaunchEnvelope({
+      envelope,
+      expectedKind: ManagedLaunchIdentityAssertionKind,
+      publicKeyBase64Url: host.publicKeyBase64Url,
+    }),
+  ).toBe(false);
+});
+
+it("normalizes approved git sources and rejects unsafe URLs", async () => {
+  const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "managed-launch-"));
+  try {
+    const policyFilePath = NodePath.join(directory, "policy.json");
+    const load = async (policy: unknown) => {
+      await NodeFSP.writeFile(policyFilePath, JSON.stringify(policy));
+      return loadManagedLaunchTrustStore(policyFilePath);
+    };
+    const trust = await load({
+      approvedGitSources: {
+        upstream: "https://example.test/upstream.git",
+        mirror: { url: "git@example.test:mirror.git" },
+      },
+      projects: {
+        "example-project": {
+          activeKeyIds: [],
+          approvedGitSources: { fork: { url: "/srv/git/fork.git" } },
+        },
+        "plain-project": { activeKeyIds: [] },
+      },
+    });
+    expect(trust.approvedGitSources).toEqual({
+      upstream: "https://example.test/upstream.git",
+      mirror: "git@example.test:mirror.git",
+    });
+    expect(trust.projects["example-project"]?.approvedGitSources).toEqual({
+      fork: "/srv/git/fork.git",
+    });
+    expect(trust.projects["plain-project"]).toEqual({ activeKeyIds: [] });
+    for (const url of [
+      "",
+      " ",
+      " https://example.test/a.git",
+      "-uhttps://example.test",
+      "--upload-pack=evil",
+      "https://example.test/a b.git",
+      "https://example.test/a\tb.git",
+      "https://example.test/a\nb.git",
+      "https://example.test/a\u0000b.git",
+      "ext::sh -c evil",
+      "EXT::sh",
+    ]) {
+      await expect(load({ approvedGitSources: { bad: url }, projects: {} })).rejects.toThrow();
+      await expect(load({ approvedGitSources: { bad: { url } }, projects: {} })).rejects.toThrow();
+      await expect(
+        load({ projects: { p: { activeKeyIds: [], approvedGitSources: { bad: url } } } }),
+      ).rejects.toThrow();
+    }
+    await expect(
+      load({
+        approvedGitSources: { bad: { url: "https://example.test", ref: "x" } },
+        projects: {},
+      }),
+    ).rejects.toThrow();
+  } finally {
+    await NodeFSP.rm(directory, { recursive: true, force: true });
+  }
 });

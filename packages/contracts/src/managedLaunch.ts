@@ -94,6 +94,23 @@ const gitName = Schema.String.check(
 export const ManagedLaunchStartGrantKind = "t3.start_grant.v1";
 export const ManagedLaunchClaimCredentialKind = "t3.claim_credential.v1";
 export const ManagedLaunchIdentityAssertionKind = "t3.identity_assertion.v1";
+export const ManagedLaunchReviewStartGrantKind = "t3.review_start_grant.v1";
+export const ManagedLaunchReviewVerdictCredentialKind = "t3.review_verdict_credential.v1";
+
+export const ManagedLaunchReviewDepth = Schema.Literals(["light", "deep"]);
+export const ManagedLaunchReviewExecutionProfile = Schema.Literals(["read_only", "read_only_docs"]);
+export type ManagedLaunchReviewExecutionProfile = typeof ManagedLaunchReviewExecutionProfile.Type;
+
+const hasOrderedReviewDeadlines = ({
+  startDeadline,
+  verdictDeadline,
+}: {
+  readonly startDeadline: string;
+  readonly verdictDeadline: string;
+}) => Date.parse(startDeadline) <= Date.parse(verdictDeadline);
+const orderedReviewDeadlines = Schema.makeFilter(hasOrderedReviewDeadlines, {
+  message: "Review startDeadline must not be after verdictDeadline.",
+});
 
 const startGrantPayload = strict(
   Schema.Struct({
@@ -126,7 +143,10 @@ const identityAssertionPayload = strict(
   Schema.Struct({
     environmentId: id,
     threadId: id,
-    threadOrigin: Schema.Union([managedOrigin, Schema.Literals(["delegated", "interactive"])]),
+    threadOrigin: Schema.Union([
+      managedOrigin,
+      Schema.Literals(["managed_review", "delegated", "interactive"]),
+    ]),
     beadId: Schema.optionalKey(OrchestrationV2BeadId),
     dispatchRequestId: Schema.optionalKey(OrchestrationV2DispatchRequestId),
     nonce,
@@ -139,6 +159,39 @@ const identityAssertionPayload = strict(
         Date.parse(expiresAt) - Date.parse(issuedAt) === MANAGED_LAUNCH_IDENTITY_ASSERTION_TTL_MS,
     ),
   ),
+);
+
+const reviewVerdictCredentialPayload = strict(
+  Schema.Struct({
+    environmentId: id,
+    threadId: id,
+    threadOrigin: Schema.Literal("managed_review"),
+    ...dispatchFields,
+    handoffCommit: baseSha,
+    handoffRev: sequence,
+    reviewDepth: ManagedLaunchReviewDepth,
+    nonce,
+    issuedAt: ManagedLaunchUtcTimestamp,
+  }),
+);
+
+const reviewStartGrantPayload = strict(
+  Schema.Struct({
+    ledgerId: id,
+    projectId: id,
+    ...dispatchFields,
+    handoffCommit: baseSha,
+    handoffRev: sequence,
+    reviewDepth: ManagedLaunchReviewDepth,
+    executionProfile: ManagedLaunchReviewExecutionProfile,
+    environmentId: id,
+    storeEpoch: id,
+    launchPath: Schema.Literal("daemon"),
+    startDeadline: ManagedLaunchUtcTimestamp,
+    verdictDeadline: ManagedLaunchUtcTimestamp,
+    payloadDigest: ManagedLaunchSha256,
+    issuedAt: ManagedLaunchUtcTimestamp,
+  }).check(orderedReviewDeadlines),
 );
 
 const envelope = <K extends string, P extends Schema.Top>(kind: K, payload: P) =>
@@ -161,13 +214,25 @@ export const ManagedLaunchIdentityAssertion = envelope(
   ManagedLaunchIdentityAssertionKind,
   identityAssertionPayload,
 );
+export const ManagedLaunchReviewStartGrant = envelope(
+  ManagedLaunchReviewStartGrantKind,
+  reviewStartGrantPayload,
+);
+export const ManagedLaunchReviewVerdictCredential = envelope(
+  ManagedLaunchReviewVerdictCredentialKind,
+  reviewVerdictCredentialPayload,
+);
 export const ManagedLaunchSignedEnvelope = Schema.Union([
   ManagedLaunchStartGrant,
   ManagedLaunchClaimCredential,
   ManagedLaunchIdentityAssertion,
+  ManagedLaunchReviewStartGrant,
+  ManagedLaunchReviewVerdictCredential,
 ]);
 export type ManagedLaunchSignedEnvelope = typeof ManagedLaunchSignedEnvelope.Type;
 export type ManagedLaunchClaimCredential = typeof ManagedLaunchClaimCredential.Type;
+export type ManagedLaunchReviewStartGrant = typeof ManagedLaunchReviewStartGrant.Type;
+export type ManagedLaunchReviewVerdictCredential = typeof ManagedLaunchReviewVerdictCredential.Type;
 
 export const isManagedLaunchDeadlineExpired = (startDeadline: string, nowMs: number) =>
   nowMs > Date.parse(startDeadline);
@@ -289,6 +354,96 @@ export const ManagedLaunchCreateRequest = strict(
   }),
 ).check(Schema.makeFilter(hasValidParent, { message: "Parent options require parentThreadId." }));
 export type ManagedLaunchCreateRequest = typeof ManagedLaunchCreateRequest.Type;
+
+export const ManagedLaunchReviewSubject = strict(
+  Schema.Struct({
+    handoffCommit: baseSha,
+    handoffRev: sequence,
+    reviewDepth: ManagedLaunchReviewDepth,
+    comparisonBaseSha: baseSha,
+    destinationSha: Schema.optional(baseSha),
+    prerequisiteShas: Schema.optional(Schema.Array(baseSha)),
+  }),
+);
+export type ManagedLaunchReviewSubject = typeof ManagedLaunchReviewSubject.Type;
+
+const reviewDaemonFields = {
+  ...dispatchFields,
+  schemaVersion: Schema.Literal(1),
+  projectId: id,
+  launchKind: Schema.Literal("review"),
+  executionProfile: ManagedLaunchReviewExecutionProfile,
+  reviewSubject: ManagedLaunchReviewSubject,
+  fetchSourceIds: Schema.optional(Schema.Array(id)),
+  packetDigest: ManagedLaunchSha256,
+  briefSha256: ManagedLaunchSha256,
+  routePolicy: managedLaunchRoutePolicy,
+  startDeadline: ManagedLaunchUtcTimestamp,
+  verdictDeadline: ManagedLaunchUtcTimestamp,
+};
+
+export const ManagedLaunchReviewDigestRequest = strict(Schema.Struct(reviewDaemonFields)).check(
+  orderedReviewDeadlines,
+);
+export type ManagedLaunchReviewDigestRequest = typeof ManagedLaunchReviewDigestRequest.Type;
+
+export const ManagedLaunchReviewCreateRequest = strict(
+  Schema.Struct({
+    ...reviewDaemonFields,
+    brief: Schema.String.check(Schema.isMaxLength(120_000)),
+    verdictToken: TrimmedNonEmptyString,
+    startGrant: ManagedLaunchReviewStartGrant,
+  }),
+).check(orderedReviewDeadlines);
+export type ManagedLaunchReviewCreateRequest = typeof ManagedLaunchReviewCreateRequest.Type;
+
+export const ManagedLaunchAnyCreateRequest = Schema.Union([
+  ManagedLaunchCreateRequest,
+  ManagedLaunchReviewCreateRequest,
+]);
+export type ManagedLaunchAnyCreateRequest = typeof ManagedLaunchAnyCreateRequest.Type;
+
+export const ManagedLaunchReviewFindingSeverity = Schema.Literals(["p0", "p1", "p2"]);
+export const ManagedLaunchReviewVerdictFinding = strict(
+  Schema.Struct({
+    severity: ManagedLaunchReviewFindingSeverity,
+    pathOrInvariant: id,
+    evidence: id,
+    requestedCorrection: id,
+  }),
+);
+export type ManagedLaunchReviewVerdictFinding = typeof ManagedLaunchReviewVerdictFinding.Type;
+
+export const ManagedLaunchReviewPassStdinPayload = strict(
+  Schema.Struct({
+    verdictCredential: ManagedLaunchReviewVerdictCredential,
+    verdictToken: id,
+    verdict: Schema.Literal("pass"),
+    summary: id,
+  }),
+);
+export const ManagedLaunchReviewReworkStdinPayload = strict(
+  Schema.Struct({
+    verdictCredential: ManagedLaunchReviewVerdictCredential,
+    verdictToken: id,
+    verdict: Schema.Literal("rework"),
+    summary: id,
+    findings: Schema.Array(ManagedLaunchReviewVerdictFinding).check(
+      Schema.isMinLength(1),
+      Schema.makeFilter(
+        (findings) =>
+          findings.some((finding) => finding.severity === "p0" || finding.severity === "p1"),
+        { message: "Rework verdict requires at least one p0 or p1 finding." },
+      ),
+    ),
+  }),
+);
+export const ManagedLaunchReviewVerdictStdinPayload = Schema.Union([
+  ManagedLaunchReviewPassStdinPayload,
+  ManagedLaunchReviewReworkStdinPayload,
+]);
+export type ManagedLaunchReviewVerdictStdinPayload =
+  typeof ManagedLaunchReviewVerdictStdinPayload.Type;
 export const ManagedLaunchResolveRequest = Schema.Union([
   strict(
     Schema.Struct({
@@ -301,6 +456,7 @@ export const ManagedLaunchResolveRequest = Schema.Union([
       projectId: id,
       routePolicy: managedLaunchRoutePolicy,
       storeEpoch: id,
+      launchKind: Schema.optional(Schema.Literals(["implement", "review"])),
     }),
   ),
 ]);
@@ -331,6 +487,8 @@ export const ManagedLaunchErrorCode = Schema.Literals([
   "route_unavailable",
   "internal_error",
   "delegation_sealed",
+  "pinned_object_unavailable",
+  "review_profile_unavailable",
 ]);
 export type ManagedLaunchErrorCode = typeof ManagedLaunchErrorCode.Type;
 
@@ -355,6 +513,8 @@ const statusByCode = {
   route_unavailable: 503,
   internal_error: 500,
   delegation_sealed: 409,
+  pinned_object_unavailable: 409,
+  review_profile_unavailable: 409,
 } as const satisfies Record<ManagedLaunchErrorCode, number>;
 
 export const managedLaunchErrorHttpStatus = (code: ManagedLaunchErrorCode) => statusByCode[code];
@@ -366,7 +526,9 @@ export const shouldTombstoneManagedLaunchRefusal = (code: ManagedLaunchErrorCode
   code === "bead_already_active" ||
   code === "launch_deadline_expired" ||
   code === "invalid_runtime_mode" ||
-  code === "invalid_interaction_mode";
+  code === "invalid_interaction_mode" ||
+  code === "pinned_object_unavailable" ||
+  code === "review_profile_unavailable";
 
 export const ManagedLaunchErrorResponse = Schema.Struct({
   code: ManagedLaunchErrorCode,
@@ -411,6 +573,12 @@ const startedResponse = Schema.Struct({
   branch: Schema.NullOr(id),
   realizedRoute: Schema.optionalKey(ManagedLaunchRealizedRoute),
   baseSha: Schema.optionalKey(baseSha),
+  launchKind: Schema.optionalKey(Schema.Literals(["implement", "review"])),
+  executionProfile: Schema.optionalKey(ManagedLaunchReviewExecutionProfile),
+  handoffCommit: Schema.optionalKey(baseSha),
+  handoffRev: Schema.optionalKey(sequence),
+  reviewDepth: Schema.optionalKey(ManagedLaunchReviewDepth),
+  packetDigest: Schema.optionalKey(ManagedLaunchSha256),
 });
 const neverStartedResponse = Schema.Struct({
   ...responseDispatch,
@@ -441,6 +609,7 @@ export const ManagedLaunchCapabilitiesResponse = Schema.Struct({
       activeKeyIds: Schema.Array(id),
     }),
   ),
+  reviewProfiles: Schema.optionalKey(Schema.Array(ManagedLaunchReviewExecutionProfile)),
 });
 export const ManagedLaunchRotateEpochResponse = Schema.Struct({
   ...snapshotFields,
@@ -475,6 +644,27 @@ export function canonicalizeJcs(value: unknown): string {
   throw new TypeError("JCS requires JSON values and finite numbers.");
 }
 
+type ManagedLaunchRoutePolicy = typeof managedLaunchRoutePolicy.Type;
+
+const normalizeRoutePolicy = ({
+  preferred,
+  allowedProviders,
+  maxServiceTier,
+  fastMode = false,
+  autoPoolThreadClass = "ephemeral",
+}: ManagedLaunchRoutePolicy) => ({
+  preferred: preferred.map(({ providerInstanceId, model, effort, serviceTier }) => ({
+    providerInstanceId,
+    model,
+    effort,
+    serviceTier,
+  })),
+  allowedProviders,
+  maxServiceTier,
+  fastMode,
+  autoPoolThreadClass,
+});
+
 export function canonicalDaemonPayloadDigestInput(
   request: ManagedLaunchDaemonDigestRequest,
 ): string {
@@ -494,13 +684,7 @@ export function canonicalDaemonPayloadDigestInput(
     parentEnvironmentId,
     parentTitle,
     notifyParentOnComplete,
-    routePolicy: {
-      preferred,
-      allowedProviders,
-      maxServiceTier,
-      fastMode = false,
-      autoPoolThreadClass = "ephemeral",
-    },
+    routePolicy,
   } = request;
   return canonicalizeJcs({
     launchPath: "daemon",
@@ -515,24 +699,64 @@ export function canonicalDaemonPayloadDigestInput(
     briefSha256,
     runtimeMode,
     interactionMode,
-    routePolicy: {
-      preferred: preferred.map(({ providerInstanceId, model, effort, serviceTier }) => ({
-        providerInstanceId,
-        model,
-        effort,
-        serviceTier,
-      })),
-      allowedProviders,
-      maxServiceTier,
-      fastMode,
-      autoPoolThreadClass,
-    },
+    routePolicy: normalizeRoutePolicy(routePolicy),
     startDeadline,
     parentThreadId,
     parentEnvironmentId,
     parentTitle,
     notifyParentOnComplete:
       parentThreadId === undefined ? undefined : (notifyParentOnComplete ?? "never"),
+  });
+}
+
+export function canonicalReviewPayloadDigestInput(
+  request: ManagedLaunchReviewDigestRequest,
+): string {
+  if (!hasOrderedReviewDeadlines(request)) {
+    throw new TypeError("Review startDeadline must not be after verdictDeadline.");
+  }
+  const {
+    dispatchRequestId,
+    beadId,
+    projectId,
+    executionProfile,
+    reviewSubject: {
+      handoffCommit,
+      handoffRev,
+      reviewDepth,
+      comparisonBaseSha,
+      destinationSha,
+      prerequisiteShas,
+    },
+    fetchSourceIds,
+    packetDigest,
+    briefSha256,
+    routePolicy,
+    startDeadline,
+    verdictDeadline,
+  } = request;
+  return canonicalizeJcs({
+    launchPath: "daemon",
+    schemaVersion: 1,
+    dispatchRequestId,
+    beadId,
+    projectId,
+    launchKind: "review",
+    executionProfile,
+    reviewSubject: {
+      handoffCommit,
+      handoffRev,
+      reviewDepth,
+      comparisonBaseSha,
+      destinationSha,
+      prerequisiteShas,
+    },
+    fetchSourceIds,
+    packetDigest,
+    briefSha256,
+    routePolicy: normalizeRoutePolicy(routePolicy),
+    startDeadline,
+    verdictDeadline,
   });
 }
 

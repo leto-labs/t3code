@@ -1,0 +1,230 @@
+{
+  "testKeys": {
+    "ledger": {
+      "kid": "ledger-test-key",
+      "seedHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "publicKeyBase64Url": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ"
+    },
+    "host": {
+      "kid": "host-test-key",
+      "seedHex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+      "publicKeyBase64Url": "5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA"
+    }
+  },
+  "reviewMinimal": {
+    "input": {
+      "dispatchRequestId": "dispatch:review/1",
+      "beadId": "bead-1",
+      "projectId": "example-project",
+      "startDeadline": "2026-01-02T03:09:05Z",
+      "verdictDeadline": "2026-01-02T04:04:05Z",
+      "schemaVersion": 1,
+      "launchKind": "review",
+      "packetDigest": "sha256:e6f242babd1fc4e208f8bd81c2908db777ccdab6fc34a4b476406127a24ae5cb",
+      "briefSha256": "sha256:75fafc0ee095dcba7b72a369131d058ed53dbb6d23a1b7c3b1f123851f6e69fe",
+      "executionProfile": "read_only",
+      "reviewSubject": {
+        "handoffCommit": "89abcdef0123456789abcdef0123456789abcdef",
+        "handoffRev": 1,
+        "reviewDepth": "light",
+        "comparisonBaseSha": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "routePolicy": {
+        "preferred": [
+          {
+            "providerInstanceId": "example-pool",
+            "model": "example-model"
+          }
+        ]
+      }
+    },
+    "brief": "Example review brief",
+    "canonicalPayloadJson": "{\"beadId\":\"bead-1\",\"briefSha256\":\"sha256:75fafc0ee095dcba7b72a369131d058ed53dbb6d23a1b7c3b1f123851f6e69fe\",\"dispatchRequestId\":\"dispatch:review/1\",\"executionProfile\":\"read_only\",\"launchKind\":\"review\",\"launchPath\":\"daemon\",\"packetDigest\":\"sha256:e6f242babd1fc4e208f8bd81c2908db777ccdab6fc34a4b476406127a24ae5cb\",\"projectId\":\"example-project\",\"reviewSubject\":{\"comparisonBaseSha\":\"0123456789abcdef0123456789abcdef01234567\",\"handoffCommit\":\"89abcdef0123456789abcdef0123456789abcdef\",\"handoffRev\":1,\"reviewDepth\":\"light\"},\"routePolicy\":{\"autoPoolThreadClass\":\"ephemeral\",\"fastMode\":false,\"preferred\":[{\"model\":\"example-model\",\"providerInstanceId\":\"example-pool\"}]},\"schemaVersion\":1,\"startDeadline\":\"2026-01-02T03:09:05Z\",\"verdictDeadline\":\"2026-01-02T04:04:05Z\"}",
+    "payloadDigest": "sha256:db25304733604100648fd44b8c097241d28e577fee5072253ae1acb5df91b0e0",
+    "signingInputUtf8": "t3.review_start_grant.v1\n{\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:review/1\",\"environmentId\":\"example-environment\",\"executionProfile\":\"read_only\",\"handoffCommit\":\"89abcdef0123456789abcdef0123456789abcdef\",\"handoffRev\":1,\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"launchPath\":\"daemon\",\"ledgerId\":\"example-ledger\",\"payloadDigest\":\"sha256:db25304733604100648fd44b8c097241d28e577fee5072253ae1acb5df91b0e0\",\"projectId\":\"example-project\",\"reviewDepth\":\"light\",\"startDeadline\":\"2026-01-02T03:09:05Z\",\"storeEpoch\":\"00000000-0000-4000-8000-000000000001\",\"verdictDeadline\":\"2026-01-02T04:04:05Z\"}",
+    "envelope": {
+      "v": 1,
+      "kind": "t3.review_start_grant.v1",
+      "kid": "ledger-test-key",
+      "payload": {
+        "ledgerId": "example-ledger",
+        "projectId": "example-project",
+        "dispatchRequestId": "dispatch:review/1",
+        "beadId": "bead-1",
+        "handoffCommit": "89abcdef0123456789abcdef0123456789abcdef",
+        "handoffRev": 1,
+        "reviewDepth": "light",
+        "executionProfile": "read_only",
+        "environmentId": "example-environment",
+        "storeEpoch": "00000000-0000-4000-8000-000000000001",
+        "launchPath": "daemon",
+        "startDeadline": "2026-01-02T03:09:05Z",
+        "verdictDeadline": "2026-01-02T04:04:05Z",
+        "payloadDigest": "sha256:db25304733604100648fd44b8c097241d28e577fee5072253ae1acb5df91b0e0",
+        "issuedAt": "2026-01-02T03:04:05.000Z"
+      },
+      "sig": "D1e1XTBgOFtH6qSgA6nA30mFkKqaZ9cGyFgcbkoan4TVYWgQ4bq_dKYzZ_gknORswIqktDBt31oxglkUeJVcAA"
+    },
+    "explicitDefaultsInput": {
+      "dispatchRequestId": "dispatch:review/1",
+      "beadId": "bead-1",
+      "projectId": "example-project",
+      "startDeadline": "2026-01-02T03:09:05Z",
+      "verdictDeadline": "2026-01-02T04:04:05Z",
+      "schemaVersion": 1,
+      "launchKind": "review",
+      "packetDigest": "sha256:e6f242babd1fc4e208f8bd81c2908db777ccdab6fc34a4b476406127a24ae5cb",
+      "briefSha256": "sha256:75fafc0ee095dcba7b72a369131d058ed53dbb6d23a1b7c3b1f123851f6e69fe",
+      "executionProfile": "read_only",
+      "reviewSubject": {
+        "handoffCommit": "89abcdef0123456789abcdef0123456789abcdef",
+        "handoffRev": 1,
+        "reviewDepth": "light",
+        "comparisonBaseSha": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "routePolicy": {
+        "preferred": [
+          {
+            "providerInstanceId": "example-pool",
+            "model": "example-model"
+          }
+        ],
+        "fastMode": false,
+        "autoPoolThreadClass": "ephemeral"
+      }
+    }
+  },
+  "reviewWithOptionals": {
+    "input": {
+      "dispatchRequestId": "dispatch:review/1",
+      "beadId": "bead-1",
+      "projectId": "example-project",
+      "startDeadline": "2026-01-02T03:09:05Z",
+      "verdictDeadline": "2026-01-02T04:04:05Z",
+      "schemaVersion": 1,
+      "launchKind": "review",
+      "packetDigest": "sha256:e6f242babd1fc4e208f8bd81c2908db777ccdab6fc34a4b476406127a24ae5cb",
+      "briefSha256": "sha256:75fafc0ee095dcba7b72a369131d058ed53dbb6d23a1b7c3b1f123851f6e69fe",
+      "executionProfile": "read_only_docs",
+      "reviewSubject": {
+        "handoffCommit": "89abcdef0123456789abcdef0123456789abcdef",
+        "handoffRev": 2,
+        "reviewDepth": "deep",
+        "comparisonBaseSha": "0123456789abcdef0123456789abcdef01234567",
+        "destinationSha": "fedcba9876543210fedcba9876543210fedcba98",
+        "prerequisiteShas": [
+          "1111111111111111111111111111111111111111",
+          "2222222222222222222222222222222222222222"
+        ]
+      },
+      "fetchSourceIds": ["example-source"],
+      "routePolicy": {
+        "preferred": [
+          {
+            "providerInstanceId": "example-pool",
+            "model": "example-model",
+            "effort": "medium",
+            "serviceTier": "priority"
+          }
+        ],
+        "allowedProviders": ["example-pool"],
+        "maxServiceTier": "priority",
+        "fastMode": true,
+        "autoPoolThreadClass": "interactive"
+      }
+    },
+    "brief": "Example review brief",
+    "canonicalPayloadJson": "{\"beadId\":\"bead-1\",\"briefSha256\":\"sha256:75fafc0ee095dcba7b72a369131d058ed53dbb6d23a1b7c3b1f123851f6e69fe\",\"dispatchRequestId\":\"dispatch:review/1\",\"executionProfile\":\"read_only_docs\",\"fetchSourceIds\":[\"example-source\"],\"launchKind\":\"review\",\"launchPath\":\"daemon\",\"packetDigest\":\"sha256:e6f242babd1fc4e208f8bd81c2908db777ccdab6fc34a4b476406127a24ae5cb\",\"projectId\":\"example-project\",\"reviewSubject\":{\"comparisonBaseSha\":\"0123456789abcdef0123456789abcdef01234567\",\"destinationSha\":\"fedcba9876543210fedcba9876543210fedcba98\",\"handoffCommit\":\"89abcdef0123456789abcdef0123456789abcdef\",\"handoffRev\":2,\"prerequisiteShas\":[\"1111111111111111111111111111111111111111\",\"2222222222222222222222222222222222222222\"],\"reviewDepth\":\"deep\"},\"routePolicy\":{\"allowedProviders\":[\"example-pool\"],\"autoPoolThreadClass\":\"interactive\",\"fastMode\":true,\"maxServiceTier\":\"priority\",\"preferred\":[{\"effort\":\"medium\",\"model\":\"example-model\",\"providerInstanceId\":\"example-pool\",\"serviceTier\":\"priority\"}]},\"schemaVersion\":1,\"startDeadline\":\"2026-01-02T03:09:05Z\",\"verdictDeadline\":\"2026-01-02T04:04:05Z\"}",
+    "payloadDigest": "sha256:358d321982deb05324ae4280e0d98bb002738921ae6787e15966fb7be619f26a",
+    "signingInputUtf8": "t3.review_start_grant.v1\n{\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:review/1\",\"environmentId\":\"example-environment\",\"executionProfile\":\"read_only_docs\",\"handoffCommit\":\"89abcdef0123456789abcdef0123456789abcdef\",\"handoffRev\":2,\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"launchPath\":\"daemon\",\"ledgerId\":\"example-ledger\",\"payloadDigest\":\"sha256:358d321982deb05324ae4280e0d98bb002738921ae6787e15966fb7be619f26a\",\"projectId\":\"example-project\",\"reviewDepth\":\"deep\",\"startDeadline\":\"2026-01-02T03:09:05Z\",\"storeEpoch\":\"00000000-0000-4000-8000-000000000001\",\"verdictDeadline\":\"2026-01-02T04:04:05Z\"}",
+    "envelope": {
+      "v": 1,
+      "kind": "t3.review_start_grant.v1",
+      "kid": "ledger-test-key",
+      "payload": {
+        "ledgerId": "example-ledger",
+        "projectId": "example-project",
+        "dispatchRequestId": "dispatch:review/1",
+        "beadId": "bead-1",
+        "handoffCommit": "89abcdef0123456789abcdef0123456789abcdef",
+        "handoffRev": 2,
+        "reviewDepth": "deep",
+        "executionProfile": "read_only_docs",
+        "environmentId": "example-environment",
+        "storeEpoch": "00000000-0000-4000-8000-000000000001",
+        "launchPath": "daemon",
+        "startDeadline": "2026-01-02T03:09:05Z",
+        "verdictDeadline": "2026-01-02T04:04:05Z",
+        "payloadDigest": "sha256:358d321982deb05324ae4280e0d98bb002738921ae6787e15966fb7be619f26a",
+        "issuedAt": "2026-01-02T03:04:05.000Z"
+      },
+      "sig": "ueZ4_Nu1MP-EjXE3fO2iXEqhoqVxPJ41t6tER-c7GRwbvxdlEyqfAhkFdVnSWFewOs9_f2f1DM97UEy7egT-Bw"
+    }
+  },
+  "reviewVerdictCredential": {
+    "input": {
+      "environmentId": "example-environment",
+      "threadId": "thread:review",
+      "threadOrigin": "managed_review",
+      "dispatchRequestId": "dispatch:review/1",
+      "beadId": "bead-1",
+      "handoffCommit": "89abcdef0123456789abcdef0123456789abcdef",
+      "handoffRev": 1,
+      "reviewDepth": "light",
+      "nonce": "BwcHBwcHBwcHBwcHBwcHBw",
+      "issuedAt": "2026-01-02T03:04:05.000Z"
+    },
+    "canonicalPayloadJson": "{\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:review/1\",\"environmentId\":\"example-environment\",\"handoffCommit\":\"89abcdef0123456789abcdef0123456789abcdef\",\"handoffRev\":1,\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"nonce\":\"BwcHBwcHBwcHBwcHBwcHBw\",\"reviewDepth\":\"light\",\"threadId\":\"thread:review\",\"threadOrigin\":\"managed_review\"}",
+    "signingInputUtf8": "t3.review_verdict_credential.v1\n{\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:review/1\",\"environmentId\":\"example-environment\",\"handoffCommit\":\"89abcdef0123456789abcdef0123456789abcdef\",\"handoffRev\":1,\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"nonce\":\"BwcHBwcHBwcHBwcHBwcHBw\",\"reviewDepth\":\"light\",\"threadId\":\"thread:review\",\"threadOrigin\":\"managed_review\"}",
+    "envelope": {
+      "v": 1,
+      "kind": "t3.review_verdict_credential.v1",
+      "kid": "host-test-key",
+      "payload": {
+        "environmentId": "example-environment",
+        "threadId": "thread:review",
+        "threadOrigin": "managed_review",
+        "dispatchRequestId": "dispatch:review/1",
+        "beadId": "bead-1",
+        "handoffCommit": "89abcdef0123456789abcdef0123456789abcdef",
+        "handoffRev": 1,
+        "reviewDepth": "light",
+        "nonce": "BwcHBwcHBwcHBwcHBwcHBw",
+        "issuedAt": "2026-01-02T03:04:05.000Z"
+      },
+      "sig": "zMcz_2Bo7taqYoemtl5OBFRmqeOZNFP36J1X7y2Y0Nr1TBtjEWkMW2HFstYmc_bAnzT7U4ZXytIpcyC6mmu0CA"
+    }
+  },
+  "reviewIdentityAssertion": {
+    "input": {
+      "environmentId": "example-environment",
+      "threadId": "thread:review",
+      "threadOrigin": "managed_review",
+      "beadId": "bead-1",
+      "dispatchRequestId": "dispatch:review/1",
+      "nonce": "CAgICAgICAgICAgICAgICA",
+      "challenge": "example-challenge",
+      "issuedAt": "2026-01-02T03:04:05.000Z",
+      "expiresAt": "2026-01-02T03:05:05Z"
+    },
+    "canonicalPayloadJson": "{\"beadId\":\"bead-1\",\"challenge\":\"example-challenge\",\"dispatchRequestId\":\"dispatch:review/1\",\"environmentId\":\"example-environment\",\"expiresAt\":\"2026-01-02T03:05:05Z\",\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"nonce\":\"CAgICAgICAgICAgICAgICA\",\"threadId\":\"thread:review\",\"threadOrigin\":\"managed_review\"}",
+    "signingInputUtf8": "t3.identity_assertion.v1\n{\"beadId\":\"bead-1\",\"challenge\":\"example-challenge\",\"dispatchRequestId\":\"dispatch:review/1\",\"environmentId\":\"example-environment\",\"expiresAt\":\"2026-01-02T03:05:05Z\",\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"nonce\":\"CAgICAgICAgICAgICAgICA\",\"threadId\":\"thread:review\",\"threadOrigin\":\"managed_review\"}",
+    "envelope": {
+      "v": 1,
+      "kind": "t3.identity_assertion.v1",
+      "kid": "host-test-key",
+      "payload": {
+        "environmentId": "example-environment",
+        "threadId": "thread:review",
+        "threadOrigin": "managed_review",
+        "beadId": "bead-1",
+        "dispatchRequestId": "dispatch:review/1",
+        "nonce": "CAgICAgICAgICAgICAgICA",
+        "challenge": "example-challenge",
+        "issuedAt": "2026-01-02T03:04:05.000Z",
+        "expiresAt": "2026-01-02T03:05:05Z"
+      },
+      "sig": "wvrh_WMqZwtgsKrpQhAbdtKpAqE1Q7snsOp1IUCtSdAyomwyRV6sJ9kJhB8RrO8bdl8VwVtarFoCvnUb6uIgCA"
+    }
+  }
+}
