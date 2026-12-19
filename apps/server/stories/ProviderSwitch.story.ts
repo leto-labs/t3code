@@ -679,4 +679,87 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
       );
     },
   );
+
+  it.effect.each(["renewed", "refused-again", "other-error"] as const)(
+    "renews a session refused by safeguards on the next prompt: %s",
+    (scenario) => {
+      const t1 = Thread.ref("refused-session");
+      const renewal = Story.make({
+        name: "refused-session",
+        defaultModel: claudeModel,
+        providers: { claude: { driver: "claudeAgent", uniqueNativeThreadIds: true } },
+      });
+      const refusal = {
+        code: "model_refusal",
+        message: "Claude's safeguards flagged this session. FLAGGED_REPLY",
+      };
+      return renewal(
+        Story.when(Thread.create(t1, { title: "Refused Claude session" })),
+        Story.when(Thread.send(t1, "Reply BASELINE_OK and remember the constraint")),
+        Story.turnStarts(t1, "Reply BASELINE_OK and remember the constraint"),
+        Story.emit(Provider.assistantMessage(t1, "BASELINE_OK")),
+        Story.emit(Provider.turnCompleted(t1)),
+
+        Story.when(Thread.send(t1, "FLAGGED_PROMPT")),
+        Story.turnStarts(t1, "FLAGGED_PROMPT"),
+        Story.emit(
+          Provider.turnFailed(
+            t1,
+            scenario === "other-error"
+              ? { code: "other", message: "Internal server error" }
+              : refusal,
+          ),
+        ),
+
+        Story.when(Thread.send(t1, "carry on")),
+        Story.turnStarts(
+          t1,
+          scenario === "other-error"
+            ? "carry on"
+            : /^(?![\s\S]*FLAGGED_)[\s\S]*remember the constraint[\s\S]*BASELINE_OK[\s\S]*carry on$/,
+        ),
+        Story.projection(t1, ({ attempts, contextHandoffs, runs, thread, turnItems }) => {
+          assert.equal(thread.title, "Refused Claude session");
+          assert.equal(runs[2]?.providerThreadId, runs[1]?.providerThreadId);
+          if (scenario === "other-error") {
+            assert.equal(attempts[2]?.nativeThreadId, attempts[1]?.nativeThreadId);
+            assert.isEmpty(contextHandoffs);
+          } else {
+            assert.isDefined(attempts[2]?.nativeThreadId);
+            assert.notEqual(attempts[2]?.nativeThreadId, attempts[1]?.nativeThreadId);
+            assert.lengthOf(contextHandoffs, 1);
+            assert.isTrue(
+              turnItems.some(
+                (item) =>
+                  item.type === "handoff" &&
+                  item.title === "Session renewed after a safeguards refusal",
+              ),
+            );
+          }
+        }),
+        scenario === "refused-again"
+          ? [
+              Story.emit(Provider.turnFailed(t1, refusal)),
+              Story.when(Thread.send(t1, "try once more")),
+              Story.runs(t1, ["completed", "failed", "failed", "failed"]),
+              Story.projection(t1, ({ contextHandoffs, turnItems }) => {
+                assert.lengthOf(contextHandoffs, 1);
+                const error = turnItems.findLast((item) => item.type === "error");
+                assert.equal(error?.title, "Session blocked by safeguards");
+                assert.include(error?.failure?.message, "Continue the work in a new thread");
+              }),
+            ]
+          : [
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.when(Thread.send(t1, "next step")),
+              ...Story.turnStarts(t1, "next step"),
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.runs(t1, ["completed", "failed", "completed", "completed"]),
+              Story.projection(t1, ({ attempts }) =>
+                assert.equal(attempts[3]?.nativeThreadId, attempts[2]?.nativeThreadId),
+              ),
+            ],
+      );
+    },
+  );
 });

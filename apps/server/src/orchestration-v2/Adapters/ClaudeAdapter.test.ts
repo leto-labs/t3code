@@ -5753,6 +5753,37 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each(["terminal-refusal", "quoted-refusal"] as const)(
+    "reports a terminal refusal only for an errored result (%s)",
+    (kind) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        yield* h.startTurn("Continue.");
+        const refusal = "API Error: Claude's safeguards flagged this session.";
+        yield* h.claude.emit(
+          F.result({
+            result: refusal,
+            ...(kind === "terminal-refusal"
+              ? {
+                  isError: true,
+                  terminalReason: "api_error",
+                  apiErrorStatus: 400,
+                }
+              : {}),
+          }),
+        );
+        const terminal = yield* h.awaitTerminal(1);
+        assert.equal(terminal.status, kind === "terminal-refusal" ? "failed" : "completed");
+        if (terminal.status === "failed") {
+          assert.deepInclude(terminal.failure, {
+            code: "model_refusal",
+            retryable: false,
+            message: refusal,
+          });
+        }
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("names an expired Claude login instead of the terminal API error", () =>
     Effect.gen(function* () {
       const configDir = "/synthetic/Claude config";

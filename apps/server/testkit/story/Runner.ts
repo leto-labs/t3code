@@ -430,11 +430,24 @@ const run = Effect.fn("Story.run")(function* (
           }
           yield* FiberSet.clear(workers);
         }
+        if (step.failShutdownPrepare) {
+          yield* sql`
+            CREATE TRIGGER story_fail_shutdown_prepare
+            BEFORE INSERT ON orchestration_v2_effect_outbox
+            WHEN NEW.command_id LIKE 'command:restart-prepare:%'
+            BEGIN SELECT RAISE(FAIL, 'shutdown prepare write failed'); END
+          `.pipe(Effect.orDie);
+          yield* recovery.prepareForShutdown.pipe(
+            Effect.ensuring(sql`DROP TRIGGER story_fail_shutdown_prepare`.pipe(Effect.orDie)),
+            Effect.mapError((cause) => new StepFailed({ message: cause.message })),
+          );
+        }
         yield* recovery
           .reconcile(step.trigger)
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
         if (step.trigger === "startup") yield* orchestrator.recoverDelegatedTasks;
-        return yield* settle;
+        if (!step.deferEffects) yield* settle;
+        return;
       }
     }
   });
