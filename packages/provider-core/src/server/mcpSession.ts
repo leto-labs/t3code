@@ -21,6 +21,34 @@ export const CODEX_DIRECT_ONLY_T3_TOOL_SET: ReadonlySet<string> = new Set(
   CODEX_DIRECT_ONLY_T3_TOOLS,
 );
 
+export type ManagedReviewExecutionProfile = "read_only" | "read_only_docs";
+
+const MANAGED_REVIEW_BASE_T3_TOOLS = [
+  "t3_review_git_diff",
+  "t3_review_git_show",
+  "t3_review_git_log",
+  "t3_review_read_file",
+  "t3_review_list_files",
+  "t3_review_search_files",
+  "t3_review_submit_pass",
+  "t3_review_submit_rework",
+] as const;
+
+const MANAGED_REVIEW_DOCS_T3_TOOLS = [
+  ...MANAGED_REVIEW_BASE_T3_TOOLS,
+  "t3_review_openspec_validate",
+] as const;
+
+export const MANAGED_REVIEW_ALL_T3_TOOL_SET: ReadonlySet<string> = new Set(
+  MANAGED_REVIEW_DOCS_T3_TOOLS,
+);
+
+export function managedReviewAllowedT3Tools(
+  profile: ManagedReviewExecutionProfile,
+): ReadonlyArray<string> {
+  return profile === "read_only_docs" ? MANAGED_REVIEW_DOCS_T3_TOOLS : MANAGED_REVIEW_BASE_T3_TOOLS;
+}
+
 export type McpToolExposureMode = "deferred" | "deferred-proxy";
 
 export function parseMcpToolExposureMode(
@@ -66,6 +94,7 @@ export interface McpProviderSessionConfig {
   readonly identityAssertion?: { readonly url: string; readonly token: string };
   /** Omit preview_* instructions when the user withholds agent browser access. */
   readonly browserToolsAvailable: boolean;
+  readonly reviewProfile?: ManagedReviewExecutionProfile | undefined;
   readonly capabilities?: ReadonlySet<string>;
   readonly agentDeviceEnvironment?: Readonly<Record<string, string>>;
   /** True while a delegated task this thread started will wake it with its result. */

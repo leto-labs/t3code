@@ -95,6 +95,8 @@ const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefi
   "t3/orchestration-v2/EventSink/CurrentProviderBatch",
   { defaultValue: () => undefined },
 );
+const dynamicToolCredentialKeys = new Set(["startGrant", "verdictToken", "verdictCredential"]);
+
 function scrubStartGrantValue(input: unknown): {
   readonly value: unknown;
   readonly changed: boolean;
@@ -108,7 +110,7 @@ function scrubStartGrantValue(input: unknown): {
     });
     return changed ? { value: next, changed: true } : { value: input, changed: false };
   }
-  if (typeof input === "string" && input.includes("startGrant")) {
+  if (typeof input === "string" && /startGrant|verdictToken|verdictCredential/.test(input)) {
     try {
       const parsed: unknown = JSON.parse(input);
       if (typeof parsed === "object" && parsed !== null) {
@@ -118,7 +120,7 @@ function scrubStartGrantValue(input: unknown): {
           : { value: input, changed: false };
       }
     } catch {
-      return /"startGrant"\s*:/.test(input)
+      return /"(?:startGrant|verdictToken|verdictCredential)"\s*:/.test(input)
         ? { value: "[redacted]", changed: true }
         : { value: input, changed: false };
     }
@@ -127,7 +129,7 @@ function scrubStartGrantValue(input: unknown): {
   let changed = false;
   const entries: Array<[string, unknown]> = [];
   for (const [key, value] of Object.entries(input)) {
-    if (key === "startGrant") {
+    if (dynamicToolCredentialKeys.has(key)) {
       changed = true;
       continue;
     }

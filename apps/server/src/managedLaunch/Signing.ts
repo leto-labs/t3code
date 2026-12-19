@@ -3,15 +3,19 @@ import {
   canonicalDaemonPayloadDigestInput,
   canonicalizeJcs,
   canonicalManualPayloadDigestInput,
+  canonicalReviewPayloadDigestInput,
   MANAGED_LAUNCH_IDENTITY_ASSERTION_TTL_MS,
   ManagedLaunchClaimCredential,
   ManagedLaunchIdentityAssertionKind,
   ManagedLaunchPublicKey,
+  ManagedLaunchReviewStartGrantKind,
+  ManagedLaunchReviewVerdictCredentialKind,
   ManagedLaunchSignedEnvelope,
   ManagedLaunchStartGrantKind,
   ManagedLaunchUtcTimestamp,
   type ManagedLaunchDaemonDigestRequest,
   type ManagedLaunchManualDigestRequest,
+  type ManagedLaunchReviewDigestRequest,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -58,6 +62,9 @@ export const computeDaemonPayloadDigest = (request: ManagedLaunchDaemonDigestReq
 export const computeManualPayloadDigest = (request: ManagedLaunchManualDigestRequest) =>
   sha256Prefixed(canonicalManualPayloadDigestInput(request));
 
+export const computeReviewPayloadDigest = (request: ManagedLaunchReviewDigestRequest) =>
+  sha256Prefixed(canonicalReviewPayloadDigestInput(request));
+
 export function signManagedLaunchEnvelope<K extends Kind>(input: {
   readonly kind: K;
   readonly kid: string;
@@ -101,6 +108,29 @@ export function issueManagedLaunchIdentityAssertion(input: {
       expiresAt: DateTime.formatIso(
         DateTime.makeUnsafe(nowMs + MANAGED_LAUNCH_IDENTITY_ASSERTION_TTL_MS),
       ),
+    },
+  });
+}
+
+export function issueManagedLaunchReviewVerdictCredential(input: {
+  readonly identity: Omit<
+    EnvelopeFor<typeof ManagedLaunchReviewVerdictCredentialKind>["payload"],
+    "nonce" | "issuedAt" | "threadOrigin"
+  >;
+  readonly kid: string;
+  readonly privateKeySeed: Uint8Array;
+  readonly nowMs: number;
+}) {
+  const { identity, kid, privateKeySeed, nowMs } = input;
+  return signManagedLaunchEnvelope({
+    kind: ManagedLaunchReviewVerdictCredentialKind,
+    kid,
+    privateKeySeed,
+    payload: {
+      ...identity,
+      threadOrigin: "managed_review",
+      nonce: NodeCrypto.randomBytes(16).toString("base64url"),
+      issuedAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
     },
   });
 }
@@ -170,16 +200,42 @@ const decodePubkeysFile = Schema.decodeUnknownSync(
   }),
 );
 
+const isSafeGitSourceUrl = (url: string) =>
+  url.length > 0 &&
+  url === url.trim() &&
+  !url.startsWith("-") &&
+  !/[\s\p{Cc}]/u.test(url) &&
+  !/^ext::/i.test(url);
+
+const approvedGitSourceUrl = Schema.String.check(
+  Schema.makeFilter(isSafeGitSourceUrl, { message: "Unsafe approved git source URL." }),
+);
+
+const approvedGitSources = Schema.Record(
+  Schema.String,
+  Schema.Union([approvedGitSourceUrl, Schema.Struct({ url: approvedGitSourceUrl })]),
+);
+
+const normalizeApprovedGitSources = (sources: typeof approvedGitSources.Type) =>
+  Object.fromEntries(
+    Object.entries(sources).map(([sourceId, source]) => [
+      sourceId,
+      typeof source === "string" ? source : source.url,
+    ]),
+  );
+
 const trustStore = Schema.Struct({
   keys: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.Union([ManagedLaunchPublicKey, startGrantPublicKey])),
   ),
+  approvedGitSources: Schema.optionalKey(approvedGitSources),
   projects: Schema.Record(
     Schema.String,
     Schema.Struct({
       requireStartGrantForBeads: Schema.optionalKey(Schema.Boolean),
       activeKeyIds: Schema.Array(Schema.String),
       maxConcurrentLaunches: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      approvedGitSources: Schema.optionalKey(approvedGitSources),
     }),
   ),
 });
@@ -207,7 +263,27 @@ export async function loadManagedLaunchTrustStore(
       return [kid, publicKey];
     }),
   );
-  return { keys, projects: store.projects };
+  const projects: Record<
+    string,
+    Omit<(typeof store.projects)[string], "approvedGitSources"> & {
+      readonly approvedGitSources?: Record<string, string>;
+    }
+  > = Object.fromEntries(
+    Object.entries(store.projects).map(([projectId, project]) => {
+      const { approvedGitSources: sources, ...rest } = project;
+      return [
+        projectId,
+        sources === undefined
+          ? rest
+          : { ...rest, approvedGitSources: normalizeApprovedGitSources(sources) },
+      ];
+    }),
+  );
+  return {
+    keys,
+    approvedGitSources: normalizeApprovedGitSources(store.approvedGitSources ?? {}),
+    projects,
+  };
 }
 
 export function verifyManagedLaunchStartGrant(input: {
@@ -233,6 +309,37 @@ export function verifyManagedLaunchStartGrant(input: {
       verifyManagedLaunchEnvelope({
         envelope: input.envelope,
         expectedKind: ManagedLaunchStartGrantKind,
+        publicKeyBase64Url,
+      })
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function verifyManagedLaunchReviewStartGrant(input: {
+  readonly trust: Awaited<ReturnType<typeof loadManagedLaunchTrustStore>>;
+  readonly envelope: unknown;
+  readonly projectId: string;
+}) {
+  try {
+    const envelope = decodeEnvelope(input.envelope);
+    if (
+      envelope.kind !== ManagedLaunchReviewStartGrantKind ||
+      envelope.payload.projectId !== input.projectId
+    )
+      return false;
+    const { keys, projects } = input.trust;
+    const project = Object.hasOwn(projects, input.projectId)
+      ? projects[input.projectId]
+      : undefined;
+    const publicKeyBase64Url = Object.hasOwn(keys, envelope.kid) ? keys[envelope.kid] : undefined;
+    return (
+      publicKeyBase64Url !== undefined &&
+      project?.activeKeyIds.includes(envelope.kid) === true &&
+      verifyManagedLaunchEnvelope({
+        envelope: input.envelope,
+        expectedKind: ManagedLaunchReviewStartGrantKind,
         publicKeyBase64Url,
       })
     );

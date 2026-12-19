@@ -312,3 +312,32 @@ it.effect(
       ).toBeUndefined();
     }),
 );
+
+it.effect("issues review credentials locked to the review capabilities without identity", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry(() => 1_000);
+    for (const [profile, capabilities] of [
+      ["read_only", ["review"]],
+      ["read_only_docs", ["review", "review-docs"]],
+    ] as const) {
+      const threadId = ThreadId.make(`thread-review-${profile}`);
+      const issued = yield* registry.issue({
+        threadId,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        capabilities: new Set(["preview", "device", "background-wait"]),
+        subagent: true,
+        identityAssertion: true,
+        reviewProfile: profile,
+      });
+      expect(issued.config.identityAssertion).toBeUndefined();
+      expect(issued.config.browserToolsAvailable).toBe(false);
+      expect(issued.config.reviewProfile).toBe(profile);
+      expect(issued.config.capabilities).toEqual(new Set(capabilities));
+
+      const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
+      const resolved = yield* registry.resolve(token);
+      expect(resolved?.thread).toMatchObject({ threadId, reviewOnly: true, subagent: false });
+      expect(resolved?.capabilities).toEqual(new Set(capabilities));
+    }
+  }),
+);

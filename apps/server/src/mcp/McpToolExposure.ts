@@ -1,4 +1,7 @@
-import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
+import {
+  MANAGED_REVIEW_ALL_T3_TOOL_SET,
+  type McpToolExposureMode,
+} from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
@@ -43,10 +46,12 @@ export class McpToolExposure extends Context.Service<
       query: string,
       options?: { readonly mode?: McpToolExposureMode | undefined },
     ) => Effect.Effect<ReadonlyArray<ListedTool>>;
+    /** A review-only session lists only the review toolkit, which no other session lists. */
     readonly isListed: (
       providerSessionId: string,
       tool: string,
       mode?: McpToolExposureMode,
+      reviewOnly?: boolean,
     ) => boolean;
   }
 >()("t3/mcp/McpToolExposure") {}
@@ -106,6 +111,7 @@ export const make = (
           (tool) =>
             tool.name !== TOOL_SEARCH &&
             tool.name !== TOOL_CALL &&
+            !MANAGED_REVIEW_ALL_T3_TOOL_SET.has(tool.name) &&
             (tool.isEnabled === undefined || tool.isEnabled()),
         )
         .map((tool) => ({ tool, score: score(tool, terms) }))
@@ -149,9 +155,11 @@ export const make = (
       }
       return found.map(({ name, description }) => ({ name, description }));
     }),
-    isListed: (providerSessionId, tool, mode = "deferred") =>
-      mode === "deferred-proxy"
-        ? PROXY_DIRECT_TOOLS.has(tool)
-        : DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
+    isListed: (providerSessionId, tool, mode = "deferred", reviewOnly = false) =>
+      reviewOnly || MANAGED_REVIEW_ALL_T3_TOOL_SET.has(tool)
+        ? reviewOnly && MANAGED_REVIEW_ALL_T3_TOOL_SET.has(tool)
+        : mode === "deferred-proxy"
+          ? PROXY_DIRECT_TOOLS.has(tool)
+          : DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
   });
 };

@@ -26,6 +26,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
+import * as ReviewWorktree from "./managedLaunch/ReviewWorktree.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
@@ -2578,6 +2579,105 @@ describe("deleted thread worktrees", () => {
       ]);
       expect(yield* fixture.fs.exists(folder)).toBe(false);
     }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "removes a deleted review thread's read-only detached checkout",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeAfterDays: null,
+          worktreeOnDelete: true,
+        });
+        const head = (yield* fixture.command(fixture.repo, ["rev-parse", "HEAD"])).stdout.trim();
+        const { worktreePath } = yield* ReviewWorktree.createDetachedReviewWorktree({
+          repoRoot: fixture.repo,
+          commitSha: head,
+          worktreesRoot: fixture.config.worktreesDir,
+          projectSlug: "project-1",
+          reviewId: "review-thread",
+        });
+        expect((yield* fixture.fs.stat(worktreePath)).mode & 0o222).toBe(0);
+        // Detached at the same pin with a review name, but another review's checkout.
+        const unrelated = (yield* ReviewWorktree.createDetachedReviewWorktree({
+          repoRoot: fixture.repo,
+          commitSha: head,
+          worktreesRoot: fixture.config.worktreesDir,
+          projectSlug: "project-1",
+          reviewId: "unrelated",
+        })).worktreePath;
+        // Same owned path, but switched onto a branch after launch: must not be force-removed.
+        const branched = (yield* ReviewWorktree.createDetachedReviewWorktree({
+          repoRoot: fixture.repo,
+          commitSha: head,
+          worktreesRoot: fixture.config.worktreesDir,
+          projectSlug: "project-1",
+          reviewId: "branched",
+        })).worktreePath;
+        yield* ReviewWorktree.makeTreeWritable(branched);
+        yield* fixture.command(branched, ["checkout", "-b", "review-repurposed"]);
+        const deletedReview = (id: string, current: string, own: string) =>
+          ({
+            ...shell({
+              id: ThreadId.make(id),
+              branch: null,
+              worktreePath: current,
+              deletedAt: at(-DAY_MS),
+            }),
+            managedLaunch: {
+              launchPath: "daemon",
+              launchKind: "review",
+              beadId: `bead-${id}`,
+              dispatchRequestId: `dispatch-${id}`,
+              projectId: ProjectId.make("project-1"),
+              review: {
+                executionProfile: "read_only",
+                handoffCommit: head,
+                handoffRev: 1,
+                reviewDepth: "light",
+                comparisonBaseSha: head,
+                packetDigest: `sha256:${"0".repeat(64)}`,
+                verdictDeadline: "2099-01-01T00:00:00Z",
+                worktreePath: own,
+              },
+            },
+          }) as OrchestrationV2ThreadShell;
+        fixture.setThreads([]);
+        fixture.setDeletedThreads([
+          deletedReview("review-thread", worktreePath, worktreePath),
+          // Moved to another checkout before deletion: only the one recorded at launch is its own.
+          deletedReview(
+            "moved-review",
+            unrelated,
+            `${fixture.config.worktreesDir}/project-1/review-moved`,
+          ),
+          deletedReview("branched-review", branched, branched),
+        ]);
+
+        const report = yield* fixture.service.runNow;
+        expect(report.entries.find((entry) => entry.path === worktreePath)).toMatchObject({
+          outcome: "removed",
+          reason: "Thread was deleted",
+        });
+        expect(report.entries.find((entry) => entry.path === unrelated)?.outcome).not.toBe(
+          "removed",
+        );
+        expect(report.entries.find((entry) => entry.path === branched)).toMatchObject({
+          outcome: "kept",
+          reason: "Review checkout no longer matches pinned commit",
+        });
+        expect(yield* fixture.fs.exists(worktreePath)).toBe(false);
+        expect(yield* fixture.fs.exists(unrelated)).toBe(true);
+        expect(yield* fixture.fs.exists(branched)).toBe(true);
+        const worktrees = yield* fixture.command(fixture.repo, ["worktree", "list", "--porcelain"]);
+        expect(worktrees.stdout).not.toContain(worktreePath);
+        expect(worktrees.stdout).toContain(unrelated);
+        expect(worktrees.stdout).toContain(branched);
+        // The fixture's teardown cannot delete a checkout left read-only.
+        yield* ReviewWorktree.makeTreeWritable(unrelated);
+      }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
   it.effect("removes a deleted thread's worktree once its session stops", () =>

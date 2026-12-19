@@ -2187,10 +2187,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly adapter: ProviderAdapter.ProviderAdapter["Service"];
     readonly providerInstanceId: ProviderInstanceId;
     readonly threadId: ThreadId;
+    /** Managed reviews own a read-only session, so they never share the instance-wide one. */
+    readonly dedicatedSession: boolean;
   }) =>
     input.adapter.getCapabilities().pipe(
       Effect.flatMap((capabilities) =>
-        capabilities.sessions.supportsMultipleProviderThreadsPerSession
+        capabilities.sessions.supportsMultipleProviderThreadsPerSession && !input.dedicatedSession
           ? Effect.succeed(
               idAllocator.derive.providerSession({
                 providerInstanceId: input.providerInstanceId,
@@ -3644,6 +3646,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               adapter,
               providerInstanceId: queuedRun.providerInstanceId,
               threadId,
+              dedicatedSession: projection.thread.managedLaunch?.launchKind === "review",
             }),
           ),
           Effect.mapError(
@@ -8373,6 +8376,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter: targetAdapter,
             providerInstanceId: input.modelSelection.instanceId,
             threadId: input.command.threadId,
+            dedicatedSession: input.projection.thread.managedLaunch?.launchKind === "review",
           }),
         ));
       const targetProviderThreadBase: OrchestrationV2ProviderThread =
@@ -10397,6 +10401,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter,
             providerInstanceId: modelSelection.instanceId,
             threadId: command.threadId,
+            dedicatedSession: projection.thread.managedLaunch?.launchKind === "review",
           }),
         ));
       const providerThreadId =
@@ -10843,6 +10848,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           adapter,
           providerInstanceId: modelSelection.instanceId,
           threadId: command.threadId,
+          dedicatedSession: projection.thread.managedLaunch?.launchKind === "review",
         }),
       ));
     const existingProviderSession = projection.providerSessions.find(

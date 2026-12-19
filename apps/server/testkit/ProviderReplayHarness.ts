@@ -26,6 +26,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../src/config.ts";
+import type * as McpSessionRegistry from "../src/mcp/McpSessionRegistry.ts";
 import * as McpSessionRegistryTestkit from "../src/mcp/McpSessionRegistry.testkit.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
@@ -218,6 +219,8 @@ export interface ProviderReplayLayerOptions {
   readonly providerInstances?: Partial<
     ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]
   >;
+  /** Issues real MCP credentials, such as the restricted ones a managed review session needs. */
+  readonly mcpSessionRegistry?: Layer.Layer<McpSessionRegistry.McpSessionRegistry>;
   /** Answers title generation; a test that queues one and leaves this out fails loudly. */
   readonly textGeneration?: Partial<TextGeneration.TextGeneration["Service"]>;
   /**
@@ -450,7 +453,7 @@ export function layerWithRegistry<Error>(
               ),
             ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
         layerMcpProviderSessions,
-        McpSessionRegistryTestkit.layer,
+        options.mcpSessionRegistry ?? McpSessionRegistryTestkit.layer,
         layerServerSettings,
         layerServerConfig,
       ),

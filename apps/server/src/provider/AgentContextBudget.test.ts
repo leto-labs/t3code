@@ -366,12 +366,14 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         mcpToolListJsonBytes: utf8Bytes(
           JSON.stringify(
             mcp.tools
-              // No agent in a thread is offered these, so they cost no agent any context.
+              // No ordinary agent in a thread is offered these, so they cost no agent any context.
               .filter(({ annotations }) => {
                 const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
                 return (
                   enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-                  enabledWhen !== McpInvocationContext.linkedCallersOnly
+                  enabledWhen !== McpInvocationContext.linkedCallersOnly &&
+                  enabledWhen !== McpInvocationContext.reviewThreadsOnly &&
+                  enabledWhen !== McpInvocationContext.reviewDocsOnly
                 );
               })
               .map(({ tool }) => ({

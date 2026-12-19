@@ -1180,6 +1180,7 @@ export class ProviderAdapter extends Context.Service<
       ProviderAdapterError
     >;
     readonly supportsClaimProcessEnvironment?: true;
+    readonly supportsReviewReadOnlyProfile?: boolean;
     readonly previewPoolSelection?: (
       selection: ModelSelection,
       projectId: ProjectId,

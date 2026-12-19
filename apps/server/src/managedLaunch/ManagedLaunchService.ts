@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Managed launches assign random thread IDs before admission.
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   autoPoolOwnerId,
   AutoPoolThreadClass,
@@ -10,6 +11,12 @@ import {
   ManagedLaunchCreateRequest,
   ManagedLaunchResolveRequest,
   ManagedLaunchRealizedRoute,
+  ManagedLaunchReviewCreateRequest,
+  ManagedLaunchReviewDepth,
+  ManagedLaunchReviewExecutionProfile,
+  ManagedLaunchReviewStartGrantKind,
+  ManagedLaunchStartGrantKind,
+  type OrchestrationV2AppThread,
   type ProviderInstanceId,
   ManagedLaunchErrorCode,
   OrchestratorMcpFailure,
@@ -29,6 +36,7 @@ import * as Duration from "effect/Duration";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
@@ -48,6 +56,10 @@ import { WorktreeSetupTracker } from "../project/WorktreeSetupTracker.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { GitVcsDriver, resolvePinnedGitBase } from "../vcs/GitVcsDriver.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
+import * as ReviewSandbox from "./ReviewSandbox.ts";
+import { ReviewVerdictTokenStore } from "./ReviewVerdictTokenStore.ts";
+import * as ReviewWorktree from "./ReviewWorktree.ts";
 import * as Signing from "./Signing.ts";
 import { StoreEpochService } from "./StoreEpoch.ts";
 import { ManagedLaunchCreation } from "./threadStamp.ts";
@@ -59,12 +71,19 @@ const decodeRecordPayload = Schema.decodeUnknownOption(
     Schema.Struct({
       realizedRoute: Schema.optional(ManagedLaunchRealizedRoute),
       baseSha: Schema.optional(Schema.String),
+      launchKind: Schema.optional(Schema.Literals(["implement", "review"])),
+      executionProfile: Schema.optional(ManagedLaunchReviewExecutionProfile),
+      handoffCommit: Schema.optional(Schema.String),
+      handoffRev: Schema.optional(Schema.Number),
+      reviewDepth: Schema.optional(ManagedLaunchReviewDepth),
+      packetDigest: Schema.optional(Schema.String),
     }),
   ),
 );
 const encodeRecordPayload = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 type DispatchRequestId = ManagedLaunchCreateRequest["dispatchRequestId"];
+type LaunchKind = "implement" | "review";
 
 const remoteParentRetry = Schedule.exponential(Duration.seconds(2)).pipe(
   Schedule.modifyDelay(({ duration }) =>
@@ -110,6 +129,9 @@ const isMcpFailure = Schema.is(OrchestratorMcpFailure);
 const decodeCreate = Schema.decodeUnknownOption(ManagedLaunchCreateRequest, {
   onExcessProperty: "error",
 });
+const decodeReviewCreate = Schema.decodeUnknownOption(ManagedLaunchReviewCreateRequest, {
+  onExcessProperty: "error",
+});
 const asObject = (value: unknown) =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -144,6 +166,41 @@ const make = Effect.gen(function* () {
   const peer = Option.getOrUndefined(yield* Effect.serviceOption(PeerMcpClient));
   const remoteRegistrations = yield* FiberMap.make<DispatchRequestId>();
   const registrationSlots = yield* Semaphore.make(4);
+  const verdictTokens = yield* Effect.serviceOption(ReviewVerdictTokenStore);
+  const paths = yield* Effect.serviceOption(Path.Path);
+  // Captured like BaseShaResolver so overrides reach request fibers too.
+  const sandboxProbe = yield* ReviewSandbox.ReviewSandboxProbe;
+  const objectResolver = yield* ReviewWorktree.ReviewObjectResolver;
+  const probeDocsSandbox = () =>
+    ReviewSandbox.probeDocsOpenspecSandbox().pipe(
+      Effect.provideService(ReviewSandbox.ReviewSandboxProbe, sandboxProbe),
+    );
+  const resolveReviewObjects = (input: ReviewWorktree.ResolvePinnedReviewObjectsInput) =>
+    ReviewWorktree.resolvePinnedReviewObjects(input).pipe(
+      Effect.provideService(ReviewWorktree.ReviewObjectResolver, objectResolver),
+    );
+  const reviewWorktreesRoot = Effect.gen(function* () {
+    const settings =
+      Option.isSome(serverSettings) && Option.isSome(paths)
+        ? yield* serverSettings.value.getCachedSettings ?? Effect.undefined
+        : undefined;
+    if (settings === undefined || Option.isNone(paths)) return config.worktreesDir;
+    return (
+      resolveWorktreesDirectory(
+        settings.worktreesDirectory,
+        config.worktreesDir,
+        paths.value,
+        yield* HostProcess.HomeDirectory,
+      ) ?? config.worktreesDir
+    );
+  });
+  const revokeVerdictToken = (id: string, threadId?: ThreadId) =>
+    Option.isNone(verdictTokens)
+      ? Effect.void
+      : Effect.gen(function* () {
+          yield* verdictTokens.value.deleteByDispatchRequest(id);
+          if (threadId !== undefined) yield* verdictTokens.value.deleteByThread(threadId);
+        });
 
   const getTrust = Effect.fn("ManagedLaunchService.getTrust")(function* () {
     const path = config.managedLaunchPolicyFile;
@@ -166,19 +223,25 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const claimCapableAdapter = Effect.fnUntraced(function* (
+  const launchCapableAdapter = Effect.fnUntraced(function* (
     instanceId: ProviderInstanceId | undefined,
+    kind: LaunchKind = "implement",
   ) {
     if (instanceId === undefined || Option.isNone(adapters)) return undefined;
     const adapter = yield* adapters.value
       .get(instanceId)
       .pipe(Effect.orElseSucceed(() => undefined));
-    return adapter?.supportsClaimProcessEnvironment === true ? adapter : undefined;
+    const capable =
+      kind === "review"
+        ? adapter?.supportsReviewReadOnlyProfile === true
+        : adapter?.supportsClaimProcessEnvironment === true;
+    return capable ? adapter : undefined;
   });
 
   const resolveRoute = Effect.fn("ManagedLaunchService.resolveRoute")(function* (
     policy: ManagedLaunchCreateRequest["routePolicy"],
     projectId: ProjectId,
+    kind: LaunchKind = "implement",
   ) {
     const autoPoolThreadClass: AutoPoolThreadClass =
       policy.autoPoolThreadClass === "interactive" ? "long_lived" : "ephemeral";
@@ -211,7 +274,7 @@ const make = Effect.gen(function* () {
         !resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)
       )
         continue;
-      const adapter = yield* claimCapableAdapter(provider.instanceId);
+      const adapter = yield* launchCapableAdapter(provider.instanceId, kind);
       if (adapter === undefined) continue;
 
       const serviceTier = arm.serviceTier ?? "standard";
@@ -507,16 +570,23 @@ const make = Effect.gen(function* () {
     `;
   });
 
+  // Reviews and implementations of one bead hold separate leases, so neither blocks the other.
   const findActiveBead = Effect.fn("ManagedLaunchService.findActiveBead")(function* (
     beadId: string,
+    kind: LaunchKind = "implement",
   ) {
     const [conflict] = yield* sql<{ thread_id: string; dispatch_request_id: string | null }>`
       SELECT t.thread_id, json_extract(t.payload_json, '$.dispatchRequestId') AS dispatch_request_id
       FROM orchestration_v2_projection_threads AS t
       WHERE t.deleted_at IS NULL AND json_extract(t.payload_json, '$.beadId') = ${beadId}
-        AND (t.managed_launch_json IS NOT NULL
+        AND ${
+          kind === "review"
+            ? sql`json_extract(t.managed_launch_json, '$.launchKind') = 'review'`
+            : sql`(t.managed_launch_json IS NOT NULL
           OR json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
           OR json_type(t.payload_json, '$.delegatedFrom') = 'object')
+          AND COALESCE(json_extract(t.managed_launch_json, '$.launchKind'), 'implement') != 'review'`
+        }
         AND (t.delegation_sealed_at IS NULL OR EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runs AS r
           WHERE r.thread_id = t.thread_id AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
@@ -645,7 +715,7 @@ const make = Effect.gen(function* () {
             refusal = "launch_deadline_expired";
           } else if ((yield* findActiveBead(beadId)) !== undefined) {
             refusal = "bead_already_active";
-          } else if ((yield* claimCapableAdapter(providerInstanceId)) === undefined) {
+          } else if ((yield* launchCapableAdapter(providerInstanceId)) === undefined) {
             refusal = "route_unavailable";
           } else if (preflight?._tag === "Failure" && validation !== undefined) {
             if (
@@ -680,6 +750,365 @@ const make = Effect.gen(function* () {
     );
   });
 
+  interface CreateReceipt {
+    readonly id: DispatchRequestId;
+    readonly beadId: string;
+    readonly projectId: ProjectId;
+    readonly digest: string;
+  }
+
+  // A replay answers from its receipt; only a first attempt must match the current epoch.
+  const inspectCreate = Effect.fn("ManagedLaunchService.inspectCreate")(function* (
+    receipt: CreateReceipt,
+    grantStoreEpoch: string,
+  ) {
+    const snapshot = yield* epochs.getSnapshot();
+    const previous = yield* getReceipt(receipt.id);
+    const neverStarted = { result: "never_started", storeEpoch: snapshot.storeEpoch };
+    if (previous !== undefined) {
+      if (previous.state === "tombstoned") return failure("dispatch_request_fenced", neverStarted);
+      if (previous.request_digest !== receipt.digest) return failure("request_mismatch");
+      if (previous.remote_parent_pending === 1 && previous.thread_id !== null)
+        yield* enqueueRemoteParent(receipt.id, ThreadId.make(previous.thread_id));
+      return { ...(yield* read(receipt.id)), created: false };
+    }
+    if (grantStoreEpoch !== snapshot.storeEpoch)
+      return failure("store_epoch_mismatch", neverStarted);
+  });
+
+  const refuser =
+    (receipt: CreateReceipt, storeEpoch: string) =>
+    (code: ManagedLaunchErrorCode, extra?: Record<string, unknown>) =>
+      (shouldTombstoneManagedLaunchRefusal(code)
+        ? insertReceipt({ ...receipt, launchPath: "daemon", state: "tombstoned", refusal: code })
+        : epochs.getSnapshot()
+      ).pipe(
+        Effect.map((current) =>
+          failure(code, {
+            result: "never_started",
+            storeEpoch,
+            maxEventSequence: current.maxEventSequence,
+            ...extra,
+          }),
+        ),
+      );
+
+  const launchCapReached = Effect.fn("ManagedLaunchService.launchCapReached")(function* (
+    projectId: ProjectId,
+    maxConcurrentLaunches: number | undefined,
+  ) {
+    if (maxConcurrentLaunches === undefined) return false;
+    const candidates = yield* sql<{ dispatch_request_id: DispatchRequestId; active: number }>`
+      SELECT m.dispatch_request_id,
+        (t.thread_id IS NOT NULL AND t.deleted_at IS NULL AND t.delegation_sealed_at IS NULL) AS active
+      FROM managed_launch_requests AS m
+      LEFT JOIN orchestration_v2_projection_threads AS t ON t.thread_id = m.thread_id
+      WHERE m.project_id = ${projectId} AND m.state IN ('pending', 'started')
+    `;
+    return (
+      candidates.filter((row) => row.active || inFlightCreates.has(row.dispatch_request_id))
+        .length >= maxConcurrentLaunches
+    );
+  });
+
+  const finishCreate = Effect.fn("ManagedLaunchService.finishCreate")(
+    function* (
+      id: DispatchRequestId,
+      threadId: ThreadId,
+      nodeId: string,
+      realize: (thread: OrchestrationV2AppThread | undefined) => {
+        readonly worktreePath: string | null;
+        readonly branch: string | null;
+      },
+    ) {
+      yield* setupTracker.awaitWorkspaceRelease(threadId);
+      const thread = yield* getThread(threadId);
+      yield* updateReceipt(id, "started", {
+        nodeId,
+        payload: yield* encodeRecordPayload(realize(thread)),
+      });
+      return { ...(yield* read(id)), created: true };
+    },
+    (effect, id) =>
+      Effect.ensuring(
+        effect,
+        Effect.sync(() => {
+          inFlightCreates.delete(id);
+        }),
+      ),
+  );
+
+  // Until a thread exists, the attempt still owns its verdict token and worktree.
+  const discardReviewAttempt = Effect.fn("ManagedLaunchService.discardReviewAttempt")(function* (
+    id: DispatchRequestId,
+    threadId: ThreadId,
+    repoRoot: string,
+    worktreePath: string,
+  ) {
+    const created = yield* getThread(threadId).pipe(
+      Effect.map((thread) => thread !== undefined),
+      Effect.orElseSucceed(() => true),
+    );
+    if (created) return false;
+    yield* revokeVerdictToken(id, threadId);
+    yield* ReviewWorktree.removeDetachedReviewWorktree({ repoRoot, worktreePath }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Unused managed review worktree could not be removed.", {
+          worktreePath,
+          error: error.message,
+        }),
+      ),
+    );
+    return true;
+  });
+
+  const reserveReviewCreate = Effect.fn("ManagedLaunchService.reserveReviewCreate")(function* (
+    body: Record<string, unknown>,
+  ) {
+    const decoded = decodeReviewCreate(body);
+    if (Option.isNone(decoded)) {
+      return failure(
+        asObject(body.startGrant)?.kind === ManagedLaunchStartGrantKind
+          ? "grant_invalid"
+          : "invalid_request",
+      );
+    }
+    const { startGrant, brief, verdictToken, ...request } = decoded.value;
+    if (Signing.sha256Prefixed(brief) !== request.briefSha256) return failure("invalid_request");
+    const id = request.dispatchRequestId;
+    const projectId = ProjectId.make(request.projectId);
+    const trust = yield* getTrust();
+    const policy =
+      trust !== undefined && Object.hasOwn(trust.projects, projectId)
+        ? trust.projects[projectId]
+        : undefined;
+    if (trust === undefined || policy === undefined) return failure("project_not_launchable");
+    const project = yield* projects.getById(projectId);
+    if (Option.isNone(project)) return failure("project_not_launchable");
+    const subject = request.reviewSubject;
+    const digest = Signing.computeReviewPayloadDigest(request);
+    const grant = startGrant.payload;
+    if (
+      !Signing.verifyManagedLaunchReviewStartGrant({ trust, envelope: startGrant, projectId }) ||
+      grant.launchPath !== "daemon" ||
+      grant.environmentId !== environmentId ||
+      grant.projectId !== projectId ||
+      grant.beadId !== request.beadId ||
+      grant.dispatchRequestId !== id ||
+      grant.handoffCommit !== subject.handoffCommit ||
+      grant.handoffRev !== subject.handoffRev ||
+      grant.reviewDepth !== subject.reviewDepth ||
+      grant.executionProfile !== request.executionProfile ||
+      grant.startDeadline !== request.startDeadline ||
+      grant.verdictDeadline !== request.verdictDeadline ||
+      grant.payloadDigest !== digest
+    )
+      return failure("grant_invalid");
+
+    const receipt = { id, beadId: request.beadId, projectId, digest };
+    const replay = yield* inspectCreate(receipt, grant.storeEpoch);
+    if (replay !== undefined) return replay;
+
+    const repoRoot = project.value.workspaceRoot;
+    const tokenStore = Option.getOrUndefined(verdictTokens);
+    const profileAvailable =
+      tokenStore !== undefined &&
+      (yield* getClaimKey()) !== undefined &&
+      (request.executionProfile === "read_only" ||
+        (yield* probeDocsSandbox().pipe(Effect.interruptible)));
+    const objects = profileAvailable
+      ? yield* resolveReviewObjects({
+          cwd: repoRoot,
+          requiredShas: [
+            subject.handoffCommit,
+            subject.comparisonBaseSha,
+            ...(subject.destinationSha === undefined ? [] : [subject.destinationSha]),
+            ...(subject.prerequisiteShas ?? []),
+          ],
+          approvedGitSources: { ...trust.approvedGitSources, ...policy.approvedGitSources },
+          fetchSourceIds: request.fetchSourceIds,
+        }).pipe(Effect.interruptible)
+      : undefined;
+    const selected =
+      objects?.ok === true
+        ? yield* resolveRoute(request.routePolicy, projectId, "review")
+        : undefined;
+
+    // The checkout can take a minute, so it runs before admission and must not hold the permit.
+    const threadId = ThreadId.make(NodeCrypto.randomUUID());
+    let provisionedWorktreePath: string | undefined;
+    if (
+      profileAvailable &&
+      objects?.ok === true &&
+      selected !== undefined &&
+      !isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)
+    ) {
+      provisionedWorktreePath = (yield* ReviewWorktree.createDetachedReviewWorktree({
+        repoRoot,
+        commitSha: subject.handoffCommit,
+        worktreesRoot: yield* reviewWorktreesRoot,
+        projectSlug: projectId,
+        reviewId: threadId,
+      }).pipe(Effect.interruptible)).worktreePath;
+    }
+    // Until admission hands the checkout to a launch attempt, any exit leaves it unused.
+    const removeUnclaimedWorktree = Effect.suspend(() =>
+      provisionedWorktreePath === undefined
+        ? Effect.void
+        : ReviewWorktree.removeDetachedReviewWorktree({
+            repoRoot,
+            worktreePath: provisionedWorktreePath,
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Unused managed review worktree could not be removed.", {
+                worktreePath: provisionedWorktreePath,
+                error: error.message,
+              }),
+            ),
+          ),
+    );
+
+    return yield* admission
+      .withPermit(
+        Effect.gen(function* () {
+          const replay = yield* inspectCreate(receipt, grant.storeEpoch);
+          if (replay !== undefined) return replay;
+          const snapshot = yield* epochs.getSnapshot();
+          const refuse = refuser(receipt, snapshot.storeEpoch);
+          if (
+            isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)
+          ) {
+            return yield* refuse("launch_deadline_expired");
+          }
+          const conflict = yield* findActiveBead(request.beadId, "review");
+          if (conflict !== undefined) {
+            return yield* refuse("bead_already_active", {
+              conflictingDispatchRequestId: conflict.dispatch_request_id,
+              conflictingThreadId: conflict.thread_id,
+            });
+          }
+          if (yield* launchCapReached(projectId, policy.maxConcurrentLaunches))
+            return failure("launch_cap", { result: "unknown" });
+          if (!profileAvailable || tokenStore === undefined) {
+            return yield* refuse("review_profile_unavailable");
+          }
+          if (objects?.ok !== true) {
+            return yield* refuse(
+              "pinned_object_unavailable",
+              objects === undefined ? {} : { missingShas: objects.missingShas },
+            );
+          }
+          if (selected === undefined) return yield* refuse("route_unavailable");
+          // Checked again after the checkout, immediately before anything is committed.
+          const worktreePath = provisionedWorktreePath;
+          if (
+            worktreePath === undefined ||
+            isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)
+          ) {
+            return yield* refuse("launch_deadline_expired");
+          }
+          provisionedWorktreePath = undefined;
+          const discard = discardReviewAttempt(id, threadId, repoRoot, worktreePath);
+          const { accountRef: _previewAccount, ...route } = selected.route;
+          const expectedNodeId = derive.rootNode({ runId: derive.run({ threadId, ordinal: 1 }) });
+          yield* tokenStore.store({ threadId, dispatchRequestId: id, verdictToken });
+          yield* insertReceipt({
+            ...receipt,
+            launchPath: "daemon",
+            state: "pending",
+            threadId,
+            nodeId: expectedNodeId,
+            // The verdict token and start grant are credentials and never reach durable storage.
+            payload: {
+              launchKind: "review",
+              executionProfile: request.executionProfile,
+              realizedRoute: route,
+              baseSha: subject.handoffCommit,
+              handoffCommit: subject.handoffCommit,
+              handoffRev: subject.handoffRev,
+              reviewDepth: subject.reviewDepth,
+              packetDigest: request.packetDigest,
+            },
+          }).pipe(Effect.onError(() => discard));
+          inFlightCreates.add(id);
+          const launched = yield* launches
+            .launch({
+              commandId: CommandId.make(`managed-launch:${id}`),
+              threadId,
+              projectId,
+              title: `Review ${request.beadId} (${subject.reviewDepth})`,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              modelSelection: selected.modelSelection,
+              workspaceStrategy: { type: "existing_worktree", worktreePath },
+              initialMessage: { text: brief, attachments: [] },
+              createdBy: "agent",
+              creationSource: "server",
+            })
+            .pipe(
+              Effect.provideService(ManagedLaunchCreation, {
+                threadId,
+                stamp: {
+                  launchPath: "daemon",
+                  launchKind: "review",
+                  autoPoolThreadClass: selected.autoPoolThreadClass,
+                  beadId: request.beadId,
+                  dispatchRequestId: id,
+                  projectId,
+                  review: {
+                    executionProfile: request.executionProfile,
+                    handoffCommit: subject.handoffCommit,
+                    handoffRev: subject.handoffRev,
+                    reviewDepth: subject.reviewDepth,
+                    comparisonBaseSha: subject.comparisonBaseSha,
+                    ...(subject.destinationSha === undefined
+                      ? {}
+                      : { destinationSha: subject.destinationSha }),
+                    ...(subject.prerequisiteShas === undefined
+                      ? {}
+                      : { prerequisiteShas: subject.prerequisiteShas }),
+                    packetDigest: request.packetDigest,
+                    verdictDeadline: request.verdictDeadline,
+                    worktreePath,
+                  },
+                },
+                baseRef: subject.handoffCommit,
+              }),
+              Effect.result,
+              Effect.onError(() =>
+                clearUncommitted(id, threadId).pipe(Effect.andThen(discard), Effect.orDie),
+              ),
+            );
+          if (launched._tag === "Failure") {
+            const discarded = yield* discard;
+            if (
+              discarded &&
+              launched.failure._tag === "ThreadManagementProviderInstanceDisabledError"
+            ) {
+              inFlightCreates.delete(id);
+              yield* updateReceipt(id, "tombstoned", { refusal: "route_unavailable" });
+              return failure("route_unavailable", {
+                result: "never_started",
+                storeEpoch: snapshot.storeEpoch,
+                maxEventSequence: snapshot.maxEventSequence,
+              });
+            }
+            yield* clearUncommitted(id, threadId);
+            return yield* launched.failure;
+          }
+          return {
+            finish: finishCreate(
+              id,
+              threadId,
+              launched.success.projection.runs[0]?.rootNodeId ?? expectedNodeId,
+              (thread) => ({ worktreePath: thread?.worktreePath ?? worktreePath, branch: null }),
+            ),
+          };
+        }),
+      )
+      .pipe(Effect.ensuring(removeUnclaimedWorktree));
+  });
+
   const reserveCreate = Effect.fn("ManagedLaunchService.reserveCreate")(function* (raw: unknown) {
     const body = asObject(raw);
     if (body === undefined) return failure("invalid_request");
@@ -690,6 +1119,7 @@ const make = Effect.gen(function* () {
     ) {
       return failure("forbidden_caller_field");
     }
+    if (body.launchKind === "review") return yield* reserveReviewCreate(body);
     const badRuntime =
       body.runtimeMode !== undefined &&
       body.runtimeMode !== "auto" &&
@@ -705,7 +1135,13 @@ const make = Effect.gen(function* () {
       ...(badRuntime ? { runtimeMode: undefined } : {}),
       ...(badInteraction ? { interactionMode: undefined } : {}),
     });
-    if (Option.isNone(decoded)) return failure(badMode ?? "invalid_request");
+    if (Option.isNone(decoded)) {
+      return failure(
+        asObject(body.startGrant)?.kind === ManagedLaunchReviewStartGrantKind
+          ? "grant_invalid"
+          : (badMode ?? "invalid_request"),
+      );
+    }
     const { startGrant, brief, ...request } = decoded.value;
     if (Signing.sha256Prefixed(brief) !== request.briefSha256) return failure("invalid_request");
     const id = request.dispatchRequestId;
@@ -737,22 +1173,8 @@ const make = Effect.gen(function* () {
     )
       return failure(badMode ?? "grant_invalid");
 
-    const inspectReceipt = Effect.gen(function* () {
-      const snapshot = yield* epochs.getSnapshot();
-      const previous = yield* getReceipt(id);
-      const neverStarted = { result: "never_started", storeEpoch: snapshot.storeEpoch };
-      if (previous !== undefined) {
-        if (previous.state === "tombstoned")
-          return failure("dispatch_request_fenced", neverStarted);
-        if (previous.request_digest !== digest) return failure("request_mismatch");
-        if (previous.remote_parent_pending === 1 && previous.thread_id !== null)
-          yield* enqueueRemoteParent(id, ThreadId.make(previous.thread_id));
-        return { ...(yield* read(id)), created: false };
-      }
-      if (grant.storeEpoch !== snapshot.storeEpoch)
-        return failure("store_epoch_mismatch", neverStarted);
-    });
-    const replay = yield* inspectReceipt;
+    const receipt = { id, beadId: request.beadId, projectId, digest };
+    const replay = yield* inspectCreate(receipt, grant.storeEpoch);
     if (replay !== undefined) return replay;
 
     const baseAvailable =
@@ -763,30 +1185,10 @@ const make = Effect.gen(function* () {
       : undefined;
     return yield* admission.withPermit(
       Effect.gen(function* () {
-        const replay = yield* inspectReceipt;
+        const replay = yield* inspectCreate(receipt, grant.storeEpoch);
         if (replay !== undefined) return replay;
         const snapshot = yield* epochs.getSnapshot();
-        const neverStarted = { result: "never_started", storeEpoch: snapshot.storeEpoch };
-        const receipt = {
-          id,
-          beadId: request.beadId,
-          projectId,
-          launchPath: "daemon" as const,
-          digest,
-        };
-        const refuse = (code: ManagedLaunchErrorCode, extra?: Record<string, unknown>) =>
-          (shouldTombstoneManagedLaunchRefusal(code)
-            ? insertReceipt({ ...receipt, state: "tombstoned", refusal: code })
-            : epochs.getSnapshot()
-          ).pipe(
-            Effect.map((current) =>
-              failure(code, {
-                ...neverStarted,
-                maxEventSequence: current.maxEventSequence,
-                ...extra,
-              }),
-            ),
-          );
+        const refuse = refuser(receipt, snapshot.storeEpoch);
         if (badMode !== undefined) return yield* refuse(badMode);
         if (isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)) {
           return yield* refuse("launch_deadline_expired");
@@ -816,20 +1218,8 @@ const make = Effect.gen(function* () {
           (parent === undefined
             ? undefined
             : (yield* projections.getThreadTitles([parent.id]))[parent.id]?.trim() || undefined);
-        if (policy.maxConcurrentLaunches !== undefined) {
-          const candidates = yield* sql<{ dispatch_request_id: DispatchRequestId; active: number }>`
-        SELECT m.dispatch_request_id,
-          (t.thread_id IS NOT NULL AND t.deleted_at IS NULL AND t.delegation_sealed_at IS NULL) AS active
-        FROM managed_launch_requests AS m
-        LEFT JOIN orchestration_v2_projection_threads AS t ON t.thread_id = m.thread_id
-        WHERE m.project_id = ${projectId} AND m.state IN ('pending', 'started')
-      `;
-          if (
-            candidates.filter((row) => row.active || inFlightCreates.has(row.dispatch_request_id))
-              .length >= policy.maxConcurrentLaunches
-          )
-            return failure("launch_cap", { result: "unknown" });
-        }
+        if (yield* launchCapReached(projectId, policy.maxConcurrentLaunches))
+          return failure("launch_cap", { result: "unknown" });
         if (!baseAvailable) return yield* refuse("base_sha_unavailable");
         if (selected === undefined) return yield* refuse("route_unavailable");
         if (isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)) {
@@ -846,6 +1236,7 @@ const make = Effect.gen(function* () {
         const expectedNodeId = derive.rootNode({ runId: derive.run({ threadId, ordinal: 1 }) });
         yield* insertReceipt({
           ...receipt,
+          launchPath: "daemon",
           state: "pending",
           threadId,
           nodeId: expectedNodeId,
@@ -910,45 +1301,30 @@ const make = Effect.gen(function* () {
             Effect.ensuring(needsRemoteParent ? enqueueRemoteParent(id, threadId) : Effect.void),
           );
         if (launched._tag === "Failure") {
-          const deterministic =
-            launched.failure._tag === "ThreadManagementProviderInstanceDisabledError"
-              ? "route_unavailable"
-              : undefined;
           if (
-            deterministic !== undefined &&
-            shouldTombstoneManagedLaunchRefusal(deterministic) &&
+            launched.failure._tag === "ThreadManagementProviderInstanceDisabledError" &&
             (yield* getThread(threadId)) === undefined
           ) {
             inFlightCreates.delete(id);
-            yield* updateReceipt(id, "tombstoned", { refusal: deterministic });
-            return failure(deterministic, {
-              ...neverStarted,
+            yield* updateReceipt(id, "tombstoned", { refusal: "route_unavailable" });
+            return failure("route_unavailable", {
+              result: "never_started",
+              storeEpoch: snapshot.storeEpoch,
               maxEventSequence: snapshot.maxEventSequence,
             });
           }
           yield* clearUncommitted(id, threadId);
           return yield* launched.failure;
         }
-        const launch = launched.success;
         return {
-          finish: Effect.gen(function* () {
-            yield* setupTracker.awaitWorkspaceRelease(threadId);
-            const thread = yield* getThread(threadId);
-            const realized = yield* encodeRecordPayload({
+          finish: finishCreate(
+            id,
+            threadId,
+            launched.success.projection.runs[0]?.rootNodeId ?? expectedNodeId,
+            (thread) => ({
               worktreePath: thread?.worktreePath ?? null,
               branch: thread?.branch ?? null,
-            });
-            yield* updateReceipt(id, "started", {
-              nodeId: launch.projection.runs[0]?.rootNodeId ?? expectedNodeId,
-              payload: realized,
-            });
-            return { ...(yield* read(id)), created: true };
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                inFlightCreates.delete(id);
-              }),
-            ),
+            }),
           ),
         };
       }),
@@ -974,16 +1350,22 @@ const make = Effect.gen(function* () {
         state: "tombstoned",
         refusal: "fenced",
       });
+      yield* revokeVerdictToken(id);
       return { ...(yield* read(id)), fenced: true };
     }
-    if (row.state === "tombstoned") return { ...(yield* read(id)), fenced: true };
+    if (row.state === "tombstoned") {
+      yield* revokeVerdictToken(id);
+      return { ...(yield* read(id)), fenced: true };
+    }
     const thread = row.thread_id === null ? undefined : yield* getThread(row.thread_id);
     if (thread === undefined) {
       if (row.state !== "pending" || inFlightCreates.has(id))
         return failure("thread_busy", { result: "unknown" });
       yield* updateReceipt(id, "tombstoned", { refusal: "fenced" });
+      yield* revokeVerdictToken(id);
       return { ...(yield* read(id)), fenced: true };
     }
+    // An unsealed review stays live, so only a confirmed seal may take its verdict token.
     const sealed = yield* threads
       .sealDelegation({
         commandId: CommandId.make(`managed-launch-fence:${NodeCrypto.randomUUID()}`),
@@ -1003,6 +1385,7 @@ const make = Effect.gen(function* () {
       }
       return yield* sealed.failure;
     }
+    yield* revokeVerdictToken(id, thread.id);
     return yield* read(id);
   }, admission.withPermit);
 
@@ -1029,10 +1412,27 @@ const make = Effect.gen(function* () {
       (yield* Effect.promise(() =>
         Signing.isClaimSigningKeyIsolated(config.managedLaunchClaimKeyFile!),
       ));
+    const review = trust !== undefined && key !== undefined && Option.isSome(verdictTokens);
+    const reviewDocs = review && (yield* probeDocsSandbox());
     return {
       ...snapshot,
       schemaVersion: 1,
-      capabilities: trust === undefined ? [] : ["managed_launch", "managed_launch_parent_title"],
+      capabilities:
+        trust === undefined
+          ? []
+          : [
+              "managed_launch",
+              "managed_launch_parent_title",
+              ...(review
+                ? ["managed_launch_review", "managed_launch_review_readonly_profile"]
+                : []),
+              ...(reviewDocs ? ["managed_launch_review_docs_openspec"] : []),
+            ],
+      reviewProfiles: !review
+        ? []
+        : reviewDocs
+          ? (["read_only", "read_only_docs"] as const)
+          : (["read_only"] as const),
       restartSuppression: "grant_backed",
       claimSigningKey:
         key === undefined ? null : { kid: key.kid, publicKey: key.publicKeyBase64Url },
@@ -1066,7 +1466,11 @@ const make = Effect.gen(function* () {
       ) {
         return failure("project_not_launchable");
       }
-      const selected = yield* resolveRoute(input.routePolicy, projectId);
+      const selected = yield* resolveRoute(
+        input.routePolicy,
+        projectId,
+        input.launchKind ?? "implement",
+      );
       return selected === undefined
         ? failure("route_unavailable")
         : { realizedRoute: selected.route };
@@ -1103,13 +1507,15 @@ const make = Effect.gen(function* () {
         environmentId,
         threadId,
         threadOrigin:
-          stamp?.launchPath === "daemon"
-            ? "managed_daemon"
-            : stamp?.launchPath === "manual"
-              ? "managed_manual"
-              : isDelegatedAppThread(thread)
-                ? "delegated"
-                : "interactive",
+          stamp?.launchKind === "review"
+            ? "managed_review"
+            : stamp?.launchPath === "daemon"
+              ? "managed_daemon"
+              : stamp?.launchPath === "manual"
+                ? "managed_manual"
+                : isDelegatedAppThread(thread)
+                  ? "delegated"
+                  : "interactive",
         ...(stamp === undefined
           ? {}
           : { beadId: stamp.beadId, dispatchRequestId: stamp.dispatchRequestId }),

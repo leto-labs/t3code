@@ -95,6 +95,8 @@ import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
+import { ReviewVerdictTokenStore } from "../managedLaunch/ReviewVerdictTokenStore.ts";
+import * as ReviewWorktree from "../managedLaunch/ReviewWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
@@ -750,6 +752,39 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
+  const verdictTokens = yield* Effect.serviceOption(ReviewVerdictTokenStore);
+  // A sealed or deleted review thread must never submit a verdict.
+  const revokeVerdictToken = (threadId: ThreadId) =>
+    Option.isSome(verdictTokens) ? verdictTokens.value.deleteByThread(threadId) : Effect.void;
+  // Only a delete that went through releases a review: `onlyIfUnused` can leave the thread live.
+  // A detached review checkout has no branch, so nothing else would ever remove it. Only the
+  // checkout recorded at launch is the review's own; the thread may have moved elsewhere since.
+  const releaseDeletedReview = Effect.fn("orchestrationV2.threadManagement.releaseDeletedReview")(
+    function* (threadId: ThreadId) {
+      const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
+      if (thread.deletedAt === null) return;
+      yield* revokeVerdictToken(threadId);
+      const review =
+        thread.managedLaunch?.launchKind === "review" ? thread.managedLaunch.review : undefined;
+      const worktreePath = review?.worktreePath;
+      if (review === undefined || worktreePath === undefined) return;
+      const sharing = yield* orchestrator.getShellSnapshot({ worktreePath });
+      if ([...sharing.threads, ...sharing.archivedThreads].some(({ id }) => id !== threadId))
+        return;
+      yield* ReviewWorktree.removeDetachedReviewWorktreeByPath(worktreePath, {
+        expectedCommitSha: review.handoffCommit,
+      });
+    },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Deleted review thread could not be fully released.", {
+            threadId,
+            cause,
+          }),
+        ),
+      ),
+  );
   const oversizedQuestionWarnings = yield* Cache.make({
     capacity: 256,
     lookup: (key: {
@@ -1017,6 +1052,13 @@ const make = Effect.gen(function* () {
         ),
       ),
       Effect.andThen(orchestrator.dispatch(command)),
+      Effect.tap(() =>
+        command.type === "thread.delete"
+          ? releaseDeletedReview(command.threadId)
+          : command.type === "thread.delegation.seal"
+            ? revokeVerdictToken(command.threadId)
+            : Effect.void,
+      ),
     );
     if (!observe || command.type !== "thread.visit" || !command.opened) return result;
     return result.pipe(
@@ -1883,6 +1925,7 @@ const make = Effect.gen(function* () {
         cause: "The delegation seal was not persisted.",
       });
     }
+    yield* revokeVerdictToken(input.threadId);
     return { threadId: input.threadId, sealedAt: DateTime.formatIso(thread.delegationSealedAt) };
   });
 

@@ -70,6 +70,7 @@ import {
   removeLinkedWorktree,
   WORKTREE_REMOVE_TIMEOUT_MS,
 } from "./vcs/worktreeRemoval.ts";
+import * as ReviewWorktree from "./managedLaunch/ReviewWorktree.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -79,6 +80,28 @@ import { isNetworkPath, isWslSharePath } from "@t3tools/shared/path";
 const decodeCleanupThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJson),
 );
+// A review checkout is detached at a pinned commit and read-only, so it has no branch to check.
+// Only the checkout recorded at launch is the review's own; the thread may have moved since.
+const reviewOwnershipOf = (thread: {
+  readonly managedLaunch?:
+    | {
+        readonly launchKind?: string | undefined;
+        readonly review?:
+          | {
+              readonly worktreePath?: string | undefined;
+              readonly handoffCommit?: string | undefined;
+            }
+          | undefined;
+      }
+    | undefined;
+}) => {
+  if (thread.managedLaunch?.launchKind !== "review") return undefined;
+  const worktreePath = thread.managedLaunch.review?.worktreePath;
+  const handoffCommit = thread.managedLaunch.review?.handoffCommit;
+  return worktreePath !== undefined && handoffCommit !== undefined
+    ? { worktreePath, handoffCommit }
+    : undefined;
+};
 const decodeCleanupSession = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJson),
 );
@@ -1639,24 +1662,46 @@ const make = Effect.gen(function* () {
           JOIN projection_projects p ON p.project_id = t.project_id
           WHERE t.deleted_at IS NOT NULL
         `.pipe(NodeSqliteClient.readOnly);
-    // A deleted thread without a branch owns only a scratch folder; any other path is not its own.
+    // A deleted thread without a branch owns only a scratch folder or a review checkout; any
+    // other path is not its own.
     const deletedThreads = yield* Effect.filter(
       yield* Effect.forEach(deletedRows, (row) =>
         decodeCleanupThread(row.payload_json).pipe(
           Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
         ),
       ),
-      (thread) =>
-        thread.worktreePath === null
-          ? Effect.succeed(false)
-          : thread.branch !== null
-            ? Effect.succeed(true)
-            : canonical(thread.worktreePath).pipe(
-                Effect.map(
-                  (key) =>
-                    scratchRoot !== null && pathKey(path.dirname(key)) === pathKey(scratchRoot),
-                ),
-              ),
+      (thread) => {
+        const { worktreePath } = thread;
+        if (worktreePath === null) return Effect.succeed(false);
+        if (thread.branch !== null) return Effect.succeed(true);
+        return Effect.gen(function* () {
+          const key = yield* canonical(worktreePath);
+          if (scratchRoot !== null && pathKey(path.dirname(key)) === pathKey(scratchRoot))
+            return true;
+          const reviewOwnership = reviewOwnershipOf(thread);
+          return (
+            reviewOwnership !== undefined &&
+            (yield* canonical(reviewOwnership.worktreePath)) === key
+          );
+        });
+      },
+    );
+    // Shells leave out the launch stamp that marks a live review thread and its own checkout.
+    const liveReviewWorktrees = new Map(
+      (yield* sql<{ threadId: string; reviewWorktreePath: string; handoffCommit: string }>`
+          SELECT thread_id AS "threadId",
+            json_extract(payload_json, '$.managedLaunch.review.worktreePath') AS "reviewWorktreePath",
+            json_extract(payload_json, '$.managedLaunch.review.handoffCommit') AS "handoffCommit"
+          FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.managedLaunch.launchKind') = 'review'
+            AND json_type(payload_json, '$.managedLaunch.review.worktreePath') = 'text'
+            AND json_type(payload_json, '$.managedLaunch.review.handoffCommit') = 'text'
+        `.pipe(NodeSqliteClient.readOnly)).map((row) => [
+        row.threadId,
+        { worktreePath: row.reviewWorktreePath, handoffCommit: row.handoffCommit },
+      ]),
     );
     const snapshot = yield* readThreads();
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
@@ -1903,6 +1948,13 @@ const make = Effect.gen(function* () {
         thread.branch === null &&
         scratchRoot !== null &&
         pathKey(path.dirname(worktreeKey)) === pathKey(scratchRoot);
+      const reviewOwnership =
+        "workspaceRoot" in thread ? reviewOwnershipOf(thread) : liveReviewWorktrees.get(thread.id);
+      const managedReview =
+        thread.branch === null &&
+        !scratch &&
+        reviewOwnership !== undefined &&
+        (yield* canonical(reviewOwnership.worktreePath)) === worktreeKey;
       const activityAt = Math.max(...group.map(storageCleanupActivityAt));
       const deleted = "workspaceRoot" in thread;
       const settlementChain = deleted
@@ -1962,7 +2014,8 @@ const make = Effect.gen(function* () {
         if (project === undefined) return keep("project is unavailable");
         if (!group.every((member) => storageCleanupThreadIdle(member, now, serverSettings)))
           return keep(waitForStop("thread is running or has pending work"));
-        if (thread.branch === null && !scratch) return keep("thread has no branch");
+        if (thread.branch === null && !scratch && !managedReview)
+          return keep("thread has no branch");
         if (group.some((member) => member.branch !== thread.branch))
           return keep("a subagent thread's branch differs from this worktree's branch");
         if (yield* hasTerminal(guardedPaths)) return keep(waitForStop("open terminal"));
@@ -2029,6 +2082,12 @@ const make = Effect.gen(function* () {
                     : "no rules apply";
         // The merge and unchanged rules read Git, which a scratch folder does not have.
         if (scratch && !eligible)
+          return keep(
+            settings.worktreeAfterDays !== null || settings.worktreeSettledAfterDays !== null
+              ? notDueReason
+              : "no rules apply",
+          );
+        if (managedReview && !eligible)
           return keep(
             settings.worktreeAfterDays !== null || settings.worktreeSettledAfterDays !== null
               ? notDueReason
@@ -2324,7 +2383,14 @@ const make = Effect.gen(function* () {
           )
         )
           return keep("contains a project checkout");
-        const changed = yield* branchChanged(worktreePath, thread.branch);
+        if (managedReview) {
+          const verified = yield* ReviewWorktree.verifyDetachedReviewWorktree(worktreePath, {
+            expectedCommitSha: reviewOwnership.handoffCommit,
+          }).pipe(Effect.option);
+          if (Option.isNone(verified) || verified.value === undefined)
+            return keep("review checkout no longer matches pinned commit");
+        }
+        const changed = managedReview ? false : yield* branchChanged(worktreePath, thread.branch);
         if (changed === "unborn") return keep("branch ref is missing");
         // Only the merge rule can show that a detached commit on no branch survives removal.
         const detached = changed === "detached" && !eligible && onMerge;
@@ -2689,7 +2755,7 @@ const make = Effect.gen(function* () {
             if (pathReason !== null) return keep(pathReason);
             const blockedWhileMeasuring = yield* blockedSinceCheck(true);
             if (blockedWhileMeasuring !== null) return keep(blockedWhileMeasuring);
-            if (yield* branchChanged(worktreePath, thread.branch, mergedHead))
+            if (!managedReview && (yield* branchChanged(worktreePath, thread.branch, mergedHead)))
               return keep("repository or branch changed since check");
             if (
               (yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" })).commitSha !==
@@ -2718,12 +2784,20 @@ const make = Effect.gen(function* () {
             }
             const repository = yield* worktreeRepository(worktreePath);
             const adminDir = yield* worktreeAdminDir(worktreePath);
+            if (managedReview) {
+              const verified = yield* ReviewWorktree.verifyDetachedReviewWorktree(worktreePath, {
+                expectedCommitSha: reviewOwnership.handoffCommit,
+              }).pipe(Effect.option);
+              if (Option.isNone(verified) || verified.value === undefined)
+                return keep("review checkout no longer matches pinned commit");
+              yield* ReviewWorktree.makeTreeWritable(worktreePath);
+            }
             yield* removeLinkedWorktree({
               operation: "StorageCleanup.cleanupGit",
               cwd: repository,
               worktreePath,
               // Git requires force for submodules; recursive checks above cannot make removal atomic.
-              force: submodules.force,
+              force: submodules.force || managedReview,
               allowUntracked: settings.worktreeKeepWhen === "tracked-changes",
               execute: git.execute,
               run: cleanupGit,

@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Claims use a fresh cryptographic nonce.
 import {
   ManagedLaunchClaimCredentialKind,
+  ManagedLaunchReviewStartGrantKind,
+  ManagedLaunchReviewVerdictCredentialKind,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -19,7 +21,7 @@ export const makeClaimProcessEnvironmentIssuer = Effect.gen(function* () {
     thread: OrchestrationV2AppThread,
   ) {
     const stamp = thread.managedLaunch;
-    if (stamp === undefined) return {};
+    if (stamp === undefined || stamp.launchKind === "review") return {};
     if (Option.isNone(config) || config.value.managedLaunchClaimKeyFile === undefined) return {};
     if (Option.isNone(identity)) return {};
     const { managedLaunchClaimKeyFile: path, managedLaunchClaimKeyId: kid } = config.value;
@@ -57,13 +59,30 @@ export const issueClaimProcessEnvironment = Effect.fnUntraced(function* (
   return yield* issue(thread);
 });
 
+const credentialKinds: ReadonlyArray<string> = [
+  ManagedLaunchClaimCredentialKind,
+  ManagedLaunchReviewVerdictCredentialKind,
+  ManagedLaunchReviewStartGrantKind,
+];
+
+const credentialKeys = new Set([
+  "T3CODE_CLAIM_CREDENTIAL",
+  "T3CODE_IDENTITY_ASSERTION_TOKEN",
+  "VERDICTTOKEN",
+  "VERDICT_TOKEN",
+  "T3CODE_VERDICT_TOKEN",
+  "VERDICTCREDENTIAL",
+  "VERDICT_CREDENTIAL",
+]);
+
 export function scrubClaimCredential<T>(input: T): T {
   if (typeof input === "string") {
     if (
       !input.includes("CLAIM_CREDENTIAL") &&
       !input.includes("IDENTITY_ASSERTION_TOKEN") &&
       !input.includes("eyJ") &&
-      !input.includes("t3id_")
+      !input.includes("t3id_") &&
+      !/verdict_?(token|credential)/i.test(input)
     )
       return input;
     return input
@@ -73,23 +92,25 @@ export function scrubClaimCredential<T>(input: T): T {
         (_match, prefix: string, quote = "") => `${prefix}${quote}[redacted]${quote}`,
       )
       .replace(/t3id_[A-Za-z0-9_-]{32,}/g, "[redacted]")
-      .replace(/eyJ[A-Za-z0-9_-]{125,}/g, (token) =>
-        Buffer.from(token, "base64url").toString("utf8").includes("t3.claim_credential.v1")
-          ? "[redacted]"
-          : token,
-      ) as T;
+      .replace(/"(verdictToken|verdictCredential)"\s*:\s*"(?:[^"\\]|\\.)*"/gi, '"$1":"[redacted]"')
+      .replace(/eyJ[A-Za-z0-9_-]{32,}/g, (token) => {
+        const decoded = Buffer.from(token, "base64url").toString("utf8");
+        return credentialKinds.some((kind) => decoded.includes(kind)) ? "[redacted]" : token;
+      }) as T;
   }
   if (input === null || typeof input !== "object") return input;
   if (Array.isArray(input)) {
     const values = input.map(scrubClaimCredential);
     return (values.some((value, index) => value !== input[index]) ? values : input) as T;
   }
-  if ("kind" in input && input.kind === "t3.claim_credential.v1") return "[redacted]" as T;
+  if ("kind" in input && typeof input.kind === "string" && credentialKinds.includes(input.kind)) {
+    return "[redacted]" as T;
+  }
   const record = input as Record<string, unknown>;
   let copy: Record<string, unknown> | undefined;
   for (const [key, value] of Object.entries(record)) {
-    const name = key.toUpperCase().split(".").at(-1);
-    if (name === "T3CODE_CLAIM_CREDENTIAL" || name === "T3CODE_IDENTITY_ASSERTION_TOKEN") {
+    const name = key.slice(key.lastIndexOf(".") + 1).toUpperCase();
+    if (credentialKeys.has(name)) {
       copy ??= { ...record };
       delete copy[key];
       continue;

@@ -1,6 +1,7 @@
 import * as ManagedLaunch from "./managedLaunch/ManagedLaunchService.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as StoreEpoch from "./managedLaunch/StoreEpoch.ts";
+import * as ReviewVerdictTokens from "./managedLaunch/ReviewVerdictTokenStore.ts";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
 import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
 import * as Random from "effect/Random";
@@ -1514,6 +1515,8 @@ const layerMakeServer = Layer.unwrap(
       ),
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
       Layer.provideMerge(layerRuntimeServices),
+      // One in-memory store below managed launch, thread and project deletion, and /mcp review tools.
+      Layer.provideMerge(ReviewVerdictTokens.layer),
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
       Layer.merge(layerTailscaleServe),
       // One gateway for the sessions that route through it and the /mcp/up route that serves them.

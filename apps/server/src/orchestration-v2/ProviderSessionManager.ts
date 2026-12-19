@@ -65,6 +65,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+  type ManagedReviewExecutionProfile,
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -380,6 +381,7 @@ interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   readonly identityAssertionsEnabled: boolean;
+  readonly reviewProfile: ManagedReviewExecutionProfile | undefined;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
   readonly supportsMultipleProviderThreads: boolean;
@@ -408,6 +410,18 @@ interface IdleThreadUnload {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly generation: number;
   readonly fiber: Fiber.Fiber<void, never> | null;
+}
+
+function managedReviewRuntimePolicy(
+  policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
+): ProviderAdapter.ProviderAdapterRuntimePolicy {
+  return {
+    ...policy,
+    environment: {},
+    interactionMode: "default",
+    approvalPolicy: "never",
+    sandboxPolicy: { type: "readOnly" },
+  };
 }
 
 interface SessionSubscriber {
@@ -872,7 +886,8 @@ export const layerWithOptions = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
         identityAssertion: boolean,
-      ): Effect.Effect<PreparedMcpCredential> =>
+        reviewProfile?: ManagedReviewExecutionProfile,
+      ): Effect.Effect<PreparedMcpCredential, string> =>
         mcpPrepareLock.withLock(
           threadId,
           Effect.gen(function* () {
@@ -882,27 +897,52 @@ export const layerWithOptions = (
               browser: browserToolsAvailable,
               device: deviceToolsAvailable,
               tools,
-            } = yield* agentAccessSettings(threadId);
-            const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
-              "orchestration",
-              "worktree",
-              "pull-requests",
-              "issues",
-            ]);
+            } = reviewProfile === undefined
+              ? yield* agentAccessSettings(threadId)
+              : {
+                  mcpProject: undefined,
+                  browser: false,
+                  device: false,
+                  tools: {
+                    ...EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+                    fingerprint: `managed-review:${reviewProfile}`,
+                  },
+                };
+            const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>(
+              reviewProfile === undefined
+                ? ["orchestration", "worktree", "pull-requests", "issues"]
+                : reviewProfile === "read_only_docs"
+                  ? ["review", "review-docs"]
+                  : ["review"],
+            );
             if (browserToolsAvailable) capabilities.add("preview");
             if (deviceToolsAvailable) capabilities.add("device");
-            const backgroundWait = yield* registry.get(providerInstanceId).pipe(
-              Effect.flatMap((adapter) => adapter.getCapabilities()),
-              Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
-              Effect.option,
-            );
+            const backgroundWait =
+              reviewProfile !== undefined
+                ? Option.some(false)
+                : yield* registry.get(providerInstanceId).pipe(
+                    Effect.flatMap((adapter) => adapter.getCapabilities()),
+                    Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
+                    Effect.option,
+                  );
             if (Option.getOrElse(backgroundWait, () => false)) {
               capabilities.add("background-wait");
             }
-            const subagent = yield* projectionStore.getThread(threadId).pipe(
-              Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-              Effect.orElseSucceed(() => false),
-            );
+            const subagent =
+              reviewProfile === undefined &&
+              (yield* projectionStore.getThread(threadId).pipe(
+                Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
+                Effect.orElseSucceed(() => false),
+              ));
+            const allowIdentityAssertion = reviewProfile === undefined && identityAssertion;
+            const hasReviewScope = (
+              resolved: Effect.Success<ReturnType<typeof mcpSessionRegistry.resolve>>,
+            ) =>
+              reviewProfile !== undefined &&
+              resolved?.thread.reviewOnly === true &&
+              resolved.capabilities.size === capabilities.size &&
+              resolved.capabilities.has("review") &&
+              resolved.capabilities.has("review-docs") === (reviewProfile === "read_only_docs");
             const existing = yield* mcpSessions.read(threadId);
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -920,7 +960,11 @@ export const layerWithOptions = (
                 );
               if (
                 resolved !== undefined &&
-                (existing.identityAssertion !== undefined) === identityAssertion &&
+                existing.reviewProfile === reviewProfile &&
+                (reviewProfile === undefined
+                  ? resolved.thread.reviewOnly !== true
+                  : hasReviewScope(resolved)) &&
+                (existing.identityAssertion !== undefined) === allowIdentityAssertion &&
                 resolved.thread.threadId === threadId &&
                 resolved.thread.providerInstanceId === providerInstanceId &&
                 resolved.capabilities.has("preview") === browserToolsAvailable &&
@@ -931,6 +975,9 @@ export const layerWithOptions = (
                 // A credential issued while the lineage read failed is replaced once it works.
                 (resolved.thread.subagent === true) === subagent
               ) {
+                if (reviewProfile !== undefined) {
+                  return { mcpCredentialId: existing.providerSessionId, issued: false };
+                }
                 // The credential stays; the user's tools are re-read on
                 // every prepare so a reopened process picks up an edit. Routing reads the
                 // secret store, so an interruption before the caller gets the credential
@@ -974,8 +1021,29 @@ export const layerWithOptions = (
               browserToolsAvailable,
               capabilities,
               subagent,
-              identityAssertion,
+              identityAssertion: allowIdentityAssertion,
+              reviewProfile,
             });
+            if (reviewProfile !== undefined) {
+              const resolved = yield* mcpSessionRegistry.resolve(
+                credential.config.authorizationHeader.replace(/^Bearer\s+/, ""),
+              );
+              if (
+                credential.config.reviewProfile !== reviewProfile ||
+                credential.config.identityAssertion !== undefined ||
+                !hasReviewScope(resolved)
+              ) {
+                yield* mcpSessionRegistry.revokeProviderSession(
+                  credential.config.providerSessionId,
+                );
+                return yield* Effect.fail(
+                  "Could not issue a restricted managed review MCP credential.",
+                );
+              }
+              yield* mcpSessions.set({ ...credential.config, tools });
+              reserveMcpCredential(threadId, credential.config.providerSessionId);
+              return { mcpCredentialId: credential.config.providerSessionId, issued: true };
+            }
             yield* mcpSessions.set({
               ...credential.config,
               subagent,
@@ -2304,10 +2372,14 @@ export const layerWithOptions = (
             );
             if (attached !== undefined) {
               const session = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
-              const prepared = yield* prepareMcpSession(
-                input.threadId,
-                input.providerInstanceId,
-                session?.identityAssertionsEnabled === true,
+              const prepared = yield* withActivityError(
+                input.providerSessionId,
+                prepareMcpSession(
+                  input.threadId,
+                  input.providerInstanceId,
+                  session?.identityAssertionsEnabled === true,
+                  session?.reviewProfile,
+                ),
               );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
@@ -2906,8 +2978,53 @@ export const layerWithOptions = (
         eventSubscribers: LiveSessionEntry["eventSubscribers"],
         preparingCompactions: LiveSessionEntry["preparingCompactions"],
         readyCompactions: LiveSessionEntry["readyCompactions"],
+        ownerThreadId: ThreadId,
+        reviewRuntimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined,
       ): ProviderAdapter.ProviderAdapterSessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
+        const requireReviewSession = (threadId: ThreadId | null | undefined) => {
+          if (threadId === ownerThreadId) return Effect.void;
+          const error = (cause?: unknown) =>
+            new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: runtime.driver,
+              detail: "Managed review threads require a dedicated read-only provider session.",
+              cause,
+            });
+          if (reviewRuntimePolicy !== undefined) return Effect.fail(error());
+          if (threadId == null) return Effect.void;
+          return Effect.gen(function* () {
+            const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
+            if (entry?.runtime === runtime && entry.attachedThreadIds.has(threadId)) return;
+            const thread = yield* projectionStore.findThread(threadId).pipe(Effect.mapError(error));
+            if (thread?.managedLaunch?.launchKind === "review") return yield* error();
+          });
+        };
+        const attachRuntimeThread = (threadId: ThreadId) =>
+          requireReviewSession(threadId).pipe(
+            Effect.andThen(
+              observeActivity(
+                providerSessionId,
+                ensureThreadAttached({
+                  providerSessionId,
+                  threadId,
+                  providerInstanceId: runtime.instanceId,
+                }),
+              ),
+            ),
+          );
+        const withRuntimePolicy = <
+          A extends { readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy },
+        >(
+          input: A,
+        ): A =>
+          reviewRuntimePolicy === undefined
+            ? input
+            : {
+                ...input,
+                runtimePolicy: managedReviewRuntimePolicy(
+                  input.runtimePolicy ?? reviewRuntimePolicy,
+                ),
+              };
         const prepareCompaction = runtime.prepareCompaction;
         const applyPreparedCompaction = runtime.applyPreparedCompaction;
         const discardPreparedCompaction = runtime.discardPreparedCompaction;
@@ -2939,14 +3056,7 @@ export const layerWithOptions = (
           >,
           run: () => Effect.Effect<void, E>,
         ) =>
-          observeActivity(
-            providerSessionId,
-            ensureThreadAttached({
-              providerSessionId,
-              threadId: input.threadId,
-              providerInstanceId: runtime.instanceId,
-            }),
-          ).pipe(
+          attachRuntimeThread(input.threadId).pipe(
             // Failed or stopped starts may omit turn.terminal; clear their turns so sessions can idle.
             Effect.andThen(
               holdThreadLoaded({
@@ -3015,15 +3125,9 @@ export const layerWithOptions = (
           events: Stream.unwrap(
             subscribeEvents().pipe(Effect.map((subscription) => subscription.events)),
           ),
-          ensureThread: (input) =>
-            observeActivity(
-              providerSessionId,
-              ensureThreadAttached({
-                providerSessionId,
-                threadId: input.threadId,
-                providerInstanceId: runtime.instanceId,
-              }),
-            ).pipe(
+          ensureThread: (request) => {
+            const input = withRuntimePolicy(request);
+            return attachRuntimeThread(input.threadId).pipe(
               Effect.andThen(runtime.ensureThread(input)),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
@@ -3037,11 +3141,15 @@ export const layerWithOptions = (
                   }),
                 }),
               ),
-            ),
-          resumeThread: (input) => {
+            );
+          },
+          resumeThread: (request) => {
+            const input = withRuntimePolicy(request);
             const threadId = input.threadId ?? input.providerThread.appThreadId;
             if (threadId === null || threadId === undefined) {
-              return runtime.resumeThread(input);
+              return requireReviewSession(threadId).pipe(
+                Effect.andThen(runtime.resumeThread(input)),
+              );
             }
             const providerThreadKey = providerThreadLoadKey({
               runtime,
@@ -3051,14 +3159,7 @@ export const layerWithOptions = (
                 : { modelSelection: input.modelSelection }),
               ...(input.runtimePolicy === undefined ? {} : { runtimePolicy: input.runtimePolicy }),
             });
-            return observeActivity(
-              providerSessionId,
-              ensureThreadAttached({
-                providerSessionId,
-                threadId,
-                providerInstanceId: runtime.instanceId,
-              }),
-            ).pipe(
+            return attachRuntimeThread(threadId).pipe(
               Effect.andThen(
                 holdThreadLoaded({
                   providerSessionId,
@@ -3092,15 +3193,9 @@ export const layerWithOptions = (
               ),
             );
           },
-          forkThread: (input) =>
-            observeActivity(
-              providerSessionId,
-              ensureThreadAttached({
-                providerSessionId,
-                threadId: input.targetThreadId,
-                providerInstanceId: runtime.instanceId,
-              }),
-            ).pipe(
+          forkThread: (request) => {
+            const input = withRuntimePolicy(request);
+            return attachRuntimeThread(input.targetThreadId).pipe(
               Effect.andThen(runtime.forkThread(input)),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
@@ -3118,12 +3213,15 @@ export const layerWithOptions = (
                   }),
                 }),
               ),
-            ),
+            );
+          },
           startTurn: (input) =>
             busyTurn(input, () =>
               prepareTextCache(input.message.attachments).pipe(
                 Effect.andThen(agentFeedbackMode),
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+                Effect.flatMap((agentFeedback) =>
+                  runtime.startTurn({ ...withRuntimePolicy(input), agentFeedback }),
+                ),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -3132,7 +3230,7 @@ export const layerWithOptions = (
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.resumeTurn!(input).pipe(
+                    runtime.resumeTurn!(withRuntimePolicy(input)).pipe(
                       turnMetrics("resume", input.modelSelection.model),
                     ),
                   ),
@@ -3142,7 +3240,7 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.compactThread!(input).pipe(
+                    runtime.compactThread!(withRuntimePolicy(input)).pipe(
                       turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),
@@ -3821,9 +3919,28 @@ export const layerWithOptions = (
                 instanceId: input.modelSelection.instanceId,
                 expectedDriver: input.expectedDriver,
               };
+              const appThread = yield* projectionStore
+                .findThread(input.threadId)
+                .pipe(Effect.mapError(openError));
+              const managedLaunch = appThread?.managedLaunch;
+              const reviewProfile =
+                managedLaunch?.launchKind === "review"
+                  ? managedLaunch.review?.executionProfile
+                  : undefined;
+              if (managedLaunch?.launchKind === "review" && reviewProfile === undefined) {
+                return yield* openError("This managed review thread has no execution profile.");
+              }
               if (existing !== undefined) {
                 yield* checkDriver(target, existing.runtime.driver);
                 const attached = existing.attachedThreadIds.has(input.threadId);
+                if (
+                  existing.reviewProfile !== reviewProfile ||
+                  (reviewProfile !== undefined && !attached)
+                ) {
+                  return yield* openError(
+                    "Managed review threads require a dedicated read-only provider session.",
+                  );
+                }
                 if (!attached && !existing.supportsMultipleProviderThreads) {
                   return yield* new ProviderSessionOpenError({
                     instanceId: input.modelSelection.instanceId,
@@ -3843,28 +3960,38 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
-              const appThread = yield* projectionStore
-                .getThread(input.threadId)
-                .pipe(Effect.option);
+              if (reviewProfile !== undefined && adapter.supportsReviewReadOnlyProfile !== true) {
+                return yield* openError(
+                  "This provider does not support managed review read-only execution profiles.",
+                );
+              }
               if (
-                Option.isSome(appThread) &&
-                appThread.value.managedLaunch !== undefined &&
+                reviewProfile === undefined &&
+                managedLaunch !== undefined &&
                 adapter.supportsClaimProcessEnvironment !== true
               ) {
                 return yield* openError(
                   "This provider does not support managed launch process credentials.",
                 );
               }
-              const claimEnvironment = Option.isSome(appThread)
-                ? yield* issueClaimProcessEnvironment(appThread.value)
-                : {};
+              const claimEnvironment =
+                reviewProfile === undefined && appThread !== null
+                  ? yield* issueClaimProcessEnvironment(appThread)
+                  : {};
+              const reviewRuntimePolicy =
+                reviewProfile === undefined
+                  ? undefined
+                  : managedReviewRuntimePolicy(input.runtimePolicy);
               const sessionIdentityAssertionsEnabled =
-                identityAssertionsEnabled && adapter.supportsClaimProcessEnvironment === true;
+                reviewProfile === undefined &&
+                identityAssertionsEnabled &&
+                adapter.supportsClaimProcessEnvironment === true;
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
                 sessionIdentityAssertionsEnabled,
-              );
+                reviewProfile,
+              ).pipe(Effect.mapError(openError));
               const { mcpCredentialId } = prepared;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {
@@ -3909,7 +4036,7 @@ export const layerWithOptions = (
                     ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
+                    runtimePolicy: reviewRuntimePolicy ?? input.runtimePolicy,
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
                     ...(input.resumeFromSession === undefined
@@ -3974,6 +4101,8 @@ export const layerWithOptions = (
                 eventSubscribers,
                 preparingCompactions,
                 readyCompactions,
+                input.threadId,
+                reviewRuntimePolicy,
               );
               const shared =
                 runtime.providerSession.capabilities.sessions
@@ -3982,6 +4111,7 @@ export const layerWithOptions = (
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 identityAssertionsEnabled: sessionIdentityAssertionsEnabled,
+                reviewProfile,
                 mcpCredentialIdByThread:
                   mcpCredentialId === undefined
                     ? new Map()

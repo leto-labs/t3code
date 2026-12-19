@@ -27,6 +27,8 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import { ReviewVerdictTokenStore } from "../managedLaunch/ReviewVerdictTokenStore.ts";
+import * as ReviewWorktree from "../managedLaunch/ReviewWorktree.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -218,6 +220,7 @@ export const make = Effect.gen(function* () {
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const verdictTokens = yield* Effect.serviceOption(ReviewVerdictTokenStore);
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
@@ -875,7 +878,36 @@ export const make = Effect.gen(function* () {
         committed.receipt.error ?? "Thread deletion was previously rejected.",
       );
     }
+    return projection.thread.managedLaunch?.launchKind === "review"
+      ? projection.thread.managedLaunch.review
+      : undefined;
   });
+
+  // Committing deletions here bypasses ThreadManagementService, which releases a deleted review.
+  const releaseDeletedReviewWorktree = Effect.fn("ProjectService.releaseDeletedReviewWorktree")(
+    function* (
+      threadId: ThreadId,
+      review: { readonly handoffCommit: string; readonly worktreePath?: string | undefined },
+    ) {
+      const worktreePath = review.worktreePath;
+      if (worktreePath === undefined) return;
+      const sharing = yield* threadProjections.getShellSnapshot({ worktreePath });
+      if ([...sharing.threads, ...sharing.archivedThreads].some(({ id }) => id !== threadId))
+        return;
+      yield* ReviewWorktree.removeDetachedReviewWorktreeByPath(worktreePath, {
+        expectedCommitSha: review.handoffCommit,
+      });
+    },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Deleted review thread could not be fully released.", {
+            threadId,
+            cause,
+          }),
+        ),
+      ),
+  );
 
   const deleteChildThreads = Effect.fn("ProjectService.deleteChildThreads")(function* (
     input: ProjectDeleteInput,
@@ -918,6 +950,13 @@ export const make = Effect.gen(function* () {
       }
     }
     // Delete children durably before the project so a failed cascade can be retried.
+    const deletedReviews: Array<{
+      readonly threadId: ThreadId;
+      readonly review: {
+        readonly handoffCommit: string;
+        readonly worktreePath?: string | undefined;
+      };
+    }> = [];
     yield* Effect.forEach(
       projectThreads,
       (thread) =>
@@ -928,7 +967,21 @@ export const make = Effect.gen(function* () {
               (cause) =>
                 new ProjectOperationError({ operation: "delete-thread", projectId, cause }),
             ),
+            Effect.flatMap((review) => {
+              if (review === undefined) return Effect.void;
+              deletedReviews.push({ threadId: thread.id, review });
+              return Option.isSome(verdictTokens)
+                ? verdictTokens.value.deleteByThread(thread.id)
+                : Effect.void;
+            }),
           ),
+      { concurrency: 1, discard: true },
+    );
+    // Release review checkouts after all child deletions finish so older same-project threads
+    // sharing the checkout do not block removal, while external sharing checks still hold.
+    yield* Effect.forEach(
+      deletedReviews,
+      ({ threadId, review }) => releaseDeletedReviewWorktree(threadId, review),
       { concurrency: 1, discard: true },
     );
   });

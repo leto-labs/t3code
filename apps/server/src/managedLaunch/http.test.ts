@@ -3,7 +3,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
-// oxlint-disable effecttsgo/node-builtin-import -- The fixture writes temporary signing keys and policy files.
+// oxlint-disable effecttsgo/node-builtin-import -- The fixture writes temporary signing keys and policy files, and reviews a real Git repository.
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -14,10 +14,17 @@ import {
   AuthOrchestrationReadScope,
   AuthSessionId,
   EnvironmentId,
+  ManagedLaunchCapabilitiesResponse,
   ManagedLaunchClaimCredentialKind,
   ManagedLaunchIdentityAssertionKind,
+  ManagedLaunchReviewStartGrantKind,
+  ManagedLaunchReviewVerdictCredentialKind,
+  ManagedLaunchReviewVerdictStdinPayload,
   ManagedLaunchStartGrantKind,
+  managedLaunchErrorHttpStatus,
+  type ManagedLaunchReviewDigestRequest,
   OrchestratorMcpFailure,
+  ManagedLaunchFenceResponse,
   ManagedLaunchReadResponse,
   ManagedLaunchResolveResponse,
   type ModelSelection,
@@ -38,8 +45,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -47,7 +57,11 @@ import * as NodePath from "node:path";
 import { EnvironmentAuth, ServerAuthInvalidCredentialError } from "../auth/EnvironmentAuth.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerEnvironment, ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { __testing as mcpRegistryTesting, McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as ReviewHandlers from "../mcp/toolkits/review/handlers.ts";
+import { ReviewToolkit } from "../mcp/toolkits/review/tools.ts";
 import {
   emptyProjection,
   layer as projectionStoreLayer,
@@ -70,6 +84,9 @@ import vectors from "../../../../packages/contracts/src/__fixtures__/managedLaun
 import { issueClaimProcessEnvironment } from "./claimProcessEnvironment.ts";
 import * as ManagedLaunchHttp from "./http.ts";
 import { BaseShaResolver, ManagedLaunchService, layer } from "./ManagedLaunchService.ts";
+import { ReviewSandboxProbe } from "./ReviewSandbox.ts";
+import * as ReviewVerdictTokens from "./ReviewVerdictTokenStore.ts";
+import * as ReviewWorktree from "./ReviewWorktree.ts";
 import * as Signing from "./Signing.ts";
 import * as StoreEpoch from "./StoreEpoch.ts";
 import { ManagedLaunchCreation } from "./threadStamp.ts";
@@ -82,9 +99,21 @@ const poolId = ProviderInstanceId.make("example-pool");
 const accountId = ProviderInstanceId.make("example-account");
 const disabledId = ProviderInstanceId.make("example-disabled");
 const unsupportedId = ProviderInstanceId.make("example-unsupported");
+// Launches implementations but has no read-only review profile.
+const implementOnlyId = ProviderInstanceId.make("example-implement-only");
+const instanceIds = [
+  providerInstanceId,
+  poolId,
+  accountId,
+  disabledId,
+  unsupportedId,
+  implementOnlyId,
+];
 const prefix = "/api/managed-launches";
 const decodeReadResponse = Schema.decodeUnknownEffect(ManagedLaunchReadResponse);
+const decodeFenceResponse = Schema.decodeUnknownEffect(ManagedLaunchFenceResponse);
 const decodeResolveResponse = Schema.decodeUnknownEffect(ManagedLaunchResolveResponse);
+const decodeCapabilities = Schema.decodeUnknownEffect(ManagedLaunchCapabilitiesResponse);
 const parseJson = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
@@ -94,15 +123,59 @@ const scopes = {
   operate: [AuthOrchestrationOperateScope],
 } as const;
 
+const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  NodeChildProcess.execFileSync("git", ["-C", cwd, "-c", "commit.gpgsign=false", ...args], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Reviewer",
+      GIT_AUTHOR_EMAIL: "reviewer@example.com",
+      GIT_COMMITTER_NAME: "Reviewer",
+      GIT_COMMITTER_EMAIL: "reviewer@example.com",
+    },
+  }).trim();
+
+/** A project repository whose head commit changes `src/a.ts`. */
+const makeRepo = async (root: string) => {
+  await NodeFSP.mkdir(NodePath.join(root, "src"), { recursive: true });
+  git(root, "init", "-q", "-b", "main");
+  await NodeFSP.writeFile(NodePath.join(root, "README.md"), "# Review\n");
+  await NodeFSP.writeFile(NodePath.join(root, "src", "a.ts"), "export const a = 1;\n");
+  git(root, "add", ".");
+  git(root, "commit", "-q", "-m", "base commit");
+  const base = git(root, "rev-parse", "HEAD");
+  await NodeFSP.writeFile(NodePath.join(root, "src", "a.ts"), "export const a = 2;\n");
+  git(root, "commit", "-q", "-am", "head commit");
+  return { root, base, head: git(root, "rev-parse", "HEAD") };
+};
+
+interface FixtureOptions {
+  /** Leaves out the verdict token store, as a host without managed review would. */
+  readonly withoutVerdictTokens?: boolean;
+  /** Makes the project a real Git repository that reviews can pin. */
+  readonly repo?: boolean;
+}
+
 const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
   maxConcurrentLaunches = 1,
   onDisk = false,
   peer?: PeerMcpClient["Service"],
+  options: FixtureOptions = {},
 ) {
   const directory = yield* Effect.acquireRelease(
     Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "managed-launch-http-"))),
-    (path) => Effect.promise(() => NodeFSP.rm(path, { force: true, recursive: true })),
+    // Review worktrees are read-only; restore write access so the directory can be removed.
+    (path) =>
+      ReviewWorktree.makeTreeWritable(path).pipe(
+        Effect.ignore,
+        Effect.andThen(Effect.promise(() => NodeFSP.rm(path, { force: true, recursive: true }))),
+      ),
   );
+  const repo = options.repo
+    ? yield* Effect.promise(() => makeRepo(NodePath.join(directory, "repo")))
+    : undefined;
+  const workspaceRoot = repo?.root ?? directory;
+  let docsSandbox = false;
   const policyFile = NodePath.join(directory, "policy.json");
   const keyFile = NodePath.join(directory, "key.json");
   const sidecar = NodePath.join(directory, "epoch.json");
@@ -162,19 +235,22 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
   const sql = Context.get(ledgerContext, SqlClient.SqlClient);
   const projections = Context.get(ledgerContext, ProjectionStoreV2);
   const busyThreads = new Set<ThreadId>();
+  const projectionMock = Layer.mock(ProjectionStoreV2)({
+    getThreadTitles: projections.getThreadTitles,
+    getThread: (threadId) => {
+      const thread = appThreads.get(threadId);
+      return thread === undefined
+        ? Effect.fail(new ProjectionStoreThreadNotFoundError({ threadId }))
+        : Effect.succeed(thread);
+    },
+    findThread: (threadId) => Effect.succeed(appThreads.get(threadId) ?? null),
+  });
   const boundary = Layer.mergeAll(
-    Layer.mock(ProjectionStoreV2)({
-      getThreadTitles: projections.getThreadTitles,
-      getThread: (threadId) => {
-        const thread = appThreads.get(threadId);
-        return thread === undefined
-          ? Effect.fail(new ProjectionStoreThreadNotFoundError({ threadId }))
-          : Effect.succeed(thread);
-      },
-    }),
+    projectionMock,
     Layer.mock(ThreadLaunchService)({
       launch: Effect.fn("ManagedLaunchHttpTest.launch")(function* (input) {
-        if (input.title === "bead-transient") {
+        const bead = (yield* ManagedLaunchCreation)?.stamp.beadId;
+        if (bead === "bead-transient") {
           return yield* new ThreadLaunchError({
             operation: "create-thread",
             cause: "private diagnostic",
@@ -182,7 +258,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
             projectId,
           });
         }
-        if (input.title === "bead-provider-disabled") {
+        if (bead === "bead-provider-disabled") {
           return yield* new ThreadManagementProviderInstanceDisabledError({
             projectId,
             instanceId: providerInstanceId,
@@ -198,8 +274,9 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
           modelSelection: input.modelSelection,
           runtimeMode: input.runtimeMode,
           interactionMode: input.interactionMode,
-          branch: "example-branch",
-          worktreePath: directory,
+          ...(input.workspaceStrategy.type === "existing_worktree"
+            ? { branch: null, worktreePath: input.workspaceStrategy.worktreePath }
+            : { branch: "example-branch", worktreePath: directory }),
           lineage: creation.lineage ?? {
             parentThreadId: null,
             relationshipToParent: null,
@@ -266,7 +343,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
             ? Option.some({
                 id,
                 title: "Example",
-                workspaceRoot: directory,
+                workspaceRoot,
                 scripts: [],
                 defaultModelSelection: null,
                 createdAt: DateTime.formatIso(now),
@@ -278,7 +355,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
     }),
     Layer.mock(ProviderRegistry)({
       getProviders: Effect.succeed(
-        [providerInstanceId, poolId, accountId, disabledId, unsupportedId].map((instanceId) => ({
+        instanceIds.map((instanceId) => ({
           instanceId,
           driver: ProviderDriverKind.make(instanceId === unsupportedId ? "cursor" : "claudeAgent"),
           enabled: true,
@@ -321,11 +398,12 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
     Layer.succeed(BaseShaResolver, (_cwd, input) =>
       Effect.succeed(input.baseSha !== "0".repeat(40)),
     ),
+    Layer.succeed(ReviewSandboxProbe, () => Effect.sync(() => docsSandbox)),
     Layer.mock(ServerSettingsService)({
       getCachedSettings: Effect.succeed({
         ...DEFAULT_SERVER_SETTINGS,
         providerInstances: Object.fromEntries(
-          [providerInstanceId, poolId, accountId, disabledId, unsupportedId].map((id) => [
+          instanceIds.map((id) => [
             id,
             {
               driver: ProviderDriverKind.make(id === unsupportedId ? "cursor" : "claudeAgent"),
@@ -343,6 +421,9 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
       get: (instanceId) =>
         Effect.succeed({
           ...(instanceId === unsupportedId ? {} : { supportsClaimProcessEnvironment: true }),
+          ...(instanceId === unsupportedId || instanceId === implementOnlyId
+            ? {}
+            : { supportsReviewReadOnlyProfile: true }),
           ...(instanceId !== poolId
             ? {}
             : {
@@ -366,7 +447,11 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
         }),
       ),
     ),
-    Layer.provideMerge(StoreEpoch.layer),
+    Layer.provideMerge(
+      options.withoutVerdictTokens === true
+        ? StoreEpoch.layer
+        : Layer.merge(StoreEpoch.layer, ReviewVerdictTokens.layer),
+    ),
     Layer.provideMerge(Layer.succeedContext(ledgerContext)),
   );
   const auth = Layer.mock(EnvironmentAuth)({
@@ -473,11 +558,120 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
       }),
     };
   };
+  const reviewRequest = (
+    id: string,
+    changes: Partial<ManagedLaunchReviewDigestRequest> = {},
+    signing: {
+      readonly epoch?: string;
+      readonly brief?: string;
+      readonly verdictToken?: string;
+    } = {},
+  ) => {
+    const brief = signing.brief ?? "Review the example change.";
+    const payload = {
+      schemaVersion: 1,
+      launchKind: "review",
+      projectId,
+      dispatchRequestId: id,
+      beadId: `bead-${id}`,
+      executionProfile: "read_only",
+      reviewSubject: {
+        handoffCommit: repo?.head ?? "1".repeat(40),
+        handoffRev: 3,
+        reviewDepth: "deep",
+        comparisonBaseSha: repo?.base ?? "2".repeat(40),
+      },
+      packetDigest: Signing.sha256Prefixed("Example review packet."),
+      briefSha256: Signing.sha256Prefixed(brief),
+      routePolicy: { preferred: [{ providerInstanceId, model: "example-model" }] },
+      startDeadline: "2099-01-01T00:00:00Z",
+      verdictDeadline: "2099-01-02T00:00:00Z",
+      ...changes,
+    } satisfies ManagedLaunchReviewDigestRequest;
+    const subject = payload.reviewSubject;
+    return {
+      ...payload,
+      brief,
+      verdictToken: signing.verdictToken ?? `verdict-token-${id}-secret`,
+      startGrant: Signing.signManagedLaunchEnvelope({
+        kind: ManagedLaunchReviewStartGrantKind,
+        kid: ledger.kid,
+        privateKeySeed: Buffer.from(ledger.seedHex, "hex"),
+        payload: {
+          ledgerId: "example-ledger",
+          projectId,
+          environmentId,
+          storeEpoch: signing.epoch ?? initial.storeEpoch,
+          launchPath: "daemon",
+          beadId: payload.beadId,
+          dispatchRequestId: payload.dispatchRequestId,
+          handoffCommit: subject.handoffCommit,
+          handoffRev: subject.handoffRev,
+          reviewDepth: subject.reviewDepth,
+          executionProfile: payload.executionProfile,
+          startDeadline: payload.startDeadline,
+          verdictDeadline: payload.verdictDeadline,
+          issuedAt: DateTime.formatIso(now),
+          payloadDigest: Signing.computeReviewPayloadDigest(payload),
+        },
+      }),
+    };
+  };
+  /** The review MCP toolkit over this fixture's threads and verdict token store. */
+  const reviewTools = Effect.fnUntraced(function* () {
+    const projection = Context.get(yield* Layer.build(projectionMock), ProjectionStoreV2);
+    const toolkit = yield* ReviewToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ReviewHandlers.layer).pipe(
+          Layer.provide(Layer.succeedContext(Context.add(runtime, ProjectionStoreV2, projection))),
+        ),
+      ),
+    );
+    const calls: Array<ReviewHandlers.ReviewVerdictCommand> = [];
+    const executor = (command: ReviewHandlers.ReviewVerdictCommand) =>
+      Effect.sync(() => {
+        calls.push(command);
+        return { exitCode: 0, stdout: "accepted", stderr: "" };
+      });
+    const call = <Name extends keyof typeof ReviewToolkit.tools>(
+      threadId: ThreadId,
+      name: Name,
+      params: Parameters<typeof toolkit.handle<Name>>[1],
+    ) =>
+      toolkit.handle(name, params).pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.map((parts) => parts.at(-1)?.result as Record<string, unknown>),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          environmentId,
+          requestNamespace: "review-session",
+          thread: {
+            threadId,
+            providerSessionId: "review-session",
+            providerInstanceId,
+            reviewOnly: true,
+          },
+          client: undefined,
+          capabilities: new Set<McpInvocationContext.McpCapability>(["review"]),
+          issuedAt: 0,
+        }),
+        Effect.provideService(ReviewHandlers.ReviewVerdictExecutor, executor),
+      );
+    return { call, calls };
+  });
   const watermark = Effect.promise(async () => parseJson(await NodeFSP.readFile(sidecar, "utf8")));
   return {
     send,
     registry,
     request,
+    reviewRequest,
+    reviewTools,
+    repo,
+    directory,
+    tokens: Context.getOption(runtime, ReviewVerdictTokens.ReviewVerdictTokenStore),
+    setDocsSandbox: (available: boolean) => {
+      docsSandbox = available;
+    },
     initial,
     appThreads,
     sql,
@@ -692,7 +886,10 @@ it.effect("authenticates, resolves without writing, creates, replays, and seals"
     assert.deepEqual(capabilities.body.capabilities, [
       "managed_launch",
       "managed_launch_parent_title",
+      "managed_launch_review",
+      "managed_launch_review_readonly_profile",
     ]);
+    assert.deepEqual(capabilities.body.reviewProfiles, ["read_only"]);
     assert.equal(capabilities.body.restartSuppression, "grant_backed");
     const resolution = yield* send("POST", "/resolve", "read", {
       projectId,
@@ -1178,5 +1375,560 @@ it.effect("rejects malformed or non-I-JSON input before admission", () =>
     });
     assert.equal(result.status, 400);
     assert.equal(result.body.code, "invalid_request");
+  }),
+);
+
+const decodeVerdictStdin = Schema.decodeUnknownSync(
+  Schema.fromJsonString(ManagedLaunchReviewVerdictStdinPayload),
+);
+
+it.effect("advertises managed review only with a verdict store, and docs only with a sandbox", () =>
+  Effect.gen(function* () {
+    const { send, setDocsSandbox } = yield* fixture();
+    const capabilities = Effect.flatMap(send("GET", "/capabilities", "read"), ({ body }) =>
+      decodeCapabilities(body),
+    );
+    const readOnly = yield* capabilities;
+    assert.deepEqual(readOnly.capabilities, [
+      "managed_launch",
+      "managed_launch_parent_title",
+      "managed_launch_review",
+      "managed_launch_review_readonly_profile",
+    ]);
+    assert.deepEqual(readOnly.reviewProfiles, ["read_only"]);
+    setDocsSandbox(true);
+    const docs = yield* capabilities;
+    assert.deepEqual(docs.capabilities, [
+      "managed_launch",
+      "managed_launch_parent_title",
+      "managed_launch_review",
+      "managed_launch_review_readonly_profile",
+      "managed_launch_review_docs_openspec",
+    ]);
+    assert.deepEqual(docs.reviewProfiles, ["read_only", "read_only_docs"]);
+
+    const without = yield* fixture(1, false, undefined, { withoutVerdictTokens: true });
+    without.setDocsSandbox(true);
+    const plain = yield* decodeCapabilities(
+      (yield* without.send("GET", "/capabilities", "read")).body,
+    );
+    assert.deepEqual(plain.capabilities, ["managed_launch", "managed_launch_parent_title"]);
+    assert.deepEqual(plain.reviewProfiles, []);
+    const refused = yield* without.send("POST", "", "launch", without.reviewRequest("no-store"));
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.code, "review_profile_unavailable");
+  }),
+);
+
+it.effect("launches a pinned read-only review and keeps its verdict token out of storage", () =>
+  Effect.gen(function* () {
+    const { send, reviewRequest, repo, directory, appThreads, sql, tokens, setDocsSandbox } =
+      yield* fixture(4, false, undefined, { repo: true });
+    assert.isDefined(repo);
+    const store = Option.getOrThrow(tokens);
+    const signed = reviewRequest("review-one");
+    const created = yield* send("POST", "", "launch", signed);
+    assert.equal(created.status, 201);
+    const decoded = yield* decodeReadResponse(created.body);
+    if (decoded.result !== "started") return assert.fail("Expected a started review");
+    assert.deepInclude(decoded.realizedRoute, { providerInstanceId, model: "example-model" });
+    const worktreesRoot = yield* Effect.promise(() =>
+      NodeFSP.realpath(NodePath.join(directory, "worktrees")),
+    );
+    const worktreePath = NodePath.join(worktreesRoot, projectId, `review-${created.body.threadId}`);
+    assert.deepInclude(created.body, {
+      result: "started",
+      threadState: "quiescent",
+      worktreePath,
+      branch: null,
+      launchKind: "review",
+      executionProfile: "read_only",
+      baseSha: repo.head,
+      handoffCommit: repo.head,
+      handoffRev: 3,
+      reviewDepth: "deep",
+      packetDigest: signed.packetDigest,
+    });
+    const read = yield* send("GET", "/review-one", "read");
+    assert.deepEqual(read, { status: 200, body: created.body });
+    // Clients decode readback through the contract, which must keep the review metadata.
+    const readback = yield* decodeReadResponse(read.body);
+    if (readback.result !== "started") return assert.fail("Expected a started review readback");
+    assert.deepInclude(readback, {
+      launchKind: "review",
+      executionProfile: "read_only",
+      handoffCommit: repo.head,
+      handoffRev: 3,
+      reviewDepth: "deep",
+      packetDigest: signed.packetDigest,
+    });
+
+    // A detached checkout of the handoff commit that nothing can write to.
+    assert.equal(git(worktreePath, "rev-parse", "HEAD"), repo.head);
+    assert.equal(git(worktreePath, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
+    for (const path of [worktreePath, NodePath.join(worktreePath, "src", "a.ts")]) {
+      const { mode } = yield* Effect.promise(() => NodeFSP.stat(path));
+      assert.equal(mode & 0o222, 0, path);
+    }
+
+    const threadId = ThreadId.make(String(created.body.threadId));
+    const thread = appThreads.get(threadId);
+    assert.equal(thread?.title, "Review bead-review-one (deep)");
+    assert.equal(thread?.runtimeMode, "approval-required");
+    assert.deepEqual(thread?.managedLaunch, {
+      launchPath: "daemon",
+      launchKind: "review",
+      autoPoolThreadClass: "ephemeral",
+      beadId: "bead-review-one",
+      dispatchRequestId: "review-one",
+      projectId,
+      review: {
+        executionProfile: "read_only",
+        handoffCommit: repo.head,
+        handoffRev: 3,
+        reviewDepth: "deep",
+        comparisonBaseSha: repo.base,
+        packetDigest: signed.packetDigest,
+        verdictDeadline: signed.verdictDeadline,
+        worktreePath,
+      },
+    });
+    assert.deepEqual(yield* store.getByThread(threadId), {
+      dispatchRequestId: "review-one",
+      verdictToken: signed.verdictToken,
+    });
+
+    // The token is outside the payload digest, so a replay must not re-arm another one.
+    const replay = yield* send("POST", "", "launch", {
+      ...signed,
+      verdictToken: "verdict-token-replayed-secret",
+    });
+    assert.deepEqual(replay, { status: 200, body: created.body });
+    assert.equal((yield* store.getByThread(threadId))?.verdictToken, signed.verdictToken);
+    const tampered = yield* send(
+      "POST",
+      "",
+      "launch",
+      reviewRequest("review-one", { packetDigest: Signing.sha256Prefixed("Another packet.") }),
+    );
+    assert.equal(tampered.status, 409);
+    assert.equal(tampered.body.code, "request_mismatch");
+
+    setDocsSandbox(true);
+    const docs = yield* send(
+      "POST",
+      "",
+      "launch",
+      reviewRequest("review-docs", { executionProfile: "read_only_docs" }),
+    );
+    assert.equal(docs.status, 201);
+    assert.equal(docs.body.executionProfile, "read_only_docs");
+    assert.equal(
+      appThreads.get(ThreadId.make(String(docs.body.threadId)))?.managedLaunch?.review
+        ?.executionProfile,
+      "read_only_docs",
+    );
+
+    const receipts = yield* sql<{ payload_json: string }>`
+      SELECT payload_json FROM managed_launch_requests
+    `;
+    const stamps = yield* sql<{ managed_launch_json: string }>`
+      SELECT managed_launch_json FROM orchestration_v2_projection_threads
+    `;
+    assert.lengthOf(receipts, 2);
+    for (const text of [
+      ...receipts.map((row) => row.payload_json),
+      ...stamps.map((row) => row.managed_launch_json),
+      JSON.stringify([created.body, read.body, replay.body, tampered.body, docs.body]),
+    ]) {
+      assert.notInclude(text, "verdict-token-");
+      assert.notInclude(text, "verdictToken");
+      assert.notInclude(text, "startGrant");
+    }
+  }),
+);
+
+it.effect("refuses cross-kind grants and tombstones signed review refusals", () =>
+  Effect.gen(function* () {
+    const { send, request, reviewRequest, repo, directory, initial, tokens } = yield* fixture(
+      4,
+      false,
+      undefined,
+      { repo: true },
+    );
+    assert.isDefined(repo);
+    const expectRefusal = Effect.fnUntraced(function* (
+      body: unknown,
+      status: number,
+      code: string,
+    ) {
+      const refused = yield* send("POST", "", "launch", body);
+      assert.equal(refused.status, status, code);
+      assert.equal(refused.body.code, code);
+      return refused.body;
+    });
+    const readResult = (id: string) =>
+      Effect.map(send("GET", `/${id}`, "read"), ({ body }) => body);
+
+    yield* expectRefusal(
+      { ...reviewRequest("cross-review"), startGrant: request("cross-review").startGrant },
+      403,
+      "grant_invalid",
+    );
+    yield* expectRefusal(
+      { ...request("cross-implement"), startGrant: reviewRequest("cross-implement").startGrant },
+      403,
+      "grant_invalid",
+    );
+    const retargeted = reviewRequest("retargeted");
+    yield* expectRefusal(
+      { ...retargeted, reviewSubject: { ...retargeted.reviewSubject, handoffRev: 4 } },
+      403,
+      "grant_invalid",
+    );
+    yield* expectRefusal(
+      reviewRequest("stale", {}, { epoch: "another-epoch" }),
+      409,
+      "store_epoch_mismatch",
+    );
+    for (const id of ["cross-review", "cross-implement", "retargeted", "stale"]) {
+      assert.equal((yield* readResult(id)).result, "unknown", id);
+    }
+
+    yield* expectRefusal(
+      reviewRequest("late", { startDeadline: "2000-01-01T00:00:00Z" }),
+      409,
+      "launch_deadline_expired",
+    );
+    const missingSha = "f".repeat(40);
+    const missing = reviewRequest("missing-object", {
+      reviewSubject: {
+        handoffCommit: repo.head,
+        handoffRev: 3,
+        reviewDepth: "deep",
+        comparisonBaseSha: repo.base,
+        prerequisiteShas: [missingSha],
+      },
+    });
+    const missingBody = yield* expectRefusal(missing, 409, "pinned_object_unavailable");
+    assert.deepEqual(missingBody.missingShas, [missingSha]);
+    yield* expectRefusal(missing, 409, "dispatch_request_fenced");
+    yield* expectRefusal(
+      reviewRequest("no-sandbox", { executionProfile: "read_only_docs" }),
+      409,
+      "review_profile_unavailable",
+    );
+    const implementOnly = {
+      preferred: [{ providerInstanceId: implementOnlyId, model: "example-model" }],
+    };
+    yield* expectRefusal(
+      reviewRequest("implement-only", { routePolicy: implementOnly }),
+      503,
+      "route_unavailable",
+    );
+    // The provider is disabled after the worktree is checked out, before any thread exists.
+    const disabled = yield* expectRefusal(
+      reviewRequest("provider-disabled"),
+      503,
+      "route_unavailable",
+    );
+    assert.equal(disabled.result, "never_started");
+    for (const [id, code] of [
+      ["late", "launch_deadline_expired"],
+      ["missing-object", "pinned_object_unavailable"],
+      ["no-sandbox", "review_profile_unavailable"],
+      ["implement-only", "route_unavailable"],
+      ["provider-disabled", "route_unavailable"],
+    ] as const) {
+      assert.deepInclude(yield* readResult(id), { result: "never_started", refusalCode: code });
+    }
+
+    const resolve = (routePolicy: unknown, launchKind?: "implement" | "review") =>
+      send("POST", "/resolve", "read", {
+        projectId,
+        routePolicy,
+        storeEpoch: initial.storeEpoch,
+        ...(launchKind === undefined ? {} : { launchKind }),
+      });
+    assert.equal((yield* resolve(implementOnly)).status, 200);
+    assert.equal((yield* resolve(implementOnly, "implement")).status, 200);
+    const unroutable = yield* resolve(implementOnly, "review");
+    assert.equal(unroutable.status, 503);
+    assert.equal(unroutable.body.code, "route_unavailable");
+    assert.equal((yield* resolve(reviewRequest("x").routePolicy, "review")).status, 200);
+
+    // No refused attempt leaves a worktree or a verdict token behind.
+    const left = yield* Effect.promise(() =>
+      NodeFSP.readdir(NodePath.join(directory, "worktrees", projectId)),
+    );
+    assert.deepEqual(left, []);
+    assert.notInclude(git(repo.root, "worktree", "list", "--porcelain"), "review-");
+    assert.isFalse(yield* Option.getOrThrow(tokens).deleteByDispatchRequest("provider-disabled"));
+  }),
+);
+
+it.effect("keeps review and implementation leases for one bead apart", () =>
+  Effect.gen(function* () {
+    const { send, request, reviewRequest } = yield* fixture(8, false, undefined, { repo: true });
+    const launch = (body: unknown) => send("POST", "", "launch", body);
+    assert.equal(
+      (yield* launch(request("implement-first", { beadId: "bead-shared" }))).status,
+      201,
+    );
+    const review = yield* launch(reviewRequest("review-first", { beadId: "bead-shared" }));
+    assert.equal(review.status, 201);
+    const second = yield* launch(reviewRequest("review-second", { beadId: "bead-shared" }));
+    assert.equal(second.status, 409);
+    assert.deepInclude(second.body, {
+      code: "bead_already_active",
+      conflictingDispatchRequestId: "review-first",
+      conflictingThreadId: review.body.threadId,
+    });
+    assert.equal(
+      (yield* launch(reviewRequest("review-other", { beadId: "bead-reviewed" }))).status,
+      201,
+    );
+    assert.equal(
+      (yield* launch(request("implement-after", { beadId: "bead-reviewed" }))).status,
+      201,
+    );
+  }),
+);
+
+it.effect("removes a review checkout made before admission when admission refuses it", () =>
+  Effect.gen(function* () {
+    const { send, reviewRequest, repo, directory, appThreads, runtime, tokens } = yield* fixture(
+      4,
+      false,
+      undefined,
+      { repo: true },
+    );
+    assert.isDefined(repo);
+    const projectWorktrees = NodePath.join(directory, "worktrees", projectId);
+    const checkouts = () =>
+      NodeFS.existsSync(projectWorktrees) ? NodeFS.readdirSync(projectWorktrees) : [];
+    const registered = () =>
+      git(repo.root, "worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.startsWith("worktree ") && line.includes("review-"));
+
+    const active = yield* send(
+      "POST",
+      "",
+      "launch",
+      reviewRequest("review-active", { beadId: "bead-busy" }),
+    );
+    assert.equal(active.status, 201);
+    const kept = checkouts();
+    assert.lengthOf(kept, 1);
+    // Only admission sees the active review, after this attempt's checkout exists.
+    const conflict = yield* send(
+      "POST",
+      "",
+      "launch",
+      reviewRequest("review-conflict", { beadId: "bead-busy" }),
+    );
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.code, "bead_already_active");
+    assert.deepEqual(checkouts(), kept);
+    assert.lengthOf(registered(), 1);
+
+    // As if the checkout took two minutes: time reads late once a new checkout exists.
+    const base = yield* Clock.Clock;
+    const elapsed = () => (checkouts().some((name) => !kept.includes(name)) ? 120_000 : 0);
+    const millis = () => base.currentTimeMillisUnsafe() + elapsed();
+    const checkoutClock: Clock.Clock = {
+      currentTimeMillisUnsafe: millis,
+      currentTimeMillis: Effect.sync(millis),
+      currentTimeNanosUnsafe: () => BigInt(millis()) * 1_000_000n,
+      currentTimeNanos: Effect.sync(() => BigInt(millis()) * 1_000_000n),
+      monotonicTimeNanosUnsafe: () => base.monotonicTimeNanosUnsafe(),
+      monotonicTimeNanos: base.monotonicTimeNanos,
+      sleep: (duration) => base.sleep(duration),
+    };
+    const startDeadline = DateTime.formatIso(
+      DateTime.makeUnsafe(base.currentTimeMillisUnsafe() + 60_000),
+    );
+    const late = reviewRequest("late-checkout", { startDeadline });
+    const refused = yield* Context.get(runtime, ManagedLaunchService)
+      .create(late)
+      .pipe(Effect.provideService(Clock.Clock, checkoutClock));
+    assert.include(refused, { code: "launch_deadline_expired", result: "never_started" });
+    assert.equal(managedLaunchErrorHttpStatus("launch_deadline_expired"), 409);
+    assert.deepInclude((yield* send("GET", "/late-checkout", "read")).body, {
+      result: "never_started",
+      refusalCode: "launch_deadline_expired",
+    });
+    const replay = yield* send("POST", "", "launch", late);
+    assert.equal(replay.status, 409);
+    assert.equal(replay.body.code, "dispatch_request_fenced");
+
+    assert.equal(appThreads.size, 1);
+    assert.deepEqual(checkouts(), kept);
+    assert.lengthOf(registered(), 1);
+    const store = Option.getOrThrow(tokens);
+    for (const id of ["review-conflict", "late-checkout"]) {
+      assert.isFalse(yield* store.deleteByDispatchRequest(id), id);
+    }
+  }),
+);
+
+it.effect("fences a review, revokes its verdict token, and asserts a managed_review origin", () =>
+  Effect.gen(function* () {
+    const { send, registry, reviewRequest, tokens, busyThreads, appThreads } = yield* fixture(
+      1,
+      false,
+      undefined,
+      { repo: true },
+    );
+    const store = Option.getOrThrow(tokens);
+    const launched = yield* send("POST", "", "launch", reviewRequest("fenced-review"));
+    assert.equal(launched.status, 201);
+    const threadId = ThreadId.make(String(launched.body.threadId));
+    const { config } = yield* registry.issue({
+      threadId,
+      providerInstanceId,
+      identityAssertion: true,
+    });
+    assert.isDefined(config.identityAssertion);
+    const assertion = yield* send("POST", "/identity-assertion", config.identityAssertion.token, {
+      challenge: "review",
+    });
+    assert.equal(assertion.status, 200);
+    assert.isTrue(
+      Signing.verifyManagedLaunchEnvelope({
+        envelope: assertion.body,
+        expectedKind: ManagedLaunchIdentityAssertionKind,
+        publicKeyBase64Url: host.publicKeyBase64Url,
+      }),
+    );
+    assert.include(assertion.body.payload, {
+      threadId,
+      threadOrigin: "managed_review",
+      beadId: "bead-fenced-review",
+      dispatchRequestId: "fenced-review",
+      challenge: "review",
+    });
+
+    assert.isDefined(yield* store.getByThread(threadId));
+    // A fence that cannot seal leaves the review live, so it must still be able to deliver.
+    busyThreads.add(threadId);
+    const busy = yield* send("POST", "/fenced-review/fence", "launch");
+    assert.equal(busy.body.code, "thread_busy");
+    busyThreads.delete(threadId);
+    const live = appThreads.get(threadId)!;
+    appThreads.set(threadId, { ...live, pinnedAt: yield* DateTime.now });
+    const pinned = yield* send("POST", "/fenced-review/fence", "launch");
+    assert.equal(pinned.body.code, "pinned");
+    appThreads.set(threadId, live);
+    assert.deepEqual(yield* store.getByThread(threadId), {
+      dispatchRequestId: "fenced-review",
+      verdictToken: reviewRequest("fenced-review").verdictToken,
+    });
+
+    const fenced = yield* send("POST", "/fenced-review/fence", "launch");
+    assert.equal(fenced.status, 200);
+    assert.deepInclude(fenced.body, { threadState: "sealed", launchKind: "review" });
+    const signed = reviewRequest("fenced-review");
+    assert.deepInclude(yield* decodeFenceResponse(fenced.body), {
+      threadState: "sealed",
+      launchKind: "review",
+      executionProfile: "read_only",
+      handoffCommit: signed.reviewSubject.handoffCommit,
+      handoffRev: 3,
+      reviewDepth: "deep",
+      packetDigest: signed.packetDigest,
+    });
+    assert.isUndefined(yield* store.getByThread(threadId));
+  }),
+);
+
+it.effect("delivers pass and rework verdicts for a launched review through the MCP tools", () =>
+  Effect.gen(function* () {
+    const { send, reviewRequest, reviewTools, repo, tokens } = yield* fixture(4, false, undefined, {
+      repo: true,
+    });
+    assert.isDefined(repo);
+    const store = Option.getOrThrow(tokens);
+    const { call, calls } = yield* reviewTools();
+    const launch = Effect.fnUntraced(function* (id: string) {
+      const signed = reviewRequest(id);
+      const launched = yield* send("POST", "", "launch", signed);
+      assert.equal(launched.status, 201);
+      return { signed, threadId: ThreadId.make(String(launched.body.threadId)) };
+    });
+    const expectDelivered = (
+      launched: Effect.Success<ReturnType<typeof launch>>,
+      verdict: "pass" | "rework",
+    ) => {
+      const command = calls.at(-1);
+      assert.isDefined(command);
+      assert.equal(command.command, "t3-fleet");
+      assert.deepEqual(command.args, ["lease", `review-${verdict}`, "--managed-verdict-stdin"]);
+      const stdin = decodeVerdictStdin(command.stdin);
+      assert.equal(stdin.verdict, verdict);
+      assert.equal(stdin.verdictToken, launched.signed.verdictToken);
+      assert.isTrue(
+        Signing.verifyManagedLaunchEnvelope({
+          envelope: stdin.verdictCredential,
+          expectedKind: ManagedLaunchReviewVerdictCredentialKind,
+          publicKeyBase64Url: host.publicKeyBase64Url,
+          expectedKid: host.kid,
+        }),
+      );
+      assert.deepInclude(stdin.verdictCredential.payload, {
+        environmentId,
+        threadId: launched.threadId,
+        threadOrigin: "managed_review",
+        dispatchRequestId: launched.signed.dispatchRequestId,
+        beadId: launched.signed.beadId,
+        handoffCommit: repo.head,
+        handoffRev: 3,
+        reviewDepth: "deep",
+      });
+    };
+
+    const passing = yield* launch("review-pass");
+    const diff = yield* call(passing.threadId, "t3_review_git_diff", {});
+    assert.include(String(diff.diff), "+export const a = 2;");
+    const passed = yield* call(passing.threadId, "t3_review_submit_pass", {
+      summary: "Looks good",
+    });
+    assert.deepInclude(passed, {
+      accepted: true,
+      verdict: "pass",
+      beadId: "bead-review-pass",
+      handoffCommit: repo.head,
+      reviewDepth: "deep",
+    });
+    expectDelivered(passing, "pass");
+    assert.isUndefined(yield* store.getByThread(passing.threadId));
+    assert.deepInclude(
+      yield* call(passing.threadId, "t3_review_submit_pass", { summary: "Again" }),
+      { code: "capability_denied" },
+    );
+    assert.lengthOf(calls, 1);
+
+    const reworking = yield* launch("review-rework");
+    const findings = [
+      {
+        severity: "p1" as const,
+        pathOrInvariant: "src/a.ts",
+        evidence: "a changed to 2",
+        requestedCorrection: "Keep a at 1",
+      },
+    ];
+    const reworked = yield* call(reworking.threadId, "t3_review_submit_rework", {
+      summary: "Needs work",
+      findings,
+    });
+    assert.deepInclude(reworked, { accepted: true, verdict: "rework", findingCount: 1 });
+    expectDelivered(reworking, "rework");
+    assert.isUndefined(yield* store.getByThread(reworking.threadId));
+    assert.deepInclude(
+      yield* call(reworking.threadId, "t3_review_submit_rework", { summary: "Again", findings }),
+      { code: "capability_denied" },
+    );
+    assert.lengthOf(calls, 2);
   }),
 );

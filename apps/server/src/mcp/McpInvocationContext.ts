@@ -15,7 +15,10 @@ import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
+import {
+  MANAGED_REVIEW_ALL_T3_TOOL_SET,
+  type McpToolExposureMode,
+} from "@t3tools/provider-core/server/mcpSession";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
 
 const ALL_MCP_CAPABILITIES = [
@@ -26,6 +29,8 @@ const ALL_MCP_CAPABILITIES = [
   "pull-requests",
   "issues",
   "background-wait",
+  "review",
+  "review-docs",
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 
@@ -35,6 +40,8 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /** A managed review thread locked to the read-only review MCP toolkit. */
+  readonly reviewOnly?: boolean;
 }
 
 export interface McpClientCaller {
@@ -306,6 +313,40 @@ export const hiddenUnlessWorkflowEvents = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope !== undefined && scope.thread === undefined && scope.workflows === true;
+};
+
+/** `McpSchema.EnabledWhen` for managed review tools, offered only to review-only thread credentials. */
+export const reviewThreadsOnly = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread?.reviewOnly === true && scope.capabilities.has("review");
+};
+
+/** `reviewThreadsOnly`, narrowed to review credentials whose profile may run docs validation. */
+export const reviewDocsOnly = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread?.reviewOnly === true && scope.capabilities.has("review-docs");
+};
+
+/** `McpSchema.EnabledWhen` for tools a managed review thread must never see or call. */
+export const hiddenFromReviewThreads = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread?.reviewOnly !== true;
+};
+
+/**
+ * Whether `tool` may be listed or called by `scope`. Review-only credentials see only the review
+ * toolkit; every other caller never sees it. `/mcp` enforces this for every registration.
+ */
+export const isToolAllowedForReviewScope = (
+  scope: Pick<McpInvocationScope, "thread" | "capabilities"> | undefined,
+  tool: string,
+): boolean => {
+  if (scope?.thread?.reviewOnly !== true) return !MANAGED_REVIEW_ALL_T3_TOOL_SET.has(tool);
+  if (!MANAGED_REVIEW_ALL_T3_TOOL_SET.has(tool) || !scope.capabilities.has("review")) return false;
+  return tool !== "t3_review_openspec_validate" || scope.capabilities.has("review-docs");
 };
 
 /** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */

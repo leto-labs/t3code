@@ -98,6 +98,7 @@ export const makeAutoPoolAdapter = (input: {
   const prepareResume = input.prepareResume ?? (() => Effect.void);
   return ProviderAdapter.ProviderAdapter.of({
     supportsClaimProcessEnvironment: true,
+    supportsReviewReadOnlyProfile: driver === "codex" || driver === "claudeAgent",
     instanceId: input.instanceId,
     driver,
     getCapabilities: Effect.fn("ProviderAdapter.ProviderAdapter.getCapabilities")(() =>

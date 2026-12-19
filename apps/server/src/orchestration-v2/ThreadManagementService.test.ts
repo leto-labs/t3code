@@ -21,16 +21,28 @@ import {
 } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A real repository holds the review checkout.
+import * as NodeChildProcess from "node:child_process";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Inspects the read-only checkout on disk.
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds paths inside the temporary repository.
+import * as NodePath from "node:path";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ReviewVerdictTokens from "../managedLaunch/ReviewVerdictTokenStore.ts";
+import * as ReviewWorktree from "../managedLaunch/ReviewWorktree.ts";
+import { ManagedLaunchCreation } from "../managedLaunch/threadStamp.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -43,6 +55,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { planProjectCommand } from "./ProjectCommands.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -822,3 +835,228 @@ it.effect("item, timeline and transcript reads carry a running command's live ou
     }),
   );
 });
+
+const reviewGit = (cwd: string, ...args: ReadonlyArray<string>) =>
+  NodeChildProcess.execFileSync(
+    "git",
+    ["-C", cwd, "-c", "user.name=Review", "-c", "user.email=review@example.test", ...args],
+    { encoding: "utf8" },
+  ).trim();
+
+/** A repository with review checkouts, and review threads stamped as a managed launch makes them. */
+const reviewFixture = Effect.fn("ThreadManagementServiceTest.reviewFixture")(function* (
+  projectId: ProjectId,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const directory = yield* Effect.acquireRelease(
+    Effect.promise(async () =>
+      NodeFSP.realpath(
+        await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "review-thread-delete-")),
+      ),
+    ),
+    (path) =>
+      ReviewWorktree.makeTreeWritable(path).pipe(
+        Effect.ignore,
+        Effect.andThen(Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true }))),
+      ),
+  );
+  const repo = NodePath.join(directory, "repo");
+  const head = yield* Effect.promise(async () => {
+    await NodeFSP.mkdir(repo);
+    reviewGit(repo, "init", "-q", "-b", "main");
+    await NodeFSP.writeFile(NodePath.join(repo, "README.md"), "# Review\n");
+    reviewGit(repo, "add", ".");
+    reviewGit(repo, "-c", "commit.gpgSign=false", "commit", "-q", "-m", "base");
+    return reviewGit(repo, "rev-parse", "HEAD");
+  });
+  const checkout = (reviewId: string) =>
+    ReviewWorktree.createDetachedReviewWorktree({
+      repoRoot: repo,
+      commitSha: head,
+      worktreesRoot: NodePath.join(directory, "worktrees"),
+      projectSlug: projectId,
+      reviewId,
+    }).pipe(Effect.map(({ worktreePath }) => worktreePath));
+  const createReview = (threadId: ThreadId, worktreePath: string) =>
+    orchestrator
+      .dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title: "Review",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath,
+        createdBy: "agent",
+        creationSource: "server",
+      })
+      .pipe(
+        Effect.provideService(ManagedLaunchCreation, {
+          threadId,
+          stamp: {
+            launchPath: "daemon",
+            launchKind: "review",
+            beadId: `bead-${threadId}`,
+            dispatchRequestId: `dispatch-${threadId}`,
+            projectId,
+            review: {
+              executionProfile: "read_only",
+              handoffCommit: head,
+              handoffRev: 1,
+              reviewDepth: "light",
+              comparisonBaseSha: head,
+              packetDigest: `sha256:${"0".repeat(64)}`,
+              verdictDeadline: "2099-01-01T00:00:00Z",
+              worktreePath,
+            },
+          },
+        }),
+      );
+  const registered = (worktreePath: string) =>
+    reviewGit(repo, "worktree", "list", "--porcelain").includes(worktreePath);
+  return { repo, head, checkout, createReview, registered };
+});
+
+const removed = (path: string) =>
+  Effect.promise(() => expect(NodeFSP.stat(path)).rejects.toHaveProperty("code", "ENOENT"));
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "deleting a review thread revokes its verdict token and removes its checkout once unused",
+  () => {
+    const projectId = ProjectId.make("project:thread-management:review-delete");
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const tokens = yield* ReviewVerdictTokens.ReviewVerdictTokenStore;
+      const { checkout, createReview, registered } = yield* reviewFixture(projectId);
+      const worktreePath = yield* checkout("review");
+      expect((yield* Effect.promise(() => NodeFSP.stat(worktreePath))).mode & 0o222).toBe(0);
+
+      const deleteThread = (threadId: ThreadId) =>
+        threads.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make(`${threadId}:delete`),
+          threadId,
+        });
+      const first = ThreadId.make("thread:thread-management:review-first");
+      const second = ThreadId.make("thread:thread-management:review-second");
+      for (const threadId of [first, second]) {
+        yield* createReview(threadId, worktreePath);
+        yield* tokens.store({
+          threadId,
+          dispatchRequestId: `dispatch-${threadId}`,
+          verdictToken: `token-${threadId}`,
+        });
+      }
+
+      yield* deleteThread(first);
+      expect(yield* tokens.getByThread(first)).toBeUndefined();
+      expect(yield* tokens.getByThread(second)).toBeDefined();
+      expect(registered(worktreePath), "a live thread still uses the checkout").toBe(true);
+
+      yield* deleteThread(second);
+      expect(yield* tokens.getByThread(second)).toBeUndefined();
+      yield* removed(worktreePath);
+      expect(registered(worktreePath)).toBe(false);
+    }).pipe(Effect.provide(makeLayer().pipe(Layer.provideMerge(ReviewVerdictTokens.layer))));
+  },
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "a review kept by onlyIfUnused keeps its token, and a moved review never removes where it moved",
+  () => {
+    const projectId = ProjectId.make("project:thread-management:review-moved");
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const tokens = yield* ReviewVerdictTokens.ReviewVerdictTokenStore;
+      const { repo, checkout, createReview, registered } = yield* reviewFixture(projectId);
+      const createdAt = yield* DateTime.now;
+      const created = planProjectCommand({
+        command: {
+          type: "project.create",
+          commandId: CommandId.make("review-moved:project"),
+          projectId,
+          title: "Review",
+          workspaceRoot: repo,
+        },
+        state: { project: undefined, workspaceOwner: undefined },
+        eventId: EventId.make("review-moved:project-created"),
+        now: createdAt,
+      });
+      if (!Result.isSuccess(created)) return expect.fail("Expected the project to be planned");
+      yield* eventSink.commitProjectCommand({
+        commandId: CommandId.make("review-moved:project"),
+        projectId,
+        commandType: "project.create",
+        acceptedAt: createdAt,
+        event: created.success,
+      });
+      const own = yield* checkout("moved");
+      // Detached at the same pin with a review name: only the recorded path tells them apart.
+      const unrelated = yield* checkout("unrelated");
+      const threadId = ThreadId.make("thread:thread-management:review-moved");
+      yield* createReview(threadId, own);
+      yield* tokens.store({ threadId, dispatchRequestId: "dispatch-moved", verdictToken: "token" });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("review-moved:message"),
+        threadId,
+        messageId: MessageId.make("review-moved:message"),
+        text: "Review this.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+
+      yield* threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("review-moved:delete-if-unused"),
+        threadId,
+        onlyIfUnused: true,
+      });
+      const kept = yield* orchestrator.getThreadRecords(threadId, []);
+      expect(kept.thread.deletedAt).toBeNull();
+      expect(yield* tokens.getByThread(threadId)).toBeDefined();
+      expect(registered(own)).toBe(true);
+
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("review-moved:run-done"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "completed", completedAt: now },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.workspace.move",
+        commandId: CommandId.make("review-moved:move"),
+        threadId,
+        projectId,
+        worktreePath: unrelated,
+        expectedProjectId: projectId,
+        expectedWorktreePath: own,
+      });
+      yield* threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("review-moved:delete"),
+        threadId,
+      });
+      expect(yield* tokens.getByThread(threadId)).toBeUndefined();
+      expect(registered(unrelated)).toBe(true);
+      expect(yield* Effect.promise(() => NodeFSP.readdir(unrelated))).toContain("README.md");
+      yield* removed(own);
+      expect(registered(own)).toBe(false);
+    }).pipe(Effect.provide(makeLayer().pipe(Layer.provideMerge(ReviewVerdictTokens.layer))));
+  },
+);

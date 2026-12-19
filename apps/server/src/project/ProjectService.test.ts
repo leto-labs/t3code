@@ -8,13 +8,16 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  EventId,
   type Project,
   ProjectId,
   type ProjectTrackedFolder,
   ProviderInstanceId,
   ServerSettingsError,
+  ThreadId,
 } from "@t3tools/contracts";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -28,7 +31,12 @@ import * as Ref from "effect/Ref";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A real repository holds the review checkout.
+import * as NodeChildProcess from "node:child_process";
+
 import * as ServerConfig from "../config.ts";
+import * as ReviewVerdictTokens from "../managedLaunch/ReviewVerdictTokenStore.ts";
+import * as ReviewWorktree from "../managedLaunch/ReviewWorktree.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -1088,4 +1096,154 @@ it.effect(
       });
       assert.equal(yield* service.topologyRevision, 3);
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("deleting a project releases its review threads' verdict tokens and checkouts", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const tokens = yield* ReviewVerdictTokens.ReviewVerdictTokenStore;
+    const service = yield* ProjectService.make;
+    const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+      NodeChildProcess.execFileSync(
+        "git",
+        ["-C", cwd, "-c", "user.name=Review", "-c", "user.email=review@example.test", ...args],
+        { encoding: "utf8" },
+      ).trim();
+    const directory = yield* Effect.acquireRelease(
+      fileSystem
+        .makeTempDirectory({ prefix: "project-review-delete-" })
+        .pipe(Effect.flatMap(fileSystem.realPath)),
+      (root) =>
+        ReviewWorktree.makeTreeWritable(root).pipe(
+          Effect.andThen(fileSystem.remove(root, { recursive: true })),
+          Effect.ignore,
+        ),
+    );
+    const repo = path.join(directory, "repo");
+    yield* fileSystem.makeDirectory(repo);
+    git(repo, "init", "-q", "-b", "main");
+    yield* fileSystem.writeFileString(path.join(repo, "README.md"), "# Review\n");
+    git(repo, "add", ".");
+    git(repo, "-c", "commit.gpgSign=false", "commit", "-q", "-m", "base");
+    const head = git(repo, "rev-parse", "HEAD");
+    const { worktreePath } = yield* ReviewWorktree.createDetachedReviewWorktree({
+      repoRoot: repo,
+      commitSha: head,
+      worktreesRoot: path.join(directory, "worktrees"),
+      projectSlug: "project",
+      reviewId: "review",
+    });
+
+    const projectId = ProjectId.make("project:review-delete");
+    const threadId = ThreadId.make("thread:project-review-delete");
+    yield* service.create({
+      commandId: CommandId.make("command:review-delete:create"),
+      projectId,
+      title: "Review",
+      workspaceRoot: repo,
+    });
+    const now = yield* DateTime.now;
+    const earlier = DateTime.makeUnsafe(DateTime.toEpochMillis(now) - 10_000);
+    const instanceId = ProviderInstanceId.make("codex");
+    const olderThreadId = ThreadId.make("thread:project-review-delete:older");
+    // Older non-review thread in the same project pointing at the same review checkout:
+    // newest-first cascade deletes the review first, so cleanup must wait until all children delete.
+    yield* projections.apply({
+      id: EventId.make("event:project-review-delete:older-thread"),
+      type: "thread.created",
+      threadId: olderThreadId,
+      providerInstanceId: instanceId,
+      occurredAt: earlier,
+      payload: {
+        createdBy: "user",
+        creationSource: "web",
+        id: olderThreadId,
+        projectId,
+        title: "Older sibling",
+        providerInstanceId: instanceId,
+        modelSelection: { instanceId, model: "gpt-5.4" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath,
+        activeProviderThreadId: null,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: olderThreadId,
+        },
+        forkedFrom: null,
+        createdAt: earlier,
+        updatedAt: earlier,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:project-review-delete:thread"),
+      type: "thread.created",
+      threadId,
+      providerInstanceId: instanceId,
+      occurredAt: now,
+      payload: {
+        createdBy: "agent",
+        creationSource: "server",
+        id: threadId,
+        projectId,
+        title: "Review",
+        providerInstanceId: instanceId,
+        modelSelection: { instanceId, model: "gpt-5.4" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath,
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+        managedLaunch: {
+          launchPath: "daemon",
+          launchKind: "review",
+          beadId: "bead-review",
+          dispatchRequestId: "dispatch-review",
+          projectId,
+          review: {
+            executionProfile: "read_only",
+            handoffCommit: head,
+            handoffRev: 1,
+            reviewDepth: "light",
+            comparisonBaseSha: head,
+            packetDigest: `sha256:${"0".repeat(64)}`,
+            verdictDeadline: "2099-01-01T00:00:00Z",
+            worktreePath,
+          },
+        },
+      },
+    });
+    yield* tokens.store({ threadId, dispatchRequestId: "dispatch-review", verdictToken: "token" });
+
+    yield* service.delete({
+      commandId: CommandId.make("command:review-delete:delete"),
+      projectId,
+      force: true,
+    });
+    assert.isUndefined(yield* tokens.getByThread(threadId));
+    assert.isFalse(yield* fileSystem.exists(worktreePath));
+    assert.notInclude(git(repo, "worktree", "list", "--porcelain"), worktreePath);
+  }).pipe(
+    Effect.provide(
+      layerProjectServiceDependencies.pipe(Layer.provideMerge(ReviewVerdictTokens.layer)),
+    ),
+  ),
 );

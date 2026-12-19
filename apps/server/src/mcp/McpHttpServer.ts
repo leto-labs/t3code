@@ -111,6 +111,8 @@ import {
 } from "./toolkits/preview/tools.ts";
 import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
+import * as ReviewHandlers from "./toolkits/review/handlers.ts";
+import { ReviewToolkit } from "./toolkits/review/tools.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
@@ -1639,6 +1641,9 @@ const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeHandlers.layer,
 ).pipe(Layer.provide(WorktreeMcpService.layer));
 
+// Offered only to review-only credentials; `layerReviewIsolation` keeps every other tool from them.
+const layerReviewToolkit = servedToolkitRegistration(ReviewToolkit, ReviewHandlers.layer);
+
 const layerPreviewControlsRegistration = servedToolkitRegistration(
   PreviewControlsToolkit,
   PreviewControlsHandlers.layer,
@@ -1727,6 +1732,39 @@ export const layerInProcessMcpServer = McpServer.middleware<{
   { global: true },
 ).pipe(Layer.provideMerge(McpServer.McpServer.layer));
 
+const CALL_METHODS: ReadonlySet<McpServer.MiddlewareMethod> = new Set([
+  "tools/call",
+  "resources/read",
+  "prompts/get",
+  "completion/complete",
+  "skills/get",
+]);
+
+/**
+ * A managed review credential reaches only the review toolkit, and no other caller reaches it.
+ * Lists leave the rest out; calls are refused before dispatch, whatever else the tool allows.
+ */
+const layerReviewIsolation = McpServer.visibility(
+  Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
+    const scope = Option.getOrUndefined(
+      yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+    );
+    const allowed =
+      method === "tools/list" || method === "tools/call"
+        ? McpInvocationContext.isToolAllowedForReviewScope(scope, target)
+        : scope?.thread?.reviewOnly !== true;
+    if (allowed) return true;
+    if (!CALL_METHODS.has(method)) return false;
+    return yield* new McpSchema.Forbidden({
+      message:
+        scope?.thread?.reviewOnly === true
+          ? `capability_denied: a managed review thread cannot use '${target}'.`
+          : `capability_denied: '${target}' is only available to managed review threads.`,
+    });
+  }),
+  { global: true },
+);
+
 export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
   McpServer.layerHttp({
     name: "T3 Code",
@@ -1734,7 +1772,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     path: MCP_HTTP_PATH,
     protocols: mcpProtocols,
     allowSessionTermination: true,
-    registrations,
+    registrations: Layer.merge(registrations, layerReviewIsolation),
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
@@ -1751,6 +1789,7 @@ export const layerTools = Layer.mergeAll(
   layerHomeWidgetToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
+  layerReviewToolkit,
   layerPullRequestsToolkit,
   layerIssuesToolkit,
   layerDeviceToolkit,
@@ -1822,7 +1861,9 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
   const server = yield* McpServer.McpServer;
   const annotations = Context.make(
     McpSchema.EnabledWhen,
-    McpInvocationContext.hiddenFromOutsideClients,
+    () =>
+      McpInvocationContext.hiddenFromOutsideClients() &&
+      McpInvocationContext.hiddenFromReviewThreads(),
   );
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -1856,6 +1897,13 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             }),
           );
         }
+        if (invocation.thread.reviewOnly === true) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({
+              message: "capability_denied: a managed review thread cannot use 'tool_call'.",
+            }),
+          );
+        }
         const record =
           typeof payload === "object" && payload !== null && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
@@ -1867,6 +1915,13 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
         if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
           return Effect.fail(
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
+          );
+        }
+        if (!McpInvocationContext.isToolAllowedForReviewScope(invocation, name)) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({
+              message: `capability_denied: '${name}' is only available to managed review threads.`,
+            }),
           );
         }
         const rawArgs = record?.arguments;
@@ -1956,7 +2011,10 @@ const layerDeferredListing = McpServer.visibility(
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      const thread = Option.getOrUndefined(scope)?.thread;
+      if (thread?.reviewOnly === true)
+        return exposure.isListed(thread.providerSessionId, target, undefined, true);
+      const providerSessionId = thread?.providerSessionId;
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&

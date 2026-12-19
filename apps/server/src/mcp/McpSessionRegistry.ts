@@ -22,6 +22,7 @@ export interface McpCredentialRequest {
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
   readonly identityAssertion?: boolean;
+  readonly reviewProfile?: McpProviderSession.ManagedReviewExecutionProfile | undefined;
 }
 
 export interface McpIssuedCredential {
@@ -129,8 +130,12 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       const providerSessionId = yield* random.uuidV4();
       const randomToken = random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie);
       const rawToken = yield* randomToken;
+      const reviewProfile = request.reviewProfile;
+      // Review credentials never carry an identity assertion: verdicts go through the review toolkit.
       const identityToken =
-        request.identityAssertion === true ? `t3id_${yield* randomToken}` : undefined;
+        request.identityAssertion === true && reviewProfile === undefined
+          ? `t3id_${yield* randomToken}`
+          : undefined;
       const identityTokenHash =
         identityToken === undefined ? undefined : yield* hashToken(identityToken);
       const tokenHash = yield* hashToken(rawToken);
@@ -142,16 +147,21 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           threadId: ThreadId.make(request.threadId),
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
-          subagent: request.subagent === true,
+          subagent: reviewProfile === undefined && request.subagent === true,
+          ...(reviewProfile === undefined ? {} : { reviewOnly: true }),
         },
         client: undefined,
-        capabilities: new Set<McpInvocationContext.McpCapability>([
-          "orchestration",
-          "worktree",
-          "pull-requests",
-          "issues",
-          ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
-        ]),
+        capabilities: new Set<McpInvocationContext.McpCapability>(
+          reviewProfile === undefined
+            ? [
+                "orchestration",
+                "worktree",
+                "pull-requests",
+                "issues",
+                ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
+              ]
+            : ["review", ...(reviewProfile === "read_only_docs" ? (["review-docs"] as const) : [])],
+        ),
         issuedAt: issuedAlive.wallMs,
       };
       yield* SynchronizedRef.update(state, ({ records }) => {
@@ -180,6 +190,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
             : { identityAssertion: { url: identityAssertionEndpoint, token: identityToken } }),
           browserToolsAvailable: scope.capabilities.has("preview"),
           capabilities: scope.capabilities,
+          ...(reviewProfile === undefined ? {} : { reviewProfile }),
         },
       };
     },

@@ -70,6 +70,7 @@ import {
 } from "./VcsProcess.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
+import { makeTreeWritable } from "../managedLaunch/ReviewWorktree.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
   parseRemoteNames,
@@ -11010,6 +11011,41 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // in removeLinkedWorktree, and the leftover cleanup below on one directory.
     const target = path.resolve(input.cwd, input.path);
     yield* FiberMap.remove(indexRefreshes, target);
+    if (input.force === true) {
+      const info = yield* fileSystem.stat(target).pipe(Effect.option);
+      if (Option.isSome(info) && info.value.type === "Directory" && !(info.value.mode & 0o200)) {
+        const realTarget = yield* fileSystem.realPath(target).pipe(Effect.option);
+        const worktrees = yield* executeWorktreeList("GitVcsDriver.removeWorktree", input.cwd, []);
+        // Verify ownership and skip the main checkout and locked worktrees before changing modes.
+        if (
+          Option.isSome(realTarget) &&
+          !worktrees.stdoutTruncated &&
+          worktrees.stdout
+            .split("\0\0")
+            .slice(1)
+            .some((entry) => {
+              const [location, ...attributes] = entry.split("\0");
+              return (
+                location === `worktree ${realTarget.value}` &&
+                !attributes.some((attribute) => /^(locked|prunable)( |$)/.test(attribute))
+              );
+            })
+        ) {
+          yield* makeTreeWritable(realTarget.value).pipe(
+            Effect.mapError(
+              (cause) =>
+                new GitCommandError({
+                  operation: "GitVcsDriver.removeWorktree",
+                  command: "git worktree remove",
+                  cwd: input.cwd,
+                  detail: "failed to make the read-only worktree owner-writable",
+                  cause,
+                }),
+            ),
+          );
+        }
+      }
+    }
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",
       cwd: input.cwd,

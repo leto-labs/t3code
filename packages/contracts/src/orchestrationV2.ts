@@ -670,6 +670,24 @@ const ManagedLaunchThreadStamp = Schema.Struct({
   parentTitle: Schema.optionalKey(Schema.String),
   notifyParentOnComplete: Schema.optional(Schema.Literals(["never", "on_failure", "always"])),
   autoPoolThreadClass: Schema.optional(Schema.Literals(["ephemeral", "long_lived"])),
+  launchKind: Schema.optionalKey(Schema.Literals(["implement", "review"])),
+  review: Schema.optionalKey(
+    Schema.Struct({
+      executionProfile: Schema.Literals(["read_only", "read_only_docs"]),
+      handoffCommit: TrimmedNonEmptyString,
+      handoffRev: Schema.Int.check(
+        Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+      ),
+      reviewDepth: Schema.Literals(["light", "deep"]),
+      comparisonBaseSha: TrimmedNonEmptyString,
+      destinationSha: Schema.optionalKey(TrimmedNonEmptyString),
+      prerequisiteShas: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+      packetDigest: TrimmedNonEmptyString,
+      verdictDeadline: TrimmedNonEmptyString,
+      /** The checkout made for this review. Unlike `worktreePath`, moving the thread never changes it. */
+      worktreePath: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
+  ),
 });
 
 export const OrchestrationV2AppThread = Schema.Struct({
