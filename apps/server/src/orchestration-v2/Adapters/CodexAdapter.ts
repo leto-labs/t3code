@@ -1986,11 +1986,8 @@ export function codexThreadRuntimeParams(input: {
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession, threadId } = input;
-  const delegationEnv = ProviderAdapter.delegatedProcessEnvironment(
-    input.delegation ?? input.runtimePolicy,
-  );
   const threadEnv: Readonly<Record<string, string>> = {
-    ...delegationEnv,
+    ...ProviderAdapter.delegatedProcessEnvironment(input.delegation ?? input.runtimePolicy),
     ...input.claimEnvironment,
     ...McpProviderSession.identityAssertionEnvironment(
       mcpSession?.threadId === threadId ? mcpSession : undefined,
@@ -2055,7 +2052,7 @@ export function codexThreadRuntimeParams(input: {
         : {
             [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: threadId,
             ...Object.fromEntries(
-              Object.entries(delegationEnv).flatMap(([key, value]) => [
+              Object.entries(threadEnv).flatMap(([key, value]) => [
                 [`shell_environment_policy.set.${key}`, value],
                 ...(input.mcpServerNames?.stdio ?? [])
                   .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
