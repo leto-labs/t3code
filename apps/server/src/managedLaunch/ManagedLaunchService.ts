@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Managed launches assign random thread IDs before admission.
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   autoPoolOwnerId,
   AutoPoolThreadClass,
@@ -194,11 +195,11 @@ const make = Effect.gen(function* () {
       ) ?? config.worktreesDir
     );
   });
-  const revokeVerdictToken = (id: string, threadId?: ThreadId) =>
+  const revokeVerdictToken = (id: string | null | undefined, threadId?: ThreadId) =>
     Option.isNone(verdictTokens)
       ? Effect.void
       : Effect.gen(function* () {
-          yield* verdictTokens.value.deleteByDispatchRequest(id);
+          if (id != null && id.length > 0) yield* verdictTokens.value.deleteByDispatchRequest(id);
           if (threadId !== undefined) yield* verdictTokens.value.deleteByThread(threadId);
         });
 
@@ -570,15 +571,74 @@ const make = Effect.gen(function* () {
     `;
   });
 
+  // Settled or archived managed-receipt threads release leases only by conditional sealing, so
+  // reopened threads are preserved and sealed threads cannot be reactivated by any wake path.
+  const tryReclaimSettledThread = Effect.fn("ManagedLaunchService.tryReclaimSettledThread")(
+    function* (threadId: ThreadId) {
+      const sealed = yield* threads
+        .sealDelegation({
+          commandId: CommandId.make(`managed-launch-reclaim:${NodeCrypto.randomUUID()}`),
+          threadId,
+          onlyIfSettledOrArchived: true,
+        })
+        .pipe(Effect.result);
+      if (sealed._tag === "Failure") {
+        if (
+          sealed.failure._tag === "OrchestratorDelegationFenceError" &&
+          (sealed.failure.code === "thread_busy" ||
+            sealed.failure.code === "pinned" ||
+            sealed.failure.code === "not_delegated")
+        ) {
+          return false;
+        }
+        if (sealed.failure._tag === "OrchestratorProjectionError") {
+          const current = yield* getThread(threadId);
+          if (current === undefined || current.deletedAt !== null) return true;
+        }
+        yield* Effect.logWarning("Could not seal settled managed thread to reclaim lease.", {
+          threadId,
+          error: sealed.failure._tag,
+        });
+        return false;
+      }
+      yield* revokeVerdictToken(undefined, threadId);
+      return true;
+    },
+  );
+
+  interface BeadCandidate {
+    readonly thread_id: string;
+    readonly dispatch_request_id: string | null;
+    readonly reclaimable: number;
+  }
+
   // Reviews and implementations of one bead hold separate leases, so neither blocks the other.
-  const findActiveBead = Effect.fn("ManagedLaunchService.findActiveBead")(function* (
+  // Only verified managed receipts belonging to this project are eligible for automatic reclamation.
+  const inspectActiveBead = Effect.fn("ManagedLaunchService.inspectActiveBead")(function* (
     beadId: string,
+    projectId: ProjectId,
     kind: LaunchKind = "implement",
+    excludeThreadId?: ThreadId,
   ) {
-    const [conflict] = yield* sql<{ thread_id: string; dispatch_request_id: string | null }>`
-      SELECT t.thread_id, json_extract(t.payload_json, '$.dispatchRequestId') AS dispatch_request_id
+    const candidates = yield* sql<BeadCandidate>`
+      SELECT
+        t.thread_id,
+        json_extract(t.payload_json, '$.dispatchRequestId') AS dispatch_request_id,
+        (
+          (t.archived_at IS NOT NULL OR json_extract(t.payload_json, '$.settledAt') IS NOT NULL)
+          AND t.project_id = ${projectId}
+          AND t.managed_launch_json IS NOT NULL
+          AND (${excludeThreadId ?? null} IS NULL OR t.thread_id != ${excludeThreadId ?? null})
+          AND EXISTS (
+            SELECT 1 FROM managed_launch_requests AS m
+            WHERE m.thread_id = t.thread_id
+              AND m.project_id = ${projectId}
+              AND m.state IN ('pending', 'started')
+          )
+        ) AS reclaimable
       FROM orchestration_v2_projection_threads AS t
-      WHERE t.deleted_at IS NULL AND json_extract(t.payload_json, '$.beadId') = ${beadId}
+      WHERE t.deleted_at IS NULL AND t.delegation_sealed_at IS NULL
+        AND json_extract(t.payload_json, '$.beadId') = ${beadId}
         AND ${
           kind === "review"
             ? sql`json_extract(t.managed_launch_json, '$.launchKind') = 'review'`
@@ -587,13 +647,94 @@ const make = Effect.gen(function* () {
           OR json_type(t.payload_json, '$.delegatedFrom') = 'object')
           AND COALESCE(json_extract(t.managed_launch_json, '$.launchKind'), 'implement') != 'review'`
         }
-        AND (t.delegation_sealed_at IS NULL OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_runs AS r
-          WHERE r.thread_id = t.thread_id AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-        ))
-      LIMIT 1
     `;
-    return conflict;
+    const conflict = candidates.find((candidate) => candidate.reclaimable !== 1);
+    return {
+      conflict,
+      reclaimable: conflict === undefined ? candidates : [],
+    };
+  });
+
+  // Read-only feasibility check so an infeasible cap/bead reclamation avoids sealing idle peers.
+  const canLikelyReclaim = Effect.fn("ManagedLaunchService.canLikelyReclaim")(function* (
+    threadId: ThreadId,
+  ) {
+    const thread = yield* getThread(threadId);
+    if (thread === undefined || thread.deletedAt !== null) return true;
+    if (
+      thread.pinnedAt != null ||
+      thread.handoff?.state === "pending" ||
+      thread.handoff?.state === "departing" ||
+      derivePendingBackgroundWork({
+        latestRun: null,
+        providerThreads: [],
+        turnItems: [],
+        pullRequests: thread.pullRequests,
+      }).length > 0
+    ) {
+      return false;
+    }
+    const [row] = yield* sql<{ readonly busy: number }>`
+      SELECT (
+        EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${threadId} AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+        )
+        OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_subagents
+          WHERE thread_id = ${threadId} AND status IN ('pending', 'running', 'waiting')
+        )
+        OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runtime_requests
+          WHERE thread_id = ${threadId} AND status = 'pending'
+        )
+        OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_nodes
+          WHERE thread_id = ${threadId} AND status IN ('pending', 'running', 'waiting')
+        )
+        OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_provider_threads
+          WHERE thread_id = ${threadId}
+            AND COALESCE(json_array_length(payload_json, '$.pendingBackgroundTasks'), 0) > 0
+        )
+        OR (
+          (
+            SELECT r.status FROM orchestration_v2_projection_runs AS r
+            WHERE r.thread_id = ${threadId}
+              AND r.status <> 'queued'
+              AND NOT (
+                r.status = 'cancelled'
+                AND json_extract(r.payload_json, '$.startedAt') IS NULL
+              )
+            ORDER BY r.completed_at IS NULL DESC, r.completed_at DESC, r.ordinal DESC, r.run_id DESC
+            LIMIT 1
+          ) IN ('cancelled', 'completed', 'failed', 'interrupted', 'waiting')
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items AS ti
+            WHERE ti.thread_id = ${threadId}
+              AND ti.status IN ('pending', 'running', 'waiting')
+              AND ti.type IN ('command_execution', 'dynamic_tool', 'subagent')
+          )
+        )
+      ) AS busy
+    `;
+    if (row?.busy === 1) return false;
+    return !(yield* projections.hasPendingDelegationExitWork(threadId));
+  });
+
+  const reclaimBeadCandidates = Effect.fn("ManagedLaunchService.reclaimBeadCandidates")(function* (
+    candidates: ReadonlyArray<BeadCandidate>,
+    reclaimedIds?: Set<ThreadId>,
+  ) {
+    for (const candidate of candidates) {
+      if (!(yield* canLikelyReclaim(ThreadId.make(candidate.thread_id)))) return candidate;
+    }
+    for (const candidate of candidates) {
+      const threadId = ThreadId.make(candidate.thread_id);
+      if (!(yield* tryReclaimSettledThread(threadId))) return candidate;
+      reclaimedIds?.add(threadId);
+    }
+    return undefined;
   });
 
   const withManualAdmission = Effect.fn("ManagedLaunchService.withManualAdmission")(function* <
@@ -711,20 +852,45 @@ const make = Effect.gen(function* () {
         };
         if (existing === undefined) {
           let refusal: ManagedLaunchErrorCode | undefined;
+          let reclaimableBeads: ReadonlyArray<BeadCandidate> = [];
           if (isManagedLaunchDeadlineExpired(startDeadline, yield* Clock.currentTimeMillis)) {
             refusal = "launch_deadline_expired";
-          } else if ((yield* findActiveBead(beadId)) !== undefined) {
-            refusal = "bead_already_active";
-          } else if ((yield* launchCapableAdapter(providerInstanceId)) === undefined) {
-            refusal = "route_unavailable";
-          } else if (preflight?._tag === "Failure" && validation !== undefined) {
-            if (
-              preflight.failure._tag !== "ThreadLaunchBaseRefError" &&
-              preflight.failure._tag !== "ThreadLaunchNotRepositoryError"
-            ) {
-              return yield* validation.describe(preflight.failure);
+          } else {
+            const bead = yield* inspectActiveBead(beadId, projectId);
+            if (bead.conflict !== undefined) {
+              refusal = "bead_already_active";
+            } else if ((yield* launchCapableAdapter(providerInstanceId)) === undefined) {
+              refusal = "route_unavailable";
+            } else if (preflight?._tag === "Failure" && validation !== undefined) {
+              if (
+                preflight.failure._tag !== "ThreadLaunchBaseRefError" &&
+                preflight.failure._tag !== "ThreadLaunchNotRepositoryError"
+              ) {
+                return yield* validation.describe(preflight.failure);
+              }
+              refusal = "base_sha_unavailable";
+            } else {
+              reclaimableBeads = bead.reclaimable;
             }
-            refusal = "base_sha_unavailable";
+          }
+          if (
+            refusal === undefined &&
+            isManagedLaunchDeadlineExpired(startDeadline, yield* Clock.currentTimeMillis)
+          ) {
+            refusal = "launch_deadline_expired";
+          }
+          if (
+            refusal === undefined &&
+            reclaimableBeads.length > 0 &&
+            (yield* reclaimBeadCandidates(reclaimableBeads)) !== undefined
+          ) {
+            refusal = "bead_already_active";
+          }
+          if (
+            refusal === undefined &&
+            isManagedLaunchDeadlineExpired(startDeadline, yield* Clock.currentTimeMillis)
+          ) {
+            refusal = "launch_deadline_expired";
           }
           if (refusal !== undefined && shouldTombstoneManagedLaunchRefusal(refusal)) {
             yield* insertReceipt({ ...receipt, state: "tombstoned", refusal });
@@ -793,22 +959,107 @@ const make = Effect.gen(function* () {
         ),
       );
 
-  const launchCapReached = Effect.fn("ManagedLaunchService.launchCapReached")(function* (
+  const inspectLaunchCap = Effect.fn("ManagedLaunchService.inspectLaunchCap")(function* (
     projectId: ProjectId,
     maxConcurrentLaunches: number | undefined,
+    excludeThreadId?: ThreadId,
   ) {
-    if (maxConcurrentLaunches === undefined) return false;
-    const candidates = yield* sql<{ dispatch_request_id: DispatchRequestId; active: number }>`
-      SELECT m.dispatch_request_id,
-        (t.thread_id IS NOT NULL AND t.deleted_at IS NULL AND t.delegation_sealed_at IS NULL) AS active
+    if (maxConcurrentLaunches === undefined) {
+      return { blocked: false, needed: 0, reclaimable: [] as ReadonlyArray<ThreadId> };
+    }
+    const candidates = yield* sql<{
+      dispatch_request_id: DispatchRequestId;
+      thread_id: string | null;
+      active: number;
+      reclaimable: number;
+    }>`
+      SELECT m.dispatch_request_id, m.thread_id,
+        (t.thread_id IS NOT NULL AND t.deleted_at IS NULL AND t.delegation_sealed_at IS NULL) AS active,
+        (t.thread_id IS NOT NULL AND t.deleted_at IS NULL AND t.delegation_sealed_at IS NULL
+          AND t.project_id = ${projectId}
+          AND t.managed_launch_json IS NOT NULL
+          AND (t.archived_at IS NOT NULL OR json_extract(t.payload_json, '$.settledAt') IS NOT NULL)) AS reclaimable
       FROM managed_launch_requests AS m
       LEFT JOIN orchestration_v2_projection_threads AS t ON t.thread_id = m.thread_id
       WHERE m.project_id = ${projectId} AND m.state IN ('pending', 'started')
+      ORDER BY m.created_at ASC
     `;
-    return (
-      candidates.filter((row) => row.active || inFlightCreates.has(row.dispatch_request_id))
-        .length >= maxConcurrentLaunches
+    let activeCount = 0;
+    const reclaimable: Array<ThreadId> = [];
+    for (const row of candidates) {
+      if (inFlightCreates.has(row.dispatch_request_id)) {
+        activeCount += 1;
+      } else if (
+        row.reclaimable === 1 &&
+        row.thread_id !== null &&
+        row.thread_id !== excludeThreadId
+      ) {
+        reclaimable.push(ThreadId.make(row.thread_id));
+      } else if (row.active === 1) {
+        activeCount += 1;
+      }
+    }
+    if (activeCount >= maxConcurrentLaunches) {
+      return { blocked: true, needed: 0, reclaimable: [] as ReadonlyArray<ThreadId> };
+    }
+    const needed = Math.max(0, activeCount + reclaimable.length - maxConcurrentLaunches + 1);
+    return { blocked: false, needed, reclaimable };
+  });
+
+  const reclaimForAdmission = Effect.fn("ManagedLaunchService.reclaimForAdmission")(function* (
+    beadCandidates: ReadonlyArray<BeadCandidate>,
+    cap: { readonly needed: number; readonly reclaimable: ReadonlyArray<ThreadId> },
+  ) {
+    for (const candidate of beadCandidates) {
+      if (!(yield* canLikelyReclaim(ThreadId.make(candidate.thread_id)))) {
+        return { refused: "bead" as const, conflict: candidate };
+      }
+    }
+    const beadThreadIds = new Set(
+      beadCandidates.map((candidate) => ThreadId.make(candidate.thread_id)),
     );
+    const feasibleExtra: Array<ThreadId> = [];
+    if (cap.needed > 0) {
+      let feasibleCount = 0;
+      const extraCandidates: Array<ThreadId> = [];
+      for (const threadId of cap.reclaimable) {
+        if (beadThreadIds.has(threadId)) {
+          feasibleCount += 1;
+        } else {
+          extraCandidates.push(threadId);
+        }
+      }
+      if (feasibleCount < cap.needed) {
+        for (const threadId of extraCandidates) {
+          if (yield* canLikelyReclaim(threadId)) {
+            feasibleExtra.push(threadId);
+            feasibleCount += 1;
+          }
+        }
+        if (feasibleCount < cap.needed) return { refused: "cap" as const };
+      }
+    }
+    const reclaimedIds = new Set<ThreadId>();
+    for (const candidate of beadCandidates) {
+      const threadId = ThreadId.make(candidate.thread_id);
+      if (!(yield* tryReclaimSettledThread(threadId))) {
+        return { refused: "bead" as const, conflict: candidate };
+      }
+      reclaimedIds.add(threadId);
+    }
+    if (cap.needed === 0) return { refused: undefined };
+    let reclaimed = 0;
+    for (const threadId of cap.reclaimable) {
+      if (reclaimedIds.has(threadId)) reclaimed += 1;
+    }
+    if (reclaimed >= cap.needed) return { refused: undefined };
+    for (const threadId of feasibleExtra) {
+      if (yield* tryReclaimSettledThread(threadId)) {
+        reclaimed += 1;
+        if (reclaimed >= cap.needed) return { refused: undefined };
+      }
+    }
+    return { refused: "cap" as const };
   });
 
   const finishCreate = Effect.fn("ManagedLaunchService.finishCreate")(
@@ -980,15 +1231,15 @@ const make = Effect.gen(function* () {
           ) {
             return yield* refuse("launch_deadline_expired");
           }
-          const conflict = yield* findActiveBead(request.beadId, "review");
-          if (conflict !== undefined) {
+          const bead = yield* inspectActiveBead(request.beadId, projectId, "review");
+          if (bead.conflict !== undefined) {
             return yield* refuse("bead_already_active", {
-              conflictingDispatchRequestId: conflict.dispatch_request_id,
-              conflictingThreadId: conflict.thread_id,
+              conflictingDispatchRequestId: bead.conflict.dispatch_request_id,
+              conflictingThreadId: bead.conflict.thread_id,
             });
           }
-          if (yield* launchCapReached(projectId, policy.maxConcurrentLaunches))
-            return failure("launch_cap", { result: "unknown" });
+          const cap = yield* inspectLaunchCap(projectId, policy.maxConcurrentLaunches);
+          if (cap.blocked) return failure("launch_cap", { result: "unknown" });
           if (!profileAvailable || tokenStore === undefined) {
             return yield* refuse("review_profile_unavailable");
           }
@@ -999,10 +1250,25 @@ const make = Effect.gen(function* () {
             );
           }
           if (selected === undefined) return yield* refuse("route_unavailable");
-          // Checked again after the checkout, immediately before anything is committed.
+          // Checked again after the checkout, immediately before anything is mutated or committed.
           const worktreePath = provisionedWorktreePath;
           if (
             worktreePath === undefined ||
+            isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)
+          ) {
+            return yield* refuse("launch_deadline_expired");
+          }
+          const reclaimed = yield* reclaimForAdmission(bead.reclaimable, cap);
+          if (reclaimed.refused === "bead") {
+            return yield* refuse("bead_already_active", {
+              conflictingDispatchRequestId: reclaimed.conflict.dispatch_request_id,
+              conflictingThreadId: reclaimed.conflict.thread_id,
+            });
+          }
+          if (reclaimed.refused === "cap") {
+            return failure("launch_cap", { result: "unknown" });
+          }
+          if (
             isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)
           ) {
             return yield* refuse("launch_deadline_expired");
@@ -1193,13 +1459,6 @@ const make = Effect.gen(function* () {
         if (isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)) {
           return yield* refuse("launch_deadline_expired");
         }
-        const conflict = yield* findActiveBead(request.beadId);
-        if (conflict !== undefined) {
-          return yield* refuse("bead_already_active", {
-            conflictingDispatchRequestId: conflict.dispatch_request_id,
-            conflictingThreadId: conflict.thread_id,
-          });
-        }
         const parentId =
           request.parentThreadId === undefined ? undefined : ThreadId.make(request.parentThreadId);
         const localParent =
@@ -1207,24 +1466,59 @@ const make = Effect.gen(function* () {
           request.parentEnvironmentId === environmentId;
         const parent =
           parentId !== undefined && localParent ? yield* getThread(parentId) : undefined;
+        const notifyParentThreadId =
+          parent !== undefined &&
+          (request.notifyParentOnComplete === "always" ||
+            request.notifyParentOnComplete === "on_failure")
+            ? parent.id
+            : undefined;
+        const bead = yield* inspectActiveBead(
+          request.beadId,
+          projectId,
+          "implement",
+          notifyParentThreadId,
+        );
+        if (bead.conflict !== undefined) {
+          return yield* refuse("bead_already_active", {
+            conflictingDispatchRequestId: bead.conflict.dispatch_request_id,
+            conflictingThreadId: bead.conflict.thread_id,
+          });
+        }
         if (
           parentId !== undefined &&
           localParent &&
           (parent === undefined || parent.deletedAt !== null)
         )
           return failure("invalid_request");
-        const parentTitle =
-          request.parentTitle ??
-          (parent === undefined
-            ? undefined
-            : (yield* projections.getThreadTitles([parent.id]))[parent.id]?.trim() || undefined);
-        if (yield* launchCapReached(projectId, policy.maxConcurrentLaunches))
-          return failure("launch_cap", { result: "unknown" });
+        const cap = yield* inspectLaunchCap(
+          projectId,
+          policy.maxConcurrentLaunches,
+          notifyParentThreadId,
+        );
+        if (cap.blocked) return failure("launch_cap", { result: "unknown" });
         if (!baseAvailable) return yield* refuse("base_sha_unavailable");
         if (selected === undefined) return yield* refuse("route_unavailable");
         if (isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)) {
           return yield* refuse("launch_deadline_expired");
         }
+        const reclaimed = yield* reclaimForAdmission(bead.reclaimable, cap);
+        if (reclaimed.refused === "bead") {
+          return yield* refuse("bead_already_active", {
+            conflictingDispatchRequestId: reclaimed.conflict.dispatch_request_id,
+            conflictingThreadId: reclaimed.conflict.thread_id,
+          });
+        }
+        if (reclaimed.refused === "cap") {
+          return failure("launch_cap", { result: "unknown" });
+        }
+        if (isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)) {
+          return yield* refuse("launch_deadline_expired");
+        }
+        const parentTitle =
+          request.parentTitle ??
+          (parent === undefined
+            ? undefined
+            : (yield* projections.getThreadTitles([parent.id]))[parent.id]?.trim() || undefined);
         const threadId = ThreadId.make(NodeCrypto.randomUUID());
         const { accountRef: _previewAccount, ...route } = selected.route;
         const needsRemoteParent = parentId !== undefined && !localParent;

@@ -19313,6 +19313,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           code: "pinned",
         });
       }
+      if (
+        command.onlyIfSettledOrArchived === true &&
+        thread.archivedAt === null &&
+        thread.settledAt === null
+      ) {
+        return yield* new OrchestratorDelegationFenceError({
+          threadId: thread.id,
+          code: "thread_busy",
+        });
+      }
       const projection = yield* loadProjectionForCommand(
         command,
         ["runs", "runtimeRequests", "subagents", "nodes", "providerThreads", "turnItems"],

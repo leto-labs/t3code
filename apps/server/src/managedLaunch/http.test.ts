@@ -237,6 +237,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
   const busyThreads = new Set<ThreadId>();
   const projectionMock = Layer.mock(ProjectionStoreV2)({
     getThreadTitles: projections.getThreadTitles,
+    hasPendingDelegationExitWork: projections.hasPendingDelegationExitWork,
     getThread: (threadId) => {
       const thread = appThreads.get(threadId);
       return thread === undefined
@@ -318,7 +319,10 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
       }),
     }),
     Layer.mock(ThreadManagementService)({
-      sealDelegation: Effect.fn("ManagedLaunchHttpTest.sealDelegation")(function* ({ threadId }) {
+      sealDelegation: Effect.fn("ManagedLaunchHttpTest.sealDelegation")(function* ({
+        threadId,
+        onlyIfSettledOrArchived,
+      }) {
         if (busyThreads.has(threadId)) {
           return yield* new OrchestratorDelegationFenceError({ threadId, code: "thread_busy" });
         }
@@ -326,6 +330,15 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
         assert.isDefined(thread);
         if (thread.pinnedAt != null && thread.delegationSealedAt == null) {
           return yield* new OrchestratorDelegationFenceError({ threadId, code: "pinned" });
+        }
+        if (onlyIfSettledOrArchived === true && thread.delegationSealedAt == null) {
+          const [row] = yield* sql<{ readonly reclaimable: number }>`
+            SELECT (archived_at IS NOT NULL OR json_extract(payload_json, '$.settledAt') IS NOT NULL) AS reclaimable
+            FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+          `.pipe(Effect.orDie);
+          if (row?.reclaimable !== 1) {
+            return yield* new OrchestratorDelegationFenceError({ threadId, code: "thread_busy" });
+          }
         }
         const sealedAt = thread.delegationSealedAt ?? now;
         appThreads.set(threadId, { ...thread, delegationSealedAt: sealedAt });
@@ -947,6 +960,381 @@ it.effect("authenticates, resolves without writing, creates, replays, and seals"
     assert.equal(sealed.body.threadState, "sealed");
     assert.deepEqual(yield* send("POST", "/first/fence", "launch"), sealed);
   }),
+);
+
+it.effect(
+  "seals and reclaims settled or archived idle threads when enforcing bead and launch-cap leases",
+  () =>
+    Effect.gen(function* () {
+      const { send, request, sql, appThreads, busyThreads } = yield* fixture(1);
+      const first = yield* send("POST", "", "launch", request("settled-1", { beadId: "bead-r1" }));
+      assert.equal(first.status, 201);
+      const firstThreadId = ThreadId.make(String(first.body.threadId));
+      const iso = "2026-12-20T12:56:31.018Z";
+
+      // Settled threads whose seal is refused (busy or pinned) stay unsealed and hold both leases.
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledAt', ${iso}, '$.settledOverride', 'settled')
+        WHERE thread_id = ${firstThreadId}
+      `;
+      busyThreads.add(firstThreadId);
+      assert.equal(
+        (yield* send("POST", "", "launch", request("settled-busy", { beadId: "bead-r1" }))).body
+          .code,
+        "bead_already_active",
+      );
+      assert.equal(
+        (yield* send("POST", "", "launch", request("settled-busy-cap", { beadId: "bead-other" })))
+          .body.code,
+        "launch_cap",
+      );
+      assert.isUndefined(appThreads.get(firstThreadId)?.delegationSealedAt);
+      busyThreads.delete(firstThreadId);
+
+      const firstThread = appThreads.get(firstThreadId)!;
+      appThreads.set(firstThreadId, { ...firstThread, pinnedAt: yield* DateTime.now });
+      assert.equal(
+        (yield* send("POST", "", "launch", request("settled-pinned", { beadId: "bead-r1" }))).body
+          .code,
+        "bead_already_active",
+      );
+      assert.equal(
+        (yield* send("POST", "", "launch", request("settled-pinned-cap", { beadId: "bead-other" })))
+          .body.code,
+        "launch_cap",
+      );
+      assert.isUndefined(appThreads.get(firstThreadId)?.delegationSealedAt);
+      appThreads.set(firstThreadId, firstThread);
+
+      // Once idle and unpinned, reclamation seals the settled thread before admitting the next launch.
+      const second = yield* send("POST", "", "launch", request("settled-2", { beadId: "bead-r1" }));
+      assert.equal(second.status, 201);
+      const secondThreadId = ThreadId.make(String(second.body.threadId));
+      assert.notEqual(secondThreadId, firstThreadId);
+      assert.isDefined(appThreads.get(firstThreadId)?.delegationSealedAt);
+      assert.equal((yield* send("GET", "/settled-1", "read")).body.threadState, "sealed");
+
+      // Archived idle threads are likewise sealed and reclaimed on both bead and launch-cap checks.
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET archived_at = ${iso}
+        WHERE thread_id = ${secondThreadId}
+      `;
+      const third = yield* send("POST", "", "launch", request("archived-3", { beadId: "bead-r1" }));
+      assert.equal(third.status, 201);
+      const thirdThreadId = ThreadId.make(String(third.body.threadId));
+      assert.notEqual(thirdThreadId, secondThreadId);
+      assert.isDefined(appThreads.get(secondThreadId)?.delegationSealedAt);
+
+      // Cap reclamation seals a settled thread for another bead when maxConcurrentLaunches is hit.
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledAt', ${iso}, '$.settledOverride', 'settled')
+        WHERE thread_id = ${thirdThreadId}
+      `;
+      const capReclaimed = yield* send(
+        "POST",
+        "",
+        "launch",
+        request("cap-reclaimed-4", { beadId: "bead-other" }),
+      );
+      assert.equal(capReclaimed.status, 201);
+      assert.isDefined(appThreads.get(thirdThreadId)?.delegationSealedAt);
+      assert.equal((yield* send("GET", "/archived-3", "read")).body.threadState, "sealed");
+    }),
+);
+
+it.effect(
+  "does not seal unrelated settled threads while under maxConcurrentLaunches, and revokes review tokens when reclaiming",
+  () =>
+    Effect.gen(function* () {
+      const { send, request, reviewRequest, sql, appThreads, tokens } = yield* fixture(
+        2,
+        false,
+        undefined,
+        { repo: true },
+      );
+      const store = Option.getOrThrow(tokens);
+      const iso = "2026-12-20T12:56:31.018Z";
+
+      const signedReview = reviewRequest("review-settled-1", { beadId: "bead-review-reclaim" });
+      const review = yield* send("POST", "", "launch", signedReview);
+      assert.equal(review.status, 201);
+      const reviewThreadId = ThreadId.make(String(review.body.threadId));
+      assert.equal(
+        (yield* store.getByThread(reviewThreadId))?.verdictToken,
+        signedReview.verdictToken,
+      );
+
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledAt', ${iso}, '$.settledOverride', 'settled')
+        WHERE thread_id = ${reviewThreadId}
+      `;
+
+      // Under cap (2), a different bead does not touch the settled review thread or its token.
+      const unrelated = yield* send(
+        "POST",
+        "",
+        "launch",
+        request("under-cap-other", { beadId: "bead-unrelated" }),
+      );
+      assert.equal(unrelated.status, 201);
+      const unrelatedThreadId = ThreadId.make(String(unrelated.body.threadId));
+      assert.isUndefined(appThreads.get(reviewThreadId)?.delegationSealedAt);
+      assert.equal(
+        (yield* store.getByThread(reviewThreadId))?.verdictToken,
+        signedReview.verdictToken,
+      );
+
+      // At cap (2) with an older settled review and a newer settled implementation, replacing the
+      // implementation credits its own reclamation first and leaves the older review unsealed.
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledAt', ${iso}, '$.settledOverride', 'settled')
+        WHERE thread_id = ${unrelatedThreadId}
+      `;
+      const replacedUnrelated = yield* send(
+        "POST",
+        "",
+        "launch",
+        request("replace-newer-impl", { beadId: "bead-unrelated" }),
+      );
+      assert.equal(replacedUnrelated.status, 201);
+      assert.isDefined(appThreads.get(unrelatedThreadId)?.delegationSealedAt);
+      assert.isUndefined(appThreads.get(reviewThreadId)?.delegationSealedAt);
+      assert.equal(
+        (yield* store.getByThread(reviewThreadId))?.verdictToken,
+        signedReview.verdictToken,
+      );
+
+      // Re-launching the review bead reclaims, seals, and revokes the old review's verdict token.
+      const replacement = yield* send(
+        "POST",
+        "",
+        "launch",
+        reviewRequest("review-settled-2", { beadId: "bead-review-reclaim" }),
+      );
+      assert.equal(replacement.status, 201);
+      assert.isDefined(appThreads.get(reviewThreadId)?.delegationSealedAt);
+      assert.isUndefined(yield* store.getByThread(reviewThreadId));
+    }),
+);
+
+it.effect("refuses infeasible multi-slot cap reclamation without sealing an idle peer review", () =>
+  Effect.gen(function* () {
+    const { send, request, reviewRequest, sql, appThreads, tokens, directory } = yield* fixture(
+      2,
+      false,
+      undefined,
+      { repo: true },
+    );
+    const store = Option.getOrThrow(tokens);
+    const iso = "2026-12-20T12:56:31.018Z";
+
+    const signedReview = reviewRequest("infeasible-review", { beadId: "bead-infeasible-review" });
+    const review = yield* send("POST", "", "launch", signedReview);
+    assert.equal(review.status, 201);
+    const reviewThreadId = ThreadId.make(String(review.body.threadId));
+
+    const worker = yield* send(
+      "POST",
+      "",
+      "launch",
+      request("infeasible-worker", { beadId: "bead-infeasible-worker" }),
+    );
+    assert.equal(worker.status, 201);
+    const workerThreadId = ThreadId.make(String(worker.body.threadId));
+
+    // Settle both, keep a live running run on the worker, and tighten maxConcurrentLaunches to 1.
+    yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledAt', ${iso}, '$.settledOverride', 'settled')
+        WHERE thread_id IN (${reviewThreadId}, ${workerThreadId})
+      `;
+    yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json
+        ) VALUES (
+          'run:infeasible-worker:1', ${workerThreadId}, 1, 'codex', NULL, 'running', ${iso}, NULL, '{}'
+        )
+      `;
+    const policyPath = NodePath.join(directory, "policy.json");
+    const trustDoc = JSON.parse(
+      yield* Effect.promise(() => NodeFSP.readFile(policyPath, "utf8")),
+    ) as { projects: Record<string, { maxConcurrentLaunches?: number }> };
+    trustDoc.projects[projectId]!.maxConcurrentLaunches = 1;
+    yield* Effect.promise(() => NodeFSP.writeFile(policyPath, JSON.stringify(trustDoc)));
+
+    const refused = yield* send(
+      "POST",
+      "",
+      "launch",
+      request("infeasible-new", { beadId: "bead-infeasible-new" }),
+    );
+    assert.equal(refused.body.code, "launch_cap");
+    assert.isUndefined(appThreads.get(reviewThreadId)?.delegationSealedAt);
+    assert.equal(
+      (yield* store.getByThread(reviewThreadId))?.verdictToken,
+      signedReview.verdictToken,
+    );
+
+    // Same invariant when the worker's run completed but a pending provider background task remains.
+    yield* sql`
+      UPDATE orchestration_v2_projection_runs
+      SET status = 'completed', completed_at = ${iso}
+      WHERE run_id = 'run:infeasible-worker:1'
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_provider_threads (
+        provider_thread_id, thread_id, provider, status, updated_at, payload_json
+      ) VALUES (
+        'pt:infeasible-worker:1', ${workerThreadId}, 'codex', 'idle', ${iso},
+        '{"pendingBackgroundTasks":[{"taskId":"bg-cmd-1","kind":"command"}]}'
+      )
+    `;
+    const refusedBg = yield* send(
+      "POST",
+      "",
+      "launch",
+      request("infeasible-new-bg", { beadId: "bead-infeasible-new-bg" }),
+    );
+    assert.equal(refusedBg.body.code, "launch_cap");
+    assert.isUndefined(appThreads.get(reviewThreadId)?.delegationSealedAt);
+    assert.equal(
+      (yield* store.getByThread(reviewThreadId))?.verdictToken,
+      signedReview.verdictToken,
+    );
+  }),
+);
+
+it.effect(
+  "refuses reclamation for cross-project/non-managed threads, failed preflights, and notification parents",
+  () =>
+    Effect.gen(function* () {
+      const { send, request, reviewRequest, sql, appThreads, tokens } = yield* fixture(
+        1,
+        false,
+        undefined,
+        { repo: true },
+      );
+      const store = Option.getOrThrow(tokens);
+      const iso = "2026-12-20T12:56:31.018Z";
+
+      // Settled review holding a valid token must stay unsealed when an incoming launch fails preflight.
+      const signedReview = reviewRequest("review-preflight-1", { beadId: "bead-preflight-review" });
+      const review = yield* send("POST", "", "launch", signedReview);
+      assert.equal(review.status, 201);
+      const reviewThreadId = ThreadId.make(String(review.body.threadId));
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledAt', ${iso}, '$.settledOverride', 'settled')
+        WHERE thread_id = ${reviewThreadId}
+      `;
+      const badBase = yield* send(
+        "POST",
+        "",
+        "launch",
+        request("bad-base-preflight", { beadId: "bead-bad-base", baseSha: "0".repeat(40) }),
+      );
+      assert.equal(badBase.body.code, "base_sha_unavailable");
+      assert.isUndefined(appThreads.get(reviewThreadId)?.delegationSealedAt);
+      assert.equal(
+        (yield* store.getByThread(reviewThreadId))?.verdictToken,
+        signedReview.verdictToken,
+      );
+
+      // A settled ordinary delegated thread (no managed receipt) or cross-project thread is never auto-sealed,
+      // and a spoofed dispatchRequestId on it never revokes another thread's review token.
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, provider_instance_id,
+          runtime_mode, interaction_mode, created_at, updated_at, archived_at, deleted_at,
+          delegation_sealed_at, managed_launch_json, payload_json
+        ) VALUES (
+          'thread:ordinary-delegated', ${projectId}, 'Ordinary', ${providerInstanceId}, ${providerInstanceId},
+          'full-access', 'default', ${iso}, ${iso}, NULL, NULL, NULL, NULL,
+          ${JSON.stringify({
+            beadId: "bead-ordinary",
+            dispatchRequestId: "review-preflight-1",
+            settledAt: iso,
+            lineage: { relationshipToParent: "subagent" },
+          })}
+        ), (
+          'thread:other-project-managed', 'project:other', 'Other project', ${providerInstanceId}, ${providerInstanceId},
+          'full-access', 'default', ${iso}, ${iso}, NULL, NULL, NULL,
+          ${JSON.stringify({ launchPath: "daemon", beadId: "bead-cross-project", dispatchRequestId: "other-dispatch", projectId: "project:other" })},
+          ${JSON.stringify({
+            beadId: "bead-cross-project",
+            dispatchRequestId: "other-dispatch",
+            settledAt: iso,
+          })}
+        )
+      `;
+      assert.equal(
+        (yield* send(
+          "POST",
+          "",
+          "launch",
+          request("reclaim-ordinary", { beadId: "bead-ordinary" }),
+        )).body.code,
+        "bead_already_active",
+      );
+      assert.equal(
+        (yield* send(
+          "POST",
+          "",
+          "launch",
+          request("reclaim-cross-project", { beadId: "bead-cross-project" }),
+        )).body.code,
+        "bead_already_active",
+      );
+      const untouched = yield* sql<{
+        readonly thread_id: string;
+        readonly delegation_sealed_at: string | null;
+      }>`
+        SELECT thread_id, delegation_sealed_at FROM orchestration_v2_projection_threads
+        WHERE thread_id IN ('thread:ordinary-delegated', 'thread:other-project-managed')
+      `;
+      assert.deepEqual(
+        untouched.map((row) => row.delegation_sealed_at),
+        [null, null],
+      );
+      assert.equal(
+        (yield* store.getByThread(reviewThreadId))?.verdictToken,
+        signedReview.verdictToken,
+      );
+
+      // Reclaim the review slot with a local parent thread, settle it, and verify a child with
+      // notifyParentOnComplete: "always" returns launch_cap without sealing its notification parent.
+      const parentLaunch = yield* send(
+        "POST",
+        "",
+        "launch",
+        request("notify-parent-1", { beadId: "bead-notify-parent" }),
+      );
+      assert.equal(parentLaunch.status, 201);
+      const parentThreadId = ThreadId.make(String(parentLaunch.body.threadId));
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledAt', ${iso}, '$.settledOverride', 'settled')
+        WHERE thread_id = ${parentThreadId}
+      `;
+      const childBlocked = yield* send(
+        "POST",
+        "",
+        "launch",
+        request("notify-child-1", {
+          beadId: "bead-notify-child",
+          parentThreadId,
+          parentEnvironmentId: environmentId,
+          notifyParentOnComplete: "always",
+        }),
+      );
+      assert.equal(childBlocked.body.code, "launch_cap");
+      assert.isUndefined(appThreads.get(parentThreadId)?.delegationSealedAt);
+    }),
 );
 
 it.effect(

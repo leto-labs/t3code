@@ -7242,6 +7242,70 @@ it.layer(Layer.fresh(layerManagedLaunchRuntimeTest))("delegation exit fence", (i
           assert.include(yield* refusal(seal(childId, "child")), { code: "thread_busy" });
         }
       }
+      // A still-running app-owned sibling blocks sealing even when its completion cohort was disposed.
+      const disposedSiblingId = NodeId.make("node:seal-disposed-sibling");
+      const disposedSibling = {
+        id: disposedSiblingId,
+        threadId: childId,
+        runId,
+        parentNodeId: nodeId,
+        origin: "app_owned" as const,
+        createdBy: "agent" as const,
+        driver,
+        providerInstanceId: run.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: ThreadId.make("thread:seal-disposed-sibling"),
+        nativeTaskRef: null,
+        prompt: "Continue work",
+        title: "Disposed sibling",
+        model: null,
+        completionDelivery: { state: "disposed" as const, observedByRunId: null },
+        status: "running" as const,
+        result: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      };
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:seal-run:disposed-cohort"),
+            type: "run.updated",
+            threadId: childId,
+            runId,
+            occurredAt: now,
+            payload: {
+              ...run,
+              status: "completed",
+              completedAt: now,
+              delegatedCompletion: { disposition: "disposed", nextGeneration: 2, delivery: null },
+            },
+          },
+          {
+            id: EventId.make("event:seal-disposed-sibling:running"),
+            type: "subagent.updated",
+            threadId: childId,
+            runId,
+            nodeId: disposedSiblingId,
+            occurredAt: now,
+            payload: disposedSibling,
+          },
+        ],
+      });
+      assert.include(yield* refusal(seal(childId, "child")), { code: "thread_busy" });
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:seal-disposed-sibling:completed"),
+            type: "subagent.updated",
+            threadId: childId,
+            runId,
+            nodeId: disposedSiblingId,
+            occurredAt: now,
+            payload: { ...disposedSibling, status: "completed", completedAt: now },
+          },
+        ],
+      });
       const request = {
         id: requestId,
         nodeId,
@@ -7366,6 +7430,18 @@ it.layer(Layer.fresh(layerManagedLaunchRuntimeTest))("delegation exit fence", (i
         commandId: CommandId.make("unpin:before-seal"),
         threadId: childId,
       });
+      // Conditional reclamation refuses an unsettled, unarchived thread under the dispatch lock,
+      // while explicit sealing without onlyIfSettledOrArchived still succeeds.
+      assert.include(
+        yield* Effect.flip(
+          threads.sealDelegation({
+            commandId: CommandId.make("seal:reclaim-unsettled"),
+            threadId: childId,
+            onlyIfSettledOrArchived: true,
+          }),
+        ),
+        { code: "thread_busy" },
+      );
       const sealed = yield* threads.sealDelegation({
         commandId: CommandId.make("seal:child"),
         threadId: childId,

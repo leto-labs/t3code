@@ -4468,6 +4468,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     // Receipt-scoped server calls omit this. An MCP call without a verified caller sends null.
     mcpCaller: Schema.optionalKey(Schema.NullOr(ThreadLaunchOrigin)),
+    // Automatic lease reclamation sets this so a concurrently unsettled/unarchived thread is never sealed.
+    onlyIfSettledOrArchived: Schema.optionalKey(Schema.Literal(true)),
   }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
