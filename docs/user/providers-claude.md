@@ -72,8 +72,11 @@ copies the conversation into the next account's directory. A moved thread theref
 with the next account's settings and plugins, and starts without that account's prompt
 cache.
 
-Selected accounts are reserved for the pool: they disappear from the model picker and from
-agent tools, and their usage still shows in the usage dashboard. Threads that ran directly
+Selected accounts are reserved for the pool: they disappear from agent tools and from
+this fork's model picker, and their usage still shows in the usage dashboard. Official T3 Code apps
+connected to this server still list them natively in Usage Limits, `/usage-limits`,
+Settings, and the model picker (pick Claude Auto for threads, because a reserved account refuses direct threads;
+Thread Details limits on Claude Auto threads require this fork's web app). Threads that ran directly
 on an account keep their conversation when you switch them to Claude Auto. After you
 remove an account from the pool, a thread moved from Claude Auto to that account starts
 with a summary handoff. Claude Auto does not write titles or commit messages; those use

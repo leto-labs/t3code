@@ -67,10 +67,13 @@ UltraFast.
 
 All members must use the default `~/.codex` session home; each account can have
 its own shadow authentication home. A selected member becomes **pool-only**:
-it stays enabled for Auto but disappears from the direct composer and direct
-agent/MCP provider access. Disable or delete the pool to stop using it, or
-choose a non-member Codex account for a thread. Older mobile clients can select
-a configured pool from their normal model picker; manage pool membership on web.
+it stays enabled for Auto but disappears from direct agent/MCP provider access
+and from this fork's direct composer. Disable or delete the pool to stop using it, or
+choose a non-member Codex account for a thread. Official T3 Code apps connected
+to this server still list pool-only accounts natively in Usage Limits, `/usage-limits`,
+Settings, and the model picker (pick Codex Auto for threads, because a pool-only account refuses direct
+threads; Thread Details limits on Codex Auto threads require this fork's web app). Manage
+pool membership on this fork's web app.
 
 The picker offers only models and options supported by every configured member.
 For example, a pool containing an account without UltraFast never offers
