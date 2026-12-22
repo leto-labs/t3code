@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -1594,6 +1595,125 @@ it.effect(
           layerLatestVersionHttpClient("1.5.22"),
           layerMockSpawner((_command, args) => {
             calls.push(args.join(" "));
+            return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "drains an owning mixed-installation Auto pool session when updating one member individually",
+  () => {
+    const calls: string[] = [];
+    const memberAId = ProviderInstanceId.make("codex_a");
+    const memberBId = ProviderInstanceId.make("codex_b");
+    const poolId = ProviderInstanceId.make("codex_auto");
+    const memberACaps: ProviderMaintenanceCapabilities = {
+      ...makeProviderMaintenanceCapabilities({
+        provider: CODEX_DRIVER,
+        packageName: "@openai/codex",
+        updateExecutable: "npm",
+        updateArgs: ["install", "-g", "@openai/codex@latest"],
+        updateLockKey: "npm-global:/opt/a",
+      }),
+      installPath: "/opt/a/codex",
+    };
+    const memberBCaps: ProviderMaintenanceCapabilities = {
+      ...makeProviderMaintenanceCapabilities({
+        provider: CODEX_DRIVER,
+        packageName: "@openai/codex",
+        updateExecutable: "npm",
+        updateArgs: ["install", "-g", "@openai/codex@latest"],
+        updateLockKey: "npm-global:/opt/b",
+      }),
+      installPath: "/opt/b/codex",
+    };
+    const poolCaps = makeManualOnlyProviderMaintenanceCapabilities({
+      provider: CODEX_DRIVER,
+      packageName: "@openai/codex",
+    });
+    const baseMember = (instanceId: ProviderInstanceId): ServerProvider => ({
+      ...baseNativeCliProvider,
+      instanceId,
+      driver: CODEX_DRIVER,
+      version: "0.177.0",
+    });
+    const poolProvider: ServerProvider = {
+      ...baseMember(poolId),
+      version: "0.177.0",
+    };
+
+    return Effect.gen(function* () {
+      const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+      const settings = yield* Settings.ServerSettingsService;
+      yield* settings.updateSettings({
+        providerInstances: {
+          [memberAId]: { driver: CODEX_DRIVER, enabled: true },
+          [memberBId]: { driver: CODEX_DRIVER, enabled: true },
+          [poolId]: {
+            driver: CODEX_DRIVER,
+            enabled: true,
+            config: { autoPoolMemberIds: [memberAId, memberBId] },
+          },
+        },
+      });
+      const waitingForDrain = Deferred.makeUnsafe<void>();
+      const { registry } = yield* makeRegistry([
+        baseMember(memberAId),
+        baseMember(memberBId),
+        poolProvider,
+      ]);
+      const updater = yield* makeTestRunner({
+        ...registry,
+        setProviderMaintenanceActionState: (input) =>
+          Effect.gen(function* () {
+            if (input.state?.message === "Waiting for running provider work to finish.") {
+              yield* Deferred.succeed(waitingForDrain, undefined);
+            }
+            return yield* registry.setProviderMaintenanceActionState(input);
+          }),
+        getProviderMaintenanceCapabilitiesForInstance: (id) =>
+          Effect.succeed(
+            id === memberAId ? memberACaps : id === memberBId ? memberBCaps : poolCaps,
+          ),
+      });
+
+      const sessionScope = yield* Scope.make();
+      const requestIdleRelease = Deferred.makeUnsafe<void>();
+      const closed = Deferred.makeUnsafe<void>();
+      const sessionStarted = Deferred.makeUnsafe<void>();
+      yield* gate.execute(poolId, Deferred.succeed(sessionStarted, undefined), {
+        scope: sessionScope,
+        requestIdleRelease,
+        closed,
+      });
+      yield* Deferred.await(sessionStarted);
+
+      const updateFiber = yield* updater
+        .updateProvider({ provider: CODEX_DRIVER, instanceId: memberAId })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(waitingForDrain);
+      // Proves the installation gate explicitly drained the owning Auto pool before spawning the command.
+      yield* Deferred.await(requestIdleRelease);
+      assert.deepStrictEqual(calls, []);
+
+      yield* Scope.close(sessionScope, Exit.void);
+      yield* Deferred.succeed(closed, undefined);
+      const result = yield* Fiber.join(updateFiber);
+      assert.strictEqual(result.providers.length, 3);
+      assert.strictEqual(calls.length, 1);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Settings.ServerSettingsService.layerTest(),
+          ProviderInstallationGate.layer,
+          layerNonWindowsPlatform,
+          ProviderLatestVersions.layer,
+          layerLatestVersionHttpClient("0.179.0"),
+          layerMockSpawner((command, args) => {
+            calls.push([command, ...args].join(" "));
             return { stdout: "updated" };
           }),
         ),

@@ -978,6 +978,61 @@ describe("pools", () => {
       }
     }
   });
+
+  it("uses the latest blocking weekly reset when a model-scoped Codex session is blocked by both general and model weekly limits", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const sparkReset = "2026-09-06T12:00:00.000Z";
+    const generalReset = "2026-09-08T12:00:00.000Z";
+    const [pool] = collectLimitPools(
+      [
+        {
+          key: "env-a:codex",
+          driver: codex,
+          displayName: "Codex",
+          email: "codex@example.com",
+          plan: undefined,
+          accentColor: undefined,
+          environments: [],
+          sourceLabel: null,
+          redeem: null,
+          limits: {
+            checkedAt,
+            windows: [
+              {
+                id: "codex_spark:primary",
+                limitId: "codex_spark",
+                model: "gpt-5.3-codex-spark",
+                kind: "session",
+                label: "5-hour limit",
+                usedPercent: 10,
+                resetsAt: "2026-09-03T17:00:00.000Z",
+              },
+              {
+                id: "codex_spark:secondary",
+                limitId: "codex_spark",
+                model: "gpt-5.3-codex-spark",
+                kind: "weekly",
+                label: "Weekly limit",
+                usedPercent: 100,
+                resetsAt: sparkReset,
+              },
+              {
+                id: "secondary",
+                kind: "weekly",
+                label: "Weekly limit",
+                usedPercent: 100,
+                resetsAt: generalReset,
+              },
+            ],
+          },
+        },
+      ],
+      now,
+    );
+    const sparkSession = pool?.windows.find((entry) => entry.id === "session:codex_spark");
+    expect(sparkSession?.remainingPercent).toBe(0);
+    expect(sparkSession?.members[0]?.window.resetsAt).toBe(generalReset);
+  });
 });
 
 describe("pooled account columns", () => {

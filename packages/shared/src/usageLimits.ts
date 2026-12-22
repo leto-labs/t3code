@@ -771,24 +771,47 @@ function planCapacity(account: LimitAccount, kind: ServerProviderUsageWindow["ki
   return undefined;
 }
 
-// Codex primary/secondary ids name slots; its individual credit cap is a separate allowance.
+function isGeneralCodexWindow(window: ServerProviderUsageWindow): boolean {
+  return (
+    (window.limitId === undefined || window.limitId === "codex") &&
+    window.model === undefined &&
+    (window.id === "primary" || window.id === "secondary")
+  );
+}
+
+// Codex primary/secondary ids name slots; its individual credit cap and model buckets stay separate.
 function poolKey(driver: ServerProvider["driver"], window: ServerProviderUsageWindow): string {
-  return driver === "codex" && window.id !== "individual"
-    ? window.kind
-    : `${window.kind}:${window.id}`;
+  if (driver !== "codex") return `${window.kind}:${window.id}`;
+  if (isGeneralCodexWindow(window)) return window.kind;
+  const scope = window.limitId ?? window.model;
+  return scope ? `${window.kind}:${scope}` : `${window.kind}:${window.id}`;
 }
 
 function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, now: number) {
-  const spentWeekly =
+  const reportedScope =
+    account.driver === "codex" && !isGeneralCodexWindow(reported)
+      ? (reported.limitId ?? reported.model)
+      : undefined;
+  const spentWeeklies =
     reported.kind === "session"
-      ? account.limits.windows.find(
+      ? account.limits.windows.filter(
           (window) =>
             window.usedPercent >= 100 &&
             (account.driver === "claudeAgent"
               ? window.id === "seven_day"
-              : account.driver === "codex" && window.kind === "weekly"),
+              : account.driver === "codex" &&
+                window.kind === "weekly" &&
+                (isGeneralCodexWindow(window) ||
+                  (reportedScope !== undefined &&
+                    (window.limitId ?? window.model) === reportedScope))),
         )
-      : undefined;
+      : [];
+  // When several blocking weekly windows are exhausted, recovery waits for the latest reset.
+  const spentWeekly = [...spentWeeklies].sort(
+    (left, right) =>
+      (resetMillis(right) ?? Number.POSITIVE_INFINITY) -
+      (resetMillis(left) ?? Number.POSITIVE_INFINITY),
+  )[0];
   if (!spentWeekly) return { account, window: reported, refillPercent: reported.usedPercent };
 
   const weeklyReset = resetMillis(spentWeekly);

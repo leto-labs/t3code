@@ -65,6 +65,9 @@ import {
   type OrchestrationProjectShell,
   type ProviderOptionDescriptor,
   type ServerProvider,
+  type ProviderInstanceConfig,
+  type ServerProviderResetCredits,
+  UsageLimitSourceError,
   UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
@@ -118,6 +121,7 @@ import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
+import { codexRateLimitsToLimits } from "./provider/codexUsageLimits.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
@@ -2480,6 +2484,489 @@ it.effect.each([
         assert.deepEqual(providerIds(probe.payload.providers), releasedIds);
       }
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
+);
+
+it.effect.each([
+  { clientName: "stock", capability: {} },
+  { clientName: "pool-aware", capability: { includeAutoPoolMembers: true } },
+])("streams Auto pool usage limits ($clientName)", ({ clientName, capability }) =>
+  Effect.gen(function* () {
+    const stock = clientName === "stock";
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const claude = ProviderDriverKind.make("claudeAgent");
+    const poolId = ProviderInstanceId.make("claude_auto");
+    const workId = ProviderInstanceId.make("claude_work");
+    const homeId = ProviderInstanceId.make("claude_home");
+    const setMembers = (memberIds: ReadonlyArray<ProviderInstanceId>) =>
+      settings.updateSettings({
+        providerInstances: {
+          [poolId]: { driver: claude, config: { autoPoolMemberIds: memberIds } },
+          [workId]: { driver: claude },
+          [homeId]: { driver: claude },
+        },
+      });
+    yield* setMembers([workId, homeId]);
+    const makeProviders = (workUsed: number, checkedAt: string): ReadonlyArray<ServerProvider> => [
+      makeTestServerProvider({ instanceId: poolId, driver: claude }),
+      ...[workId, homeId].map((instanceId) =>
+        makeTestServerProvider({
+          instanceId,
+          driver: claude,
+          usageLimits: {
+            checkedAt: instanceId === workId ? checkedAt : TEST_DEFAULT_ISO,
+            windows: [
+              {
+                id: "seven_day",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: instanceId === workId ? workUsed : 50,
+              },
+            ],
+          },
+        }),
+      ),
+    ];
+    const initialProviders = makeProviders(10, TEST_DEFAULT_ISO);
+    const providerChanges = yield* PubSub.unbounded<ReadonlyArray<ServerProvider>>();
+    const refreshedLimits: Array<ProviderInstanceId | undefined> = [];
+    const services = Layer.mergeAll(
+      layerServerConfigRpcServices("pool-usage-test"),
+      overrideService(ProviderRegistry.ProviderRegistry, {
+        getProviders: Effect.succeed(initialProviders),
+        refreshWorkspaceSnapshot: ({ cwd }) =>
+          Effect.succeed(
+            initialProviders.map((provider) => ({
+              ...provider,
+              workspaceSnapshots: [
+                { cwd, checkedAt: TEST_DEFAULT_ISO, slashCommands: [], skills: [] },
+              ],
+            })),
+          ),
+        refreshUsageLimits: (instanceId) =>
+          Effect.sync(() => void refreshedLimits.push(instanceId)),
+        streamChanges: Stream.fromPubSub(providerChanges),
+      }),
+      overrideService(ProjectService.ProjectService, {
+        workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+      }),
+    );
+    const scopes = [AuthOrchestrationReadScope];
+    const client = yield* RpcTest.makeClient(Ws.ServerConfigWsRpcGroup).pipe(
+      Effect.provide(
+        makeServerConfigRpcLayer("pool-usage-test", scopes).pipe(
+          Layer.provide(services),
+          Layer.merge(RpcAuthorization.layer(scopes)),
+          Layer.merge(
+            RpcInstrumentation.makeRpcInstrumentationLayer({
+              userAgent: undefined,
+              surface: undefined,
+            }),
+          ),
+        ),
+      ),
+    );
+
+    yield* client[WS_METHODS.serverRefreshProviders]({ limitsOnly: true, instanceId: poolId });
+    assert.sameMembers(refreshedLimits, [poolId, workId, homeId]);
+    const refreshed = yield* client[WS_METHODS.serverRefreshProviders]({
+      ...capability,
+      instanceId: poolId,
+      cwd: "/repo",
+      workspaceSnapshotsOnDemand: true,
+      usageLimitsCommand: true,
+    });
+    assert.deepEqual(
+      refreshed.providers.map(({ instanceId, workspaceSnapshots }) => [
+        instanceId,
+        workspaceSnapshots?.[0]?.slashCommands.map(({ name }) => name),
+      ]),
+      [[poolId, ["usage-limits"]]],
+    );
+
+    const snapshots = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
+    const providerEvents = yield* Queue.unbounded<ServerConfigStreamEvent>();
+    const sourceEvents = yield* Queue.unbounded<ServerConfigStreamEvent>();
+    yield* client[WS_METHODS.subscribeServerConfig]({
+      ...capability,
+      usageLimitSources: true,
+      usageLimitsCommand: true,
+      providerStatusDeltas: true,
+      checkStampDeltas: true,
+    }).pipe(
+      Stream.runForEach((event) => {
+        if (event.type === "snapshot") return Queue.offer(snapshots, event.config.providers);
+        if (
+          event.type === "usageLimitSourcesUpdated" ||
+          (event.type === "checkStampsUpdated" && event.payload.usageLimitSources !== undefined)
+        ) {
+          return Queue.offer(sourceEvents, event);
+        }
+        return event.type === "providerStatusDeltas" || event.type === "checkStampsUpdated"
+          ? Queue.offer(providerEvents, event)
+          : Effect.void;
+      }),
+      Effect.forkScoped,
+    );
+    const publish = Effect.fnUntraced(function* (providers: ReadonlyArray<ServerProvider>) {
+      yield* PubSub.publish(providerChanges, providers);
+      yield* TestClock.adjust("1 second");
+    });
+
+    const initial = yield* Queue.take(snapshots);
+    const pool = initial.find(({ instanceId }) => instanceId === poolId);
+    assert.deepEqual(
+      pool?.slashCommands.map(({ name }) => name),
+      ["usage-limits"],
+    );
+    const firstSources = yield* Queue.take(sourceEvents);
+    if (firstSources.type !== "usageLimitSourcesUpdated") {
+      return yield* Effect.die("Missing initial usage sources");
+    }
+    if (!stock) {
+      assert.lengthOf(initial, 3);
+      assert.isUndefined(pool?.usageLimits);
+      assert.isUndefined(pool?.auth.endpoint);
+      assert.deepEqual(firstSources.payload.sources, []);
+      yield* TestClock.adjust("1 second");
+      yield* publish(makeProviders(30, "2026-10-27T00:05:00.000Z"));
+      assert.equal((yield* Queue.take(providerEvents)).type, "providerStatusDeltas");
+      assert.equal(yield* Queue.size(sourceEvents), 0);
+      return;
+    }
+
+    assert.lengthOf(initial, 1);
+    assert.deepEqual(pool?.usageLimits, {
+      checkedAt: TEST_DEFAULT_ISO,
+      windows: [],
+      unavailable: { reason: "unsupported" },
+    });
+    assert.equal(pool?.auth.endpoint, firstSources.payload.sources[0]?.origin);
+    assert.deepEqual(
+      firstSources.payload.sources[0]?.accounts.map(({ id }) => id),
+      [workId, homeId],
+    );
+    yield* TestClock.adjust("1 second");
+
+    // A probe that read the same usage sends stamps only.
+    const nextCheck = "2026-10-27T00:05:00.000Z";
+    yield* publish(makeProviders(10, nextCheck));
+    assert.deepEqual(yield* Queue.take(sourceEvents), {
+      version: 1,
+      type: "checkStampsUpdated",
+      payload: {
+        usageLimitSources: [
+          {
+            id: UsageLimitSourceId.make("auto-pool:claude_auto"),
+            checkedAt: nextCheck,
+            accounts: [{ index: 0, id: workId, checkedAt: nextCheck }],
+          },
+        ],
+      },
+    });
+    assert.deepEqual(yield* Queue.take(providerEvents), {
+      version: 1,
+      type: "checkStampsUpdated",
+      payload: { providers: [{ instanceId: poolId, usageLimitsCheckedAt: nextCheck }] },
+    });
+
+    yield* publish(makeProviders(30, nextCheck));
+    const spent = yield* Queue.take(sourceEvents);
+    if (spent.type !== "usageLimitSourcesUpdated") return yield* Effect.die("Missing usage update");
+    assert.equal(spent.payload.sources[0]?.accounts[0]?.usageLimits.windows[0]?.usedPercent, 30);
+
+    // Both the source list and the provider list follow one settings change.
+    yield* setMembers([homeId]);
+    const reduced = yield* Queue.take(sourceEvents);
+    if (reduced.type !== "usageLimitSourcesUpdated") return yield* Effect.die("Missing members");
+    assert.deepEqual(
+      reduced.payload.sources[0]?.accounts.map(({ id }) => id),
+      [homeId],
+    );
+    assert.deepEqual(
+      (yield* Queue.take(snapshots)).map(({ instanceId }) => instanceId),
+      [poolId, workId],
+    );
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
+);
+
+const subscribeStockAutoPool = Effect.fnUntraced(function* (options: {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly providerChanges?: Stream.Stream<ReadonlyArray<ServerProvider>>;
+  readonly sourceChanges: Stream.Stream<ReadonlyArray<UsageLimitSourceSnapshot>>;
+  readonly checkStampDeltas?: boolean;
+}) {
+  const id = "stock-pool-test";
+  const scopes = [AuthOrchestrationReadScope];
+  const services = Layer.mergeAll(
+    layerServerConfigRpcServices(id),
+    overrideService(ProviderRegistry.ProviderRegistry, {
+      getProviders: Effect.succeed(options.providers),
+      streamChanges: options.providerChanges ?? Stream.empty,
+    }),
+    overrideService(UsageLimitSources.UsageLimitSources, {
+      streamChanges: options.sourceChanges,
+    }),
+  );
+  const client = yield* RpcTest.makeClient(Ws.ServerConfigWsRpcGroup).pipe(
+    Effect.provide(
+      makeServerConfigRpcLayer(id, scopes).pipe(
+        Layer.provide(services),
+        Layer.merge(RpcAuthorization.layer(scopes)),
+        Layer.merge(
+          RpcInstrumentation.makeRpcInstrumentationLayer({
+            userAgent: undefined,
+            surface: undefined,
+          }),
+        ),
+      ),
+    ),
+  );
+  const events = yield* Queue.unbounded<ServerConfigStreamEvent>();
+  yield* client[WS_METHODS.subscribeServerConfig]({
+    usageLimitSources: true,
+    ...(options.checkStampDeltas ? { checkStampDeltas: true } : {}),
+  }).pipe(
+    Stream.runForEach((event) => Queue.offer(events, event)),
+    Effect.forkScoped,
+  );
+  return events;
+});
+
+it.effect("a real usage source keeps its id while Auto pool settings and sources disagree", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const claude = ProviderDriverKind.make("claudeAgent");
+    const poolId = ProviderInstanceId.make("claude_auto");
+    const memberId = ProviderInstanceId.make("claude_work");
+    const sourceId = UsageLimitSourceId.make("auto-pool:claude_auto");
+    const configured = {
+      kind: "cliproxy" as const,
+      enabled: true,
+      url: "http://hub.test",
+      managementKey: "",
+    };
+    yield* settings.updateSettings({
+      providerInstances: {
+        [poolId]: { driver: claude, config: { autoPoolMemberIds: [memberId] } },
+        [memberId]: { driver: claude },
+      },
+      usageLimitSources: { [sourceId]: configured },
+    });
+    const real: UsageLimitSourceSnapshot = {
+      id: sourceId,
+      kind: "cliproxy",
+      label: "Real hub",
+      origin: "http://hub.test",
+      checkedAt: TEST_DEFAULT_ISO,
+      accounts: [],
+    };
+    const sourceChanges = yield* PubSub.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+    const events = yield* subscribeStockAutoPool({
+      providers: [
+        makeTestServerProvider({ instanceId: poolId, driver: claude }),
+        makeTestServerProvider({
+          instanceId: memberId,
+          driver: claude,
+          usageLimits: {
+            checkedAt: TEST_DEFAULT_ISO,
+            windows: [{ id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 10 }],
+          },
+        }),
+      ],
+      sourceChanges: Stream.unwrap(
+        Effect.map(PubSub.subscribe(sourceChanges), (subscription) =>
+          Stream.concat(Stream.make([real]), Stream.fromSubscription(subscription)),
+        ),
+      ),
+    });
+    const next = Effect.fnUntraced(function* (type: ServerConfigStreamEvent["type"]) {
+      const event = yield* Queue.take(events);
+      assert.equal(event.type, type);
+      if (event.type === "usageLimitSourcesUpdated") {
+        return event.payload.sources.map(({ origin }) => origin);
+      }
+      return event.type === "providerStatuses"
+        ? event.payload.providers.map(({ auth }) => auth.endpoint)
+        : event.type === "snapshot"
+          ? event.config.providers.map(({ auth }) => auth.endpoint)
+          : [];
+    });
+    assert.deepEqual(yield* next("snapshot"), [undefined]);
+    assert.deepEqual(yield* next("usageLimitSourcesUpdated"), [real.origin]);
+
+    // Removed from settings first: the published real source keeps the id until it goes.
+    yield* settings.updateSettings({ usageLimitSources: { [sourceId]: null } });
+    yield* next("settingsUpdated");
+    assert.equal(yield* Queue.size(events), 0);
+    yield* PubSub.publish(sourceChanges, []);
+    assert.deepEqual(yield* next("usageLimitSourcesUpdated"), ["auto-pool://claude_auto"]);
+    assert.deepEqual(yield* next("providerStatuses"), ["auto-pool://claude_auto"]);
+
+    // Published first: the real source takes the id before settings name it.
+    yield* PubSub.publish(sourceChanges, [real]);
+    assert.deepEqual(yield* next("usageLimitSourcesUpdated"), [real.origin]);
+    assert.deepEqual(yield* next("providerStatuses"), [undefined]);
+    yield* settings.updateSettings({ usageLimitSources: { [sourceId]: configured } });
+    yield* next("settingsUpdated");
+    assert.equal(yield* Queue.size(events), 0);
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
+);
+
+it.effect("an unchanged Codex probe of an Auto pool member sends check stamps only", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const codex = ProviderDriverKind.make("codex");
+    const poolId = ProviderInstanceId.make("codex_auto");
+    const memberId = ProviderInstanceId.make("codex_work");
+    yield* settings.updateSettings({
+      providerInstances: {
+        [poolId]: { driver: codex, config: { autoPoolMemberIds: [memberId] } },
+        [memberId]: { driver: codex },
+      },
+    });
+    const probe = (checkedAt: string) => [
+      makeTestServerProvider({ instanceId: poolId }),
+      makeTestServerProvider({
+        instanceId: memberId,
+        usageLimits: codexRateLimitsToLimits({
+          checkedAt,
+          snapshot: {
+            limitId: "codex",
+            primary: { usedPercent: 20, windowDurationMins: 300 },
+            secondary: { usedPercent: 40, windowDurationMins: 10_080 },
+            credits: { hasCredits: true, unlimited: false },
+          },
+          resetCredits: { availableCount: 1 },
+        }),
+      }),
+    ];
+    const providerChanges = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
+    const events = yield* subscribeStockAutoPool({
+      providers: probe(TEST_DEFAULT_ISO),
+      providerChanges: Stream.fromQueue(providerChanges),
+      sourceChanges: Stream.make([]),
+      checkStampDeltas: true,
+    });
+    assert.equal((yield* Queue.take(events)).type, "snapshot");
+    assert.equal((yield* Queue.take(events)).type, "usageLimitSourcesUpdated");
+
+    const nextCheck = "2026-10-27T00:05:00.000Z";
+    yield* Queue.offer(providerChanges, probe(nextCheck));
+    yield* TestClock.adjust("2 seconds");
+    assert.deepEqual(yield* Queue.take(events), {
+      version: 1,
+      type: "checkStampsUpdated",
+      payload: {
+        usageLimitSources: [
+          {
+            id: UsageLimitSourceId.make("auto-pool:codex_auto"),
+            checkedAt: nextCheck,
+            accounts: [{ index: 0, id: memberId, checkedAt: nextCheck }],
+          },
+        ],
+      },
+    });
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
+);
+
+it.effect("redeems an Auto pool reset only for a member of an enabled pool", () =>
+  Effect.gen(function* () {
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const claude = ProviderDriverKind.make("claudeAgent");
+    const poolId = ProviderInstanceId.make("claude_auto");
+    const memberId = ProviderInstanceId.make("claude_work");
+    const outsiderId = ProviderInstanceId.make("claude_personal");
+    const setPool = (enabled: boolean, member: Partial<ProviderInstanceConfig> = {}) =>
+      serverSettings.updateSettings({
+        providerInstances: {
+          [poolId]: { driver: claude, enabled, config: { autoPoolMemberIds: [memberId] } },
+          [memberId]: { driver: claude, ...member },
+          [outsiderId]: { driver: claude },
+        },
+      });
+    const redeemed: string[] = [];
+    let live: Partial<ProviderInstance> = {};
+    let resetCredits: ServerProviderResetCredits = { availableCount: 1, nextCreditId: "credit" };
+    const consume = (sourceId: string, accountId: string) =>
+      Ws.consumeProviderResetCredit(
+        { sourceId: UsageLimitSourceId.make(sourceId), accountId, creditId: "credit" },
+        {
+          serverSettings,
+          providerInstances: {
+            // The registry has not reconciled: it reports the member enabled throughout.
+            getInstance: (instanceId) =>
+              Effect.succeed(
+                makeTestProviderInstance({
+                  instanceId,
+                  driverKind: claude,
+                  snapshot: {
+                    ...makeTestProviderInstance().snapshot,
+                    getSnapshot: Effect.succeed(
+                      makeTestServerProvider({
+                        instanceId,
+                        driver: claude,
+                        usageLimits: { checkedAt: TEST_DEFAULT_ISO, windows: [], resetCredits },
+                      }),
+                    ),
+                  },
+                  consumeResetCredit: (creditId) =>
+                    Effect.sync(() => {
+                      redeemed.push(`${instanceId}:${creditId}`);
+                      return "reset" as const;
+                    }),
+                  ...live,
+                }),
+              ),
+          },
+          usageLimitSources: {
+            consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
+          },
+        },
+      );
+    const rejected = new UsageLimitSourceError({ detail: "Auto pool account not found." });
+
+    yield* setPool(true);
+    assert.deepEqual(yield* consume("auto-pool:claude_auto", memberId), { outcome: "reset" });
+    assert.deepEqual(yield* Effect.flip(consume("auto-pool:claude_auto", outsiderId)), rejected);
+    assert.deepEqual(yield* Effect.flip(consume("auto-pool:missing", memberId)), rejected);
+    assert.deepEqual(yield* consume("hub", memberId), { outcome: "noCredit" });
+    const codex = ProviderDriverKind.make("codex");
+    for (const member of [
+      { enabled: false },
+      { driver: codex },
+      { config: { autoPoolMemberIds: [outsiderId] } },
+    ]) {
+      yield* setPool(true, member);
+      assert.deepEqual(yield* Effect.flip(consume("auto-pool:claude_auto", memberId)), rejected);
+    }
+    yield* setPool(true);
+    live = { driverKind: codex };
+    assert.deepEqual(yield* Effect.flip(consume("auto-pool:claude_auto", memberId)), rejected);
+    live = {};
+    resetCredits = {
+      ...resetCredits,
+      options: [
+        { creditId: "credit", label: "Fable", description: "Fable only.", availableCount: 1 },
+      ],
+    };
+    assert.instanceOf(
+      yield* Effect.flip(consume("auto-pool:claude_auto", memberId)),
+      UsageLimitSourceError,
+    );
+    resetCredits = { availableCount: 1, nextCreditId: "different-credit" };
+    assert.instanceOf(
+      yield* Effect.flip(consume("auto-pool:claude_auto", memberId)),
+      UsageLimitSourceError,
+    );
+    resetCredits = { availableCount: 1 };
+    assert.instanceOf(
+      yield* Effect.flip(consume("auto-pool:claude_auto", memberId)),
+      UsageLimitSourceError,
+    );
+    yield* setPool(false);
+    assert.deepEqual(yield* Effect.flip(consume("auto-pool:claude_auto", memberId)), rejected);
+    assert.deepEqual(redeemed, [`${memberId}:credit`]);
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
 it.effect("on-demand clients get provider config without workspace snapshots", () =>

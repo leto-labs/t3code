@@ -44,13 +44,16 @@ import {
   followAutoPoolMembers,
   keepAutoPoolUsageFresh,
   makeAutoPoolRouter,
+  refreshAutoPoolMember,
   type AutoPoolMember,
 } from "../AutoPoolRouter.ts";
 import { makeAutoPoolAdapter } from "../AutoPoolAdapter.ts";
+import { makeAutoPoolMaintenanceTracker } from "../autoPoolMaintenance.ts";
 import { currentAutoPool, isAutoPoolMemberEnabledInRegistry } from "../autoPoolMember.ts";
 import { autoPoolTextGeneration } from "../autoPoolTextGeneration.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
 
+const DRIVER = ProviderDriverKind.make("codex");
 const decodeCodexSettings = Schema.decodeUnknownEffect(CodexSettings);
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
 
@@ -84,6 +87,7 @@ export const makeCodexAutoAdapter = (
     driver: ProviderDriverKind.make("codex"),
     label: "Codex Auto",
     capabilities: CodexAutoCapabilities,
+    requiresInstallationWhileRunning: true,
     quotaFailure: (failure) =>
       failure.code === "usageLimitExceeded"
         ? "confirmed"
@@ -210,6 +214,7 @@ export const makeCodexAutoProvider = Effect.fn("makeCodexAutoProvider")(function
       stamp({ ...draft, authoritativeModels: true, models: [], supportsTextGeneration: false }),
     ),
   );
+  const maintenance = yield* makeAutoPoolMaintenanceTracker(DRIVER);
   const check = Effect.gen(function* () {
     const base = yield* pending;
     if (!input.enabled) return base;
@@ -219,6 +224,7 @@ export const makeCodexAutoProvider = Effect.fn("makeCodexAutoProvider")(function
         message: "Select Codex subscription accounts in provider settings to enable Auto.",
       };
     const accounts = yield* members();
+    const models = codexAutoModels(accounts.map((account) => account.snapshot));
     return {
       ...base,
       installed: accounts.every((account) => account.snapshot.installed),
@@ -228,7 +234,8 @@ export const makeCodexAutoProvider = Effect.fn("makeCodexAutoProvider")(function
         status: autoPoolAuthStatus(accounts.map((account) => account.snapshot)),
         type: "chatgpt",
       },
-      models: codexAutoModels(accounts.map((account) => account.snapshot)),
+      models,
+      ...(yield* maintenance.versionStatus(accounts, models)),
     };
   }).pipe(
     Effect.catch((cause) =>
@@ -237,13 +244,17 @@ export const makeCodexAutoProvider = Effect.fn("makeCodexAutoProvider")(function
       ),
     ),
   );
-  const snapshot = yield* makeManagedServerProvider({
-    resolveMaintenance: () =>
-      Effect.succeed({
-        provider: ProviderDriverKind.make("codex"),
-        packageName: null,
-        update: null,
-      }),
+  const currentMembers = (input.enabled ? members() : Effect.succeed([])).pipe(
+    Effect.orElseSucceed(() => []),
+  );
+  const resolveMaintenance: ProviderInstance["snapshot"]["resolveMaintenance"] = (options) =>
+    currentMembers.pipe(
+      Effect.flatMap((accounts) => maintenance.resolveMaintenance(accounts, options)),
+    );
+  const managedSnapshot = yield* makeManagedServerProvider({
+    // `refresh` resolves this fresh and discards it. Members publish on every usage tick, so
+    // resolving them here would spawn their installer lookups each time.
+    resolveMaintenance: () => Effect.succeed({ provider: DRIVER, packageName: null, update: null }),
     getSettings: host.settings.get,
     streamSettings: host.settings.changes,
     haveSettingsChanged: () => false,
@@ -260,6 +271,7 @@ export const makeCodexAutoProvider = Effect.fn("makeCodexAutoProvider")(function
         }),
     ),
   );
+  const snapshot = { ...managedSnapshot, resolveMaintenance };
   yield* followAutoPoolMembers({ members, refresh: snapshot.refresh });
   const router = yield* makeCodexAutoRouter({
     instanceId: input.instanceId,
@@ -399,6 +411,16 @@ export const makeCodexAutoProvider = Effect.fn("makeCodexAutoProvider")(function
     accentColor: input.accentColor,
     enabled: input.enabled,
     snapshot,
+    // The pool reads its version from its members, so an update through it must probe them first.
+    afterUpdate: maintenance.invalidate.pipe(
+      Effect.andThen(currentMembers),
+      Effect.flatMap((accounts) =>
+        Effect.forEach(accounts, refreshAutoPoolMember, {
+          concurrency: "unbounded",
+          discard: true,
+        }),
+      ),
+    ),
     orchestrationAdapter,
     textGeneration: autoPoolTextGeneration,
   } satisfies ProviderInstance;

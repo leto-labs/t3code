@@ -73,6 +73,8 @@ export const makeAutoPoolAdapter = (input: {
   readonly label: string;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly router: AutoPoolRouter["Service"];
+  /** The members' running process loads helpers from the installation that an update replaces. */
+  readonly requiresInstallationWhileRunning?: boolean;
   readonly openNative: (
     member: AutoPoolMember,
     session: ProviderAdapter.ProviderAdapterOpenSessionInput,
@@ -99,6 +101,7 @@ export const makeAutoPoolAdapter = (input: {
   return ProviderAdapter.ProviderAdapter.of({
     supportsClaimProcessEnvironment: true,
     supportsReviewReadOnlyProfile: driver === "codex" || driver === "claudeAgent",
+    ...(input.requiresInstallationWhileRunning && { requiresInstallationWhileRunning: true }),
     instanceId: input.instanceId,
     driver,
     getCapabilities: Effect.fn("ProviderAdapter.ProviderAdapter.getCapabilities")(() =>

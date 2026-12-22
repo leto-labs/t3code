@@ -10,25 +10,33 @@ import {
   ProviderSessionId,
   ThreadId,
   type ProviderInstanceConfigMap,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Scope from "effect/Scope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import {
+  makeProviderMaintenanceCapabilities,
+  type ProviderMaintenanceCapabilities,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { CodexAppServerClientFactory } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ProviderInstallationGate from "../ProviderInstallationGate.ts";
 import { ProviderInstanceLookup } from "../ProviderInstanceLookup.ts";
 import { codexAutoFixture } from "../testUtils/codexAuto.ts";
 import { makeCodexAutoProvider } from "./CodexAutoProvider.ts";
@@ -38,11 +46,50 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 const decodeCodexSettings = Schema.decodeEffect(CodexSettings);
 
 const poolId = ProviderInstanceId.make("codex_auto");
+const DRIVER = ProviderDriverKind.make("codex");
+
+const maintenance = (prefix: string) =>
+  makeProviderMaintenanceCapabilities({
+    provider: DRIVER,
+    packageName: "@openai/codex",
+    updateExecutable: `${prefix}/npm`,
+    updateArgs: ["install", "-g", "@openai/codex@latest"],
+    updateLockKey: `npm-global:${prefix}`,
+  });
+
+const versioned = (
+  snapshot: ServerProvider,
+  version: string,
+  status: "current" | "behind_latest",
+): ServerProvider => ({
+  ...snapshot,
+  version,
+  versionAdvisory: {
+    status,
+    currentVersion: version,
+    latestVersion: "2.1.355",
+    updateCommand: "npm install -g @openai/codex@latest",
+    canUpdate: true,
+    canInstallVersion: true,
+    checkedAt: null,
+    message: null,
+  },
+  ...(status === "behind_latest"
+    ? { updateRequiredModels: [{ slug: "next", name: "Next", minVersion: "2.1.355" }] }
+    : {}),
+});
+
+const withoutUpdateRequiredModels = ({ updateRequiredModels: _, ...snapshot }: ServerProvider) =>
+  snapshot;
 
 const makeFixture = Effect.fn("CodexAutoProvider.test.fixture")(function* (
   mode: "valid" | "other-home" | "recursive" | "managed" | "empty" = "valid",
   open: CodexAppServerClientFactory["Service"]["open"] = () =>
     Effect.die("This test must never start a provider process."),
+  resolveMember?: (input: {
+    readonly index: number;
+    readonly fresh: boolean;
+  }) => ProviderMaintenanceCapabilities,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -101,7 +148,7 @@ const makeFixture = Effect.fn("CodexAutoProvider.test.fixture")(function* (
       },
     };
   };
-  const instances = accounts.map((account) => ({
+  const instances = accounts.map((account, index) => ({
     ...account.instance,
     continuationIdentity: {
       driverKind: ProviderDriverKind.make("codex"),
@@ -109,6 +156,10 @@ const makeFixture = Effect.fn("CodexAutoProvider.test.fixture")(function* (
     },
     snapshot: {
       ...account.instance.snapshot,
+      ...(resolveMember && {
+        resolveMaintenance: (options?: { readonly fresh?: boolean }) =>
+          Effect.sync(() => resolveMember({ index, fresh: options?.fresh === true })),
+      }),
       streamChanges: Stream.fromPubSub(physicalChanges).pipe(Stream.map(() => account.read())),
     },
   }));
@@ -299,6 +350,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Codex Auto insta
         supportsTextGeneration: false,
       });
       expect(snapshot.message).toContain("Select Codex subscription accounts");
+      expect(yield* provider.snapshot.resolveMaintenance({ fresh: true })).toEqual({
+        provider: DRIVER,
+        packageName: null,
+        update: null,
+      });
     }),
   );
 
@@ -475,5 +531,164 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Codex Auto insta
           yield* provider.orchestrationAdapter.hasUsageAllowance!(selection, otherProject),
         ).toBe(false);
       }),
+  );
+
+  it.effect("offers the update of the installation its members share", () =>
+    Effect.gen(function* () {
+      const resolved: Array<boolean> = [];
+      const { provider, accounts, physicalChanges } = yield* makeFixture(
+        "valid",
+        undefined,
+        ({ fresh }) => {
+          resolved.push(fresh);
+          return maintenance("/opt/shared");
+        },
+      );
+      const [first, second] = accounts;
+      first!.set(versioned(first!.read(), "2.1.351", "behind_latest"));
+      second!.set(versioned(second!.read(), "2.1.351", "behind_latest"));
+      expect(yield* provider.snapshot.refresh).toMatchObject({
+        version: "2.1.351",
+        versionAdvisory: { status: "behind_latest", canUpdate: true, canInstallVersion: true },
+        updateRequiredModels: [{ slug: "next" }],
+      });
+      // Members publish on every usage tick, so following them must not rerun installer lookups.
+      expect(resolved).not.toContain(true);
+      expect(yield* provider.snapshot.resolveMaintenance({ fresh: true })).toEqual(
+        maintenance("/opt/shared"),
+      );
+      expect(resolved).toContain(true);
+
+      const updated = yield* provider.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.version === "2.1.355"),
+        Stream.take(1),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      for (const account of accounts)
+        account.set(versioned(withoutUpdateRequiredModels(account.read()), "2.1.355", "current"));
+      yield* PubSub.publish(physicalChanges, undefined);
+      const latest = Option.getOrThrow(yield* Fiber.join(updated));
+      expect(latest.versionAdvisory?.status).toBe("current");
+      expect(latest.updateRequiredModels).toBeUndefined();
+    }),
+  );
+
+  it.effect("reports the lagging member without an update across separate installations", () =>
+    Effect.gen(function* () {
+      const { provider, accounts } = yield* makeFixture("valid", undefined, ({ index }) =>
+        maintenance(`/opt/${index}`),
+      );
+      const [first, second] = accounts;
+      first!.set(versioned(first!.read(), "2.1.355", "current"));
+      second!.set(versioned(second!.read(), "2.1.351", "behind_latest"));
+      expect(yield* provider.snapshot.refresh).toMatchObject({
+        version: "2.1.351",
+        versionAdvisory: {
+          status: "behind_latest",
+          canUpdate: false,
+          canInstallVersion: false,
+          updateCommand: null,
+          message: expect.stringContaining("separate CLI installations"),
+        },
+      });
+      expect(yield* provider.snapshot.resolveMaintenance()).toEqual({
+        provider: DRIVER,
+        packageName: "@openai/codex",
+        update: null,
+      });
+    }),
+  );
+
+  it.effect("probes its members before an update through the pool is verified", () =>
+    Effect.gen(function* () {
+      const { provider, accounts } = yield* makeFixture("valid", undefined, () =>
+        maintenance("/opt/shared"),
+      );
+      for (const account of accounts) {
+        account.set(versioned(account.read(), "2.1.351", "behind_latest"));
+        account.onRefresh((current) => versioned(current, "2.1.355", "current"));
+      }
+      expect((yield* provider.snapshot.refresh).version).toBe("2.1.351");
+      yield* provider.afterUpdate;
+      expect(yield* provider.snapshot.refresh).toMatchObject({
+        version: "2.1.355",
+        versionAdvisory: { status: "current" },
+      });
+    }),
+  );
+
+  it.effect("resolves member installations again only when they can have changed", () =>
+    Effect.gen(function* () {
+      const resolved: Array<boolean> = [];
+      const { provider, accounts } = yield* makeFixture("valid", undefined, ({ fresh }) => {
+        resolved.push(fresh);
+        return maintenance("/opt/shared");
+      });
+      for (const account of accounts)
+        account.set(versioned(account.read(), "2.1.351", "behind_latest"));
+      yield* provider.snapshot.refresh;
+      resolved.length = 0;
+
+      const [first] = accounts;
+      for (const usedPercent of [30, 40, 50]) {
+        const current = first!.read();
+        first!.set({
+          ...current,
+          usageLimits: {
+            ...current.usageLimits!,
+            windows: current.usageLimits!.windows.map((window) => ({ ...window, usedPercent })),
+          },
+        });
+        yield* provider.snapshot.refresh;
+      }
+      yield* provider.snapshot.resolveMaintenance();
+      expect(resolved).toEqual([]);
+
+      first!.set(versioned(first!.read(), "2.1.353", "behind_latest"));
+      yield* provider.snapshot.refresh;
+      expect(resolved).toEqual([false, false]);
+      yield* provider.snapshot.resolveMaintenance({ fresh: true });
+      expect(resolved).toEqual([false, false, true, true]);
+      yield* provider.afterUpdate;
+      yield* provider.snapshot.refresh;
+      expect(resolved).toEqual([false, false, true, true, false, false]);
+    }),
+  );
+
+  it.effect("holds an update of its installation until a running session closes", () =>
+    Effect.gen(function* () {
+      const { provider } = yield* makeFixture();
+      const adapter = provider.orchestrationAdapter;
+      expect(adapter.requiresInstallationWhileRunning).toBe(true);
+
+      const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+      const scope = yield* Scope.make();
+      const requestIdleRelease = yield* Deferred.make<void>();
+      const closed = yield* Deferred.make<void>();
+      yield* Scope.addFinalizer(scope, Deferred.succeed(closed, undefined));
+      // ProviderSessionManager registers a session only for adapters that set this flag.
+      yield* gate.execute(
+        poolId,
+        Effect.void,
+        adapter.requiresInstallationWhileRunning
+          ? { scope, requestIdleRelease, closed }
+          : undefined,
+      );
+      let updated = false;
+      const update = yield* gate
+        .update(
+          [poolId],
+          Effect.sync(() => {
+            updated = true;
+          }),
+        )
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Deferred.await(requestIdleRelease);
+      expect(updated).toBe(false);
+      yield* Scope.close(scope, Exit.void);
+      yield* Fiber.join(update);
+      expect(updated).toBe(true);
+    }).pipe(Effect.provide(ProviderInstallationGate.layer)),
   );
 });

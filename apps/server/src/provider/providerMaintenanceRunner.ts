@@ -1,6 +1,7 @@
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
+  readAutoPools,
   ServerProviderUpdateError,
   type ProviderInstanceId,
   type ServerProvider,
@@ -18,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -29,6 +31,7 @@ import * as NodeUtil from "node:util";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { makeProviderMaintenanceCommandCoordinator } from "./providerMaintenanceCommandCoordinator.ts";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
@@ -385,6 +388,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
   const serviceScope = yield* Effect.scope;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const runMaintenanceCommand = (
     update: ProviderMaintenanceCommandAction,
     onProgress: (line: string) => Effect.Effect<void>,
@@ -424,19 +428,37 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   });
   // Instances with other homes or accounts can still run the binary this update replaces. The
   // lock key names the package manager location, so other drivers there keep their own package.
-  const instancesSharingInstallation = (
+  const instancesSharingInstallation = Effect.fn(
+    "ProviderMaintenanceRunner.instancesSharingInstallation",
+  )(function* (
     instanceId: ProviderInstanceId,
     provider: ProviderDriverKind,
     lockKey: string,
     installPath: string | undefined,
-  ) =>
-    siblingInstances(
+  ) {
+    const shared = yield* siblingInstances(
       instanceId,
       provider,
       (capabilities) =>
         capabilities.update?.lockKey === lockKey ||
         (installPath !== undefined && capabilities.installPath === installPath),
     );
+    if (Option.isNone(serverSettings)) return shared;
+    // A mixed-installation pool reports no update of its own, so its sessions still need to drain
+    // when any member installation is updated individually.
+    const settings = yield* serverSettings.value.getSettings.pipe(Effect.option);
+    if (Option.isNone(settings)) return shared;
+    const sharedSet = new Set(shared);
+    const owningPools = readAutoPools(settings.value.providerInstances)
+      .filter(
+        (pool) =>
+          settings.value.providerInstances[pool.instanceId]?.driver === provider &&
+          !sharedSet.has(pool.instanceId) &&
+          pool.memberIds.some((memberId) => sharedSet.has(memberId)),
+      )
+      .map((pool) => pool.instanceId);
+    return owningPools.length === 0 ? shared : [...shared, ...owningPools];
+  });
   const commandCoordinator = yield* makeProviderMaintenanceCommandCoordinator({
     makeAlreadyRunningError: () =>
       new ServerProviderUpdateError({

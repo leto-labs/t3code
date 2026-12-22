@@ -28,6 +28,10 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import {
+  makeProviderMaintenanceCapabilities,
+  type ProviderMaintenanceCapabilities,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import { noCompatibilityPolicy } from "@t3tools/provider-core/server/compatibility";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -37,6 +41,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -551,6 +556,186 @@ const harness = Effect.fn("ClaudeAutoProvider.test.harness")(function* (turns: {
   };
 });
 
+const maintenance = (prefix: string) =>
+  makeProviderMaintenanceCapabilities({
+    provider: DRIVER,
+    packageName: "@anthropic-ai/claude-code",
+    updateExecutable: `${prefix}/npm`,
+    updateArgs: ["install", "-g", "@anthropic-ai/claude-code@latest"],
+    updateLockKey: `npm-global:${prefix}`,
+  });
+
+const versioned = (
+  snapshot: ServerProvider,
+  version: string,
+  status: "current" | "behind_latest",
+): ServerProvider => ({
+  ...snapshot,
+  version,
+  versionAdvisory: {
+    status,
+    currentVersion: version,
+    latestVersion: "2.1.355",
+    updateCommand: "npm install -g @anthropic-ai/claude-code@latest",
+    canUpdate: true,
+    canInstallVersion: true,
+    checkedAt: null,
+    message: null,
+  },
+  ...(status === "behind_latest"
+    ? { updateRequiredModels: [{ slug: "next", name: "Next", minVersion: "2.1.355" }] }
+    : {}),
+});
+
+const withoutUpdateRequiredModels = ({ updateRequiredModels: _, ...snapshot }: ServerProvider) =>
+  snapshot;
+
+const makeProviderFixture = Effect.fn("ClaudeAutoProvider.test.providerFixture")(function* (
+  resolveMember?: (input: {
+    readonly index: number;
+    readonly fresh: boolean;
+  }) => ProviderMaintenanceCapabilities,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auto-provider-" });
+  const alice = claudeMember("alice", [window("seven_day", "weekly", 20, 24)]);
+  const sam = claudeMember("sam", [window("seven_day", "weekly", 20, 72)]);
+  const accounts = [alice, sam];
+  const registryChanges = yield* PubSub.unbounded<void>();
+  const memberChanges = yield* PubSub.unbounded<void>();
+  const config = decodeClaudeSettings({
+    autoPoolMemberIds: accounts.map((account) => account.instance.instanceId),
+  });
+  let settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    providerInstances: {
+      [alice.instance.instanceId]: {
+        driver: DRIVER,
+        config: { homePath: path.join(baseDir, "alice") },
+      },
+      [sam.instance.instanceId]: {
+        driver: DRIVER,
+        config: { homePath: path.join(baseDir, "sam") },
+      },
+      [poolId]: { driver: DRIVER, config },
+    } as ProviderInstanceConfigMap,
+  };
+  const instances = accounts.map((account, index) => ({
+    ...account.instance,
+    driverKind: DRIVER,
+    snapshot: {
+      ...account.instance.snapshot,
+      ...(resolveMember && {
+        resolveMaintenance: (options?: { readonly fresh?: boolean }) =>
+          Effect.sync(() => resolveMember({ index, fresh: options?.fresh === true })),
+      }),
+      streamChanges: Stream.fromPubSub(memberChanges).pipe(Stream.map(() => account.read())),
+    },
+  }));
+  const savedSnapshots = new Map(
+    accounts.map((account) => [account.instance.instanceId, account.read()]),
+  );
+  const setMemberEnabled = (id: ProviderInstanceId, enabled: boolean) => {
+    const existing = settings.providerInstances[id];
+    if (existing !== undefined) {
+      settings = {
+        ...settings,
+        providerInstances: {
+          ...settings.providerInstances,
+          [id]: { ...existing, enabled },
+        },
+      };
+    }
+    const account = accounts.find((candidate) => candidate.instance.instanceId === id);
+    const instance = instances.find((candidate) => candidate.instanceId === id);
+    if (account !== undefined) {
+      account.set(
+        enabled
+          ? savedSnapshots.get(id)!
+          : {
+              ...savedSnapshots.get(id)!,
+              enabled: false,
+              installed: false,
+              status: "disabled",
+              auth: { status: "unknown" },
+              models: [],
+            },
+      );
+    }
+    if (instance !== undefined) {
+      (instance as { enabled: boolean }).enabled = enabled;
+    }
+  };
+
+  const provider = yield* makeClaudeAutoProvider({
+    instanceId: poolId,
+    displayName: undefined,
+    enabled: true,
+    environment: [],
+    config,
+  }).pipe(
+    Effect.provideService(HostProcess.HomeDirectory, baseDir),
+    Effect.provideService(HostProcess.Environment, {}),
+    Effect.provideService(ModelCatalog.ModelCatalog, {
+      current: () => Effect.undefined,
+      bundled: () => undefined,
+      refreshInBackground: Effect.void,
+    }),
+    Effect.provideService(ProviderInstanceLookup, {
+      get: (id) => Effect.succeed(instances.find((instance) => instance.instanceId === id)),
+      environment: () => Effect.succeed([]),
+      changes: Stream.fromPubSub(registryChanges),
+      subscribe: PubSub.subscribe(registryChanges).pipe(Effect.map(Stream.fromSubscription)),
+    }),
+    Effect.provideService(ProviderHost.ProviderHost, {
+      paths: {
+        baseDir,
+        stateDir: baseDir,
+        cwd: baseDir,
+        attachmentsDir: baseDir,
+        providerStatusCacheDir: baseDir,
+      },
+      settings: {
+        get: Effect.sync(() => settings),
+        changes: Stream.empty,
+        subscribe: Effect.succeed(Stream.empty),
+        withSnapshot: (use) => use(settings),
+      },
+      shouldRunBackgroundWork: () => Effect.succeed(false),
+      resolveAttachmentPath: () => null,
+      credentials: () => Effect.die("Unused fixture credentials"),
+      compatibility: noCompatibilityPolicy,
+    }),
+    Effect.provide(
+      Layer.mergeAll(
+        ServerConfig.layerTest(baseDir, baseDir),
+        ProviderInstallationGate.layer,
+        Layer.effect(
+          ClaudeAdapter.ClaudeAgentSdkQueryRunner,
+          Effect.map(
+            makeFakeClaudeQueryRunner({
+              sessionId: SESSION,
+              manual: true,
+              onOpen: () => Effect.die("A capability read started Claude."),
+            }),
+            ({ runner }) => runner,
+          ),
+        ),
+      ),
+    ),
+  );
+  return {
+    provider,
+    accounts,
+    alice,
+    sam,
+    registryChanges,
+    memberChanges,
+    setMemberEnabled,
+  };
+});
+
 const layer = Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer).pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
@@ -684,127 +869,8 @@ it.layer(layer)("Claude Auto account switching", (it) => {
     "skips disabled members while keeping remaining enabled members ready, and reports error when all members are disabled",
     () =>
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auto-provider-" });
-        const alice = claudeMember("alice", [window("seven_day", "weekly", 20, 24)]);
-        const sam = claudeMember("sam", [window("seven_day", "weekly", 20, 72)]);
-        const accounts = [alice, sam];
-        const registryChanges = yield* PubSub.unbounded<void>();
-        const config = decodeClaudeSettings({
-          autoPoolMemberIds: accounts.map((account) => account.instance.instanceId),
-        });
-        let settings = {
-          ...DEFAULT_SERVER_SETTINGS,
-          providerInstances: {
-            [alice.instance.instanceId]: {
-              driver: DRIVER,
-              config: { homePath: path.join(baseDir, "alice") },
-            },
-            [sam.instance.instanceId]: {
-              driver: DRIVER,
-              config: { homePath: path.join(baseDir, "sam") },
-            },
-            [poolId]: { driver: DRIVER, config },
-          } as ProviderInstanceConfigMap,
-        };
-        const instances = accounts.map((account) => ({
-          ...account.instance,
-          driverKind: DRIVER,
-        }));
-        const savedSnapshots = new Map(
-          accounts.map((account) => [account.instance.instanceId, account.read()]),
-        );
-        const setMemberEnabled = (id: ProviderInstanceId, enabled: boolean) => {
-          const existing = settings.providerInstances[id];
-          if (existing !== undefined) {
-            settings = {
-              ...settings,
-              providerInstances: {
-                ...settings.providerInstances,
-                [id]: { ...existing, enabled },
-              },
-            };
-          }
-          const account = accounts.find((candidate) => candidate.instance.instanceId === id);
-          const instance = instances.find((candidate) => candidate.instanceId === id);
-          if (account !== undefined) {
-            account.set(
-              enabled
-                ? savedSnapshots.get(id)!
-                : {
-                    ...savedSnapshots.get(id)!,
-                    enabled: false,
-                    installed: false,
-                    status: "disabled",
-                    auth: { status: "unknown" },
-                    models: [],
-                  },
-            );
-          }
-          if (instance !== undefined) {
-            (instance as { enabled: boolean }).enabled = enabled;
-          }
-        };
-
-        const provider = yield* makeClaudeAutoProvider({
-          instanceId: poolId,
-          displayName: undefined,
-          enabled: true,
-          environment: [],
-          config,
-        }).pipe(
-          Effect.provideService(HostProcess.HomeDirectory, baseDir),
-          Effect.provideService(HostProcess.Environment, {}),
-          Effect.provideService(ModelCatalog.ModelCatalog, {
-            current: () => Effect.undefined,
-            bundled: () => undefined,
-            refreshInBackground: Effect.void,
-          }),
-          Effect.provideService(ProviderInstanceLookup, {
-            get: (id) => Effect.succeed(instances.find((instance) => instance.instanceId === id)),
-            environment: () => Effect.succeed([]),
-            changes: Stream.fromPubSub(registryChanges),
-            subscribe: PubSub.subscribe(registryChanges).pipe(Effect.map(Stream.fromSubscription)),
-          }),
-          Effect.provideService(ProviderHost.ProviderHost, {
-            paths: {
-              baseDir,
-              stateDir: baseDir,
-              cwd: baseDir,
-              attachmentsDir: baseDir,
-              providerStatusCacheDir: baseDir,
-            },
-            settings: {
-              get: Effect.sync(() => settings),
-              changes: Stream.empty,
-              subscribe: Effect.succeed(Stream.empty),
-              withSnapshot: (use) => use(settings),
-            },
-            shouldRunBackgroundWork: () => Effect.succeed(false),
-            resolveAttachmentPath: () => null,
-            credentials: () => Effect.die("Unused fixture credentials"),
-            compatibility: noCompatibilityPolicy,
-          }),
-          Effect.provide(
-            Layer.mergeAll(
-              ServerConfig.layerTest(baseDir, baseDir),
-              ProviderInstallationGate.layer,
-              Layer.effect(
-                ClaudeAdapter.ClaudeAgentSdkQueryRunner,
-                Effect.map(
-                  makeFakeClaudeQueryRunner({
-                    sessionId: SESSION,
-                    manual: true,
-                    onOpen: () => Effect.die("A capability read started Claude."),
-                  }),
-                  ({ runner }) => runner,
-                ),
-              ),
-            ),
-          ),
-        );
-
+        const { provider, alice, sam, registryChanges, setMemberEnabled } =
+          yield* makeProviderFixture();
         const projectId = ProjectId.make("claude-disabled-member");
         expect(yield* provider.snapshot.refresh).toMatchObject({
           status: "ready",
@@ -855,9 +921,131 @@ it.layer(layer)("Claude Auto account switching", (it) => {
             message: "All selected Claude Auto subscription accounts are disabled.",
           });
         }
+        expect(yield* provider.snapshot.resolveMaintenance({ fresh: true })).toEqual({
+          provider: DRIVER,
+          packageName: null,
+          update: null,
+        });
         expect(yield* provider.orchestrationAdapter.hasUsageAllowance!(selection, projectId)).toBe(
           false,
         );
       }),
+  );
+
+  it.effect("offers the update of the installation its members share", () =>
+    Effect.gen(function* () {
+      const resolved: Array<boolean> = [];
+      const { provider, accounts, memberChanges } = yield* makeProviderFixture(({ fresh }) => {
+        resolved.push(fresh);
+        return maintenance("/opt/shared");
+      });
+      const [first, second] = accounts;
+      first!.set(versioned(first!.read(), "2.1.351", "behind_latest"));
+      second!.set(versioned(second!.read(), "2.1.351", "behind_latest"));
+      expect(yield* provider.snapshot.refresh).toMatchObject({
+        version: "2.1.351",
+        versionAdvisory: { status: "behind_latest", canUpdate: true, canInstallVersion: true },
+        updateRequiredModels: [{ slug: "next" }],
+      });
+      // Members publish on every usage tick, so following them must not rerun installer lookups.
+      expect(resolved).not.toContain(true);
+      expect(yield* provider.snapshot.resolveMaintenance({ fresh: true })).toEqual(
+        maintenance("/opt/shared"),
+      );
+      expect(resolved).toContain(true);
+
+      const updated = yield* provider.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.version === "2.1.355"),
+        Stream.take(1),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      for (const account of accounts)
+        account.set(versioned(withoutUpdateRequiredModels(account.read()), "2.1.355", "current"));
+      yield* PubSub.publish(memberChanges, undefined);
+      const latest = Option.getOrThrow(yield* Fiber.join(updated));
+      expect(latest.versionAdvisory?.status).toBe("current");
+      expect(latest.updateRequiredModels).toBeUndefined();
+    }),
+  );
+
+  it.effect("reports the lagging member without an update across separate installations", () =>
+    Effect.gen(function* () {
+      const { provider, accounts } = yield* makeProviderFixture(({ index }) =>
+        maintenance(`/opt/${index}`),
+      );
+      const [first, second] = accounts;
+      first!.set(versioned(first!.read(), "2.1.355", "current"));
+      second!.set(versioned(second!.read(), "2.1.351", "behind_latest"));
+      expect(yield* provider.snapshot.refresh).toMatchObject({
+        version: "2.1.351",
+        versionAdvisory: {
+          status: "behind_latest",
+          canUpdate: false,
+          canInstallVersion: false,
+          updateCommand: null,
+          message: expect.stringContaining("separate CLI installations"),
+        },
+      });
+      expect(yield* provider.snapshot.resolveMaintenance()).toEqual({
+        provider: DRIVER,
+        packageName: "@anthropic-ai/claude-code",
+        update: null,
+      });
+    }),
+  );
+
+  it.effect("probes its members before an update through the pool is verified", () =>
+    Effect.gen(function* () {
+      const { provider, accounts } = yield* makeProviderFixture(() => maintenance("/opt/shared"));
+      for (const account of accounts) {
+        account.set(versioned(account.read(), "2.1.351", "behind_latest"));
+        account.onRefresh((current) => versioned(current, "2.1.355", "current"));
+      }
+      expect((yield* provider.snapshot.refresh).version).toBe("2.1.351");
+      yield* provider.afterUpdate;
+      expect(yield* provider.snapshot.refresh).toMatchObject({
+        version: "2.1.355",
+        versionAdvisory: { status: "current" },
+      });
+    }),
+  );
+
+  it.effect("resolves member installations again only when they can have changed", () =>
+    Effect.gen(function* () {
+      const resolved: Array<boolean> = [];
+      const { provider, accounts } = yield* makeProviderFixture(({ fresh }) => {
+        resolved.push(fresh);
+        return maintenance("/opt/shared");
+      });
+      for (const account of accounts)
+        account.set(versioned(account.read(), "2.1.351", "behind_latest"));
+      yield* provider.snapshot.refresh;
+      resolved.length = 0;
+
+      const [first] = accounts;
+      for (const usedPercent of [30, 40, 50]) {
+        const current = first!.read();
+        first!.set({
+          ...current,
+          usageLimits: {
+            ...current.usageLimits!,
+            windows: current.usageLimits!.windows.map((window) => ({ ...window, usedPercent })),
+          },
+        });
+        yield* provider.snapshot.refresh;
+      }
+      yield* provider.snapshot.resolveMaintenance();
+      expect(resolved).toEqual([]);
+
+      first!.set(versioned(first!.read(), "2.1.353", "behind_latest"));
+      yield* provider.snapshot.refresh;
+      expect(resolved).toEqual([false, false]);
+      yield* provider.snapshot.resolveMaintenance({ fresh: true });
+      expect(resolved).toEqual([false, false, true, true]);
+      yield* provider.afterUpdate;
+      yield* provider.snapshot.refresh;
+      expect(resolved).toEqual([false, false, true, true, false, false]);
+    }),
   );
 });
