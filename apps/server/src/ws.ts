@@ -110,7 +110,6 @@ import {
   ProjectWriteFileError,
   ProjectMutationError,
   ProviderUploadFeedbackError,
-  type ProviderConsumeResetCreditInput,
   type ProviderInstanceId,
   ProviderSetupError,
   RelayClientInstallFailedError,
@@ -123,15 +122,13 @@ import {
   type ServerDirectEndpoint,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
+  type ServerProviderUsageWindow,
   type ServerSettings as ContractServerSettings,
   compactProviderModelCapabilities,
   diffServerSettingsWire,
   encodeSparseServerSettings,
-  readAutoPools,
-  resolveProviderInstanceEnabled,
   serverProviderCheckStamps,
   serverProviderDeltas,
-  UsageLimitSourceError,
   type UsageLimitSourceSnapshot,
   usageLimitSourceCheckStamps,
   type FilesystemBrowseFailure,
@@ -241,14 +238,6 @@ import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
-import { isAutoPoolMemberEnabledInRegistry } from "./provider/autoPoolMember.ts";
-import {
-  autoPoolMemberIds,
-  buildAutoPoolUsageLimitSources,
-  parseAutoPoolUsageSourceId,
-  projectStockAutoPoolProviders,
-  withoutAutoPoolMembers,
-} from "./provider/autoPoolUsageProjection.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
@@ -415,10 +404,7 @@ const resolveEditorConfig = Effect.fn("ws.resolveEditorConfig")(function* <E, R>
   };
 });
 
-const usageSourceIds = (sources: ReadonlyArray<UsageLimitSourceSnapshot> | undefined) =>
-  new Set(sources?.map((source) => source.id));
-
-const serverConfigEvents = <E, R>(
+const withLateConfigDiscovery = <E, R>(
   config: ClientServerConfig,
   liveUpdates: Stream.Stream<ServerConfigStreamEvent, E, R>,
   launcher: EditorDiscovery,
@@ -426,60 +412,9 @@ const serverConfigEvents = <E, R>(
   directEndpoints: Pick<DirectEndpoints.DirectEndpoints["Service"], "resolve">,
   environmentLabel: Effect.Effect<string>,
   scratchRoot: Effect.Effect<Option.Option<string>>,
-  options: {
-    readonly discoveryDeltas: boolean;
-    readonly includeAutoPoolMembers: boolean;
-    readonly attachSyntheticUsageSources: boolean;
-  },
+  options?: { readonly discoveryDeltas?: boolean },
 ) => {
-  const { discoveryDeltas, includeAutoPoolMembers, attachSyntheticUsageSources } = options;
-  const projectProvidersFor =
-    (settings: ContractServerSettings) =>
-    (
-      providers: ReadonlyArray<ServerProvider>,
-      sources: ReadonlyArray<UsageLimitSourceSnapshot> | undefined,
-    ) =>
-      includeAutoPoolMembers
-        ? providers
-        : projectStockAutoPoolProviders(providers, settings, {
-            attachSyntheticUsageSources,
-            realSourceIds: usageSourceIds(sources),
-          });
-  const projectProviders = projectProvidersFor(config.settings);
-  const initial = {
-    config,
-    projectProviders,
-    visibleProviders: projectProviders(config.providers, undefined),
-    sources: undefined as ReadonlyArray<UsageLimitSourceSnapshot> | undefined,
-    visibleSources: undefined as ReadonlyArray<UsageLimitSourceSnapshot> | undefined,
-  };
-  type ConfigState = typeof initial;
-  // Auto pool sources follow providers and settings, so every change to those can change them.
-  const withPoolSources = (
-    next: ConfigState,
-    events: ReadonlyArray<ServerConfigStreamEvent>,
-  ): readonly [ConfigState, ReadonlyArray<ServerConfigStreamEvent>] => {
-    if (!attachSyntheticUsageSources || next.sources === undefined) return [next, events];
-    const sources = [
-      ...next.sources,
-      ...buildAutoPoolUsageLimitSources(
-        next.config.providers,
-        next.config.settings,
-        usageSourceIds(next.sources),
-      ),
-    ];
-    if (sameJsonValue(next.visibleSources, sources)) return [next, events];
-    // Sources go first: a pool entry that points at a missing source reads as having no limits.
-    return [
-      { ...next, visibleSources: sources },
-      [{ version: 1, type: "usageLimitSourcesUpdated", payload: { sources } }, ...events],
-    ];
-  };
-  const snapshot = ({ config, visibleProviders }: typeof initial) => ({
-    version: 1 as const,
-    type: "snapshot" as const,
-    config: { ...config, providers: visibleProviders },
-  });
+  const discoveryDeltas = options?.discoveryDeltas === true;
   // A settings change can rename the environment; its label rides along to the accumulator.
   const labelledUpdates = liveUpdates.pipe(
     Stream.mapEffect(
@@ -543,7 +478,7 @@ const serverConfigEvents = <E, R>(
         )
       : Stream.empty;
 
-  const updates = Stream.merge(
+  return Stream.merge(
     labelledUpdates,
     Stream.merge(
       lateEditorConfig,
@@ -551,9 +486,8 @@ const serverConfigEvents = <E, R>(
     ),
   ).pipe(
     Stream.mapAccum(
-      () => initial,
-      (state, event): readonly [ConfigState, ReadonlyArray<ServerConfigStreamEvent>] => {
-        const current = state.config;
+      (): ClientServerConfig => config,
+      (current, event): readonly [ClientServerConfig, ReadonlyArray<ServerConfigStreamEvent>] => {
         switch (event.type) {
           case "editorsResolved": {
             const {
@@ -562,18 +496,18 @@ const serverConfigEvents = <E, R>(
               shellRevealInFileManagerKind: _revealKind,
               ...rest
             } = current;
-            const next = { ...state, config: { ...rest, ...event.editorConfig } };
+            const next = { ...rest, ...event.editorConfig };
             return [
               next,
               [
                 discoveryDeltas
                   ? { version: 1, type: "discoveryUpdated", payload: event.editorConfig }
-                  : snapshot(next),
+                  : { version: 1, type: "snapshot", config: next },
               ],
             ];
           }
           case "remoteOpenTargetsResolved": {
-            const next = { ...state, config: { ...current, remoteOpenTargets: event.targets } };
+            const next = { ...current, remoteOpenTargets: event.targets };
             return [
               next,
               [
@@ -583,15 +517,15 @@ const serverConfigEvents = <E, R>(
                       type: "discoveryUpdated",
                       payload: { remoteOpenTargets: event.targets },
                     }
-                  : snapshot(next),
+                  : { version: 1, type: "snapshot", config: next },
               ],
             ];
           }
           case "directEndpointsResolved": {
             if (JSON.stringify(current.directEndpoints ?? []) === JSON.stringify(event.endpoints)) {
-              return [state, []];
+              return [current, []];
             }
-            const next = { ...state, config: { ...current, directEndpoints: event.endpoints } };
+            const next = { ...current, directEndpoints: event.endpoints };
             return [
               next,
               [
@@ -601,80 +535,35 @@ const serverConfigEvents = <E, R>(
                       type: "discoveryUpdated",
                       payload: { directEndpoints: event.endpoints },
                     }
-                  : snapshot(next),
+                  : { version: 1, type: "snapshot", config: next },
               ],
             ];
           }
           case "scratchRootResolved": {
-            const next = { ...state, config: { ...current, scratchWorkspaceRoot: event.root } };
-            return [next, [snapshot(next)]];
+            const next = { ...current, scratchWorkspaceRoot: event.root };
+            return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
           case "keybindingsUpdated":
-            return [{ ...state, config: { ...current, ...event.payload } }, [event]];
-          case "providerStatuses": {
-            const { providers } = event.payload;
-            const visibleProviders = state.projectProviders(providers, state.sources);
-            const next = {
-              ...state,
-              config: { ...current, providers },
-              visibleProviders,
-            };
-            return withPoolSources(
-              next,
-              !includeAutoPoolMembers && sameJsonValue(state.visibleProviders, visibleProviders)
-                ? []
-                : [{ ...event, payload: { providers: visibleProviders } }],
-            );
-          }
+            return [{ ...current, ...event.payload }, [event]];
+          case "providerStatuses":
+            return [{ ...current, providers: event.payload.providers }, [event]];
           case "settingsUpdatedWithLabel": {
-            const settings = event.event.payload.settings;
-            const projectProviders = projectProvidersFor(settings);
-            const visibleProviders = projectProviders(current.providers, state.sources);
-            const visibilityChanged = !sameJsonValue(state.visibleProviders, visibleProviders);
+            const updated = { ...current, settings: event.event.payload.settings };
+            if (event.label === current.environment.label) return [updated, [event.event]];
+            // Clients read the environment's label from snapshots, so a rename resends one.
             const next = {
-              ...state,
-              config: {
-                ...current,
-                settings,
-                environment: { ...current.environment, label: event.label },
-              },
-              projectProviders,
-              visibleProviders,
+              ...updated,
+              environment: { ...current.environment, label: event.label },
             };
-            // Settings and provider visibility must change in the same event for older clients.
-            return withPoolSources(
-              next,
-              visibilityChanged || event.label !== current.environment.label
-                ? [snapshot(next)]
-                : [event.event],
-            );
-          }
-          case "usageLimitSourcesUpdated": {
-            if (!attachSyntheticUsageSources) return [state, [event]];
-            const { sources } = event.payload;
-            // A real source can take or free a pool's source id, which its provider entry points at.
-            const visibleProviders = state.projectProviders(current.providers, sources);
-            return withPoolSources(
-              { ...state, sources, visibleProviders },
-              sameJsonValue(state.visibleProviders, visibleProviders)
-                ? []
-                : [
-                    {
-                      version: 1,
-                      type: "providerStatuses",
-                      payload: { providers: visibleProviders },
-                    },
-                  ],
-            );
+            return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
           // Themes and usage-limit sources survive snapshots because snapshots never include them.
           default:
-            return [state, [event]];
+            return [current, [event]];
         }
       },
     ),
   );
-  return Stream.concat(rpcInitialItems([snapshot(initial)]), updates);
 };
 
 // Discoveries run side by side so the slowest one, not their sum, bounds the
@@ -802,13 +691,16 @@ const onlyCheckedAtChanged = (
   });
 
 // Deltas are taken from the state this client last received, which a late snapshot replaces for providers.
-const withConfigDeltas = (options: {
-  readonly providerStatusDeltas: boolean;
-  readonly checkStampDeltas: boolean;
-}) =>
+const withConfigDeltas = (
+  sentProviders: ReadonlyArray<ServerProvider>,
+  options: {
+    readonly providerStatusDeltas: boolean;
+    readonly checkStampDeltas: boolean;
+  },
+) =>
   Stream.mapAccum(
     () => ({
-      providers: [] as ReadonlyArray<ServerProvider>,
+      providers: sentProviders,
       usageLimitSources: undefined as ReadonlyArray<UsageLimitSourceSnapshot> | undefined,
     }),
     (
@@ -1073,24 +965,129 @@ function sameUsageLimitSourcesIgnoringCheckedAt(
   return sameJsonValue(previous, next, true);
 }
 
+function isModelScopedCodexWindow(window: ServerProviderUsageWindow): boolean {
+  return (
+    (window.limitId !== undefined && window.limitId !== "codex") ||
+    window.model !== undefined ||
+    window.id.includes(":")
+  );
+}
+
+/**
+ * Shipped v0.1.17 clients pool every Codex weekly window together and treat any exhausted weekly
+ * window as blocking the account's session. Keep native member instances intact for official
+ * clients, stripping only fork-only model buckets and probe timestamps they cannot interpret.
+ */
+function projectProvidersForClient(
+  providers: ReadonlyArray<ServerProvider>,
+  includeAutoPoolMembers: boolean | undefined,
+): ReadonlyArray<ServerProvider> {
+  if (includeAutoPoolMembers === true) return providers;
+  let changed = false;
+  const projected = providers.map((provider) => {
+    if (provider.driver !== "codex" || provider.usageLimits === undefined) return provider;
+    const {
+      paidCreditsCheckedAt: _paidCreditsCheckedAt,
+      windows,
+      ...restLimits
+    } = provider.usageLimits;
+    let limitsChanged = provider.usageLimits.paidCreditsCheckedAt !== undefined;
+    const nextWindows: ServerProviderUsageWindow[] = [];
+    for (const window of windows) {
+      if (isModelScopedCodexWindow(window)) {
+        limitsChanged = true;
+        continue;
+      }
+      if (
+        window.observedAt !== undefined ||
+        window.limitId !== undefined ||
+        window.model !== undefined
+      ) {
+        limitsChanged = true;
+        const {
+          observedAt: _observedAt,
+          limitId: _limitId,
+          model: _model,
+          ...cleanWindow
+        } = window;
+        nextWindows.push(cleanWindow);
+      } else {
+        nextWindows.push(window);
+      }
+    }
+    if (!limitsChanged) return provider;
+    changed = true;
+    return {
+      ...provider,
+      usageLimits: {
+        ...restLimits,
+        windows: nextWindows,
+      },
+    };
+  });
+  return changed ? projected : providers;
+}
+
 const PROVIDER_CHECKED_AT_ONLY_KEYS = new Set(["usageLimits", "versionAdvisory"]);
+const USAGE_LIMIT_TIMESTAMP_KEYS = new Set(["checkedAt", "paidCreditsCheckedAt"]);
+
+function sameUsageWindowIgnoringObservedAt(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (
+    typeof left !== "object" ||
+    typeof right !== "object" ||
+    left === null ||
+    right === null ||
+    Array.isArray(left) ||
+    Array.isArray(right)
+  ) {
+    return sameJsonValue(left, right);
+  }
+  const before = left as Record<string, unknown>;
+  const after = right as Record<string, unknown>;
+  for (const key of Object.keys(before)) {
+    if (key === "observedAt") continue;
+    if (!sameJsonValue(before[key], Object.hasOwn(after, key) ? after[key] : undefined)) {
+      return false;
+    }
+  }
+  for (const key of Object.keys(after)) {
+    if (key === "observedAt") continue;
+    if (!Object.hasOwn(before, key) && after[key] !== undefined) return false;
+  }
+  return true;
+}
 
 // Keep workspaceSnapshots[].checkedAt sensitive so legacy non-on-demand clients still observe rescans.
 function sameProviderObjectIgnoringCheckedAt(
   left: object,
   right: object,
-  nested: boolean,
+  nested: "usageLimits" | "versionAdvisory" | false,
 ): boolean {
   if (Object.is(left, right)) return true;
   const before = left as Record<string, unknown>;
   const after = right as Record<string, unknown>;
   const compareKey = (key: string): boolean => {
     if (key === "checkedAt") return true;
+    if (nested === "usageLimits" && USAGE_LIMIT_TIMESTAMP_KEYS.has(key)) return true;
     const prevValue = Object.hasOwn(before, key) ? before[key] : undefined;
     const nextValue = Object.hasOwn(after, key) ? after[key] : undefined;
     if (Object.is(prevValue, nextValue)) return true;
     if (
-      !nested &&
+      nested === "usageLimits" &&
+      key === "windows" &&
+      Array.isArray(prevValue) &&
+      Array.isArray(nextValue)
+    ) {
+      return (
+        prevValue.length === nextValue.length &&
+        prevValue.every((entry, index) =>
+          sameUsageWindowIgnoringObservedAt(entry, nextValue[index]),
+        )
+      );
+    }
+    if (
+      nested === false &&
       PROVIDER_CHECKED_AT_ONLY_KEYS.has(key) &&
       typeof prevValue === "object" &&
       typeof nextValue === "object" &&
@@ -1099,7 +1096,11 @@ function sameProviderObjectIgnoringCheckedAt(
       !Array.isArray(prevValue) &&
       !Array.isArray(nextValue)
     ) {
-      return sameProviderObjectIgnoringCheckedAt(prevValue, nextValue, true);
+      return sameProviderObjectIgnoringCheckedAt(
+        prevValue,
+        nextValue,
+        key === "usageLimits" ? "usageLimits" : "versionAdvisory",
+      );
     }
     return sameJsonValue(prevValue, nextValue);
   };
@@ -2322,112 +2323,6 @@ export const refreshGitStatus = (
     .refreshStatus(cwd)
     .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid);
 
-/* Request instrumentation already owns the span; keep this helper in that context. */
-export const consumeProviderResetCredit = Effect.fnUntraced(function* (
-  input: ProviderConsumeResetCreditInput,
-  deps: {
-    readonly providerInstances: Pick<
-      ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
-      "getInstance"
-    >;
-    readonly serverSettings: Pick<ServerSettings.ServerSettingsService["Service"], "getSettings">;
-    readonly usageLimitSources: Pick<
-      UsageLimitSources.UsageLimitSources["Service"],
-      "consumeResetCredit"
-    >;
-  },
-) {
-  let instanceId: ProviderInstanceId;
-  let poolDriver: ProviderDriverKind | undefined;
-  if ("sourceId" in input) {
-    const poolId = parseAutoPoolUsageSourceId(input.sourceId);
-    if (poolId === null) return yield* deps.usageLimitSources.consumeResetCredit(input);
-    const settings = yield* deps.serverSettings.getSettings.pipe(
-      Effect.mapError(
-        // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
-        () => new UsageLimitSourceError({ detail: "Could not read Auto pool settings." }),
-      ),
-    );
-    if (Object.hasOwn(settings.usageLimitSources, input.sourceId)) {
-      return yield* deps.usageLimitSources.consumeResetCredit(input);
-    }
-    const poolConfig = Object.hasOwn(settings.providerInstances, poolId)
-      ? settings.providerInstances[poolId]
-      : undefined;
-    const pools = readAutoPools(settings.providerInstances);
-    const memberId =
-      poolConfig && resolveProviderInstanceEnabled(poolConfig)
-        ? pools
-            .find((pool) => pool.instanceId === poolId)
-            ?.memberIds.find((id) => id === input.accountId)
-        : undefined;
-    const memberConfig =
-      memberId !== undefined && Object.hasOwn(settings.providerInstances, memberId)
-        ? settings.providerInstances[memberId]
-        : undefined;
-    // The registry reconciles after settings change, so its entry alone can be stale.
-    if (
-      poolConfig === undefined ||
-      memberId === undefined ||
-      !isAutoPoolMemberEnabledInRegistry(settings, memberId) ||
-      (memberConfig !== undefined && memberConfig.driver !== poolConfig.driver) ||
-      pools.some((pool) => pool.instanceId === memberId)
-    ) {
-      return yield* new UsageLimitSourceError({ detail: "Auto pool account not found." });
-    }
-    instanceId = memberId;
-    poolDriver = poolConfig.driver;
-  } else {
-    instanceId = input.instanceId;
-  }
-  const instance = yield* deps.providerInstances.getInstance(instanceId);
-  if (poolDriver !== undefined && instance !== undefined) {
-    if (instance.driverKind !== poolDriver) {
-      return yield* new UsageLimitSourceError({ detail: "Auto pool account not found." });
-    }
-    // Clients cannot say which windows a typed reset refills when it comes through a source,
-    // and synthetic redemptions must match the credit the account currently advertises.
-    const { usageLimits } = yield* instance.snapshot.getSnapshot;
-    const credits = usageLimits?.resetCredits;
-    if (credits?.options !== undefined) {
-      return yield* new UsageLimitSourceError({
-        detail: "This account's resets differ in what they refill. Redeem one from the account.",
-      });
-    }
-    if (credits?.nextCreditId === undefined || credits.nextCreditId !== input.creditId) {
-      return yield* new UsageLimitSourceError({
-        detail: "This reset credit is no longer available on this account.",
-      });
-    }
-  }
-  if (instance === undefined || !instance.enabled) {
-    return yield* new ProviderSetupError({
-      instanceId,
-      operation: "consume-reset-credit",
-      detail: instance ? "This provider is disabled." : "Provider instance not found.",
-    });
-  }
-  if (instance.consumeResetCredit === undefined) {
-    return yield* new ProviderSetupError({
-      instanceId,
-      operation: "consume-reset-credit",
-      detail: "This provider does not bank reset credits.",
-    });
-  }
-  const outcome = yield* instance.consumeResetCredit(input.creditId).pipe(
-    Effect.mapError(
-      (error) =>
-        new ProviderSetupError({
-          instanceId,
-          operation: "consume-reset-credit",
-          detail: error.detail,
-          cause: error,
-        }),
-    ),
-  );
-  return { outcome };
-});
-
 export const runGitStackedActionStream = (
   input: GitRunStackedActionInput,
   deps: {
@@ -2661,16 +2556,6 @@ export const layerServerConfigWsRpc = (options: {
         };
       });
 
-      const projectRefreshedProviders = (
-        providers: ReadonlyArray<ServerProvider>,
-        includeAutoPoolMembers: boolean | undefined,
-      ) =>
-        includeAutoPoolMembers === true || providers.length === 0
-          ? Effect.succeed(providers)
-          : serverSettings.getCachedAutoPools.pipe(
-              Effect.map((pools) => withoutAutoPoolMembers(providers, autoPoolMemberIds(pools))),
-            );
-
       const enabledAutoPoolMembers = Effect.fnUntraced(function* (instanceId: ProviderInstanceId) {
         const pools = yield* serverSettings.getCachedAutoPools;
         const pool = pools.find((candidate) => candidate.instanceId === instanceId);
@@ -2688,25 +2573,18 @@ export const layerServerConfigWsRpc = (options: {
             workspaceSnapshotsOnDemand: false,
             deferOpenDiscovery: false,
           }).pipe(
-            Effect.map((config) =>
-              input.includeAutoPoolMembers === true
-                ? config
-                : {
-                    ...config,
-                    providers: projectStockAutoPoolProviders(config.providers, config.settings),
-                  },
-            ),
+            Effect.map((config) => ({
+              ...config,
+              providers: projectProvidersForClient(config.providers, input.includeAutoPoolMembers),
+            })),
           ),
         [WS_METHODS.serverUpdateProvider]: (input) =>
-          providerMaintenanceRunner
-            .updateProvider(input)
-            .pipe(
-              Effect.flatMap((result) =>
-                projectRefreshedProviders(result.providers, input.includeAutoPoolMembers).pipe(
-                  Effect.map((providers) => ({ ...result, providers })),
-                ),
-              ),
-            ),
+          providerMaintenanceRunner.updateProvider(input).pipe(
+            Effect.map((result) => ({
+              ...result,
+              providers: projectProvidersForClient(result.providers, input.includeAutoPoolMembers),
+            })),
+          ),
         [WS_METHODS.serverGetSettings]: (_input) =>
           Effect.map(serverSettings.getSettings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
@@ -2835,21 +2713,12 @@ export const layerServerConfigWsRpc = (options: {
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
-            if (input.workspaceSnapshotsOnDemand !== true) {
-              return {
-                providers: yield* projectRefreshedProviders(
-                  providers,
-                  input.includeAutoPoolMembers,
-                ),
-              };
-            }
-            // Pool entries report no limits of their own, so read coverage before members go.
-            const commandProviders = yield* projectRefreshedProviders(
+            providers = projectProvidersForClient(providers, input.includeAutoPoolMembers);
+            if (input.workspaceSnapshotsOnDemand !== true) return { providers };
+            const commandProviders =
               input.usageLimitsCommand === true
                 ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
-                : providers,
-              input.includeAutoPoolMembers,
-            );
+                : providers;
             if (instanceId === undefined || cwd === undefined) {
               return { providers: withoutWorkspaceSnapshots(commandProviders) };
             }
@@ -2931,7 +2800,15 @@ export const layerServerConfigWsRpc = (options: {
                 catalogsPerCwd: yield* currentCatalogsPerCwd,
                 catalogDigests,
                 directEndpoints: directDiscovery.initial,
-              });
+              }).pipe(
+                Effect.map((loaded) => ({
+                  ...loaded,
+                  providers: projectProvidersForClient(
+                    loaded.providers,
+                    input.includeAutoPoolMembers,
+                  ),
+                })),
+              );
               const keybindingsUpdates = keybindingsChanges.pipe(
                 Stream.map((event) => ({
                   version: 1 as const,
@@ -2977,6 +2854,9 @@ export const layerServerConfigWsRpc = (options: {
                         ),
                       )
                     : Effect.succeed(commandProviders),
+                ),
+                Stream.map((projectedProviders) =>
+                  projectProvidersForClient(projectedProviders, input.includeAutoPoolMembers),
                 ),
                 // Compare initial paired values with the snapshot; blindly dropping them loses changes between snapshot and subscription.
                 (updates) => Stream.concat(rpcInitialItems([serverConfig.providers]), updates),
@@ -3054,7 +2934,7 @@ export const layerServerConfigWsRpc = (options: {
                   ? { remoteOpenTargets: remoteResult.value }
                   : {}),
               };
-              const providerEvents = serverConfigEvents(
+              const updates = withLateConfigDiscovery(
                 initialConfig,
                 liveUpdates,
                 {
@@ -3067,22 +2947,21 @@ export const layerServerConfigWsRpc = (options: {
                 { resolve: () => directDiscovery.settled },
                 serverEnvironment.getDescriptor.pipe(Effect.map((descriptor) => descriptor.label)),
                 managedFolders.settledScratchRoot,
-                {
-                  discoveryDeltas: input.discoveryDeltas === true,
-                  includeAutoPoolMembers: input.includeAutoPoolMembers === true,
-                  attachSyntheticUsageSources:
-                    input.includeAutoPoolMembers !== true && input.usageLimitSources === true,
-                },
+                { discoveryDeltas: input.discoveryDeltas === true },
               );
-              const events =
+              const events = Stream.concat(
+                rpcInitialItems([
+                  { version: 1 as const, type: "snapshot" as const, config: initialConfig },
+                ]),
                 input.providerStatusDeltas === true || input.checkStampDeltas === true
-                  ? providerEvents.pipe(
-                      withConfigDeltas({
+                  ? updates.pipe(
+                      withConfigDeltas(initialConfig.providers, {
                         providerStatusDeltas: input.providerStatusDeltas === true,
                         checkStampDeltas: input.checkStampDeltas === true,
                       }),
                     )
-                  : providerEvents;
+                  : updates,
+              );
               return keybindingsOverridesOnly || modelCapabilityProfiles || sparseSettings
                 ? events.pipe(
                     withCompactServerConfigStream({
@@ -4485,11 +4364,37 @@ const layerWsRpc = (
                   ),
                 ),
             ),
-          [WS_METHODS.providerConsumeResetCredit]: (input) =>
-            consumeProviderResetCredit(input, {
-              providerInstances,
-              serverSettings,
-              usageLimitSources,
+          [WS_METHODS.providerConsumeResetCredit]:
+            /* Request instrumentation already owns the span; keep this helper in that context. */
+            Effect.fnUntraced(function* (input) {
+              if ("sourceId" in input) return yield* usageLimitSources.consumeResetCredit(input);
+              const instance = yield* providerInstances.getInstance(input.instanceId);
+              if (instance === undefined || !instance.enabled) {
+                return yield* new ProviderSetupError({
+                  instanceId: input.instanceId,
+                  operation: "consume-reset-credit",
+                  detail: instance ? "This provider is disabled." : "Provider instance not found.",
+                });
+              }
+              if (instance.consumeResetCredit === undefined) {
+                return yield* new ProviderSetupError({
+                  instanceId: input.instanceId,
+                  operation: "consume-reset-credit",
+                  detail: "This provider does not bank reset credits.",
+                });
+              }
+              const outcome = yield* instance.consumeResetCredit(input.creditId).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new ProviderSetupError({
+                      instanceId: input.instanceId,
+                      operation: "consume-reset-credit",
+                      detail: error.detail,
+                      cause: error,
+                    }),
+                ),
+              );
+              return { outcome };
             }),
           [WS_METHODS.providerAuthStart]: (input) => providerAuth.start(input, currentSessionId),
           [WS_METHODS.providerAuthRespond]: (input) =>
