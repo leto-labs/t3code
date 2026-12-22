@@ -1188,7 +1188,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(ServerSecretStore.layer),
     ),
   ),
-  Layer.provide(ProviderMaintenanceRunner.layer),
+  Layer.provide(ProviderMaintenanceRunner.layer.pipe(Layer.provide(layerServerSettings))),
   Layer.provide(layerCommandReadiness),
   Layer.provide(ServerHttp.layerBrowserApiCors),
   Layer.provide(ServerHttp.layerHttpCompression),

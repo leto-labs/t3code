@@ -45,6 +45,7 @@ import {
   followAutoPoolMembers,
   keepAutoPoolUsageFresh,
   makeAutoPoolRouter,
+  refreshAutoPoolMember,
   type AutoPoolMember,
 } from "../AutoPoolRouter.ts";
 import {
@@ -55,6 +56,7 @@ import {
   autoPoolModels,
   type AutoPoolHeadroom,
 } from "../autoPoolPolicy.ts";
+import { makeAutoPoolMaintenanceTracker } from "../autoPoolMaintenance.ts";
 import { currentAutoPool, isAutoPoolMemberEnabledInRegistry } from "../autoPoolMember.ts";
 import { autoPoolTextGeneration } from "../autoPoolTextGeneration.ts";
 import { transferClaudeSession } from "../claudeSessionTransfer.ts";
@@ -299,6 +301,7 @@ export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(functi
       stamp({ ...draft, authoritativeModels: true, models: [], supportsTextGeneration: false }),
     ),
   );
+  const maintenance = yield* makeAutoPoolMaintenanceTracker(DRIVER);
   const check = Effect.gen(function* () {
     const base = yield* pending;
     if (!input.enabled) return base;
@@ -308,13 +311,15 @@ export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(functi
         message: "Select Claude subscription accounts in provider settings to enable Auto.",
       };
     const accounts = yield* members();
+    const models = autoPoolModels(accounts.map((account) => account.snapshot));
     return {
       ...base,
       installed: accounts.every((account) => account.snapshot.installed),
       status: "ready" as const,
       message: `Using ${accounts.length} selected Claude subscription account${accounts.length === 1 ? "" : "s"}.`,
       auth: { status: autoPoolAuthStatus(accounts.map((account) => account.snapshot)) },
-      models: autoPoolModels(accounts.map((account) => account.snapshot)),
+      models,
+      ...(yield* maintenance.versionStatus(accounts, models)),
     };
   }).pipe(
     Effect.catch((cause) =>
@@ -323,7 +328,16 @@ export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(functi
       ),
     ),
   );
-  const snapshot = yield* makeManagedServerProvider({
+  const currentMembers = (input.enabled ? members() : Effect.succeed([])).pipe(
+    Effect.orElseSucceed(() => []),
+  );
+  const resolveMaintenance: ProviderInstance["snapshot"]["resolveMaintenance"] = (options) =>
+    currentMembers.pipe(
+      Effect.flatMap((accounts) => maintenance.resolveMaintenance(accounts, options)),
+    );
+  const managedSnapshot = yield* makeManagedServerProvider({
+    // `refresh` resolves this fresh and discards it. Members publish on every usage tick, so
+    // resolving them here would spawn their installer lookups each time.
     resolveMaintenance: () => Effect.succeed({ provider: DRIVER, packageName: null, update: null }),
     getSettings: host.settings.get,
     streamSettings: host.settings.changes,
@@ -341,6 +355,7 @@ export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(functi
         }),
     ),
   );
+  const snapshot = { ...managedSnapshot, resolveMaintenance };
   yield* followAutoPoolMembers({ members, refresh: snapshot.refresh });
   const router = yield* makeClaudeAutoRouter({
     instanceId: input.instanceId,
@@ -457,6 +472,16 @@ export const makeClaudeAutoProvider = Effect.fn("makeClaudeAutoProvider")(functi
     accentColor: input.accentColor,
     enabled: input.enabled,
     snapshot,
+    // The pool reads its version from its members, so an update through it must probe them first.
+    afterUpdate: maintenance.invalidate.pipe(
+      Effect.andThen(currentMembers),
+      Effect.flatMap((accounts) =>
+        Effect.forEach(accounts, refreshAutoPoolMember, {
+          concurrency: "unbounded",
+          discard: true,
+        }),
+      ),
+    ),
     orchestrationAdapter,
     textGeneration: autoPoolTextGeneration,
   } satisfies ProviderInstance;

@@ -25,7 +25,11 @@ import { ChevronDownIcon, TrendingUpIcon } from "lucide-react";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
+import {
+  useClientSettings,
+  useEnvironmentSettings,
+  usePrimarySettings,
+} from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -106,11 +110,28 @@ export function ThreadDetailsUsage({
   const limitsRef = useRef<HTMLDivElement>(null);
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
-  const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
+  const providerInstances = useEnvironmentSettings(
+    environmentId,
+    (settings) => settings.providerInstances,
+  );
+  const resolved = resolveThreadDetailsLimits(
+    providerInstanceId,
+    model,
+    providers,
+    sources,
+    now,
+    providerInstances,
+  );
   const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
 
   const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
   const limits = resolved?.kind === "instance" ? resolved.limits : undefined;
+  const accessInstanceIds =
+    resolved?.kind === "usageAccess"
+      ? resolved.instanceIds
+      : limits?.needsUsageAccess && providerInstanceId !== null
+        ? [providerInstanceId]
+        : [];
   const notice = limits && limitsNotice(limits, m);
   const windows =
     resolved?.kind === "pool" ? resolved.windows : notice ? [] : (limits?.windows ?? []);
@@ -163,17 +184,17 @@ export function ThreadDetailsUsage({
       title={gt`Usage limits`}
       showHeading={false}
       data-thread-details-compact-rows={
-        limits?.needsUsageAccess || rows.length === 0 ? true : undefined
+        accessInstanceIds.length > 0 || rows.length === 0 ? true : undefined
       }
     >
       <div
         ref={limitsRef}
         className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 gap-y-1 text-xs"
       >
-        {limits?.needsUsageAccess && providerInstanceId !== null ? (
+        {accessInstanceIds.length > 0 ? (
           <UsageAccessRow
             environmentId={environmentId}
-            instanceId={providerInstanceId}
+            instanceIds={accessInstanceIds}
             providers={providers}
           />
         ) : notice && quotas.length === 0 ? (
@@ -300,18 +321,20 @@ export function ThreadDetailsUsage({
 /** Limits that need T3 to read the agent's sign-in, which the user has not allowed yet. */
 function UsageAccessRow({
   environmentId,
-  instanceId,
+  instanceIds,
   providers,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly instanceId: ProviderInstanceId;
+  readonly instanceIds: readonly ProviderInstanceId[];
   readonly providers: readonly ServerProvider[];
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const canAnswer = useEnvironmentScope(environmentId, AuthProvidersManageScope);
-  const provider = providers.find((entry) => entry.instanceId === instanceId);
-  if (provider === undefined) return null;
+  const prompts = providers
+    .filter((entry) => instanceIds.includes(entry.instanceId))
+    .map(({ instanceId, driver }) => ({ environmentId, environmentLabel: "", instanceId, driver }));
+  if (prompts.length === 0) return null;
   return (
     <>
       <div className="col-span-3 grid h-6 grid-cols-subgrid items-center px-2.5">
@@ -328,19 +351,7 @@ function UsageAccessRow({
           )}
         </span>
       </div>
-      {open ? (
-        <UsageAccessDialog
-          prompts={[
-            {
-              environmentId,
-              environmentLabel: "",
-              instanceId,
-              driver: provider.driver,
-            },
-          ]}
-          onOpenChange={setOpen}
-        />
-      ) : null}
+      {open ? <UsageAccessDialog prompts={prompts} onOpenChange={setOpen} /> : null}
     </>
   );
 }
