@@ -1442,7 +1442,7 @@ function codexExhaustionHttpStatus(errorInfo: CodexErrorInfo | null | undefined)
   return typeof errorInfo === "object" &&
     errorInfo !== null &&
     "responseTooManyFailedAttempts" in errorInfo
-    ? (errorInfo.responseTooManyFailedAttempts.httpStatusCode ?? null)
+    ? codexErrorHttpStatus(errorInfo)
     : null;
 }
 
@@ -1473,16 +1473,15 @@ function codexTerminalFailureClass(
   code: string | null,
 ) {
   if (codexUsageLimitError(code, errorInfo)) return "usage_limit";
-  if (typeof errorInfo === "object" && errorInfo !== null) {
-    const transport =
-      "responseStreamDisconnected" in errorInfo
-        ? errorInfo.responseStreamDisconnected
-        : "responseStreamConnectionFailed" in errorInfo
-          ? errorInfo.responseStreamConnectionFailed
-          : "httpConnectionFailed" in errorInfo
-            ? errorInfo.httpConnectionFailed
-            : undefined;
-    if (transport !== undefined && transport.httpStatusCode == null) return "transport_error";
+  if (
+    typeof errorInfo === "object" &&
+    errorInfo !== null &&
+    ("responseStreamDisconnected" in errorInfo ||
+      "responseStreamConnectionFailed" in errorInfo ||
+      "httpConnectionFailed" in errorInfo) &&
+    codexErrorHttpStatus(errorInfo) === null
+  ) {
+    return "transport_error";
   }
   return "provider_error";
 }
@@ -10426,14 +10425,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             detail,
             payload: cause,
           });
-        // The generated protocol has the realtime notifications but not these
-        // experimental requests, so they go through the untyped request path.
         const realtime: ProviderAdapter.ProviderAdapterRealtime = {
           subscribe: PubSub.subscribe(realtimeEvents).pipe(Effect.map(Stream.fromSubscription)),
           start: Effect.fn("CodexAdapter.realtimeStart")(
             function* (startInput) {
               yield* ensureInitialized;
-              yield* client.raw.request("thread/realtime/start", {
+              yield* client.request("thread/realtime/start", {
                 threadId: startInput.providerThreadId,
                 outputModality: "audio",
                 // WebRTC uses the v3 voice lane; pinning it keeps host config from choosing websockets.
@@ -10441,8 +10438,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 voice: startInput.voice,
                 // T3 runs delegated work on the thread's own harness and returns the result.
                 clientManagedHandoffs: true,
+                // Codex would add this thread's native history and other recent threads, which
+                // brings back what the user cleared or undid in T3.
+                includeStartupContext: false,
                 realtimeStartInstructions:
                   "Use the client delegation handoff for any request that needs real work, facts, files, tools, or subagents. Keep small talk in voice. The T3 application executes delegated work and returns the result.",
+                ...(startInput.initialItems === undefined || startInput.initialItems.length === 0
+                  ? {}
+                  : { initialItems: startInput.initialItems }),
                 transport: { type: "webrtc", sdp: startInput.offerSdp },
               });
             },
@@ -10451,12 +10454,53 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           stop: Effect.fn("CodexAdapter.realtimeStop")(
             function* (stopInput) {
               yield* ensureInitialized;
-              yield* client.raw.request("thread/realtime/stop", {
+              yield* client.request("thread/realtime/stop", {
                 threadId: stopInput.providerThreadId,
               });
             },
             Effect.mapError(realtimeError("Failed to stop Codex realtime.")),
           ),
+          appendText: Effect.fn("CodexAdapter.realtimeAppendText")(
+            function* (appendInput) {
+              yield* ensureInitialized;
+              yield* client.request("thread/realtime/appendText", {
+                threadId: appendInput.providerThreadId,
+                text: appendInput.text,
+                ...(appendInput.role === undefined ? {} : { role: appendInput.role }),
+              });
+            },
+            Effect.mapError(realtimeError("Failed to add text to Codex realtime.")),
+          ),
+          appendSpeech: Effect.fn("CodexAdapter.realtimeAppendSpeech")(function* (appendInput) {
+            const detail = "Failed to add speech to Codex realtime.";
+            yield* ensureInitialized.pipe(Effect.mapError(realtimeError(detail)));
+            const running = yield* client.isRunning;
+            yield* client
+              .request("thread/realtime/appendSpeech", {
+                threadId: appendInput.providerThreadId,
+                text: appendInput.text,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CODEX_PROVIDER,
+                      detail,
+                      payload: cause,
+                      // Only Codex's own rejection, or a request T3 could not encode, proves that
+                      // nothing was spoken. An answer T3 cannot decode comes after the fact.
+                      ...(running &&
+                      !(
+                        cause._tag === "CodexAppServerRequestError" &&
+                        (cause.operation === "receive-response" ||
+                          cause.operation === "encode-payload")
+                      )
+                        ? { reason: "outcome_unknown" }
+                        : {}),
+                    }),
+                ),
+              );
+          }),
         };
 
         const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {

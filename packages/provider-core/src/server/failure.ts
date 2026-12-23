@@ -132,6 +132,7 @@ const CODEX_PERMISSION_PROFILE_REJECTION =
 
 const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
   previous_turn_active: "the previous turn is still running",
+  outcome_unknown: "the provider was lost before it answered",
   attachment_unreadable: "an attachment could not be read",
 };
 

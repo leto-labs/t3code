@@ -15,6 +15,7 @@ interface LiveVoiceHandoff {
   readonly kind: "handoff" | "checkin";
   readonly text: string;
   readonly done: boolean;
+  readonly deliveredByServer?: boolean | undefined;
 }
 
 export interface LiveVoicePhrase {
@@ -109,6 +110,7 @@ export function reduceLiveVoiceEvent(
               kind: event.kind,
               text: event.text,
               done: event.done,
+              deliveredByServer: event.deliveredByServer,
             }),
           }
         : { ...base, phrases: appendPhrase(base.phrases, event) };
@@ -308,7 +310,7 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
 
   const deliverHandoffs = (entry: Entry<Stream>, call: LiveVoiceServerCall) => {
     for (const [handoffId, handoff] of call.handoffs) {
-      if (handoff.text === "") continue;
+      if (handoff.text === "" || handoff.deliveredByServer === true) continue;
       const key = `${handoffId}:${handoff.done ? "done" : "progress"}`;
       if (entry.delivered.has(key)) continue;
       entry.delivered.add(key);

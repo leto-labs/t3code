@@ -34,6 +34,7 @@ import {
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as CodexError from "effect-codex-app-server/errors";
+import * as CodexRpc from "effect-codex-app-server/rpc";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
@@ -705,6 +706,21 @@ const deriveCodexTurnId = (nativeTurnId: string) =>
       nativeTurnId,
     }),
   );
+
+const encodeRealtimeParams = {
+  "thread/realtime/start": Schema.encodeUnknownEffect(
+    CodexRpc.CLIENT_REQUEST_PARAMS["thread/realtime/start"],
+  ),
+  "thread/realtime/stop": Schema.encodeUnknownEffect(
+    CodexRpc.CLIENT_REQUEST_PARAMS["thread/realtime/stop"],
+  ),
+  "thread/realtime/appendText": Schema.encodeUnknownEffect(
+    CodexRpc.CLIENT_REQUEST_PARAMS["thread/realtime/appendText"],
+  ),
+  "thread/realtime/appendSpeech": Schema.encodeUnknownEffect(
+    CodexRpc.CLIENT_REQUEST_PARAMS["thread/realtime/appendSpeech"],
+  ),
+};
 
 const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(function* (
   options: {
@@ -2616,6 +2632,102 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("sends realtime requests in the shape Codex accepts", () =>
+    Effect.gen(function* () {
+      const { harness, controller, nativeThreadId } = yield* openCodexHarness({
+        scenario: "realtime-requests",
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method.startsWith("thread/realtime/") ? Effect.succeed({}) : fallback(),
+        },
+      });
+      const realtime = harness.session.realtime!;
+      const providerThreadId = nativeThreadId();
+      const call = { providerThreadId, offerSdp: "v=0\r\n", voice: "cove" };
+      yield* realtime.start({ ...call, initialItems: [{ role: "assistant", text: "Done." }] });
+      yield* realtime.start({ ...call, initialItems: [] });
+      yield* realtime.appendText!({ providerThreadId, role: "user", text: "Typed." });
+      yield* realtime.appendSpeech!({ providerThreadId, text: "Reviewer completed." });
+      yield* realtime.stop({ providerThreadId });
+
+      // Encoding drops fields the typed protocol does not know, which the fake client would miss.
+      const sent = yield* Effect.forEach(
+        controller.requests().filter(({ method }) => method.startsWith("thread/realtime/")),
+        ({ method, params }) =>
+          encodeRealtimeParams[method as keyof typeof encodeRealtimeParams](params).pipe(
+            Effect.map((wire): readonly [string, object] => [method, wire]),
+          ),
+      );
+      const start = {
+        threadId: providerThreadId,
+        outputModality: "audio",
+        version: "v3",
+        voice: "cove",
+        clientManagedHandoffs: true,
+        // Codex's own startup context would bring back what the user cleared or undid in T3.
+        includeStartupContext: false,
+        transport: { type: "webrtc", sdp: "v=0\r\n" },
+      };
+      assert.deepInclude(sent[0]![1], {
+        ...start,
+        initialItems: [{ role: "assistant", text: "Done." }],
+      });
+      assert.deepInclude(sent[1]![1], start);
+      assert.notProperty(sent[1]![1], "initialItems");
+      assert.deepEqual(sent.slice(2), [
+        [
+          "thread/realtime/appendText",
+          { threadId: providerThreadId, role: "user", text: "Typed." },
+        ],
+        [
+          "thread/realtime/appendSpeech",
+          { threadId: providerThreadId, text: "Reviewer completed." },
+        ],
+        ["thread/realtime/stop", { threadId: providerThreadId }],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("tells speech Codex refused from speech it may have spoken", () =>
+    Effect.gen(function* () {
+      const lost = codexTransportError("The app-server exited");
+      let failure: typeof lost | ReturnType<typeof codexRpcError> = codexRpcError(
+        "thread/realtime/appendSpeech",
+        -32600,
+        "unknown variant",
+      );
+      const { harness, controller, nativeThreadId } = yield* openCodexHarness({
+        scenario: "realtime-speech-outcome",
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "thread/realtime/appendSpeech" ? Effect.fail(failure) : fallback(),
+        },
+      });
+      const speak = harness.session.realtime!.appendSpeech!({
+        providerThreadId: nativeThreadId(),
+        text: "Reviewer completed.",
+      }).pipe(
+        Effect.flip,
+        Effect.map((error) =>
+          error._tag === "ProviderAdapterProtocolError" ? error.reason : error._tag,
+        ),
+      );
+      assert.isUndefined(yield* speak);
+      failure = lost;
+      assert.equal(yield* speak, "outcome_unknown");
+      // Codex answered, so it had the request, even though T3 could not read the answer.
+      failure = new CodexError.CodexAppServerRequestError({
+        code: -32602,
+        errorMessage: "Invalid payload",
+        operation: "decode-payload",
+      });
+      assert.equal(yield* speak, "outcome_unknown");
+      // Nothing reaches an app-server that is already gone.
+      yield* controller.crash(lost);
+      assert.isUndefined(yield* speak);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("compacts Codex with the native RPC and completes the compaction turn", () =>
     Effect.gen(function* () {
       const { harness, thread } = yield* openCodexHarness({
@@ -4338,7 +4450,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
           id: "turn-unlisted",
           items: [],
           status: "failed",
-          error: { message, codexErrorInfo: "modelNotFound", additionalDetails: null },
+          error: { message, codexErrorInfo: "errorNewerThanT3", additionalDetails: null },
         },
       });
       assert.equal(decoded.turn.status, "failed");
@@ -4350,7 +4462,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
               threadId,
               turnId,
               status: "failed",
-              error: { message, codexErrorInfo: "modelNotFound", additionalDetails: null },
+              error: { message, codexErrorInfo: "errorNewerThanT3", additionalDetails: null },
             }),
         },
       });

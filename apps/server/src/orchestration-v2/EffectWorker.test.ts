@@ -3,9 +3,12 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  MessageId,
   ProjectId,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
@@ -563,5 +566,84 @@ it.effect("terminalizes a process-bound claim when success settlement fails", ()
       assert.include(stored.value.lastError ?? "", "after execution started");
       assert.include(stored.value.lastError ?? "", "simulated success settlement failure");
     }
+  }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
+);
+
+it.effect.each([
+  { claim: "an abandoned", failure: { abandon: true }, maxAttempts: 5, status: "cancelled" },
+  { claim: "an exhausted", failure: {}, maxAttempts: 1, status: "failed" },
+] as const)("settles $claim claim as $status when its first settlement fails", (row) =>
+  Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const effectId = "effect:worker-last-attempt";
+    yield* outbox.enqueue([
+      {
+        id: effectId,
+        commandId: CommandId.make("command:worker-last-attempt"),
+        threadId,
+        request: {
+          type: "provider-turn.steer",
+          providerSessionId: ProviderSessionId.make("session:worker-last-attempt"),
+          providerThreadId,
+          providerTurnId: ProviderTurnId.make("turn:worker-last-attempt"),
+          messageId: MessageId.make("message:worker-last-attempt"),
+        },
+      },
+    ]);
+
+    const settlements = yield* Ref.make(0);
+    const layerOutbox = Layer.succeed(
+      EffectOutbox.EffectOutboxV2,
+      EffectOutbox.EffectOutboxV2.of({
+        ...outbox,
+        fail: (input) =>
+          Ref.getAndUpdate(settlements, (count) => count + 1).pipe(
+            Effect.flatMap((earlier) =>
+              earlier > 0
+                ? outbox.fail(input)
+                : Effect.fail(
+                    new EffectOutbox.EffectOutboxError({
+                      operation: "fail",
+                      effectId,
+                      cause: new SqlError.SqlError({
+                        reason: new SqlError.LockTimeoutError({ cause: null }),
+                      }),
+                    }),
+                  ),
+            ),
+          ),
+      }),
+    );
+    const layerExecutor = Layer.succeed(
+      EffectWorker.OrchestrationEffectExecutorV2,
+      EffectWorker.OrchestrationEffectExecutorV2.of({
+        execute: () =>
+          Effect.fail(
+            new EffectWorker.OrchestrationEffectExecutionError({
+              effectId,
+              effectType: "provider-turn.steer",
+              cause: "simulated declined steer",
+              ...row.failure,
+            }),
+          ),
+      }),
+    );
+    const exit = yield* EffectWorker.OrchestrationEffectWorkerV2.pipe(
+      Effect.flatMap((worker) => worker.runOnce()),
+      Effect.provide(
+        EffectWorker.layerWithOptions({
+          workerId: "worker-last-attempt",
+          maxAttempts: row.maxAttempts,
+        }).pipe(Layer.provide(Layer.merge(layerOutbox, layerExecutor))),
+      ),
+      Effect.exit,
+    );
+
+    assert.isTrue(Exit.isFailure(exit));
+    assert.equal(yield* Ref.get(settlements), 2);
+    const stored = Option.getOrThrow(yield* outbox.get(effectId));
+    assert.equal(stored.status, row.status);
+    assert.equal(stored.attemptCount, 1);
+    assert.include(stored.lastError, "after execution started");
   }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
 );

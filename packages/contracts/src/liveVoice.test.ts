@@ -5,6 +5,7 @@ import { ThreadId } from "./baseSchemas.ts";
 import {
   isLiveVoiceTranscriptItemId,
   liveVoiceTranscriptIds,
+  LiveVoiceEvent,
   LiveVoiceStartInput,
 } from "./liveVoice.ts";
 
@@ -25,6 +26,25 @@ describe("LiveVoiceStartInput", () => {
 
   it("rejects an empty offer", () => {
     expect(() => decodeStartInput({ threadId: "thread-1", attemptId, offerSdp: "" })).toThrow();
+  });
+});
+
+describe("LiveVoiceEvent", () => {
+  it("carries whether the server delivered a check-in, and accepts servers that do not say", () => {
+    const decode = Schema.decodeUnknownSync(LiveVoiceEvent);
+    const checkIn = {
+      type: "handoff",
+      threadId: "thread-1",
+      callId: "call-1",
+      handoffId: "subagent:1",
+      kind: "checkin",
+      text: "Reviewer completed.",
+      done: true,
+    };
+    expect(decode(checkIn)).toEqual(checkIn);
+    expect(decode({ ...checkIn, deliveredByServer: true })).toMatchObject({
+      deliveredByServer: true,
+    });
   });
 });
 

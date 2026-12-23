@@ -6,6 +6,7 @@ import {
   EventId,
   NodeId,
   ProviderSessionId,
+  MessageId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
@@ -51,8 +52,9 @@ function makeWorkerLayer(
   workerId: string,
   outbox: EffectOutbox.EffectOutboxV2["Service"],
   execute: EffectWorker.OrchestrationEffectExecutorV2["Service"]["execute"],
+  options: Pick<EffectWorker.OrchestrationEffectWorkerOptions, "maxAttempts"> = {},
 ) {
-  return EffectWorker.layerWithOptions({ workerId }).pipe(
+  return EffectWorker.layerWithOptions({ workerId, ...options }).pipe(
     Layer.provide(
       Layer.merge(
         Layer.succeed(EffectOutbox.EffectOutboxV2, outbox),
@@ -351,6 +353,137 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
       );
       assert.equal(yield* outbox.pruneSettled, 0);
     }).pipe(Effect.provide(layerIsolatedOutbox)),
+  );
+
+  it.effect("finds the steers of many messages in one indexed read", () =>
+    Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const sql = yield* SqlClient.SqlClient;
+      const at = DateTime.formatIso(yield* DateTime.now);
+      const insertSteer = (
+        id: string,
+        messageId: string,
+        providerTurnId: string,
+        status: EffectOutbox.OrchestrationEffectStatusV2,
+      ) => sql`
+        INSERT INTO orchestration_v2_effect_outbox (
+          effect_id, command_id, thread_id, effect_type, payload_json, status,
+          available_at, created_at, updated_at
+        ) VALUES (
+          ${id}, ${`command:${id}`}, 'thread:steers', 'provider-turn.steer',
+          json_object('messageId', ${messageId}, 'providerTurnId', ${providerTurnId}),
+          ${status}, ${at}, ${at}, ${at}
+        )
+      `;
+      yield* insertSteer("declined", "message:a", "turn:1", "succeeded");
+      yield* insertSteer("refused", "message:b", "turn:1", "failed");
+      yield* insertSteer("again", "message:a", "turn:2", "succeeded");
+      yield* insertSteer("other", "message:c", "turn:1", "succeeded");
+      yield* sql`
+        INSERT INTO orchestration_command_receipts (
+          command_id, aggregate_kind, aggregate_id, accepted_at, result_sequence, status
+        ) VALUES (
+          ${`${EffectOutbox.STEER_FOLLOW_UP_COMMAND_PREFIX}declined`}, 'thread', 'thread:steers',
+          ${at}, 1, 'accepted'
+        )
+      `;
+
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const attempts = yield* outbox
+        .steerAttempts(ThreadId.make("thread:steers"), [
+          MessageId.make("message:a"),
+          MessageId.make("message:b"),
+        ])
+        .pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile());
+            return Effect.succeed(statement);
+          }),
+        );
+      assert.deepEqual(
+        attempts.map((attempt) => [
+          attempt.messageId,
+          attempt.providerTurnId,
+          attempt.status,
+          attempt.requeued,
+        ]),
+        [
+          ["message:a", "turn:1", "succeeded", true],
+          ["message:b", "turn:1", "failed", false],
+          ["message:a", "turn:2", "succeeded", false],
+        ],
+      );
+      assert.lengthOf(statements, 1);
+      const [query, params] = statements[0]!;
+      const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${query}`,
+        params,
+      )).map((row) => row.detail);
+      assert.isTrue(
+        plan.some((detail) =>
+          detail.includes(
+            "orchestration_v2_effect_outbox_thread_status_idx (thread_id=? AND status=? AND effect_type=?)",
+          ),
+        ),
+        plan.join("\n"),
+      );
+      assert.isFalse(plan.some((detail) => /SCAN (?:effect|receipt)|TEMP B-TREE/.test(detail)));
+    }),
+  );
+
+  it.effect.each([
+    { failure: "abandoned", abandon: true, status: "cancelled", blocks: false },
+    { failure: "exhausted", abandon: false, status: "failed", blocks: true },
+  ] as const)(
+    "an $failure effect ends as $status, which decides if it holds up worktree cleanup",
+    ({ failure, abandon, status, blocks }) =>
+      Effect.gen(function* () {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make(`thread:${failure}`);
+        const commandId = CommandId.make(`command:${failure}`);
+        yield* outbox.enqueue([
+          {
+            id: `effect:${failure}`,
+            commandId,
+            threadId,
+            request: { type: "terminal.cleanup" },
+          },
+        ]);
+        const attempted = yield* Effect.gen(function* () {
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          return yield* worker.runOnce();
+        }).pipe(
+          Effect.provide(
+            makeWorkerLayer(
+              `${failure}-worker`,
+              outbox,
+              (effect) =>
+                Effect.fail(
+                  new EffectWorker.OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    ...(abandon ? { abandon } : {}),
+                  }),
+                ),
+              // Only the exhausted effect may end here because it ran out of attempts.
+              abandon ? {} : { maxAttempts: 1 },
+            ),
+          ),
+        );
+        assert.isTrue(attempted);
+        const [effect] = yield* outbox.listByCommandId(commandId);
+        assert.deepInclude(effect, { status, attemptCount: 1 });
+        assert.lengthOf(
+          yield* EffectOutbox.unfinishedDeletionEffects(sql, threadId),
+          blocks ? 1 : 0,
+        );
+        yield* TestClock.adjust(
+          Duration.sum(EffectOutbox.SETTLED_EFFECT_RETENTION, Duration.minutes(1)),
+        );
+        yield* outbox.pruneSettled;
+        assert.lengthOf(yield* outbox.listByCommandId(commandId), blocks ? 1 : 0);
+      }),
   );
 
   it.effect("wakes claimers when cancellation unblocks same-thread work", () =>

@@ -644,6 +644,27 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
     messageId: MessageId,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
+  /**
+   * For each steer among these items, whether the turn it sits on took it: `pending` until its
+   * delivery settles and the agent reads it. An item cannot tell on its own, because it reads
+   * `completed` for a steer the provider refused too.
+   */
+  readonly getSteerDeliveries: (
+    threadId: ThreadId,
+    turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+  ) => Effect.Effect<
+    ReadonlyMap<MessageId, "pending" | "read" | "undelivered">,
+    OrchestratorProjectionError
+  >;
+  /**
+   * Marks a steer that `runId` will never take and that is not sent again. Its delivery is pruned
+   * in time, and its row would then read as taken.
+   */
+  readonly failSteer: (
+    threadId: ThreadId,
+    messageId: MessageId,
+    runId: RunId,
+  ) => Effect.Effect<void, OrchestratorProjectionError>;
   /** Wait for all in-flight steers, or one message and the checkpoint blocking its requeue. */
   readonly awaitActiveSteerDelivery: (
     threadId: ThreadId,
@@ -4319,10 +4340,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  const isUnreadSteer = (item: OrchestrationV2TurnItem) =>
+  const isSteer = (
+    item: OrchestrationV2TurnItem,
+  ): item is Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> =>
     item.type === "user_message" &&
-    item.status === "pending" &&
     (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer");
+  const isUnreadSteer = (item: OrchestrationV2TurnItem) =>
+    isSteer(item) && item.status === "pending";
 
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
@@ -21709,6 +21733,73 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           itemId: idAllocator.derive.userTurnItem({ messageId }),
         });
         return item !== null && isUnreadSteer(item);
+      },
+      (effect, threadId) =>
+        effect.pipe(
+          Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+        ),
+    ),
+    getSteerDeliveries: Effect.fn("Orchestrator.getSteerDeliveries")(
+      function* (threadId: ThreadId, turnItems: ReadonlyArray<OrchestrationV2TurnItem>) {
+        const steers = turnItems.flatMap((item) => (isSteer(item) ? [item] : []));
+        if (steers.length === 0) return new Map();
+        const attempts = yield* effectOutbox.steerAttempts(
+          threadId,
+          steers.map((item) => item.messageId),
+        );
+        return new Map(
+          steers.map((item) => {
+            // Only an attempt on the item's own turn counts. A message refused by an earlier turn
+            // can since have started this one, which leaves no steer to deliver.
+            const attempt = attempts.findLast(
+              (candidate) =>
+                candidate.messageId === item.messageId &&
+                candidate.providerTurnId === item.providerTurnId,
+            );
+            const settled =
+              attempt === undefined ||
+              (attempt.status !== "pending" && attempt.status !== "running");
+            const refused =
+              item.status === "cancelled" ||
+              item.status === "failed" ||
+              (attempt !== undefined &&
+                settled &&
+                (attempt.status !== "succeeded" || attempt.requeued));
+            return [
+              item.messageId,
+              refused ? "undelivered" : settled && item.status === "completed" ? "read" : "pending",
+            ] as const;
+          }),
+        );
+      },
+      (effect, threadId) =>
+        effect.pipe(
+          Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+        ),
+    ),
+    failSteer: Effect.fn("Orchestrator.failSteer")(
+      function (threadId: ThreadId, messageId: MessageId, runId: RunId) {
+        return threadDispatch.withLock(
+          threadId,
+          Effect.gen(function* () {
+            const item = yield* projectionStore.getTurnItem({
+              threadId,
+              itemId: idAllocator.derive.userTurnItem({ messageId }),
+            });
+            if (item === null || !isSteer(item) || item.runId !== runId) return;
+            const now = yield* DateTime.now;
+            yield* writeSystemEvents([
+              {
+                type: "turn-item.updated",
+                threadId,
+                runId,
+                ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+                occurredAt: now,
+                payload: { ...item, status: "failed", completedAt: now, updatedAt: now },
+              },
+            ]);
+          }),
+        );
       },
       (effect, threadId) =>
         effect.pipe(

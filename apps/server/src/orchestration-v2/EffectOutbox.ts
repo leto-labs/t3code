@@ -277,6 +277,25 @@ export class EffectOutboxError extends Schema.TaggedError<EffectOutboxError>()(
 
 const isEffectOutboxError = Schema.is(EffectOutboxError);
 
+/** Work a deleted thread still owes, which must finish or be cancelled before its checkout goes. */
+export const unfinishedDeletionEffects = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  sql<{ readonly status: string }>`
+    SELECT status FROM orchestration_v2_effect_outbox
+    WHERE thread_id = ${threadId} AND status NOT IN ('succeeded', 'cancelled')
+  `;
+
+/** A turn that will not take a steer has the message sent again under this command. */
+export const STEER_FOLLOW_UP_COMMAND_PREFIX = "command:steer-follow-up:";
+
+export interface SteerAttempt {
+  readonly messageId: MessageId;
+  /** The turn it was meant for. A message can be sent again to another one. */
+  readonly providerTurnId: ProviderTurnId;
+  readonly status: OrchestrationEffectStatusV2;
+  /** The turn did not take it, so the message was sent again as a follow-up. */
+  readonly requeued: boolean;
+}
+
 export interface ClaimOptions {
   readonly lane?: EffectLane;
   readonly delegateFilter?: "foreground" | readonly [string, string | null][] | undefined;
@@ -304,6 +323,11 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
     messageId?: MessageId,
   ) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
+  /** Every attempt to steer a running turn with one of these messages, oldest first. */
+  readonly steerAttempts: (
+    threadId: ThreadId,
+    messageIds: ReadonlyArray<MessageId>,
+  ) => Effect.Effect<ReadonlyArray<SteerAttempt>, EffectOutboxError>;
   readonly listByCommandId: (
     commandId: CommandId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
@@ -355,6 +379,8 @@ export interface EffectOutboxV2Shape {
     readonly effectId: string;
     readonly workerId: string;
     readonly error: string;
+    /** Ends it as cancelled: a failed effect is kept for good and holds up worktree cleanup. */
+    readonly abandoned?: boolean;
   }) => Effect.Effect<boolean, EffectOutboxError>;
   readonly pruneSettled: Effect.Effect<number, EffectOutboxError>;
 }
@@ -639,6 +665,50 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             Effect.map((rows) => rows.map(({ effect_id }) => effect_id)),
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "list-unsettled-steers", cause }),
+            ),
+          ),
+      ),
+      steerAttempts: Effect.fn("EffectOutbox.steerAttempts")(
+        (threadId, messageIds) =>
+          // Naming every status lets SQLite seek (thread_id, status, effect_type) to the thread's
+          // steers instead of reading all of its effects. The few that match are sorted here.
+          sql<{
+            readonly attempt: number;
+            readonly message_id: MessageId;
+            readonly provider_turn_id: ProviderTurnId;
+            readonly status: OrchestrationEffectStatusV2;
+            readonly requeued: number;
+          }>`
+            SELECT
+              effect.rowid AS attempt,
+              json_extract(effect.payload_json, '$.messageId') AS message_id,
+              json_extract(effect.payload_json, '$.providerTurnId') AS provider_turn_id,
+              effect.status,
+              EXISTS (
+                SELECT 1 FROM orchestration_command_receipts AS receipt
+                WHERE receipt.command_id = ${STEER_FOLLOW_UP_COMMAND_PREFIX} || effect.effect_id
+              ) AS requeued
+            FROM orchestration_v2_effect_outbox AS effect
+            WHERE effect.thread_id = ${threadId}
+              AND effect.status IN ${sql.in(OrchestrationEffectStatusV2.literals)}
+              AND effect.effect_type = 'provider-turn.steer'
+              AND json_extract(effect.payload_json, '$.messageId') IN ${sql.in(messageIds)}
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.map((rows) =>
+              rows
+                .toSorted((left, right) => left.attempt - right.attempt)
+                .map((row) => ({
+                  messageId: row.message_id,
+                  providerTurnId: row.provider_turn_id,
+                  status: row.status,
+                  requeued: row.requeued === 1,
+                })),
+            ),
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "steer-attempts", cause }),
             ),
           ),
       ),
@@ -967,12 +1037,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
       ),
       fail: Effect.fn("EffectOutbox.fail")(
-        function* ({ effectId, workerId, error }) {
+        function* ({ effectId, workerId, error, abandoned }) {
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* sql<{ readonly effect_id: string }>`
             UPDATE orchestration_v2_effect_outbox
             SET
-              status = 'failed',
+              status = ${abandoned === true ? "cancelled" : "failed"},
               lease_owner = NULL,
               completed_at = ${now},
               updated_at = ${now},

@@ -631,6 +631,8 @@ export class ProviderAdapterEventStreamError extends Schema.TaggedError<Provider
 const ProviderAdapterFailureReason = Schema.Literals([
   "previous_turn_active",
   "attachment_unreadable",
+  /** The provider was asked, then lost before it answered, so it may have done it. */
+  "outcome_unknown",
 ]);
 export type ProviderAdapterFailureReason = typeof ProviderAdapterFailureReason.Type;
 
@@ -882,6 +884,11 @@ export type ProviderAdapterRealtimeEvent =
   | { readonly type: "error"; readonly threadId: string; readonly message: string }
   | { readonly type: "closed"; readonly threadId: string; readonly reason?: string };
 
+export interface ProviderAdapterRealtimeInitialItem {
+  readonly role: "user" | "assistant" | "developer";
+  readonly text: string;
+}
+
 /** A realtime voice conversation on a native thread; the client owns the media path. */
 export interface ProviderAdapterRealtime {
   /** Subscribed when this returns, so events after it reach the stream until the scope closes. */
@@ -894,9 +901,28 @@ export interface ProviderAdapterRealtime {
     readonly providerThreadId: string;
     readonly offerSdp: string;
     readonly voice: string;
+    /** Conversation so far, oldest first. The provider may reject it here or as an `error` event. */
+    readonly initialItems?: ReadonlyArray<ProviderAdapterRealtimeInitialItem>;
   }) => Effect.Effect<void, ProviderAdapterError>;
   readonly stop: (input: {
     readonly providerThreadId: string;
+  }) => Effect.Effect<void, ProviderAdapterError>;
+  /**
+   * Adds text to the live conversation. Codex's v3 voice lane drops the role and may speak the
+   * text, so the text itself has to say whose it is and what it is for.
+   */
+  readonly appendText?: (input: {
+    readonly providerThreadId: string;
+    readonly text: string;
+    readonly role?: ProviderAdapterRealtimeInitialItem["role"];
+  }) => Effect.Effect<void, ProviderAdapterError>;
+  /**
+   * Has the live conversation speak an update the user did not ask for. Fails with reason
+   * `outcome_unknown` when it may have been spoken; any other failure means it was not.
+   */
+  readonly appendSpeech?: (input: {
+    readonly providerThreadId: string;
+    readonly text: string;
   }) => Effect.Effect<void, ProviderAdapterError>;
 }
 

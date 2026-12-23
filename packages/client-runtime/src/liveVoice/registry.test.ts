@@ -415,6 +415,41 @@ describe("createLiveVoiceRegistry", () => {
     ]);
   });
 
+  it("leaves a check-in the server already spoke to the server", async () => {
+    const { registry, leg, emit } = setup();
+    await registry.start(request(environmentA, threadA));
+    const checkIn = (id: string, deliveredByServer?: boolean) => ({
+      handoffId: `subagent:${id}`,
+      kind: "checkin" as const,
+      text: `${id} completed.`,
+      done: true,
+      ...(deliveredByServer === undefined ? {} : { deliveredByServer }),
+    });
+    const checkIns = [checkIn("spoken", true), checkIn("refused", false), checkIn("older-server")];
+    const snapshot = (handoffs: typeof checkIns) =>
+      ({
+        type: "snapshot",
+        calls: [{ threadId: threadA, callId: "call-1", status: "active", handoffs }],
+      }) satisfies LiveVoiceEvent;
+    emit(
+      environmentA,
+      snapshot([]),
+      ...checkIns.map((update): LiveVoiceEvent => ({
+        type: "handoff",
+        threadId: threadA,
+        callId: "call-1",
+        ...update,
+      })),
+    );
+    // A reconnect replays every check-in in one snapshot.
+    emit(environmentA, snapshot(checkIns));
+    expect(
+      leg(environmentA, threadA).peer.sendRealtimeEvent.mock.calls.map(
+        ([message]) => JSON.parse(message).delegation_item_id,
+      ),
+    ).toEqual(["subagent:refused", "subagent:older-server"]);
+  });
+
   it("ends a call the server closed and reports why", async () => {
     const { registry, platform, leg, emit } = setup();
     await registry.start(request(environmentA, threadA));

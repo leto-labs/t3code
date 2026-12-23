@@ -106,6 +106,8 @@ const LiveVoiceHandoffFields = {
   /** Progress while the run works, then the result the call should speak. */
   text: Schema.String,
   done: Schema.Boolean,
+  /** The server gave this to the call, or may have, so a client that sends it too can make it speak twice. */
+  deliveredByServer: Schema.optional(Schema.Boolean),
 };
 
 export const LiveVoiceCallSnapshot = Schema.Struct({
