@@ -65,6 +65,7 @@ import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrat
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import {
   isDelegatedAppThread,
+  isDelegatedChildThread,
   OrchestrationV2SearchThreadError,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2DispatchCommandError,
@@ -174,6 +175,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import type * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
@@ -1924,19 +1926,33 @@ const shellReads = new WeakMap<
   ShellRead
 >();
 
+// Rows each connection read with `getThreadFamily`. It shows them, and its shell stream carries
+// their changes, though its snapshot left them out.
+const familyThreadIds = new WeakMap<Rpc.ServerClient, Set<ThreadId>>();
+const familyThreadIdsOf = (client: Rpc.ServerClient) => {
+  const existing = familyThreadIds.get(client);
+  if (existing !== undefined) return existing;
+  const ids = new Set<ThreadId>();
+  familyThreadIds.set(client, ids);
+  return ids;
+};
+
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
-  function* (input: {
-    readonly afterSequence?: number;
-    readonly eventLogId?: string;
-    readonly httpSnapshotFallback?: true;
-    readonly knownProjectIdentities?: string;
-    readonly requestCompletionMarker?: boolean;
-    readonly omitIdleSubagents?: boolean;
-    readonly omitOlderSettled?: boolean;
-    readonly compactShell?: boolean;
-    readonly compactIds?: boolean;
-    readonly acceptShellDeltas?: boolean;
-  }) {
+  function* (
+    input: {
+      readonly afterSequence?: number;
+      readonly eventLogId?: string;
+      readonly httpSnapshotFallback?: true;
+      readonly knownProjectIdentities?: string;
+      readonly requestCompletionMarker?: boolean;
+      readonly omitIdleSubagents?: boolean;
+      readonly omitOlderSettled?: boolean;
+      readonly compactShell?: boolean;
+      readonly compactIds?: boolean;
+      readonly acceptShellDeltas?: boolean;
+    },
+    readThreadIds: ReadonlySet<string> = new Set(),
+  ) {
     const sql = yield* SqlClient.SqlClient;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -2277,6 +2293,12 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
                   projectEnrichment,
                 ),
               ),
+              {
+                omitIdleSubagents: input.omitIdleSubagents === true,
+                acceptShellDeltas: input.acceptShellDeltas === true,
+                isDelegated: (threadId) => subagentThreadIds.has(threadId),
+                readsRow: (threadId) => readThreadIds.has(threadId),
+              },
             ),
           )
         : stream;
@@ -3237,11 +3259,21 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
       },
     );
     return OrchestrationReadWsRpcGroup.of({
-      [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input) =>
-        readOmittableShellRows(
-          { location: "active", familyOf: input.threadId },
-          "Failed to load the thread family",
-        ).pipe(
+      [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input, { client }) =>
+        Effect.suspend(() => {
+          // Before the read, so no later change to the opened thread is held back.
+          familyThreadIdsOf(client).add(input.threadId);
+          return readOmittableShellRows(
+            { location: "active", familyOf: input.threadId },
+            "Failed to load the thread family",
+          );
+        }).pipe(
+          Effect.tap(({ threads }) =>
+            Effect.sync(() => {
+              const ids = familyThreadIdsOf(client);
+              for (const thread of threads) if (isDelegatedChildThread(thread)) ids.add(thread.id);
+            }),
+          ),
           Effect.map((family) => ({
             ...family,
             ...(input.compactShell === true ? { compactShell: true as const } : {}),
@@ -3358,8 +3390,8 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
           ),
         );
       },
-      [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input) =>
-        Stream.unwrap(subscribeOrchestrationV2Shell(input)),
+      [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input, { client }) =>
+        Stream.unwrap(subscribeOrchestrationV2Shell(input, familyThreadIdsOf(client))),
       [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
         Stream.unwrap(
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(

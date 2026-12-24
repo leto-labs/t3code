@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2StoredEvent,
   isDelegatedAppThread,
+  isDelegatedChildThread,
   isListedThreadLineage,
   isLiveSubagentShell,
   isMovedThreadId,
@@ -220,11 +221,22 @@ function buildActiveShellSnapshot(input: {
 
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
-  "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
+  "id" | "projectId" | "lineage" | "delegatedFrom" | "settledOverride" | "settledAt" | "pinnedAt"
 > & {
-  readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
   readonly hasRemoteTasks?: boolean;
 };
+
+/**
+ * A delegated task with no parent here, so a client that cannot place it lists it on its own. Idle
+ * ones leave opted-in snapshots, and none counts as the user's settled thread. `guardShellChains`
+ * holds back the updates of one left out until it wakes, is pinned, or the client reads it.
+ */
+const isUnpinnedDelegate = (
+  row: Pick<OrchestrationV2ThreadShell, "lineage" | "delegatedFrom" | "pinnedAt">,
+): boolean =>
+  row.lineage.relationshipToParent !== "subagent" &&
+  row.pinnedAt == null &&
+  isDelegatedChildThread(row);
 
 /**
  * What a subscriber's trims read across every active row. Computed from full shells or from the
@@ -242,15 +254,20 @@ interface ShellTrimFacts {
   /** Undefined when no thread is settled, so none is older. */
   readonly olderSettledBeforeMs: number | undefined;
   readonly olderSettledCounts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
+  readonly delegatedCounts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
 const NEWEST_SETTLED_KEPT = 25;
+
+const projectCounts = (counts: ReadonlyMap<ProjectId, number>) =>
+  Array.from(counts, ([projectId, count]) => ({ projectId, count }));
 
 /** With fewer than 25 settled, the oldest one is the cut, so nothing is older. */
 function newestSettledCutMs(rows: ReadonlyArray<ShellTrimRow>): number | undefined {
   const settledTimes = rows
     .flatMap((row) =>
       isListedThreadLineage(row.lineage) &&
+      !isUnpinnedDelegate(row) &&
       row.settledOverride === "settled" &&
       row.settledAt !== null
         ? [DateTime.toEpochMillis(row.settledAt)]
@@ -264,13 +281,17 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const subagentParentIds = new Set<string>();
   const subagentThreadIds = new Set<string>();
   const remoteTaskParentIds = new Set<string>();
+  const delegatedCounts = new Map<ProjectId, number>();
   for (const row of rows) {
     if (row.hasRemoteTasks === true) remoteTaskParentIds.add(row.id);
     if (row.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(row.id);
       if (row.lineage.parentThreadId) subagentParentIds.add(row.lineage.parentThreadId);
-    } else if (row.delegatedFrom != null) {
+    } else if (isDelegatedChildThread(row)) {
       subagentThreadIds.add(row.id);
+      if (isListedThreadLineage(row.lineage)) {
+        delegatedCounts.set(row.projectId, (delegatedCounts.get(row.projectId) ?? 0) + 1);
+      }
     }
   }
   const olderSettledBeforeMs = newestSettledCutMs(rows);
@@ -293,7 +314,8 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
     remoteTaskParentIds,
     nestedSubagentAncestorIds,
     olderSettledBeforeMs,
-    olderSettledCounts: Array.from(counts, ([projectId, count]) => ({ projectId, count })),
+    olderSettledCounts: projectCounts(counts),
+    delegatedCounts: projectCounts(delegatedCounts),
   };
 }
 
@@ -343,8 +365,16 @@ function omitIdleSubagentShellsWith(
       isLiveSubagentShell(thread) ||
       facts.remoteTaskParentIds.has(thread.id),
   );
-  return threads.filter(
+  const withoutIdleSubagents = threads.filter(
     (thread) => thread.lineage.relationshipToParent !== "subagent" || kept.has(thread.id),
+  );
+  const ancestorIds = hiddenChildAncestorIds(withoutIdleSubagents);
+  return withoutIdleSubagents.filter(
+    (thread) =>
+      !isUnpinnedDelegate(thread) ||
+      isLiveSubagentShell(thread) ||
+      ancestorIds.has(thread.id) ||
+      facts.remoteTaskParentIds.has(thread.id),
   );
 }
 
@@ -358,6 +388,7 @@ function omitOlderSettledShellsWith(
     ShellTrimFacts,
     | "olderSettledBeforeMs"
     | "olderSettledCounts"
+    | "delegatedCounts"
     | "remoteTaskParentIds"
     | "nestedSubagentAncestorIds"
   >,
@@ -386,6 +417,7 @@ function omitOlderSettledShellsWith(
       before: DateTime.formatIso(DateTime.makeUnsafe(beforeMs)),
       asOfSequence: input.snapshotSequence,
       counts: facts.olderSettledCounts,
+      ...(facts.delegatedCounts.length > 0 && { delegatedCounts: facts.delegatedCounts }),
     },
   };
 }
@@ -471,24 +503,20 @@ function selectSubscriberThreads(
     const cutMs = entry.lineage.workflowStep === true ? stepBeforeMs : beforeMs;
     return cutMs !== undefined && isOlderSettledThreadShell(asListed(entry), cutMs);
   };
-  const ids = index.flatMap((entry) =>
-    entry.lineage.relationshipToParent === "subagent"
-      ? keptSubagentIds.has(entry.id)
-        ? [entry.id]
-        : []
-      : !options.omitOlderSettled ||
-          !isOlderSettled(entry) ||
-          entry.pinnedAt != null ||
-          isMovedThreadId(entry.id) ||
-          entry.snoozedUntil != null ||
-          entry.mayBeLive ||
-          entry.hasRemoteTasks ||
-          ancestorIds.has(entry.id) ||
-          facts.nestedSubagentAncestorIds.has(entry.id)
-        ? [entry.id]
-        : [],
-  );
-  return { facts, ids };
+  const keeps = (entry: ActiveShellIndexEntry): boolean => {
+    if (entry.lineage.relationshipToParent === "subagent") return keptSubagentIds.has(entry.id);
+    if (entry.mayBeLive || entry.hasRemoteTasks || ancestorIds.has(entry.id)) return true;
+    if (options.omitIdleSubagents && isUnpinnedDelegate(entry)) return false;
+    return (
+      facts.nestedSubagentAncestorIds.has(entry.id) ||
+      !options.omitOlderSettled ||
+      !isOlderSettled(entry) ||
+      entry.pinnedAt != null ||
+      isMovedThreadId(entry.id) ||
+      entry.snoozedUntil != null
+    );
+  };
+  return { facts, ids: index.filter(keeps).map((entry) => entry.id) };
 }
 
 /**
@@ -575,6 +603,7 @@ export const loadOlderSettledThreadsPage = Effect.fn("ShellStream.loadOlderSettl
       {
         readonly threadIds: ReadonlyArray<ThreadId>;
         readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
+        readonly threadCounts?: ReadonlyArray<OrchestrationV2OlderSettledCount>;
       },
       E1
     >;
@@ -602,6 +631,7 @@ export const loadOlderSettledThreadsPage = Effect.fn("ShellStream.loadOlderSettl
       snapshotSequence: read.snapshotSequence,
       threads: threads.toSorted((left, right) => order.get(left.id)! - order.get(right.id)!),
       counts: read.listed.counts,
+      ...(read.listed.threadCounts !== undefined && { threadCounts: read.listed.threadCounts }),
     };
   },
 );
@@ -1235,13 +1265,27 @@ function holdSnapshot(state: ShellChainState, snapshot: OrchestrationV2ShellSnap
   );
 }
 
+interface ShellChainGuardOptions {
+  /** Whether the subscriber's snapshots leave out idle delegated tasks. */
+  readonly omitIdleSubagents?: boolean;
+  readonly acceptShellDeltas?: boolean;
+  /** Whether a root is itself a delegated task, so a snapshot may have left it out. */
+  readonly isDelegated?: (threadId: string) => boolean;
+  /** Whether the client read a row its shell left out, and follows it through this stream. */
+  readonly readsRow?: (threadId: string) => boolean;
+}
+
 /**
  * Clients commit a cursor per delta, so a live child goes out only after its walk's rows, else a
  * snapshot (which holds every live chain) replaces it. Runs after the live buffer, which can move a
- * parent after its child. A resumed stream knows only rows it sent, and trusts the root.
+ * parent after its child. A resumed stream knows only rows it sent, and trusts any root but a
+ * delegated task's; one snapshot settles whether the client holds those.
  */
 export const guardShellChains =
-  <E2, R2>(loadSnapshot: Effect.Effect<OrchestrationV2ShellSnapshot, E2, R2>) =>
+  <E2, R2>(
+    loadSnapshot: Effect.Effect<OrchestrationV2ShellSnapshot, E2, R2>,
+    options: ShellChainGuardOptions = {},
+  ) =>
   <E, R>(stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>) =>
     stream.pipe(
       Stream.mapAccumArrayEffect(
@@ -1254,6 +1298,16 @@ export const guardShellChains =
         (state, items) =>
           Effect.gen(function* () {
             const sent: Array<OrchestrationV2ShellStreamItem> = [];
+            const sendSnapshot = Effect.map(loadSnapshot, (snapshot) => {
+              holdSnapshot(state, snapshot);
+              sent.push({ kind: "snapshot", snapshot });
+            });
+            const leavesOut = (thread: OrchestrationV2ThreadShell) =>
+              options.omitIdleSubagents !== false &&
+              isUnpinnedDelegate(thread) &&
+              !isLiveSubagentShell(thread) &&
+              !state.held.has(thread.id) &&
+              options.readsRow?.(thread.id) !== true;
             for (const item of items) {
               if (item.kind === "snapshot") {
                 if (item.resolvedRepositoryIdentityRoots === undefined) {
@@ -1269,17 +1323,28 @@ export const guardShellChains =
                 if (item.location !== "active") {
                   state.held.delete(thread.id);
                 } else {
+                  if (leavesOut(thread)) {
+                    // A resumed client may still hold the row from before, as live.
+                    if (!state.complete) yield* sendSnapshot;
+                    if (item.sequence <= state.coveredThrough) continue;
+                    if (leavesOut(thread)) {
+                      if (options.acceptShellDeltas === true) {
+                        sent.push({ kind: "cursor", sequence: item.sequence });
+                      }
+                      continue;
+                    }
+                  }
                   const missing = needsChain(thread)
                     ? firstMissingAncestor(thread, state.held)
                     : undefined;
                   if (
                     missing !== undefined &&
                     !state.absent.has(missing) &&
-                    (state.complete || missing !== thread.lineage.rootThreadId)
+                    (state.complete ||
+                      missing !== thread.lineage.rootThreadId ||
+                      options.isDelegated?.(missing) === true)
                   ) {
-                    const snapshot = yield* loadSnapshot;
-                    holdSnapshot(state, snapshot);
-                    sent.push({ kind: "snapshot", snapshot });
+                    yield* sendSnapshot;
                     if (item.sequence <= state.coveredThrough) continue;
                   }
                   state.held.set(thread.id, nextInWalk(thread));

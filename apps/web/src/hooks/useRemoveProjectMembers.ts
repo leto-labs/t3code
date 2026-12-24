@@ -1,8 +1,9 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import { countProjectRemoval } from "@t3tools/client-runtime/state/projects";
 import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
 import { useGT, useMessages } from "gt-react";
+import { useRef } from "react";
 
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
@@ -10,9 +11,9 @@ import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { SidebarProjectGroupMember, SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 import { readThreadShells, waitForProjectRemoval } from "../state/entities";
-import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { projectEnvironment } from "../state/projects";
 import { environmentShell } from "../state/shell";
+import { olderSettledThreads } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import {
   checkProjectAccess,
@@ -30,34 +31,42 @@ export function useRemoveProjectMembers() {
   const deleteProject = useOrchestrationCommand(projectEnvironment.delete, {
     reportFailure: false,
   });
+  const countingRef = useRef(false);
 
   return async (
     members: ReadonlyArray<SidebarProjectGroupMember>,
     group: Pick<SidebarProjectSnapshot, "displayName" | "memberProjects">,
     allMembers: ReadonlyArray<SidebarProjectGroupMember>,
   ): Promise<boolean> => {
+    if (countingRef.current) return false;
     if (checkProjectAccess(members, gt`Failed to remove project`, resolveMessage)) return false;
     const api = readLocalApi();
     if (!api) return false;
 
     const hasOtherMembers = group.memberProjects.length < allMembers.length;
     const threads = readThreadShells();
-    const { projectThreads, isWholeGroup, confirmationMessage, confirmedThreads } =
-      planProjectRemoval(
-        {
-          members,
-          groupMemberCount: group.memberProjects.length,
-          hasOtherMembers,
-          displayName: group.displayName,
-          threads,
-          unloadedThreadCount: readUnloadedThreadCount(members, threads),
-          snapshotSequence: (environmentId) =>
-            shellSnapshotSequence(
-              appAtomRegistry.get(environmentShell.stateValueAtom(environmentId)),
-            ),
-        },
-        resolveMessage,
-      );
+    countingRef.current = true;
+    const counted = await countProjectRemoval(
+      {
+        members,
+        groupMemberCount: group.memberProjects.length,
+        hasOtherMembers,
+        displayName: group.displayName,
+        threads,
+        snapshotSequence: (environmentId) =>
+          shellSnapshotSequence(
+            appAtomRegistry.get(environmentShell.stateValueAtom(environmentId)),
+          ),
+      },
+      () => olderSettledThreads.countThreads(appAtomRegistry, members, threads),
+      resolveMessage,
+    );
+    countingRef.current = false;
+    if (counted._tag === "Failure") {
+      reportProjectFailure(gt`Failed to remove project`, counted, resolveMessage);
+      return false;
+    }
+    const { projectThreads, isWholeGroup, confirmationMessage, deletions } = counted.value;
     const confirmed = await settlePromise(() =>
       api.dialogs.confirm(confirmationMessage, { variant: "destructive" }),
     );
@@ -73,20 +82,13 @@ export function useRemoveProjectMembers() {
             member.environmentId === candidate.environmentId && member.id === candidate.id,
         ),
     );
-    for (const member of members) {
+    for (const { member, input } of deletions) {
       if (checkProjectAccess([member], gt`Failed to remove project`, resolveMessage)) return false;
       const memberThreads = projectThreads.filter(
         (thread) => thread.environmentId === member.environmentId && thread.projectId === member.id,
       );
       const result = mapAtomCommandResult(
-        await deleteProject({
-          environmentId: member.environmentId,
-          input: {
-            projectId: member.id,
-            force: true,
-            ...confirmedThreads(member),
-          },
-        }),
+        await deleteProject({ environmentId: member.environmentId, input }),
         () => undefined,
       );
       if (result._tag === "Failure") {
