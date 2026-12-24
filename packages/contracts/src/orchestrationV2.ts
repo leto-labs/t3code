@@ -3036,6 +3036,13 @@ export function getManagedLaunchParent(thread: {
   };
 }
 
+/**
+ * A task a linked environment delegated here. Lists leave it out unless the user pinned it, whatever
+ * became of its parent. Managed launches are not checked: one without a parent is a top-level thread.
+ */
+export const isDelegatedChildThread = (thread: { readonly delegatedFrom?: unknown }): boolean =>
+  thread.delegatedFrom != null;
+
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -3255,8 +3262,8 @@ export function isLiveSubagentShell(
 
 /**
  * A settled top-level thread settled before `beforeMs`. Shells that omit older settled threads
- * count every such thread, so the server and clients share this one rule. A task delegated from a
- * linked environment never is: only the client knows whether it lists it under its parent.
+ * count every such thread, so the server and clients share this one rule. A delegated task never
+ * is: lists leave it out, and snapshots always hold a pinned one.
  */
 export function isOlderSettledThreadShell(
   thread: Pick<
@@ -3267,7 +3274,7 @@ export function isOlderSettledThreadShell(
 ): boolean {
   return (
     isListedThreadLineage(thread.lineage) &&
-    thread.delegatedFrom == null &&
+    !isDelegatedChildThread(thread) &&
     thread.settledOverride === "settled" &&
     thread.settledAt !== null &&
     DateTime.toEpochMillis(thread.settledAt) < beforeMs
@@ -3289,6 +3296,11 @@ export const OrchestrationV2OlderSettledThreads = Schema.Struct({
   before: IsoDateTime,
   asOfSequence: NonNegativeInt,
   counts: Schema.Array(OrchestrationV2OlderSettledCount),
+  /**
+   * Every delegated task per project, sent or not. No page lists one, but removing its project
+   * deletes it. Absent when there is none, and from servers whose snapshots hold them all.
+   */
+  delegatedCounts: Schema.optionalKey(Schema.Array(OrchestrationV2OlderSettledCount)),
 });
 export type OrchestrationV2OlderSettledThreads = typeof OrchestrationV2OlderSettledThreads.Type;
 
@@ -5008,8 +5020,9 @@ export const OrchestrationV2SubscribeShellInput = Schema.Struct({
   knownProjectIdentities: Schema.optionalKey(Schema.String),
   requestCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
-   * Snapshots leave out idle subagent children; read them with `getThreadFamily`. Send only to
-   * servers that advertise `shellThreadFamilies`.
+   * Snapshots leave out idle subagent children and unpinned idle delegated tasks; read them with
+   * `getThreadFamily`. Updates to such a task wait until it wakes, is pinned, or is read. Send only
+   * to servers that advertise `shellThreadFamilies`.
    */
   omitIdleSubagents: Schema.optionalKey(Schema.Boolean),
   /**
@@ -5125,6 +5138,11 @@ export const OrchestrationV2OlderSettledThreadsPage = withCompactShellWire(
     snapshotSequence: NonNegativeInt,
     threads: Schema.Array(OrchestrationV2ThreadShell),
     counts: Schema.Array(OrchestrationV2OlderSettledCount),
+    /**
+     * Only for `limit: 0` with `projectIds`: every active thread that is no subagent, side chat or
+     * workflow step, whatever its state. A removal confirms this total; a project without one has 0.
+     */
+    threadCounts: Schema.optionalKey(Schema.Array(OrchestrationV2OlderSettledCount)),
     compactShell: CompactShellMarker,
     idTable: IdTableMarker,
   }),

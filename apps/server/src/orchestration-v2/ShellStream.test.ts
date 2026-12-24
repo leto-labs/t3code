@@ -7,6 +7,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   EnvironmentId,
+  isLiveSubagentShell,
   OrchestrationV2ShellStreamItem as ShellStreamItemSchema,
   ProjectId,
   ProviderInstanceId,
@@ -190,6 +191,40 @@ describe("omitIdleSubagentShells", () => {
       ...overrides,
     });
 
+  const delegatedFrom = {
+    environmentId: EnvironmentId.make("env-remote-peer"),
+    threadId: ThreadId.make("remote-parent"),
+    title: "Remote parent",
+  };
+  /** The snapshot a subscriber gets when the store's index picks which shells to read. */
+  const loadTrimmed = Effect.fnUntraced(function* (
+    threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+  ) {
+    return yield* loadSubscriberShellSnapshot({
+      sql: yield* SqlClient.SqlClient,
+      listShellIndex: Effect.succeed(
+        threads.map((thread) => ({
+          ...thread,
+          pinnedAt: thread.pinnedAt ?? null,
+          mayBeLive: isLiveSubagentShell(thread),
+          hasRemoteTasks: thread.id === "remote-tasks",
+        })),
+      ),
+      readThreads: (threadIds) =>
+        Effect.succeed(
+          Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 1,
+            threads: threads.filter((thread) => threadIds?.includes(thread.id) ?? true),
+            archivedThreads: [],
+          }),
+        ),
+      listProjects: Effect.succeed([]),
+      latestSequence: Effect.succeed(1),
+      options: { omitIdleSubagents: true, omitOlderSettled: false },
+    });
+  });
+
   it("drops idle children and dormant chains but keeps live ones and the chains above them", () => {
     const threads = [
       row("root", null),
@@ -227,61 +262,69 @@ describe("omitIdleSubagentShells", () => {
   });
 
   it.effect(
-    "filters cross-host delegatedFrom transcript churn without omitting them from top-level rows",
+    "drops idle delegated tasks but keeps live, asking, pinned and remote-task ones, and those above a kept child",
     () =>
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const root = row("root", null);
-        const delegated = row("remote-child", null, {
-          delegatedFrom: {
-            environmentId: EnvironmentId.make("env-remote-peer"),
-            threadId: ThreadId.make("remote-parent"),
-            title: "Remote parent",
-          },
+        const request = (userOnly?: true) => ({
+          id: "request" as never,
+          kind: "user_input" as const,
+          createdAt: DateTime.makeUnsafe(0),
+          ...(userOnly && { userOnly }),
         });
+        const threads = [
+          row("orchestrator", null),
+          row("idle", null, { delegatedFrom }),
+          row("idle-managed", null, { delegatedFrom, managedChild: true }),
+          row("running", null, { delegatedFrom, activityRunStatus: "running" }),
+          row("queued", null, { delegatedFrom, status: "queued" }),
+          row("asking", null, { delegatedFrom, pendingRuntimeRequest: request() }),
+          row("link-card", null, { delegatedFrom, pendingRuntimeRequest: request(true) }),
+          row("background", null, {
+            delegatedFrom,
+            pendingBackgroundTasks: [{ kind: "command" } as never],
+          }),
+          row("pinned", null, { delegatedFrom, pinnedAt: DateTime.makeUnsafe(0) }),
+          row("above-live", null, { delegatedFrom }),
+          row("live-child", "above-live", { activityRunStatus: "running" }),
+          row("above-idle", null, { delegatedFrom }),
+          row("idle-child", "above-idle"),
+          // Grandchildren at rest keep no task: nothing below it can need the user.
+          row("above-dormant", null, { delegatedFrom }),
+          row("dormant", "above-dormant"),
+          row("dormant-child", "dormant"),
+        ];
+        const kept = [
+          "orchestrator",
+          "running",
+          "queued",
+          "asking",
+          "link-card",
+          "background",
+          "pinned",
+          "above-live",
+          "live-child",
+        ];
+        expect(omitIdleSubagentShells(threads).map((thread) => thread.id)).toEqual(kept);
+
+        // Only the store's index knows remote tasks; the rest is trimmed the same through it.
+        const { snapshot } = yield* loadTrimmed([
+          ...threads,
+          row("remote-tasks", null, { delegatedFrom }),
+        ]);
+        expect(snapshot.threads.map((thread) => thread.id)).toEqual([...kept, "remote-tasks"]);
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect(
+    "filters cross-host delegatedFrom transcript churn for idle tasks a snapshot leaves out",
+    () =>
+      Effect.gen(function* () {
+        const root = row("root", null);
+        const delegated = row("remote-child", null, { delegatedFrom });
         const managed = row("managed", "root", { managedChild: true });
         const sealed = row("sealed-managed", "root");
-        const threads = [root, delegated, managed, sealed];
-        const result = yield* loadSubscriberShellSnapshot({
-          sql,
-          listShellIndex: Effect.succeed(
-            threads.map((thread) => ({
-              id: thread.id,
-              projectId: thread.projectId,
-              lineage: thread.lineage,
-              ...(thread.delegatedFrom === undefined
-                ? {}
-                : { delegatedFrom: thread.delegatedFrom }),
-              pinnedAt: thread.pinnedAt ?? null,
-              snoozedUntil: thread.snoozedUntil ?? null,
-              settledOverride: thread.settledOverride ?? null,
-              settledAt: thread.settledAt ?? null,
-              ...(thread.managedChild === true ? { managedChild: true as const } : {}),
-              mayBeLive: false,
-              hasRemoteTasks: false,
-            })),
-          ),
-          readThreads: (threadIds) =>
-            Effect.succeed(
-              Effect.succeed({
-                schemaVersion: 1,
-                snapshotSequence: 1,
-                threads:
-                  threadIds === undefined
-                    ? threads
-                    : threads.filter((thread) => threadIds.includes(thread.id)),
-                archivedThreads: [],
-              }),
-            ),
-          listProjects: Effect.succeed([]),
-          latestSequence: Effect.succeed(1),
-          options: { omitIdleSubagents: true, omitOlderSettled: false },
-        });
-        expect(result.snapshot.threads.map((thread) => thread.id)).toEqual([
-          "root",
-          "remote-child",
-          "managed",
-        ]);
+        const result = yield* loadTrimmed([root, delegated, managed, sealed]);
+        expect(result.snapshot.threads.map((thread) => thread.id)).toEqual(["root", "managed"]);
         expect(result.subagentThreadIds.has("remote-child")).toBe(true);
         expect(
           shouldPublishShellApplicationEvent(
@@ -394,6 +437,7 @@ describe("guardShellChains", () => {
   const run = (
     items: ReadonlyArray<OrchestrationV2ShellStreamItem>,
     current: ReadonlyArray<OrchestrationV2ThreadShell> = [root, upper, middle, child, direct],
+    options?: Parameters<typeof guardShellChains>[1],
   ) =>
     Effect.gen(function* () {
       let loads = 0;
@@ -403,6 +447,7 @@ describe("guardShellChains", () => {
             loads++;
             return snapshotOf(120, current).snapshot;
           }),
+          options,
         ),
         Stream.runCollect,
       );
@@ -461,6 +506,106 @@ describe("guardShellChains", () => {
         loads: 1,
         sent: ["snapshot@4", "thread.removed", "snapshot@120", "child@121"],
       });
+    }),
+  );
+
+  const idle = {
+    ...thread("remote", null),
+    delegatedFrom: {
+      environmentId: EnvironmentId.make("env-remote-peer"),
+      threadId: ThreadId.make("remote-parent"),
+      title: "Remote parent",
+    },
+  };
+  const helper = thread("helper", "remote", true);
+  const childOfTask = { ...helper, lineage: { ...helper.lineage, rootThreadId: idle.id } };
+  const settled = {
+    ...idle,
+    settledOverride: "settled" as const,
+    settledAt: DateTime.makeUnsafe(0),
+  };
+
+  it.effect(
+    "sends a delegated task its snapshot left out once it wakes, is pinned, or a child of it does",
+    () =>
+      Effect.gen(function* () {
+        const before = snapshotOf(4, omitIdleSubagentShells([root, idle]));
+        expect(before.snapshot.threads).toEqual([root]);
+        for (const woken of [
+          { ...idle, activityRunStatus: "running" as const },
+          { ...idle, pinnedAt: DateTime.makeUnsafe(0) },
+        ]) {
+          expect(yield* run([before, updated(woken, 5), updated(childOfTask, 6)])).toEqual({
+            loads: 0,
+            sent: ["snapshot@4", "remote@5", "helper@6"],
+          });
+        }
+        // Its own subagent wakes first: the snapshot in its place holds the task above it.
+        const current = omitIdleSubagentShells([root, idle, childOfTask]);
+        expect(current.map((row) => row.id)).toEqual(["root", "remote", "helper"]);
+        expect(
+          yield* run([before, updated(childOfTask, 5), updated(childOfTask, 121)], current),
+        ).toEqual({
+          loads: 1,
+          sent: ["snapshot@4", "snapshot@120", "helper@121"],
+        });
+      }),
+  );
+
+  it.effect(
+    "holds back an idle delegated task its snapshot left out, until the client holds it",
+    () =>
+      Effect.gen(function* () {
+        const before = snapshotOf(4, omitIdleSubagentShells([root, idle]));
+        const live = { ...idle, activityRunStatus: "running" as const };
+        expect(yield* run([before, updated(settled, 5)])).toEqual({
+          loads: 0,
+          sent: ["snapshot@4"],
+        });
+        // The cursor moves on, so a resume or an optimistic change does not wait for the update.
+        expect(
+          yield* run([before, updated(settled, 5)], undefined, { acceptShellDeltas: true }),
+        ).toEqual({ loads: 0, sent: ["snapshot@4", "cursor"] });
+        // A row the client got here, in a snapshot, or from a family read follows every change.
+        expect(yield* run([before, updated(live, 5), updated(settled, 6)])).toEqual({
+          loads: 0,
+          sent: ["snapshot@4", "remote@5", "remote@6"],
+        });
+        expect(yield* run([snapshotOf(4, [root, live]), updated(settled, 5)])).toEqual({
+          loads: 0,
+          sent: ["snapshot@4", "remote@5"],
+        });
+        expect(
+          yield* run([before, updated(settled, 5)], undefined, {
+            readsRow: (threadId) => threadId === idle.id,
+          }),
+        ).toEqual({ loads: 0, sent: ["snapshot@4", "remote@5"] });
+        // Subscribers whose snapshots hold every delegated task keep getting them.
+        expect(
+          yield* run([before, updated(settled, 5)], undefined, { omitIdleSubagents: false }),
+        ).toEqual({ loads: 0, sent: ["snapshot@4", "remote@5"] });
+      }),
+  );
+
+  it.effect("settles with one snapshot what a resumed client holds of delegated tasks", () =>
+    Effect.gen(function* () {
+      const isDelegated = (threadId: string) => threadId === idle.id;
+      // The client may hold the task as live from before it dropped, or not at all.
+      expect(yield* run([updated(settled, 5), updated(settled, 121)], [root])).toEqual({
+        loads: 1,
+        sent: ["snapshot@120"],
+      });
+      // Its subagent wakes while the task stays at rest, which no snapshot of this client held. The
+      // snapshot brings the task along; an ordinary root is still trusted.
+      const current = omitIdleSubagentShells([root, idle, childOfTask, direct]);
+      expect(current.map((row) => row.id)).toEqual(["root", "remote", "helper", "direct"]);
+      expect(
+        yield* run(
+          [updated(direct, 4), updated(childOfTask, 5), updated(childOfTask, 121)],
+          current,
+          { isDelegated },
+        ),
+      ).toEqual({ loads: 1, sent: ["direct@4", "snapshot@120", "helper@121"] });
     }),
   );
 
@@ -538,6 +683,30 @@ describe("omitOlderSettledShells", () => {
         { projectId: "project-b", count: 1 },
       ],
     });
+  });
+
+  it("neither keeps nor counts settled delegated tasks in place of the user's own threads", () => {
+    const delegatedFrom = {
+      environmentId: EnvironmentId.make("env-remote-peer"),
+      threadId: ThreadId.make("remote-parent"),
+      title: "Remote parent",
+    };
+    // Settled after every one of the user's threads, and long before them.
+    const delegates = Array.from({ length: 30 }, (_, index) => [
+      row(`task-${index}`, 0, { delegatedFrom }),
+      row(`old-task-${index}`, 50, { delegatedFrom }),
+    ]).flat();
+    const own = [...newest, row("old", 30)];
+    const result = omit([...delegates, ...own]);
+    // Counted apart, so removing the project can name them.
+    expect(result.olderSettled).toEqual({
+      ...omit(own).olderSettled,
+      delegatedCounts: [{ projectId: "project-a", count: 60 }],
+    });
+    expect(result.olderSettled.counts).toEqual([{ projectId: "project-a", count: 1 }]);
+    const kept = new Set<string>(result.threads.map((thread) => thread.id));
+    expect(newest.every((thread) => kept.has(thread.id))).toBe(true);
+    expect(kept.has("old")).toBe(false);
   });
 
   it("keeps older rows that are snoozed, live, or above a kept subagent or side chat, and still counts them", () => {

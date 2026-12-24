@@ -5,7 +5,11 @@ import {
   pickableProjectGroups,
   type ProjectGroup,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import {
+  countProjectRemoval,
+  type ProjectRemovalPlan,
+} from "@t3tools/client-runtime/state/projects";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   runAtomCommand,
   squashAtomCommandFailure,
@@ -16,7 +20,7 @@ import {
   shellSnapshotSequence,
 } from "@t3tools/client-runtime/state/shell";
 import { msg, plural, part } from "gt-i18n";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 
@@ -25,7 +29,7 @@ import type { AddProjectRoutes, SettingsRoutes } from "../../routes.ts";
 import { environmentPresentations, environmentShell } from "../../state/environments.ts";
 import { projectEnvironment, projectGroupsAtom } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentThreadShells, readUnloadedThreadCount } from "../../state/threads.ts";
+import { environmentThreadShells, olderSettledThreads } from "../../state/threads.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import {
   ActionRow,
@@ -117,7 +121,6 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
   const navigation = useNavigation<Navigation>();
   const m = useMessages();
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
-  const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
   const members = props.group.members.map((member) => member.project);
   const displayName = deriveProjectGroupLabel({
     groupKey: props.group.key,
@@ -139,17 +142,19 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
   );
 
   const runAll = async (
-    targets: ReadonlyArray<EnvironmentProject>,
-    action: (member: EnvironmentProject) => Promise<AtomCommandResult<unknown, unknown>>,
+    steps: ReadonlyArray<{
+      readonly title: string;
+      readonly run: () => Promise<AtomCommandResult<unknown, unknown>>;
+    }>,
   ) => {
     if (pending) return false;
     setPending(true);
     setError(null);
-    for (const member of targets) {
-      const failure = failureText(await action(member));
+    for (const { title, run } of steps) {
+      const failure = failureText(await run());
       if (failure !== null) {
         setPending(false);
-        setError(`${member.title}: ${failure}`);
+        setError(`${title}: ${failure}`);
         return false;
       }
     }
@@ -161,44 +166,69 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
     readonly pinned?: boolean;
     readonly archived?: boolean;
   }) =>
-    runAll(members, (member) =>
-      runAtomCommand(appAtomRegistry, projectEnvironment.update, {
-        environmentId: member.environmentId,
-        input: { projectId: member.id, ...input },
-      }),
-    );
-  const plan = (targets: ReadonlyArray<EnvironmentProject>) =>
-    planProjectRemoval(
-      {
-        members: targets.map((member) => ({ ...member, environmentLabel: labelOf(member) })),
-        groupMemberCount: members.length,
-        hasOtherMembers: false,
-        displayName,
-        threads,
-        unloadedThreadCount: readUnloadedThreadCount(targets, threads),
-        snapshotSequence: (environmentId) =>
-          shellSnapshotSequence(
-            appAtomRegistry.get(environmentShell.stateValueAtom(environmentId)),
-          ),
-      },
-      m,
-    );
-  // The plan each row was armed with: later renders may hold threads its prompt never counted.
-  const armedRemovals = useRef(new Map<string, ReturnType<typeof plan>>());
-  const removalRow = (key: string, targets: ReadonlyArray<EnvironmentProject>) => {
-    const removal = plan(targets);
-    return {
-      confirmTitle: removal.confirmationMessage,
-      onArm: () => armedRemovals.current.set(key, removal),
-      onConfirm: () => {
-        const armed = armedRemovals.current.get(key) ?? removal;
-        void runAll(targets, (member) =>
-          runAtomCommand(appAtomRegistry, projectEnvironment.delete, {
+    runAll(
+      members.map((member) => ({
+        title: member.title,
+        run: () =>
+          runAtomCommand(appAtomRegistry, projectEnvironment.update, {
             environmentId: member.environmentId,
-            input: { projectId: member.id, force: true, ...armed.confirmedThreads(member) },
+            input: { projectId: member.id, ...input },
           }),
+      })),
+    );
+  // What each row's prompt counted when it was armed; its confirmation removes exactly that.
+  const [removals, setRemovals] = useState<
+    ReadonlyMap<string, ProjectRemovalPlan<EnvironmentThreadShell, EnvironmentProject>>
+  >(new Map());
+  const removalRow = (key: string, targets: ReadonlyArray<EnvironmentProject>) => {
+    const removal = removals.get(key);
+    return {
+      confirmTitle: removal?.confirmationMessage ?? "",
+      onArm: async () => {
+        setError(null);
+        const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
+        const counted = await countProjectRemoval(
+          {
+            members: targets.map((member) => ({ ...member, environmentLabel: labelOf(member) })),
+            groupMemberCount: members.length,
+            hasOtherMembers: false,
+            displayName,
+            threads,
+            snapshotSequence: (environmentId) =>
+              shellSnapshotSequence(
+                appAtomRegistry.get(environmentShell.stateValueAtom(environmentId)),
+              ),
+          },
+          () => olderSettledThreads.countThreads(appAtomRegistry, targets, threads),
+          m,
+        );
+        if (counted._tag === "Failure") {
+          setError(failureText(counted));
+          return false;
+        }
+        setRemovals((current) => new Map(current).set(key, counted.value));
+        return true;
+      },
+      onConfirm: () => {
+        if (removal === undefined) return;
+        // Not `targets`: a checkout may have joined the group since the prompt was shown.
+        const { deletions } = removal;
+        void runAll(
+          deletions.map(({ member, input }) => ({
+            title: member.title,
+            run: () =>
+              runAtomCommand(appAtomRegistry, projectEnvironment.delete, {
+                environmentId: member.environmentId,
+                input,
+              }),
+          })),
         ).then((removed) => {
-          if (removed && targets.length === members.length) navigation.goBack();
+          const isRemoved = (current: EnvironmentProject) =>
+            deletions.some(
+              ({ member }) =>
+                member.environmentId === current.environmentId && member.id === current.id,
+            );
+          if (removed && members.every(isRemoved)) navigation.goBack();
         });
       },
     };

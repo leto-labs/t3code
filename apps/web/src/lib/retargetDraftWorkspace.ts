@@ -8,7 +8,7 @@ import { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared
 import type { DraftSessionState } from "../composerDraftStore";
 import { readProject, readThreadShells } from "../state/entities";
 import { readEnvironment } from "../state/environments";
-import { readUnloadedThreadCount } from "../state/olderSettledShelf";
+import { projectHasUnloadedThreads } from "../state/olderSettledShelf";
 import { resolveNewDraftStartFromOrigin } from "./chatThreadActions";
 import { peekT3ProjectFile, readT3ProjectFile } from "./t3ProjectFileDefaults";
 
@@ -51,11 +51,7 @@ async function newThreadWorkspace(projectRef: ScopedProjectRef, signal: AbortSig
         (thread) =>
           thread.environmentId === projectRef.environmentId &&
           thread.projectId === projectRef.projectId,
-      ) ||
-      readUnloadedThreadCount(
-        [{ environmentId: projectRef.environmentId, id: projectRef.projectId }],
-        [],
-      ) > 0,
+      ) || projectHasUnloadedThreads(projectRef),
   });
   return {
     envMode,

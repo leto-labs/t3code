@@ -1,27 +1,88 @@
 import { type EnvironmentId, isListedThreadLineage } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
 
+import { translatableMessage } from "../errors/translatable.ts";
+import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  mapAtomCommandResult,
+} from "./runtime.ts";
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 
-export function planProjectRemoval<
-  Thread extends Pick<EnvironmentThreadShell, "id" | "environmentId" | "projectId" | "lineage">,
+type RemovableThread = Pick<
+  EnvironmentThreadShell,
+  "id" | "environmentId" | "projectId" | "lineage"
+>;
+
+type RemovableProject = Pick<
+  EnvironmentProject,
+  "id" | "environmentId" | "title" | "workspaceRoot"
+> & {
+  readonly environmentLabel?: string | null;
+};
+
+interface ProjectRemovalOptions<Thread extends RemovableThread, Member extends RemovableProject> {
+  readonly members: ReadonlyArray<Member>;
+  readonly groupMemberCount: number;
+  readonly hasOtherMembers: boolean;
+  readonly displayName: string;
+  readonly threads: ReadonlyArray<Thread>;
+  /** The members' threads, as their servers count them. Without it, those among `threads`. */
+  readonly threadCount?: number;
+  /** The shell sequence `threads` were read at, per environment. */
+  readonly snapshotSequence?: (environmentId: EnvironmentId) => number | undefined;
+}
+
+export type ProjectRemovalPlan<
+  Thread extends RemovableThread,
+  Member extends RemovableProject,
+> = ReturnType<typeof planProjectRemoval<Thread, Member>>;
+
+/**
+ * `planProjectRemoval` with its servers' thread count, or the failure that left it unknown, so a
+ * confirmation never names fewer than it deletes. The rows and their sequences are from before the
+ * count: the server then refuses a thread that changed since and is not in them.
+ */
+export async function countProjectRemoval<
+  Thread extends RemovableThread,
+  Member extends RemovableProject,
 >(
-  options: {
-    readonly members: ReadonlyArray<
-      Pick<EnvironmentProject, "id" | "environmentId" | "title" | "workspaceRoot"> & {
-        readonly environmentLabel?: string | null;
-      }
-    >;
-    readonly groupMemberCount: number;
-    readonly hasOtherMembers: boolean;
-    readonly displayName: string;
-    readonly threads: ReadonlyArray<Thread>;
-    /** The members' threads this client does not hold: older settled threads its shell left out. */
-    readonly unloadedThreadCount?: number;
-    /** The shell sequence `threads` were read at, per environment. */
-    readonly snapshotSequence?: (environmentId: EnvironmentId) => number | undefined;
-  },
+  options: Omit<ProjectRemovalOptions<Thread, Member>, "threadCount">,
+  countThreads: () => Promise<AtomCommandResult<number, unknown>>,
+  resolve: M = mSource,
+): Promise<AtomCommandResult<ProjectRemovalPlan<Thread, Member>, unknown>> {
+  const members = [...options.members];
+  const sequences = new Map(
+    members.map(({ environmentId }) => [environmentId, options.snapshotSequence?.(environmentId)]),
+  );
+  const counted = await countThreads();
+  // Nobody cancels a count: the session closed under it, and callers stay silent about interrupts.
+  if (isAtomCommandInterrupted(counted)) {
+    return AsyncResult.fail(
+      new EnvironmentRpcUnavailableError({
+        environmentId: members[0]?.environmentId ?? "",
+        ...translatableMessage(msg("Check the connection and try again.")),
+      }),
+    );
+  }
+  return mapAtomCommandResult(counted, (threadCount) =>
+    planProjectRemoval(
+      {
+        ...options,
+        members,
+        threadCount,
+        snapshotSequence: (environmentId) => sequences.get(environmentId),
+      },
+      resolve,
+    ),
+  );
+}
+
+export function planProjectRemoval<Thread extends RemovableThread, Member extends RemovableProject>(
+  options: ProjectRemovalOptions<Thread, Member>,
   resolve: M = mSource,
 ) {
   const { members, groupMemberCount, hasOtherMembers, displayName, threads } = options;
@@ -31,8 +92,8 @@ export function planProjectRemoval<
   );
   // Side chats and subagents go with their parent but never show in thread lists.
   const threadCount =
-    projectThreads.filter((thread) => isListedThreadLineage(thread.lineage)).length +
-    (options.unloadedThreadCount ?? 0);
+    options.threadCount ??
+    projectThreads.filter((thread) => isListedThreadLineage(thread.lineage)).length;
   const isWholeGroup = members.length === groupMemberCount;
   const targetKind = hasOtherMembers || !isWholeGroup ? "checkout" : "project";
   const singleMember = members.length === 1 ? members[0]! : null;
@@ -95,20 +156,28 @@ export function planProjectRemoval<
       options.snapshotSequence?.(member.environmentId),
     ]),
   );
-  /** What a member's delete sends so the server refuses threads this confirm did not count. */
-  const confirmedThreads = (member: Pick<EnvironmentProject, "id" | "environmentId">) => {
+  /**
+   * The deletes this confirm covers, and nothing else: a checkout that joins the group later is not
+   * among them. Each has its server refuse threads the confirm did not count.
+   */
+  const deletions = members.map((member) => {
     const snapshotSequence = sequences.get(member.environmentId);
-    return snapshotSequence === undefined
-      ? {}
-      : {
+    return {
+      member,
+      input: {
+        projectId: member.id,
+        force: true as const,
+        ...(snapshotSequence !== undefined && {
           expectedThreadIds: projectThreads.flatMap((thread) =>
             thread.environmentId === member.environmentId && thread.projectId === member.id
               ? [thread.id]
               : [],
           ),
           snapshotSequence,
-        };
-  };
+        }),
+      },
+    };
+  });
 
-  return { projectThreads, isWholeGroup, targetKind, confirmationMessage, confirmedThreads };
+  return { projectThreads, isWholeGroup, targetKind, confirmationMessage, deletions };
 }

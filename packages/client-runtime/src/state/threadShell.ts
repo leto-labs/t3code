@@ -10,6 +10,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  isDelegatedChildThread,
   isListedThreadLineage,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
@@ -69,11 +70,13 @@ const isChildRunLive = (thread: Pick<OrchestrationV2ThreadShell, "activityRunSta
       thread.status === "running" ||
       thread.status === "waiting";
 
+export { isDelegatedChildThread };
+
 /**
  * Whether a thread shows under its parent rather than in thread lists: a
- * subagent, a side chat, or a task a linked environment delegated here whose parent the
- * client lists (`delegatedUnderParent`, by thread key). A task whose parent
- * the client cannot list stays in the lists, so its work is never out of reach.
+ * subagent, a side chat, or a delegated task the user did not pin (`delegatedUnderParent`, by
+ * thread key). Like a subagent, a task stays out of the lists when its parent is archived,
+ * settled, or on an environment this client cannot reach.
  */
 export function isShownUnderParent(
   ref: ScopedThreadRef,
@@ -120,14 +123,14 @@ export function movedThreadCopyKeys(
   return new Set(departed.flatMap((copy) => (listed.has(copy.continuesAs) ? [copy.key] : [])));
 }
 
-// Subagents, side chats and tasks delegated from a listed parent have no list row,
+// Subagents, side chats and delegated tasks have no list row unless the user pinned the task,
 // so an open one is represented by its nearest listed ancestor. A broken chain
 // (missing or archived parent, cycle) resolves to the thread itself, which then matches no row.
 export function resolveListedAncestorThreadRef(
   ref: ScopedThreadRef,
   threads: readonly Pick<
     EnvironmentThreadShell,
-    "id" | "environmentId" | "lineage" | "delegatedFrom" | "archivedAt"
+    "id" | "environmentId" | "lineage" | "delegatedFrom" | "archivedAt" | "pinnedAt"
   >[],
 ): ScopedThreadRef {
   const findThread = (target: ScopedThreadRef) =>
@@ -142,12 +145,11 @@ export function resolveListedAncestorThreadRef(
     if (!isListedThreadLineage(thread.lineage)) {
       if (thread.lineage.parentThreadId === null) return ref;
       parent = { environmentId: thread.environmentId, threadId: thread.lineage.parentThreadId };
-    } else if (thread.delegatedFrom != null) {
+    } else if (thread.delegatedFrom != null && thread.pinnedAt == null) {
       parent = {
         environmentId: thread.delegatedFrom.environmentId,
         threadId: thread.delegatedFrom.threadId,
       };
-      // Mirrors delegatedUnderParent: a task whose parent is not listed keeps its own row.
       if (findThread(parent)?.archivedAt !== null) return current;
     } else {
       return current;
@@ -1267,18 +1269,10 @@ export function createEnvironmentThreadShellAtoms(input: {
 
   let previousDelegatedUnderParent: ReadonlySet<string> = new Set();
   const delegatedUnderParentAtom = Atom.make((get) => {
-    const environmentIds = new Set(enabledEnvironmentIds(get(input.catalogValueAtom)));
     const next = new Set<string>();
-    for (const environmentId of environmentIds) {
+    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       for (const thread of get(environmentThreadsAtom(environmentId))) {
-        const parent = thread.delegatedFrom;
-        if (
-          parent !== undefined &&
-          environmentIds.has(parent.environmentId) &&
-          // An archived parent leaves navigation; its task there stays listed on its own.
-          get(environmentThreadIndexAtom(parent.environmentId)).get(parent.threadId)?.archivedAt ===
-            null
-        ) {
+        if (isDelegatedChildThread(thread) && thread.pinnedAt == null) {
           next.add(threadKey({ environmentId, threadId: thread.id }));
         }
       }

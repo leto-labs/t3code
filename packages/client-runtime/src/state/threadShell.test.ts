@@ -29,6 +29,7 @@ import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
   quietThreadShellList,
+  resolveListedAncestorThreadRef,
 } from "./threadShell.ts";
 
 const environmentId = EnvironmentId.make("environment-v2");
@@ -745,7 +746,7 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
-  it("lists a task a linked environment runs for a listed thread under that thread", () => {
+  it("keeps a task a linked environment runs out of the lists unless it is pinned", () => {
     const { registry, threads, snapshotAtom, catalogValueAtom } = makeHarness([
       environmentId,
       remoteEnvironmentId,
@@ -850,23 +851,34 @@ describe("v2 thread shell lists", () => {
       "user_input",
     );
 
-    // A task whose parent is gone there is listed on its own, as is one whose
-    // parent's environment is switched off.
+    // The task stays out of the lists when its parent is trimmed from the shell, archived, or on an
+    // environment that is switched off: it has no row to fall back to, like a local subagent.
     registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [] });
-    expect(listed()).toEqual([`${remoteEnvironmentId}/${task.id}`]);
-    // Archiving the parent here leaves the task there unarchived, so it is listed on its own.
+    expect(listed()).toEqual([]);
     registry.set(snapshotAtom(environmentId), {
       ...v2ShellSnapshot,
       threads: [{ ...parent, archivedAt: v2Now }],
     });
-    expect(listed()).toEqual([`${remoteEnvironmentId}/${task.id}`]);
-    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [parent] });
-    expect(listed()).toEqual([`${environmentId}/${parent.id}`]);
+    expect(listed()).toEqual([]);
     const catalog = registry.get(catalogValueAtom);
     const entries = new Map(catalog.entries);
     entries.set(environmentId, { ...entries.get(environmentId)!, enabled: false });
     registry.set(catalogValueAtom, { ...catalog, entries });
-    expect(listed()).toEqual([`${remoteEnvironmentId}/${task.id}`]);
+    expect(listed()).toEqual([]);
+
+    // Only a pin gives a delegated task a row. A thread nothing delegated is the user's own.
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        task,
+        helper,
+        { ...task, id: ThreadId.make("pinned-task"), pinnedAt: v2Now },
+        { ...task, id: ThreadId.make("orchestrator"), delegatedFrom: undefined },
+      ],
+    });
+    expect(listed()).toEqual(
+      ["pinned-task", "orchestrator"].map((id) => `${remoteEnvironmentId}/${id}`),
+    );
     disposeInputs();
     disposeParent();
     disposeNavigation();
@@ -1297,6 +1309,34 @@ describe("v2 thread shell lists", () => {
     } finally {
       for (const unmount of dispose) unmount();
       harness.registry.dispose();
+    }
+  });
+});
+
+describe("resolveListedAncestorThreadRef", () => {
+  it("represents an open delegated task by its parent's row, or its own once pinned", () => {
+    const parent = presentThreadShell(environmentId, v2ThreadShell);
+    const task = presentThreadShell(remoteEnvironmentId, {
+      ...v2ThreadShell,
+      id: ThreadId.make("remote-task"),
+      delegatedFrom: { environmentId, threadId: parent.id, title: parent.title },
+    });
+    const helper = presentThreadShell(remoteEnvironmentId, {
+      ...v2ThreadShell,
+      id: ThreadId.make("remote-helper"),
+      lineage: { parentThreadId: task.id, relationshipToParent: "subagent", rootThreadId: task.id },
+    });
+    const parentRef = { environmentId, threadId: parent.id };
+    const taskRef = { environmentId: remoteEnvironmentId, threadId: task.id };
+    const helperRef = { environmentId: remoteEnvironmentId, threadId: helper.id };
+    const pinned = { ...task, pinnedAt: "2026-10-01T00:00:00.000Z" };
+    for (const open of [taskRef, helperRef]) {
+      expect(resolveListedAncestorThreadRef(open, [parent, task, helper])).toEqual(parentRef);
+      expect(resolveListedAncestorThreadRef(open, [parent, pinned, helper])).toEqual(taskRef);
+      // Neither an archived nor a missing parent has a row, and the task itself has none either.
+      const archived = { ...parent, archivedAt: "2026-10-01T00:00:00.000Z" };
+      expect(resolveListedAncestorThreadRef(open, [archived, task, helper])).toEqual(taskRef);
+      expect(resolveListedAncestorThreadRef(open, [task, helper])).toEqual(taskRef);
     }
   });
 });

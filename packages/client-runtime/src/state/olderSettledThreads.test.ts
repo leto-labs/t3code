@@ -14,12 +14,14 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -31,6 +33,8 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type * as RpcSession from "../rpc/session.ts";
+import { countProjectRemoval } from "./projectRemoval.ts";
+import { mapAtomCommandResult, squashAtomCommandFailure } from "./runtime.ts";
 import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./shell.ts";
 import {
   createOlderSettledThreadAtoms,
@@ -50,6 +54,7 @@ const older: OlderSettled = {
   before,
   beforeMs: 50 * DAY,
   counts: new Map([[project, 3]]),
+  delegatedCounts: new Map(),
 };
 
 const row = (
@@ -58,6 +63,7 @@ const row = (
     readonly settledDay?: number;
     readonly createdDay?: number;
     readonly subagent?: boolean;
+    readonly task?: boolean;
   },
 ) =>
   ({
@@ -71,6 +77,9 @@ const row = (
     settledOverride: input.settledDay === undefined ? null : "settled",
     settledAt: input.settledDay === undefined ? null : DateTime.makeUnsafe(input.settledDay * DAY),
     createdAt: DateTime.makeUnsafe((input.createdDay ?? 1) * DAY),
+    ...(input.task === true && {
+      delegatedFrom: { environmentId: "env-b", threadId: "parent", title: "Parent" },
+    }),
   }) as unknown as OrchestrationV2ThreadShell;
 
 describe("settled shelf listing", () => {
@@ -137,6 +146,40 @@ it("counts older threads the client does not hold, once", () => {
       ],
     }),
   ).toBe(18);
+});
+
+it("counts each project on its own, so rows one server never counted hide no other's threads", () => {
+  const recounting = EnvironmentId.make("env-recounting");
+  const other = ProjectId.make("project-b");
+  const old = (id: string, projectId = project) => ({
+    ...row(id, { settledDay: 10 }),
+    projectId,
+  });
+  expect(
+    unloadedOlderSettledCount({
+      olderSettled: (id) => ({
+        ...older,
+        counts: new Map(
+          id === recounting
+            ? []
+            : [
+                [project, 2],
+                [other, 1],
+              ],
+        ),
+      }),
+      scopes: [
+        { environmentId, projectIds: [project, other] },
+        { environmentId: recounting, projectIds: [project] },
+      ],
+      threads: [
+        { source: old("not-counted-yet"), environmentId: recounting },
+        { source: old("held", other), environmentId },
+        // Settled after the count of its project.
+        { source: old("arrived", other), environmentId },
+      ],
+    }),
+  ).toBe(2);
 });
 
 describe("wantedOlderSettledPages", () => {
@@ -278,7 +321,7 @@ const makeAtoms = Effect.fn(function* () {
   );
   const shellState = Atom.make<AsyncResult.AsyncResult<EnvironmentShellState>>(
     AsyncResult.success(EMPTY_SHELL_STATE),
-  );
+  ).pipe(Atom.keepAlive);
   const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (registry) =>
     Effect.sync(() => registry.dispose()),
   );
@@ -304,17 +347,22 @@ const shellSnapshot = (input: {
   readonly sequence: number;
   readonly asOfSequence: number;
   readonly count: number;
+  readonly tasks?: number;
+  readonly held?: ReadonlyArray<OrchestrationV2ThreadShell>;
 }) =>
   Option.some({
     schemaVersion: 1,
     snapshotSequence: input.sequence,
     projects: [],
-    threads: [row("recent", { settledDay: 60 })],
+    threads: [row("recent", { settledDay: 60 }), ...(input.held ?? [])],
     archivedThreads: [],
     olderSettled: {
       before,
       asOfSequence: input.asOfSequence,
       counts: [{ projectId: project, count: input.count }],
+      ...(input.tasks !== undefined && {
+        delegatedCounts: [{ projectId: project, count: input.tasks }],
+      }),
     },
   } as unknown as OrchestrationV2ShellSnapshot);
 
@@ -387,6 +435,169 @@ describe("createOlderSettledThreadAtoms", () => {
       const retried = yield* until(onePage, (pages) => pages.status === "ready");
       expect(retried.reads).toHaveLength(1);
       expect(retried.frontier).toBeNull();
+    }),
+  );
+
+  const makeRemoval = Effect.fnUntraced(function* () {
+    const harness = yield* makeAtoms();
+    let shell = { sequence: 3, held: [] as ReadonlyArray<OrchestrationV2ThreadShell> };
+    const show = (next: Partial<typeof shell>) => {
+      shell = { ...shell, ...next };
+      harness.setShell({
+        snapshot: shellSnapshot({ ...shell, asOfSequence: 3, count: 0, tasks: 2 }),
+        generation: 1,
+      });
+    };
+    show({});
+    // As a client's Remove button does: rows and cursor first, then the count.
+    const remove = Effect.suspend(() => {
+      const threads = [row("recent", { settledDay: 60 }), ...shell.held].map((source) => ({
+        ...source,
+        environmentId,
+        source,
+      }));
+      const member = { id: project, environmentId, title: "Repo", workspaceRoot: "/work/repo" };
+      return Effect.promise(() =>
+        countProjectRemoval(
+          {
+            members: [member],
+            groupMemberCount: 1,
+            hasOtherMembers: false,
+            displayName: "Repo",
+            threads,
+            snapshotSequence: () => shell.sequence,
+          },
+          () => harness.atoms.countThreads(harness.registry, [member], threads),
+        ),
+      ).pipe(
+        Effect.map((result) =>
+          mapAtomCommandResult(result, (plan) => ({
+            asks: /delete its \d+ threads?/.exec(plan.confirmationMessage)?.[0],
+            ...plan.deletions[0]!.input,
+          })),
+        ),
+      );
+    });
+    /** A count with this many older settled threads and, from a current server, this many in all. */
+    const answer = (olderSettled: number, all?: number) =>
+      Queue.offer(
+        harness.replies,
+        Effect.succeed({
+          snapshotSequence: 9,
+          threads: [],
+          counts: [{ projectId: project, count: olderSettled }],
+          ...(all !== undefined && { threadCounts: [{ projectId: project, count: all }] }),
+        }),
+      );
+    return { ...harness, show, remove, answer };
+  });
+  const asks = (count: number) => ({ value: { asks: `delete its ${count} threads` } });
+
+  it.effect("a project removal counts a delegated task that came back without its row", () =>
+    Effect.gen(function* () {
+      const { show, remove, answer, requests } = yield* makeRemoval();
+      yield* answer(0, 3);
+      expect(yield* remove).toMatchObject(asks(3));
+      // Unarchived at rest, a task reaches this client as a cursor alone.
+      show({ sequence: 9 });
+      yield* answer(0, 4);
+      const pending = yield* Effect.forkChild(remove, { startImmediately: true });
+      // A row that arrives during the count is not one the server may take as confirmed.
+      show({ sequence: 12, held: [row("late", { task: true })] });
+      expect(yield* Fiber.join(pending)).toMatchObject({
+        value: { ...asks(4).value, expectedThreadIds: ["recent"], snapshotSequence: 9 },
+      });
+      expect(requests).toEqual(
+        Array.from({ length: 2 }, () => ({
+          before: { settledAt: before },
+          projectIds: [project],
+          limit: 0,
+        })),
+      );
+    }),
+  );
+
+  it.effect("a project removal confirms the server's total, whatever state its rows had here", () =>
+    Effect.gen(function* () {
+      const { show, remove, answer } = yield* makeRemoval();
+      // Held with "recent", as an older settled thread. Two more are older settled and not held.
+      show({ held: [row("reopened", { settledDay: 10 })] });
+      // It became active during the count, so the older settled ones are down to those two. Less the
+      // one held here they would make 3, and the delete would take 4.
+      yield* answer(2, 4);
+      expect(yield* remove).toMatchObject(asks(4));
+      // A server that counts only older settled threads still answers with what it knows.
+      yield* answer(3);
+      expect(yield* remove).toMatchObject(asks(4));
+    }),
+  );
+
+  it.effect(
+    "counts each environment as its server can, and rows of one never against another",
+    () =>
+      Effect.gen(function* () {
+        const { answer, atoms, registry } = yield* makeRemoval();
+        const legacy = EnvironmentId.make("env-legacy");
+        const held = (id: string, on: EnvironmentId, input: Parameters<typeof row>[1]) => ({
+          environmentId: on,
+          source: row(id, input),
+        });
+        // Two of the first environment's threads, then the other's three older settled ones.
+        yield* answer(0, 2);
+        yield* answer(3);
+        const counted = yield* Effect.promise(() =>
+          atoms.countThreads(
+            registry,
+            [
+              { environmentId, id: project },
+              { environmentId: legacy, id: project },
+            ],
+            [
+              ...["a", "b", "c"].map((id) => held(id, environmentId, { task: true })),
+              held("legacy-task", legacy, { task: true }),
+              held("legacy-old", legacy, { settledDay: 10 }),
+              held("legacy-child", legacy, { subagent: true }),
+            ],
+          ),
+        );
+        // 2 there, and here the 2 held rows with a list entry plus 2 older settled ones not held.
+        expect(counted).toMatchObject({ value: 6 });
+      }),
+  );
+
+  it.effect("a project removal asks nothing when the server cannot count its threads", () =>
+    Effect.gen(function* () {
+      const { show, remove, answer, replies, setShell } = yield* makeRemoval();
+      const failsWith = Effect.fnUntraced(function* (message: string) {
+        const failed = yield* remove;
+        expect(failed._tag === "Failure" && squashAtomCommandFailure(failed)).toMatchObject({
+          message,
+        });
+      });
+      show({
+        sequence: 5,
+        held: [row("woken", { task: true }), row("started", { task: true, createdDay: 90 })],
+      });
+      yield* Queue.offer(
+        replies,
+        Effect.fail(new OrchestrationV2GetShellSnapshotError({ message: "count failed" })),
+      );
+      yield* failsWith("count failed");
+      // Callers report no interrupt, so a session that closes under the count must not end as one.
+      yield* Queue.offer(replies, Effect.interrupt);
+      yield* failsWith("Check the connection and try again.");
+
+      const waiting = yield* Effect.forkChild(failsWith(`${TARGET.label} did not answer in time`), {
+        startImmediately: true,
+      });
+      yield* TestClock.adjust("5 seconds");
+      yield* Fiber.join(waiting);
+
+      yield* answer(0, 4);
+      expect(yield* remove).toMatchObject(asks(4));
+      // Nothing loaded says nothing about what the shell left out.
+      setShell({});
+      yield* failsWith("The environment is not connected.");
     }),
   );
 

@@ -11,14 +11,24 @@ import {
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { msg } from "gt-i18n";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import type * as EnvironmentRegistry from "../connection/registry.ts";
-import { request } from "../rpc/client.ts";
-import { createEnvironmentQueryAtomFamily, selectEnvironmentQueryData } from "./runtime.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { translatableMessage } from "../errors/translatable.ts";
+import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
+import {
+  type AtomCommandResult,
+  createEnvironmentCommand,
+  createEnvironmentQueryAtomFamily,
+  mapAtomCommandResult,
+  runAtomCommand,
+  selectEnvironmentQueryData,
+} from "./runtime.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { threadFamilyRead } from "./threadFamilies.ts";
 
@@ -26,12 +36,19 @@ import { threadFamilyRead } from "./threadFamilies.ts";
 const OLDER_SETTLED_PAGE_SIZE = 25;
 // A burst of changes (a PR sync touching many old threads) costs one count read.
 const COUNT_REREAD_DELAY = "500 millis";
+const FRESH_COUNT_TIMEOUT = "5 seconds";
 
 /** Where an environment's shell cut settled threads, and how many are older per project. */
 export interface OlderSettled {
   readonly before: string;
   readonly beforeMs: number;
   readonly counts: ReadonlyMap<ProjectId, number>;
+  /**
+   * Every delegated task per project when the shell loaded, held or not. The Settled shelf never
+   * counts them. Nothing tells the client when one its shell left out changes, so they only say
+   * whether a project has threads; `countThreads` asks the server for a number.
+   */
+  readonly delegatedCounts: ReadonlyMap<ProjectId, number>;
 }
 
 /** The scope's projects in one environment, or null for all of them. */
@@ -156,7 +173,8 @@ export function isListedSettledThread(
 
 /**
  * Older settled threads in scope that this client does not hold: the server's counts minus the
- * older rows it has. Add it to the local rows for the Settled label or a project's thread count.
+ * older rows it has. Add it to the local rows for the Settled label. Each project stops at zero on
+ * its own, so rows one server never counted cannot hide threads another one left out.
  */
 export function unloadedOlderSettledCount(input: {
   readonly olderSettled: (environmentId: EnvironmentId) => OlderSettled | null;
@@ -171,22 +189,17 @@ export function unloadedOlderSettledCount(input: {
   for (const scope of input.scopes) {
     const older = input.olderSettled(scope.environmentId);
     if (older === null) continue;
-    if (scope.projectIds === null) {
-      for (const count of older.counts.values()) unloaded += count;
-    } else {
-      for (const projectId of scope.projectIds) unloaded += older.counts.get(projectId) ?? 0;
+    const held = new Map<ProjectId, number>();
+    for (const { environmentId, source } of input.threads) {
+      if (environmentId !== scope.environmentId) continue;
+      if (!isOlderSettledThreadShell(source, older.beforeMs)) continue;
+      held.set(source.projectId, (held.get(source.projectId) ?? 0) + 1);
     }
-    for (const thread of input.threads) {
-      if (
-        thread.environmentId === scope.environmentId &&
-        (scope.projectIds === null || scope.projectIds.includes(thread.source.projectId)) &&
-        isOlderSettledThreadShell(thread.source, older.beforeMs)
-      ) {
-        unloaded -= 1;
-      }
+    for (const projectId of scope.projectIds ?? older.counts.keys()) {
+      unloaded += Math.max(0, (older.counts.get(projectId) ?? 0) - (held.get(projectId) ?? 0));
     }
   }
-  return Math.max(0, unloaded);
+  return unloaded;
 }
 
 /**
@@ -270,9 +283,8 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
     }),
   });
 
-  const countsOf = (source: {
-    readonly counts: OrchestrationV2OlderSettledThreadsPage["counts"];
-  }) => new Map(source.counts.map(({ projectId, count }) => [projectId, count] as const));
+  const byProject = (counts: OrchestrationV2OlderSettledThreadsPage["counts"] = []) =>
+    new Map(counts.map(({ projectId, count }) => [projectId, count] as const));
 
   const olderSettledAtom = Atom.family((environmentId: EnvironmentId) => {
     let generation = -1;
@@ -292,7 +304,8 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
         fromSnapshot = {
           before: cut.before,
           beforeMs: DateTime.toEpochMillis(DateTime.makeUnsafe(cut.before)),
-          counts: countsOf(cut),
+          counts: byProject(cut.counts),
+          delegatedCounts: byProject(cut.delegatedCounts),
         };
       }
       // Most shell updates move only the cursor; the key needs new rows or removals.
@@ -317,11 +330,110 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
       );
       if (read !== null && read !== lastReadPage) {
         lastReadPage = read;
-        lastRead = { ...fromSnapshot, counts: countsOf(read) };
+        lastRead = { ...fromSnapshot, counts: byProject(read.counts) };
       }
       return lastRead ?? fromSnapshot;
     }).pipe(Atom.withLabel(`environment-older-settled:${environmentId}`));
   });
+
+  const freshCounts = createEnvironmentCommand(runtime, {
+    label: "environment-data:orchestration:fresh-thread-counts",
+    execute: (input: { readonly before: string; readonly projectIds: ReadonlyArray<ProjectId> }) =>
+      request(ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads, {
+        before: { settledAt: input.before },
+        projectIds: input.projectIds,
+        limit: 0,
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: FRESH_COUNT_TIMEOUT,
+          orElse: () =>
+            Effect.flatMap(EnvironmentSupervisor.EnvironmentSupervisor, ({ target }) =>
+              Effect.fail(
+                new EnvironmentRpcUnavailableError({
+                  environmentId: target.environmentId,
+                  ...translatableMessage(msg`${{ host: target.label }} did not answer in time`),
+                }),
+              ),
+            ),
+        }),
+      ),
+  });
+
+  /**
+   * How many threads `members` have, as each server counts them now. Fails when one does not answer:
+   * an older count misses a task that came back since. `threads` are the rows the client holds, for a
+   * shell that holds them all and a server that only counts older settled ones.
+   */
+  const countThreads = async (
+    registry: AtomRegistry.AtomRegistry,
+    members: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>,
+    threads: Parameters<typeof unloadedOlderSettledCount>[0]["threads"],
+  ): Promise<AtomCommandResult<number, unknown>> => {
+    const projectIdsByEnvironment = new Map<EnvironmentId, ProjectId[]>();
+    for (const { environmentId, id } of members) {
+      const projectIds = projectIdsByEnvironment.get(environmentId);
+      if (projectIds === undefined) projectIdsByEnvironment.set(environmentId, [id]);
+      else projectIds.push(id);
+    }
+    const counted = await Promise.all(
+      Array.from(
+        projectIdsByEnvironment,
+        async ([environmentId, projectIds]): Promise<AtomCommandResult<number, unknown>> => {
+          const state = shellStateValue(registry.get(shellStateAtom(environmentId)));
+          const snapshot = state === null ? null : Option.getOrNull(state.snapshot);
+          if (snapshot === null) {
+            return AsyncResult.fail(
+              new EnvironmentRpcUnavailableError({
+                environmentId,
+                ...translatableMessage(msg("The environment is not connected.")),
+              }),
+            );
+          }
+          const held = threads.filter(
+            (thread) =>
+              thread.environmentId === environmentId &&
+              projectIds.includes(thread.source.projectId) &&
+              isListedThreadLineage(thread.source.lineage),
+          );
+          const cut = snapshot.olderSettled;
+          if (cut === undefined) return AsyncResult.success(held.length);
+          const result = await runAtomCommand(
+            registry,
+            freshCounts,
+            { environmentId, input: { before: cut.before, projectIds } },
+            { reportFailure: false },
+          );
+          return mapAtomCommandResult(result, ({ counts, threadCounts }) => {
+            // The server's own total: taking held rows off it by the state they had here would lose
+            // one that changed state since.
+            if (threadCounts !== undefined) {
+              return threadCounts.reduce((total, { count }) => total + count, 0);
+            }
+            const older: OlderSettled = {
+              before: cut.before,
+              beforeMs: DateTime.toEpochMillis(DateTime.makeUnsafe(cut.before)),
+              counts: byProject(counts),
+              delegatedCounts: new Map(),
+            };
+            return (
+              held.length +
+              unloadedOlderSettledCount({
+                olderSettled: () => older,
+                scopes: [{ environmentId, projectIds }],
+                threads: held,
+              })
+            );
+          });
+        },
+      ),
+    );
+    let total = 0;
+    for (const result of counted) {
+      if (result._tag === "Failure") return result;
+      total += result.value;
+    }
+    return AsyncResult.success(total);
+  };
 
   const pagesKey = (scope: OlderSettledScope, pages: number) =>
     JSON.stringify([
@@ -467,6 +579,7 @@ export function createOlderSettledThreadAtoms<R, ER, E>(
   return {
     /** The environment's cut and current counts, or null when its shell keeps every settled thread. */
     olderSettledAtom,
+    countThreads,
     /** Each scope's cut, counts and first `pages` pages. */
     shelfAtom: (
       scopes: ReadonlyArray<{ readonly scope: OlderSettledScope; readonly pages: number }>,

@@ -6,7 +6,7 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import { countProjectRemoval } from "@t3tools/client-runtime/state/projects";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
 import {
   checkProjectAccess,
@@ -65,9 +65,9 @@ import {
   scopeProjectSettingsGroup,
 } from "./ProjectSettingsPanel.logic";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
-import { readUnloadedThreadCount } from "../../state/olderSettledShelf";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentShell } from "../../state/shell";
+import { olderSettledThreads } from "../../state/threads";
 import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -361,28 +361,36 @@ function ProjectDetail({
     group.memberProjects.every((member) => member.isScratch) &&
     group.memberProjects.some((member) => member.title !== SCRATCH_PROJECT_TITLE);
 
+  const countingRemovalRef = useRef(false);
   const removeMembers = async (members: ReadonlyArray<SidebarProjectGroupMember>) => {
+    if (countingRemovalRef.current) return;
     if (checkProjectAccess(members, gt`Failed to remove project`, resolveMessage)) return;
     const api = readLocalApi();
     if (!api) return;
 
     const threads = readThreadShells();
-    const { projectThreads, isWholeGroup, confirmationMessage, confirmedThreads } =
-      planProjectRemoval(
-        {
-          members,
-          groupMemberCount: group.memberProjects.length,
-          hasOtherMembers,
-          displayName: group.displayName,
-          threads,
-          unloadedThreadCount: readUnloadedThreadCount(members, threads),
-          snapshotSequence: (environmentId) =>
-            shellSnapshotSequence(
-              appAtomRegistry.get(environmentShell.stateValueAtom(environmentId)),
-            ),
-        },
-        resolveMessage,
-      );
+    countingRemovalRef.current = true;
+    const counted = await countProjectRemoval(
+      {
+        members,
+        groupMemberCount: group.memberProjects.length,
+        hasOtherMembers,
+        displayName: group.displayName,
+        threads,
+        snapshotSequence: (environmentId) =>
+          shellSnapshotSequence(
+            appAtomRegistry.get(environmentShell.stateValueAtom(environmentId)),
+          ),
+      },
+      () => olderSettledThreads.countThreads(appAtomRegistry, members, threads),
+      resolveMessage,
+    );
+    countingRemovalRef.current = false;
+    if (counted._tag === "Failure") {
+      reportProjectFailure(gt`Failed to remove project`, counted, resolveMessage);
+      return;
+    }
+    const { projectThreads, isWholeGroup, confirmationMessage, deletions } = counted.value;
     const confirmed = await settlePromise(() =>
       api.dialogs.confirm(confirmationMessage, { variant: "destructive" }),
     );
@@ -397,20 +405,13 @@ function ProjectDetail({
             member.environmentId === candidate.environmentId && member.id === candidate.id,
         ),
     );
-    for (const member of members) {
+    for (const { member, input } of deletions) {
       if (checkProjectAccess([member], gt`Failed to remove project`, resolveMessage)) return;
       const memberThreads = projectThreads.filter(
         (thread) => thread.environmentId === member.environmentId && thread.projectId === member.id,
       );
       const result = mapAtomCommandResult(
-        await deleteProject({
-          environmentId: member.environmentId,
-          input: {
-            projectId: member.id,
-            force: true,
-            ...confirmedThreads(member),
-          },
-        }),
+        await deleteProject({ environmentId: member.environmentId, input }),
         () => undefined,
       );
       if (result._tag === "Failure") {

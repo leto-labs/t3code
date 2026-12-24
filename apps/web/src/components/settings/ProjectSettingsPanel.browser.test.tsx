@@ -49,6 +49,7 @@ const state = vi.hoisted(() => ({
       }) => Promise<AsyncResult.Success<void>>
     >(),
   confirm: vi.fn<() => Promise<boolean>>(),
+  countThreads: vi.fn<() => Promise<AsyncResult.AsyncResult<number, Error>>>(),
   releaseUploads: vi.fn(),
   clearDraft: vi.fn(),
   toast: vi.fn(),
@@ -89,6 +90,17 @@ vi.mock(import("~/state/entities"), async (original) => ({
     )) as never,
   waitForProjectRemoval: async () => true,
 }));
+// These projects have no shell behind them; the server's count is read at this seam.
+vi.mock(import("../../state/threads"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    olderSettledThreads: {
+      ...actual.olderSettledThreads,
+      countThreads: state.countThreads as never,
+    },
+  };
+});
 vi.mock(import("~/state/projects"), async (original) => {
   const actual = await original();
   return {
@@ -204,6 +216,7 @@ function setup() {
     updatedAt: "2026-01-01T00:00:00.000Z",
     scripts: [],
   }));
+  state.countThreads.mockResolvedValue(AsyncResult.success(0));
   state.update.mockImplementation(async ({ environmentId, input }) => {
     const { projectId, ...updates } = input;
     const patch = Object.fromEntries(
@@ -420,6 +433,51 @@ describe("project settings permissions", () => {
     await vi.waitFor(() => expect(state.releaseUploads).toHaveBeenCalledOnce());
     expect(state.clearDraft).toHaveBeenCalledOnce();
     expect(screen.router.state.location.href).toBe(initialHref);
+  });
+
+  it("asks once for a removal, with the server's count, and not at all without one", async () => {
+    setup();
+    state.confirm.mockResolvedValue(false);
+    const counted = deferred<AsyncResult.AsyncResult<number, Error>>();
+    state.countThreads.mockReturnValueOnce(counted.promise);
+    await using screen = await mountPanel();
+    await userEvent.click(removeCheckout(screen, "/work/primary"));
+    await userEvent.click(removeCheckout(screen, "/work/primary"));
+    expect(state.countThreads).toHaveBeenCalledOnce();
+    await act(async () => counted.resolve(AsyncResult.success(4)));
+    await vi.waitFor(() => expect(state.confirm).toHaveBeenCalledOnce());
+    expect(state.confirm).toHaveBeenCalledWith(
+      expect.stringContaining("delete its 4 threads"),
+      expect.anything(),
+    );
+
+    state.countThreads.mockResolvedValueOnce(
+      AsyncResult.fail(new Error("primary did not answer in time")),
+    );
+    await userEvent.click(removeCheckout(screen, "/work/primary"));
+    await vi.waitFor(() =>
+      expect(state.toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "error",
+          title: "Failed to remove project",
+          description: "primary did not answer in time",
+        }),
+      ),
+    );
+    // The session closed under the count, which every other command failure here leaves unsaid.
+    state.countThreads.mockResolvedValueOnce(AsyncResult.failure(Cause.interrupt()));
+    await userEvent.click(removeCheckout(screen, "/work/primary"));
+    await vi.waitFor(() =>
+      expect(state.toast).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "error",
+          title: "Failed to remove project",
+          description: "Check the connection and try again.",
+        }),
+      ),
+    );
+    expect(state.confirm).toHaveBeenCalledOnce();
+    expect(state.delete).not.toHaveBeenCalled();
   });
 
   it("moves a draft on the removed checkout to a remaining checkout of the group", async () => {

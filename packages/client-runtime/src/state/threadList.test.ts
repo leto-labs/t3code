@@ -2,7 +2,7 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentThreadShell } from "./models.ts";
-import { partitionThreadList } from "./threadList.ts";
+import { filterVisibleThreadListThreads, partitionThreadList } from "./threadList.ts";
 
 function shell(id: string, snoozedUntil: string | null): EnvironmentThreadShell {
   const thread: Partial<EnvironmentThreadShell> = {
@@ -40,6 +40,26 @@ describe("partitionThreadList", () => {
       "tie-a",
       "tie-b",
       "late",
+    ]);
+  });
+});
+
+describe("filterVisibleThreadListThreads", () => {
+  it("leaves out delegated tasks that are not pinned, without being told their keys", () => {
+    const delegatedFrom = {
+      environmentId: EnvironmentId.make("env-b"),
+      threadId: ThreadId.make("archived-parent"),
+      title: "Archived parent",
+    };
+    const pinnedAt = "2026-04-10T00:00:00.000Z";
+    const threads = [
+      shell("orchestrator", null),
+      { ...shell("task", null), delegatedFrom },
+      { ...shell("pinned-task", null), delegatedFrom, pinnedAt },
+    ];
+    expect(filterVisibleThreadListThreads(threads).map((thread) => thread.id)).toEqual([
+      "orchestrator",
+      "pinned-task",
     ]);
   });
 });

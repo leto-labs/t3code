@@ -17,7 +17,7 @@ import {
 } from "./threadSearch.ts";
 import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
-import { isShownUnderParent, movedThreadCopyKeys } from "./threadShell.ts";
+import { isDelegatedChildThread, isShownUnderParent, movedThreadCopyKeys } from "./threadShell.ts";
 import {
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
@@ -33,10 +33,10 @@ export type ThreadListSection = "pinned" | "active" | "working" | "snoozed" | "s
 export type VisibleThreadListThread = Pick<
   EnvironmentThreadShell,
   "archivedAt" | "environmentId" | "id" | "lineage"
-> & {
-  readonly projectId: string;
-  readonly handoff?: EnvironmentThreadShell["handoff"];
-};
+> &
+  Partial<Pick<EnvironmentThreadShell, "delegatedFrom" | "handoff" | "pinnedAt">> & {
+    readonly projectId: string;
+  };
 
 export interface FilterVisibleThreadListOptions {
   readonly environmentId?: EnvironmentId | null | undefined;
@@ -81,10 +81,9 @@ export function createMemoizedSettledThreadSorter<
 }
 
 /**
- * Visible threads for a thread list: unarchived, not shown under a listed parent
- * (subagents, side chats, or delegated tasks in `delegatedUnderParent`), within
- * the optional environment/project scope, and without departed handoff copies
- * whose continuation is also listed.
+ * Visible threads for a thread list: unarchived, not shown under a parent (subagents, side
+ * chats, or delegated tasks the user did not pin), within the optional environment/project
+ * scope, and without departed handoff copies whose continuation is also listed.
  */
 export function filterVisibleThreadListThreads<T extends VisibleThreadListThread>(
   threads: readonly T[],
@@ -101,6 +100,7 @@ export function filterVisibleThreadListThreads<T extends VisibleThreadListThread
         thread.lineage,
         delegatedUnderParent,
       ) &&
+      (thread.pinnedAt != null || !isDelegatedChildThread(thread)) &&
       (environmentId === null || thread.environmentId === environmentId) &&
       (scopedProjectKeys === null ||
         scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),

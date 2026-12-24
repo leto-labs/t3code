@@ -767,6 +767,8 @@ export interface OlderSettledThreadsListing {
   readonly threadIds: ReadonlyArray<ThreadId>;
   /** Only for `limit: 0`. */
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
+  /** Only for `limit: 0` with `projectIds`: every active listed thread, older settled or not. */
+  readonly threadCounts?: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
 export interface ProjectionStoreV2Shape {
@@ -13884,12 +13886,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               WHERE ${listed}
               GROUP BY older.project_id
             `;
+      // No index holds workflowStep, so this reads payloads, for the asked projects alone.
+      const threadRows =
+        limit !== 0 || projectIds === undefined
+          ? undefined
+          : yield* sql<{ readonly project_id: string; readonly count: number }>`
+              SELECT t.project_id, COUNT(*) AS count
+              FROM orchestration_v2_projection_threads t ${index}
+              WHERE t.deleted_at IS NULL
+                AND t.archived_at IS NULL
+                AND ${field("$.lineage.relationshipToParent")} IS NOT 'subagent'
+                AND ${field("$.lineage.sideChat")} IS NOT 1
+                AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1
+                AND t.project_id IN ${sql.in(projectIds)}
+              GROUP BY t.project_id
+            `;
+      const byProject = (rows: ReadonlyArray<{ project_id: string; count: number }>) =>
+        rows.map((row) => ({ projectId: ProjectId.make(row.project_id), count: row.count }));
       return {
         threadIds: pageRows.map((row) => ThreadId.make(row.thread_id)),
-        counts: countRows.map((row) => ({
-          projectId: ProjectId.make(row.project_id),
-          count: row.count,
-        })),
+        counts: byProject(countRows),
+        ...(threadRows !== undefined && { threadCounts: byProject(threadRows) }),
       };
     }, Effect.mapError(shellSnapshotReadError));
 

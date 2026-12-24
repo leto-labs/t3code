@@ -212,17 +212,20 @@ export function ConfirmRow(props: {
   readonly detail?: string;
   readonly disabled?: boolean;
   readonly destructive?: boolean;
-  /** Runs on the first tap, for an action that must confirm exactly what was shown then. */
-  readonly onArm?: () => void;
+  /**
+   * Runs on the first tap, for an action that must confirm exactly what is shown then. The row
+   * ignores taps until it answers whether to ask, so it can first find out what to show.
+   */
+  readonly onArm?: () => Promise<boolean>;
   readonly onConfirm: () => void;
 }) {
   const theme = useTheme();
   const m = useMessages();
   const [armed, setArmed] = useState(false);
-  const iconTint =
-    props.disabled === true ? theme.tertiary : props.destructive ? theme.danger : theme.icon;
-  const textTint =
-    props.disabled === true ? theme.tertiary : props.destructive ? theme.danger : theme.foreground;
+  const [arming, setArming] = useState(false);
+  const inert = props.disabled === true || arming;
+  const iconTint = inert ? theme.tertiary : props.destructive ? theme.danger : theme.icon;
+  const textTint = inert ? theme.tertiary : props.destructive ? theme.danger : theme.foreground;
   const content = (
     <View
       layout={{
@@ -251,13 +254,20 @@ export function ConfirmRow(props: {
       )}
     </View>
   );
-  if (props.disabled === true) return content;
+  if (inert) return content;
   return (
     <Pressable
       onPress={() => {
         if (!armed) {
-          props.onArm?.();
-          setArmed(true);
+          if (props.onArm === undefined) {
+            setArmed(true);
+            return;
+          }
+          setArming(true);
+          void props
+            .onArm()
+            .then(setArmed)
+            .finally(() => setArming(false));
           return;
         }
         setArmed(false);

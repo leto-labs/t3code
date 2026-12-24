@@ -927,7 +927,8 @@ export const make = Effect.gen(function* () {
     if (projectThreads.length > 0 && input.force !== true) {
       return yield* new ProjectNotEmptyError({ projectId });
     }
-    // A thread the client did not list was either counted unloaded at its snapshot or changed since.
+    // A thread the client did not list, an idle delegated task included, was either counted unloaded
+    // at its snapshot or changed since.
     // Subagent and side-chat threads are left out: clients neither hold nor count them.
     if (input.expectedThreadIds !== undefined && input.snapshotSequence !== undefined) {
       const expected = new Set(input.expectedThreadIds);

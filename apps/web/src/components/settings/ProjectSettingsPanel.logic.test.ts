@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
+import { AsyncResult } from "effect/reactivity";
 import { EnvironmentId, ProjectId, SourceControlProviderKind, ThreadId } from "@t3tools/contracts";
-import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import { countProjectRemoval, planProjectRemoval } from "@t3tools/client-runtime/state/projects";
 
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import type { Project } from "../../types";
@@ -141,12 +142,50 @@ describe("project removal confirmation", () => {
       snapshotSequence: (environmentId) => (environmentId === local.environmentId ? 7 : undefined),
     });
     expect(plan.projectThreads).toHaveLength(3);
-    expect(plan.confirmedThreads(local)).toEqual({
-      expectedThreadIds: [parentId, ThreadId.make("subagent"), ThreadId.make("side-chat")],
-      snapshotSequence: 7,
-    });
+    expect(plan.deletions).toEqual([
+      {
+        member: local,
+        input: {
+          projectId: local.id,
+          force: true,
+          expectedThreadIds: [parentId, ThreadId.make("subagent"), ThreadId.make("side-chat")],
+          snapshotSequence: 7,
+        },
+      },
+    ]);
     expect(plan.confirmationMessage).toBe(
       'Remove checkout "Repo" and delete its 1 thread?\nPath: /work/repo\nEnvironment: Local\nThose threads and any archived threads are deleted from T3 Code. Provider sessions are kept.\nOther entries in this grouped project are unaffected.\nThis action cannot be undone.',
     );
+  });
+
+  it("deletes only the checkouts it named, though another joins the group meanwhile", async () => {
+    // The group's own list, which a machine that connects during the count or the prompt extends.
+    const members = [local];
+    const joined = { ...local, environmentId: EnvironmentId.make("joined") };
+    const counted = await countProjectRemoval(
+      {
+        members,
+        groupMemberCount: members.length,
+        hasOtherMembers: false,
+        displayName: "Repo",
+        threads: [],
+        snapshotSequence: () => 7,
+      },
+      async () => {
+        members.push(joined);
+        return AsyncResult.success(2);
+      },
+    );
+    if (counted._tag !== "Success") throw new Error("The count failed.");
+    const { confirmationMessage, deletions } = counted.value;
+    members.push(remote);
+    expect(confirmationMessage).toContain('Remove project "Repo" and delete its 2 threads?');
+    // Each one guarded: a forced delete without a sequence would take threads nobody confirmed.
+    expect(deletions).toEqual([
+      {
+        member: local,
+        input: { projectId: local.id, force: true, expectedThreadIds: [], snapshotSequence: 7 },
+      },
+    ]);
   });
 });

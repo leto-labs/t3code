@@ -3908,6 +3908,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly settledDay: number | null;
       readonly project?: string;
       readonly subagent?: boolean;
+      readonly workflowStep?: boolean;
       readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
       readonly archived?: boolean;
       readonly snoozedUntilDay?: number;
@@ -3934,6 +3935,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
             parentThreadId: input.subagent === true ? id("b") : null,
             relationshipToParent: input.subagent === true ? "subagent" : null,
             rootThreadId: input.subagent === true ? id("b") : id(input.name),
+            ...(input.workflowStep === true ? { workflowStep: true } : {}),
           },
           delegatedFrom: input.delegatedFrom,
           forkedFrom: null,
@@ -3985,8 +3987,10 @@ it.effect("SQL list older settled threads below a cursor", () =>
       .map((row) => row.detail)
       .join("\n");
     assert.include(olderPlan, "orchestration_v2_projection_threads_active_shell_idx");
+    const counted = yield* list(before, 0);
+    assert.isUndefined(counted.threadCounts);
     assert.sameDeepMembers(
-      [...(yield* list(before, 0)).counts],
+      [...counted.counts],
       [
         { projectId: ProjectId.make("project:a"), count: 4 },
         { projectId: ProjectId.make("project:b"), count: 1 },
@@ -4009,7 +4013,17 @@ it.effect("SQL list older settled threads below a cursor", () =>
     assert.deepEqual(scoped, {
       threadIds: [],
       counts: [{ projectId: ProjectId.make("project:b"), count: 1 }],
+      // With the task delegated here, which no page lists.
+      threadCounts: [{ projectId: ProjectId.make("project:b"), count: 2 }],
     });
+    yield* createThread({ name: "step", settledDay: null, workflowStep: true });
+    // Every state counts: older or recently settled, snoozed or never settled. What lists leave out
+    // (a subagent, a workflow step) and archived threads do not.
+    const all = yield* list(before, 0, [
+      ProjectId.make("project:a"),
+      ProjectId.make("project:none"),
+    ]);
+    assert.deepEqual(all.threadCounts, [{ projectId: ProjectId.make("project:a"), count: 6 }]);
   }).pipe(Effect.provide(layerTest)),
 );
 

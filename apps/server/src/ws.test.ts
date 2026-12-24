@@ -58,6 +58,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ShellStreamItem,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
@@ -1490,6 +1491,154 @@ it.live.each(["events", "changes", "live", "live-compact-deltas"] as const)(
         });
       }
     }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+// As above, the batching window needs real time to close.
+it.live("a resumed client follows only the idle delegated tasks it can hold", () =>
+  Effect.gen(function* () {
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const sql = yield* SqlClient.SqlClient;
+    const at = DateTime.makeUnsafe("2026-12-05T00:00:00.000Z");
+    const shell = (id: string, overrides: Partial<OrchestrationV2ThreadShell> = {}) =>
+      makeTestThreadShell({
+        id: ThreadId.make(id),
+        projectId: ProjectId.make("project:tasks"),
+        title: id,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        pinnedAt: null,
+        snoozedUntil: null,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make(id),
+        },
+        status: "completed",
+        activityRunStatus: null,
+        pendingRuntimeRequest: null,
+        pendingBackgroundTasks: [],
+        ...overrides,
+      });
+    const delegatedFrom = {
+      environmentId: EnvironmentId.make("env:away"),
+      threadId: ThreadId.make("thread:away"),
+      title: "Away",
+    };
+    const own = shell("thread:own");
+    const task = shell("thread:task", { delegatedFrom });
+    const helper = shell("thread:helper", {
+      lineage: { parentThreadId: task.id, relationshipToParent: "subagent", rootThreadId: task.id },
+    });
+    const other = shell("thread:other-task", { delegatedFrom });
+    const rows = new Map([own, task, helper, other].map((row) => [row.id, row] as const));
+    const listed = (ids?: ReadonlyArray<ThreadId>) =>
+      [...rows.values()].filter((row) => ids?.includes(row.id) ?? true);
+    let version = 0;
+    const change = (row: OrchestrationV2ThreadShell) =>
+      Effect.gen(function* () {
+        rows.set(row.id, row);
+        const before = yield* store.latestApplicationSequence;
+        const [inserted] = yield* sql<{ sequence: number }>`
+          INSERT INTO orchestration_events (
+            event_id, aggregate_kind, stream_id, stream_version, event_type,
+            occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+          ) VALUES (
+            ${`task:${++version}`}, 'thread', ${row.id}, ${version}, 'provider-session.detached',
+            ${DateTime.formatIso(at)}, 'server',
+            ${JSON.stringify({ providerSessionId: "session:task", detachedAt: DateTime.formatIso(at) })},
+            '{}', 2
+          ) RETURNING sequence
+        `;
+        const events = store.readApplicationEvents({
+          afterSequence: before,
+          throughSequence: inserted!.sequence,
+        });
+        yield* store.publishCommitted(yield* Stream.runCollect(events));
+        return inserted!.sequence;
+      });
+    const snapshotOf = (ids?: ReadonlyArray<ThreadId>) => ({
+      schemaVersion: 1,
+      snapshotSequence: 0,
+      threads: listed(ids),
+      archivedThreads: [],
+    });
+    const changes = yield* PubSub.unbounded<ProjectEnrichment.ProjectEnrichmentChange>();
+    const scopes = [AuthOrchestrationReadScope];
+    yield* Effect.gen(function* () {
+      const client = yield* RpcTest.makeClient(Ws.OrchestrationReadWsRpcGroup).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Ws.layerOrchestrationReadWsRpc,
+            RpcAuthorization.layer(scopes),
+            RpcInstrumentation.makeRpcInstrumentationLayer({
+              userAgent: undefined,
+              surface: undefined,
+            }),
+          ),
+        ),
+      );
+      const cursor = yield* change(own);
+      const items = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+      yield* client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({
+        afterSequence: cursor,
+        requestCompletionMarker: true,
+        omitIdleSubagents: true,
+        omitOlderSettled: true,
+        acceptShellDeltas: true,
+      }).pipe(
+        Stream.runForEach((item) => Queue.offer(items, item)),
+        Effect.forkScoped,
+      );
+      assert.equal((yield* Queue.take(items)).kind, "synchronized");
+
+      // The task was left out of the client's HTTP snapshot, so its subagent needs it sent too.
+      yield* change({ ...helper, activityRunStatus: "running" });
+      const snapshot = yield* Queue.take(items);
+      assert.equal(snapshot.kind, "snapshot");
+      if (snapshot.kind !== "snapshot") return;
+      assert.deepEqual(
+        snapshot.snapshot.threads.map((row) => row.id),
+        [own.id, task.id, helper.id],
+      );
+
+      // Settling the other one tells the client nothing but where the log stands.
+      const settled = { ...other, settledOverride: "settled" as const, settledAt: at };
+      assert.deepEqual(yield* change(settled).pipe(Effect.andThen(Queue.take(items))), {
+        kind: "cursor",
+        sequence: cursor + 2,
+      });
+      // Once the client opens it, its family read holds the row and must stay current.
+      yield* client[ORCHESTRATION_V2_WS_METHODS.getThreadFamily]({ threadId: other.id });
+      yield* change({ ...settled, title: "Renamed" });
+      const renamed = yield* Queue.take(items);
+      assert.equal(renamed.kind === "thread.updated" ? renamed.thread.title : null, "Renamed");
+    }).pipe(
+      provideServiceOverride(ThreadManagement.ThreadManagementService, {
+        listActiveSubagentThreadIds: () => Effect.succeed([task.id, helper.id, other.id]),
+        getThreadShell: (threadId) => Effect.sync(() => rows.get(threadId) ?? null),
+        getShellSnapshot: (options) => Effect.sync(() => snapshotOf(options?.threadIds)),
+        listActiveShellIndex: () =>
+          Effect.sync(() =>
+            listed().map((row) => ({
+              ...row,
+              mayBeLive: row.activityRunStatus !== null,
+              hasRemoteTasks: false,
+            })),
+          ),
+        readShellSnapshot: (options) =>
+          Effect.succeed(
+            Effect.sync(() =>
+              snapshotOf(options?.familyOf === undefined ? options?.threadIds : [options.familyOf]),
+            ),
+          ),
+      }),
+      provideServiceOverride(ProjectStore.ProjectStoreV2, { listShells: () => Effect.succeed([]) }),
+      provideServiceOverride(ProjectEnrichment.ProjectEnrichmentService, {
+        subscribeChanges: PubSub.subscribe(changes),
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ReplayTestLayer))),
 );
 
 it.effect("shares each live event item across subscribers and dedupes bodies per subscriber", () =>
