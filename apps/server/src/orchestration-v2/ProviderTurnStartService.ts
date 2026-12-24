@@ -650,6 +650,18 @@ export const layer: Layer.Layer<
             }).pipe(Effect.as(undefined)),
           ),
         ),
+        loadOpenRunRecords: () =>
+          projectionStore.getThreadRecords(
+            input.threadId,
+            ["nodes", "turnItems", "runtimeRequests"],
+            {
+              liveNodesOnly: true,
+              nodeRunId: input.runId,
+              turnItemRunIds: [input.runId],
+              liveTurnItems: "all",
+              runtimeRequestStatuses: ["pending"],
+            },
+          ),
         loadUnsettledWork: (threadId: ThreadId, nodeIds: ReadonlyArray<NodeId>) =>
           projectionStore
             .getThreadRecords(threadId, ["subagents", "nodes", "turnItems"], {
@@ -3891,6 +3903,7 @@ export const layer: Layer.Layer<
             }),
           ),
         loadUnsettledWork: runControls.loadUnsettledWork,
+        loadOpenRunRecords: runControls.loadOpenRunRecords,
         message: {
           messageId: message.id,
           text: userText,
