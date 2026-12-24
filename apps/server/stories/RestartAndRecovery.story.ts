@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Server Restart Continuation & Recovery", () => {
@@ -236,6 +236,48 @@ describe("Spec: Provider Runtime Recovery", () => {
       }),
     );
   });
+
+  it.effect.each(["startup", "shutdown"] as const)(
+    "closes the cards of requests a finished managed run left pending on %s",
+    (trigger) => {
+      const t1 = Thread.ref(`recovery-managed-question-${trigger}`);
+      const question = `managed-q-${trigger}`;
+      const approval = `managed-approval-${trigger}`;
+      return story(
+        Story.runningTurn(t1, "ask async question", { managed: true }),
+        Story.emit(Provider.userInputRequest(t1, { id: question, responseMode: "message" })),
+        Story.emit(
+          Provider.turnItem(t1, {
+            id: `${approval}-card`,
+            type: "approval_request",
+            requestId: RuntimeRequestId.make(approval),
+            requestKind: "command",
+            status: "waiting",
+          }),
+        ),
+        Story.emit(Provider.approvalRequest(t1, { id: approval })),
+        Story.emit(Provider.turnCompleted(t1, { retainRequests: [approval] })),
+        Story.when(Thread.seal(t1)),
+        Story.rejected("OrchestratorDelegationFenceError"),
+
+        Story.reconcile(trigger),
+        Story.runs(t1, ["completed"]),
+        Story.projection(t1, (p) => {
+          const ended = trigger === "startup" ? "expired" : "cancelled";
+          assert.deepEqual(
+            p.runtimeRequests.map((request) => request.status),
+            [ended, ended],
+          );
+          assert.equal(p.nodes.find((node) => node.id === `node:${question}`)?.status, "cancelled");
+          for (const id of [`item:${question}`, `${approval}-card`]) {
+            assert.equal(p.turnItems.find((item) => item.id === id)?.status, "cancelled", id);
+          }
+        }),
+        Story.when(Thread.seal(t1)),
+        Story.projection(t1, (p) => assert.isDefined(p.thread.delegationSealedAt)),
+      );
+    },
+  );
 
   it.effect(
     "terminalizes stale running background commands on settled runs during recovery",

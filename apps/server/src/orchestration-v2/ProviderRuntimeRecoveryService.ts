@@ -889,6 +889,46 @@ export const make = Effect.gen(function* () {
       // Past this point nothing belongs to a run this pass cut: the rest ends leftover state.
       const cutRunEventCount = events.length;
       const cancelledStaleNodeIds = new Set<string>();
+      // A question or approval can outlive its run, so the cut above never reaches its card.
+      const requestIds = new Set<string>(requests.map((request) => request.id));
+      const requestNodeIds = new Set(requests.map((request) => request.nodeId));
+      for (const node of projection.nodes) {
+        if (
+          (node.kind !== "user_input_request" && node.kind !== "approval_request") ||
+          !requestNodeIds.has(node.id) ||
+          (node.runId !== null && recoveredNonterminalRunIds.has(node.runId)) ||
+          !isOrchestrationV2WorkActive(node.status)
+        )
+          continue;
+        cancelledStaleNodeIds.add(node.id);
+        events.push({
+          id: yield* allocateEventId(),
+          type: "node.updated",
+          threadId: projection.thread.id,
+          ...(node.runId === null ? {} : { runId: node.runId }),
+          nodeId: node.id,
+          occurredAt: now,
+          payload: { ...node, status: "cancelled", completedAt: now },
+        });
+      }
+      for (const item of projection.turnItems) {
+        if (
+          (item.type !== "user_input_request" && item.type !== "approval_request") ||
+          !requestIds.has(item.requestId) ||
+          (item.runId !== null && recoveredNonterminalRunIds.has(item.runId)) ||
+          !isNonterminalTurnItemStatus(item.status)
+        )
+          continue;
+        events.push({
+          id: yield* allocateEventId(),
+          type: "turn-item.updated",
+          threadId: projection.thread.id,
+          ...(item.runId === null ? {} : { runId: item.runId }),
+          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+          occurredAt: now,
+          payload: cancelledItem(item, now),
+        });
+      }
       for (const item of projection.turnItems ?? []) {
         if (item.runId !== null && recoveredNonterminalRunIds.has(item.runId)) {
           continue;

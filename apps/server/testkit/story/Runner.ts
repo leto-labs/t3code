@@ -3,6 +3,8 @@ import {
   CommandId,
   MessageId,
   type ModelSelection,
+  OrchestrationV2BeadId,
+  OrchestrationV2DispatchRequestId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
   ProjectId,
@@ -24,6 +26,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { ManagedLaunchCreation } from "../../src/managedLaunch/threadStamp.ts";
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
@@ -257,7 +260,25 @@ const run = Effect.fn("Story.run")(function* (
             builder.peerId === undefined
               ? yield* builder.build(commandContext, threadId)
               : yield* builder.build(commandContext, threadId, resolve(builder.peerId));
-          const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
+          const result = yield* orchestrator.dispatch(command).pipe(
+            Effect.provideService(
+              ManagedLaunchCreation,
+              builder.managed === true
+                ? {
+                    threadId,
+                    stamp: {
+                      launchPath: "daemon",
+                      beadId: OrchestrationV2BeadId.make(`bead:${threadId}`),
+                      dispatchRequestId: OrchestrationV2DispatchRequestId.make(
+                        `dispatch:${threadId}`,
+                      ),
+                      projectId: commandContext.defaultProjectId,
+                    },
+                  }
+                : undefined,
+            ),
+            Effect.result,
+          );
           if (result._tag === "Success") {
             lastOutcome = { _tag: "Accepted" };
             const bound = builder.bindAlias?.(result.success.storedEvents);

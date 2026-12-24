@@ -215,8 +215,12 @@ export const turnInterrupts = (
 };
 
 /** Creates `threadId` and leaves its first turn running. */
-export const runningTurn = (threadId: ThreadId, prompt: string): ReadonlyArray<Step> => [
-  when(Thread.create(threadId)),
+export const runningTurn = (
+  threadId: ThreadId,
+  prompt: string,
+  options?: Parameters<typeof Thread.create>[1],
+): ReadonlyArray<Step> => [
+  when(Thread.create(threadId, options)),
   when(Thread.send(threadId, prompt)),
   ...turnStarts(threadId, prompt),
 ];

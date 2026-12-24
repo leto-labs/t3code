@@ -95,6 +95,8 @@ export const make = (input: {
   return {
     instanceId,
     driver,
+    // Managed launches refuse a provider without it.
+    supportsClaimProcessEnvironment: true,
     getCapabilities: () => Effect.succeed(capabilities),
     planSelectionTransition:
       input.config.planSelectionTransition ??

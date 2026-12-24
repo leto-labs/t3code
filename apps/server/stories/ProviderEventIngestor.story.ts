@@ -10,6 +10,7 @@ import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -99,6 +100,104 @@ describe("Spec: Provider Event Ingestion", () => {
       );
     },
   );
+
+  /** The question's request, node and card, which must always agree. */
+  const questionStatuses = (p: OrchestrationV2ThreadProjection, id: string) => [
+    p.runtimeRequests.find((request) => request.id === id)?.status,
+    p.nodes.find((node) => node.id === `node:${id}`)?.status,
+    p.turnItems.find((item) => item.id === `item:${id}`)?.status,
+  ];
+
+  it.effect("ends a failed managed run's async question so its thread can be fenced", () => {
+    const managed = Thread.ref("managed-question-at-failure");
+    const plain = Thread.ref("plain-question-at-failure");
+    const failWithQuestion = (thread: typeof managed, id: string, options?: { managed: true }) => [
+      ...Story.runningTurn(thread, "ask, then fail", options),
+      Story.emit(Provider.userInputRequest(thread, { id, responseMode: "message" })),
+      Story.emit(Provider.turnFailed(thread, { message: "Blocked by a safety filter." })),
+      Story.runs(thread, ["failed"]),
+    ];
+    return story(
+      ...failWithQuestion(managed, "q-managed", { managed: true }),
+      Story.projection(managed, (p) =>
+        assert.deepEqual(questionStatuses(p, "q-managed"), ["cancelled", "cancelled", "cancelled"]),
+      ),
+      Story.when(Thread.seal(managed)),
+      Story.projection(managed, (p) => assert.isDefined(p.thread.delegationSealedAt)),
+
+      // Anywhere else the next message can still answer it.
+      ...failWithQuestion(plain, "q-plain"),
+      Story.projection(plain, (p) =>
+        assert.deepEqual(questionStatuses(p, "q-plain"), ["pending", "waiting", "waiting"]),
+      ),
+    );
+  });
+
+  it.effect("ends a failed managed root's question while its native child keeps working", () => {
+    const parent = Thread.ref("managed-question-surviving-child");
+    const child = Thread.ref("managed-question-surviving-child-task");
+    const childStatus = (p: OrchestrationV2ThreadProjection) => p.subagents[0]?.status;
+    return story(
+      Story.runningTurn(parent, "ask, delegate, then fail", { managed: true }),
+      Story.emit(Provider.userInputRequest(parent, { id: "q-root", responseMode: "message" })),
+      Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+      Story.emit(Provider.turnFailed(parent, { message: "root failed", childTurnsContinue: true })),
+      Story.projection(parent, (p) => {
+        assert.deepEqual(questionStatuses(p, "q-root"), ["cancelled", "cancelled", "cancelled"]);
+        assert.equal(childStatus(p), "running");
+      }),
+      Story.when(Thread.seal(parent)),
+      Story.rejected("OrchestratorDelegationFenceError"),
+
+      Story.emit(Provider.nativeChild(parent, { child, status: "completed" })),
+      Story.projection(parent, (p) => assert.equal(childStatus(p), "completed")),
+      Story.when(Thread.seal(parent)),
+      Story.projection(parent, (p) => assert.isDefined(p.thread.delegationSealedAt)),
+    );
+  });
+
+  it.effect("keeps an answer that lands while its failed managed run is being finalized", () => {
+    const t1 = Thread.ref("managed-question-answer-race");
+    const release = Deferred.makeUnsafe<void>();
+    let holdNextRead = false;
+    let held = false;
+    const racing = Story.make({
+      name: "provider-event-ingestor-answer-race",
+      wrapProjectionStore: (store) => ({
+        ...store,
+        getThreadRecords: (threadId, fields, filter) =>
+          store.getThreadRecords(threadId, fields, filter).pipe(
+            Effect.tap(() => {
+              if (!holdNextRead || filter?.nodeRunId === undefined) return Effect.void;
+              holdNextRead = false;
+              held = true;
+              return Deferred.await(release);
+            }),
+          ),
+      }),
+    });
+    return racing(
+      Story.runningTurn(t1, "ask, then fail", { managed: true }),
+      Story.emit(Provider.userInputRequest(t1, { id: "q-race", responseMode: "message" })),
+      Story.projection(t1, () => {
+        holdNextRead = true;
+      }),
+      // Finalization has read the question as pending and stops short of its write.
+      Story.emit(Provider.noWait(Provider.turnFailed(t1, { message: "root failed" }))),
+      Story.when(Thread.respond(t1, "q-race", { answers: { choice: "Yes" } })),
+      Story.projection(t1, (p) => {
+        assert.isTrue(held);
+        assert.equal(p.runs[0]?.status, "running");
+        assert.deepEqual(questionStatuses(p, "q-race"), ["resolved", "completed", "completed"]);
+        Deferred.doneUnsafe(release, Effect.void);
+      }),
+      Story.runs(t1, ["failed", "queued"]),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(questionStatuses(p, "q-race"), ["resolved", "completed", "completed"]);
+        assert.deepEqual(p.runtimeRequests[0]?.answers, { choice: "Yes" });
+      }),
+    );
+  });
 
   it.effect("settles a failed run's background command when a later run reports it", () => {
     const t1 = Thread.ref("inherited-background-command");

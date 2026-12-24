@@ -1,4 +1,5 @@
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
+import { isGrantBackedManagedThread } from "../managedLaunch/threadStamp.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   isDelegatedAppThread,
@@ -17,12 +18,14 @@ import {
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type ProviderSessionId,
   type ProviderThreadId,
   type ProviderTurnId,
   type RunAttemptId,
+  type RuntimeRequestId,
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -188,6 +191,25 @@ export type UnsettledWork = {
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode>;
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
 };
+
+type OpenRunRecords = {
+  readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode>;
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+};
+
+// Items only their own turn can finish. Todo lists stay open for a later turn to update, and
+// secret, link, feedback and handoff cards wait on the user, not the run.
+const runBoundTurnItemTypes: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set([
+  "approval_request",
+  "assistant_message",
+  "compaction",
+  "file_change",
+  "file_search",
+  "reasoning",
+  "user_input_request",
+  "web_search",
+]);
 
 type RunOwnedSubagentTerminalStatus = Extract<
   OrchestrationV2Subagent["status"],
@@ -382,6 +404,126 @@ const interruptLostToolCalls = Effect.fn("RunExecutionService.interruptLostToolC
     return events;
   },
 );
+
+/** Closes what a run that did not complete left open, when nothing else will. */
+const endDeadRunLeaves = Effect.fn("RunExecutionService.endDeadRunLeaves")(function* (input: {
+  readonly run: OrchestrationV2Run;
+  readonly rootNodeId: NodeId;
+  /** A managed thread takes no answer by message, so its question ends with the run. */
+  readonly grantBacked: boolean;
+  /** Surviving native children still report through this run; only its own questions end. */
+  readonly childTurnsContinue: boolean;
+  readonly loadOpenRunRecords: () => Effect.Effect<OpenRunRecords, ProjectionStoreV2Error>;
+  readonly lostToolCalls: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly status: RunOwnedSubagentTerminalStatus;
+  readonly completedAt: DateTime.Utc;
+  readonly allocateEventId: () => Effect.Effect<EventId, IdAllocator.IdAllocatorV2AllocationError>;
+}) {
+  if (input.childTurnsContinue && !input.grantBacked) return [];
+  // Sealing ignores these leaves, so failing to read them must not keep the run open.
+  const { nodes, runtimeRequests, turnItems } = yield* input.loadOpenRunRecords().pipe(
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      (cause) =>
+        Effect.logWarning("orchestration V2 failed to read what an ended run left open", {
+          runId: input.run.id,
+          cause,
+        }).pipe(Effect.as({ nodes: [], runtimeRequests: [], turnItems: [] })),
+    ),
+  );
+  const nodesById = new Map(nodes.map((node) => [node.id, node]));
+  const scope = {
+    threadId: input.run.threadId,
+    runId: input.run.id,
+    providerInstanceId: input.run.providerInstanceId,
+    occurredAt: input.completedAt,
+  };
+  const events: Array<OrchestrationV2DomainEvent> = [];
+  const requestIds = new Set<RuntimeRequestId>();
+  const requestNodeIds = new Set<NodeId>();
+  for (const request of runtimeRequests) {
+    requestIds.add(request.id);
+    requestNodeIds.add(request.nodeId);
+    const node = nodesById.get(request.nodeId);
+    const parent = node?.parentNodeId == null ? undefined : nodesById.get(node.parentNodeId);
+    if (
+      !input.grantBacked ||
+      request.responseCapability.type !== "message" ||
+      node === undefined ||
+      (input.childTurnsContinue && parent?.kind === "subagent")
+    )
+      continue;
+    // The write drops all three if the question was answered after this read, so they keep the
+    // request's own capability and the status that guard looks for.
+    events.push({
+      ...scope,
+      id: yield* input.allocateEventId(),
+      type: "runtime-request.updated",
+      nodeId: request.nodeId,
+      payload: { ...request, status: "cancelled", resolvedAt: input.completedAt },
+    });
+    if (node.id !== input.rootNodeId) {
+      events.push({
+        ...scope,
+        id: yield* input.allocateEventId(),
+        type: "node.updated",
+        nodeId: node.id,
+        payload: { ...node, status: "cancelled", completedAt: input.completedAt },
+      });
+    }
+    for (const item of turnItems) {
+      if (item.type !== "user_input_request" || item.requestId !== request.id) continue;
+      events.push({
+        ...scope,
+        id: yield* input.allocateEventId(),
+        type: "turn-item.updated",
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        payload: {
+          ...item,
+          status: "cancelled",
+          completedAt: input.completedAt,
+          updatedAt: input.completedAt,
+        },
+      });
+    }
+  }
+  if (input.childTurnsContinue) return events;
+  const lostItemIds = new Set(input.lostToolCalls.map((item) => item.id));
+  const openNodeIds = new Set<NodeId | null>([
+    input.rootNodeId,
+    ...requestNodeIds,
+    ...turnItems
+      .filter((item) => backgroundCapableTurnItemTypes.has(item.type) && !lostItemIds.has(item.id))
+      .map((item) => item.nodeId),
+  ]);
+  events.push(
+    ...(yield* cascadeTerminalizeRunOwnedSubagents({
+      run: input.run,
+      open: {
+        ...emptyOpenRunOwnedSubagentProjection(),
+        nodes: new Map(
+          nodes
+            .filter((node) => node.kind !== "subagent" && !openNodeIds.has(node.id))
+            .map((node) => [node.id, node]),
+        ),
+        childTurnItems: new Map(
+          turnItems
+            .filter(
+              (item) =>
+                runBoundTurnItemTypes.has(item.type) &&
+                !("requestId" in item && requestIds.has(item.requestId)),
+            )
+            .map((item) => [item.id, item]),
+        ),
+        linkedChildThreadIds: new Set([input.run.threadId]),
+      },
+      status: input.status,
+      completedAt: input.completedAt,
+      allocateEventId: input.allocateEventId,
+    })),
+  );
+  return events;
+});
 
 function finalProviderThreadStatus(
   disposition: ProviderTerminalEvent["threadDisposition"],
@@ -741,6 +883,8 @@ export interface RunExecutionServiceV2StartRootRunInput {
     threadId: ThreadId,
     nodeIds: ReadonlyArray<NodeId>,
   ) => Effect.Effect<UnsettledWork, ProjectionStoreV2Error>;
+  /** Stored open nodes and items of this run, with the thread's pending requests. */
+  readonly loadOpenRunRecords?: () => Effect.Effect<OpenRunRecords, ProjectionStoreV2Error>;
   /**
    * Runs the turn in a fresh native session when its start found the native session gone,
    * returning that session's thread, or undefined to let the start fail.
@@ -854,6 +998,8 @@ export const layer: Layer.Layer<
         readonly abandonedProviderTurn?: OrchestrationV2ProviderTurn;
         // Stored root tool calls still open when the provider runtime was lost; nothing else ends them.
         readonly lostToolCalls?: ReadonlyArray<OrchestrationV2TurnItem>;
+        readonly grantBacked?: boolean;
+        readonly loadOpenRunRecords?: RunExecutionServiceV2StartRootRunInput["loadOpenRunRecords"];
         readonly restoredHandoffs?: ReadonlyArray<OrchestrationV2ContextHandoff>;
         readonly terminal: ProviderTerminalEvent;
         readonly completedAt?: DateTime.Utc;
@@ -963,6 +1109,21 @@ export const layer: Layer.Layer<
                 allocateEventId,
               })
             : [];
+        const leafEvents =
+          input.loadOpenRunRecords !== undefined &&
+          isRunOwnedSubagentTerminalStatus(input.terminal.status)
+            ? yield* endDeadRunLeaves({
+                run: input.run,
+                rootNodeId: input.rootNode.id,
+                grantBacked: input.grantBacked === true,
+                childTurnsContinue: childTurnsContinue(input.terminal),
+                loadOpenRunRecords: input.loadOpenRunRecords,
+                lostToolCalls: input.lostToolCalls ?? [],
+                status: input.terminal.status,
+                completedAt,
+                allocateEventId,
+              })
+            : [];
         // The run settles now; turn-end checkpoint capture follows on this thread's effect lane.
         const persistedStatus = input.terminal.status;
         // Omit delegatedCompletion; the startup snapshot must not overwrite newer acknowledgements, successors, or Stop barriers.
@@ -993,6 +1154,7 @@ export const layer: Layer.Layer<
         );
         // Every settled run, failed or stopped included, captures a rollback point for the next message; enqueue before later starts on this effect lane.
         const finalization = {
+          guardPendingRequestCancellations: true,
           // Stored usage is never older than this run's snapshot, and a report that arrived
           // after the turn settled may only be in the store.
           keepStoredContextUsage: true,
@@ -1010,6 +1172,7 @@ export const layer: Layer.Layer<
           ],
           events: [
             ...cascadedSubagentEvents,
+            ...leafEvents,
             ...(yield* interruptLostToolCalls({
               run: input.run,
               toolCalls: input.lostToolCalls ?? [],
@@ -1186,6 +1349,7 @@ export const layer: Layer.Layer<
                   },
                 }
               : {}),
+            guardPendingRequestCancellations: true,
             keepStoredContextUsage: true,
           });
           if (!result.committed) {
@@ -1243,6 +1407,12 @@ export const layer: Layer.Layer<
           Effect.map(Fiber.join),
         ),
       startRootRun: Effect.fn("RunExecutionService.startRootRun")(function* (input) {
+        const openRunLeaves = {
+          grantBacked: isGrantBackedManagedThread(input.appThread),
+          ...(input.loadOpenRunRecords === undefined
+            ? {}
+            : { loadOpenRunRecords: input.loadOpenRunRecords }),
+        };
         const rootTurnOrigin: ProviderUsageAnalytics.ProviderTurnOrigin = {
           createdBy: input.message.createdBy,
           creationSource: input.message.creationSource,
@@ -1308,6 +1478,7 @@ export const layer: Layer.Layer<
                 cause,
               });
               yield* writeFinalRunEvents({
+                ...openRunLeaves,
                 run: input.run,
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,
@@ -1461,6 +1632,7 @@ export const layer: Layer.Layer<
                   ? yield* input.loadDroppedInlineHandoffs()
                   : undefined;
               return yield* writeFinalRunEvents({
+                ...openRunLeaves,
                 run: input.run,
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,
@@ -2523,6 +2695,7 @@ export const layer: Layer.Layer<
                   let nextRetryWarningAt = completedAt;
                   const writeFailedRun = (snapshot: typeof abandonedProviderTurn) =>
                     writeFinalRunEvents({
+                      ...openRunLeaves,
                       run: input.run,
                       rootNode: input.rootNode,
                       checkpointScope: input.checkpointScope,
@@ -2739,6 +2912,7 @@ export const layer: Layer.Layer<
                     Ref.get(openRunOwnedSubagents).pipe(
                       Effect.flatMap((openSubagents) =>
                         writeFinalRunEvents({
+                          ...openRunLeaves,
                           run: input.run,
                           rootNode: input.rootNode,
                           checkpointScope: input.checkpointScope,

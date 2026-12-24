@@ -120,13 +120,14 @@ const runtimeRequest = (
   kind: OrchestrationV2RuntimeRequest["kind"],
   responseCapability: OrchestrationV2RuntimeRequest["responseCapability"],
   createdAt: DateTime.Utc,
+  nodeId = turn.rootNodeId,
 ): ProviderAdapter.ProviderAdapterEvent => ({
   type: "runtime_request.updated",
   driver: turn.driver,
   threadId: turn.threadId,
   runtimeRequest: {
     id,
-    nodeId: turn.rootNodeId,
+    nodeId,
     providerTurnId: turn.providerTurnId,
     nativeRequestRef: { driver: turn.driver, nativeId: `native-req:${id}`, strength: "strong" },
     kind,
@@ -360,9 +361,32 @@ export const ProviderEvents = {
           };
         }
         const itemId = TurnItemId.make(`item:${input.id}`);
+        // Like the Codex adapter: an async question has its own node.
+        const nodeId = NodeId.make(`node:${input.id}`);
         return {
           events: [
-            runtimeRequest(turn, requestId, "user_input", { type: "message" }, now),
+            {
+              type: "node.updated",
+              driver: turn.driver,
+              node: {
+                id: nodeId,
+                threadId: turn.threadId,
+                runId: turn.runId,
+                parentNodeId: turn.rootNodeId,
+                rootNodeId: turn.rootNodeId,
+                kind: "user_input_request",
+                status: "waiting",
+                countsForRun: false,
+                providerThreadId: turn.providerThreadId,
+                providerTurnId: turn.providerTurnId,
+                nativeItemRef: null,
+                runtimeRequestId: requestId,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            runtimeRequest(turn, requestId, "user_input", { type: "message" }, now, nodeId),
             {
               type: "turn_item.updated",
               driver: turn.driver,
@@ -370,7 +394,7 @@ export const ProviderEvents = {
                 id: itemId,
                 threadId: turn.threadId,
                 runId: turn.runId,
-                nodeId: turn.rootNodeId,
+                nodeId,
                 providerThreadId: turn.providerThreadId,
                 providerTurnId: turn.providerTurnId,
                 nativeItemRef: null,
@@ -380,7 +404,7 @@ export const ProviderEvents = {
                 status: "waiting",
                 title: null,
                 requestId,
-                questions: [],
+                questions: [{ id: "choice", header: "Choice", question: "Continue?", options: [] }],
                 responseMode: "message",
                 startedAt: now,
                 completedAt: null,

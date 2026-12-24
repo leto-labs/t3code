@@ -14,6 +14,7 @@ import {
   AuthOrchestrationReadScope,
   AuthSessionId,
   EnvironmentId,
+  EventId,
   ManagedLaunchCapabilitiesResponse,
   ManagedLaunchClaimCredentialKind,
   ManagedLaunchIdentityAssertionKind,
@@ -30,12 +31,26 @@ import {
   type ModelSelection,
   type ManagedLaunchManualDigestRequest,
   DEFAULT_SERVER_SETTINGS,
+  MessageId,
+  NodeId,
+  PlanId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
+  RunId,
+  RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   type ManagedLaunchDaemonDigestRequest,
   type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
@@ -68,7 +83,10 @@ import {
   ProjectionStoreThreadNotFoundError,
   ProjectionStoreV2,
 } from "../orchestration-v2/ProjectionStore.ts";
-import { OrchestratorDelegationFenceError } from "../orchestration-v2/Orchestrator.ts";
+import {
+  hasDelegationSealBlocker,
+  OrchestratorDelegationFenceError,
+} from "../orchestration-v2/Orchestrator.ts";
 import { ThreadLaunchError, ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import {
   ThreadManagementProviderInstanceDisabledError,
@@ -238,6 +256,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
   const projectionMock = Layer.mock(ProjectionStoreV2)({
     getThreadTitles: projections.getThreadTitles,
     hasPendingDelegationExitWork: projections.hasPendingDelegationExitWork,
+    getThreadRecords: projections.getThreadRecords,
     getThread: (threadId) => {
       const thread = appThreads.get(threadId);
       return thread === undefined
@@ -299,17 +318,19 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
             ? {}
             : { delegatedFrom: creation.delegatedFrom }),
         } satisfies OrchestrationV2AppThread;
-        yield* sql`
-          INSERT INTO orchestration_v2_projection_threads (
-            thread_id, project_id, title, default_provider, provider_instance_id,
-            runtime_mode, interaction_mode, created_at, updated_at, payload_json, managed_launch_json
-          ) VALUES (
-            ${thread.id}, ${projectId}, ${thread.title}, ${providerInstanceId}, ${providerInstanceId},
-            ${thread.runtimeMode}, ${thread.interactionMode}, ${DateTime.formatIso(now)}, ${DateTime.formatIso(now)},
-            json_object('beadId', ${creation.stamp.beadId}, 'dispatchRequestId', ${creation.stamp.dispatchRequestId}),
-            ${JSON.stringify(creation.stamp)}
-          )
-        `.pipe(Effect.orDie);
+        yield* projections
+          .apply({
+            id: EventId.make(`created:${thread.id}`),
+            type: "thread.created",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: {
+              ...thread,
+              beadId: creation.stamp.beadId,
+              dispatchRequestId: creation.stamp.dispatchRequestId,
+            },
+          })
+          .pipe(Effect.orDie);
         appThreads.set(thread.id, thread);
         return {
           threadId: thread.id,
@@ -330,6 +351,12 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
         assert.isDefined(thread);
         if (thread.pinnedAt != null && thread.delegationSealedAt == null) {
           return yield* new OrchestratorDelegationFenceError({ threadId, code: "pinned" });
+        }
+        if (
+          thread.delegationSealedAt == null &&
+          (yield* hasDelegationSealBlocker(projections, threadId).pipe(Effect.orDie))
+        ) {
+          return yield* new OrchestratorDelegationFenceError({ threadId, code: "thread_busy" });
         }
         if (onlyIfSettledOrArchived === true && thread.delegationSealedAt == null) {
           const [row] = yield* sql<{ readonly reclaimable: number }>`
@@ -687,6 +714,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
     },
     initial,
     appThreads,
+    projections,
     sql,
     runtime,
     busyThreads,
@@ -1122,14 +1150,315 @@ it.effect(
     }),
 );
 
+/** Records of one managed thread's work, as the projection stores them. */
+const threadRecords = (threadId: ThreadId, now: DateTime.Utc, ordinal = 1) => {
+  const runId = RunId.make(`run:${threadId}:${ordinal}`);
+  const rootNodeId = NodeId.make(`node:${threadId}:root`);
+  const driver = ProviderDriverKind.make("codex");
+  const scope = { threadId, runId, occurredAt: now };
+  let sequence = 0;
+  const eventId = () => EventId.make(`event:${runId}:${++sequence}`);
+  return {
+    run: (status: OrchestrationV2Run["status"]): OrchestrationV2DomainEvent => ({
+      ...scope,
+      id: eventId(),
+      type: "run.updated",
+      payload: {
+        id: runId,
+        threadId,
+        ordinal,
+        providerInstanceId,
+        modelSelection: { instanceId: providerInstanceId, model: "example-model" },
+        providerThreadId: null,
+        userMessageId: MessageId.make(`message:${threadId}`),
+        rootNodeId,
+        activeAttemptId: null,
+        status,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: status === "running" ? null : now,
+        checkpointId: null,
+        contextHandoffId: null,
+      },
+    }),
+    node: (
+      kind: OrchestrationV2ExecutionNode["kind"],
+      status: OrchestrationV2ExecutionNode["status"],
+      id: string = kind,
+    ): OrchestrationV2DomainEvent => ({
+      ...scope,
+      id: eventId(),
+      type: "node.updated",
+      payload: {
+        id: NodeId.make(`node:${threadId}:${id}`),
+        threadId,
+        runId,
+        parentNodeId: rootNodeId,
+        rootNodeId,
+        kind,
+        status,
+        countsForRun: false,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt: now,
+        completedAt: null,
+      },
+    }),
+    request: (status: OrchestrationV2RuntimeRequest["status"]): OrchestrationV2DomainEvent => ({
+      ...scope,
+      id: eventId(),
+      type: "runtime-request.updated",
+      payload: {
+        id: RuntimeRequestId.make(`request:${threadId}`),
+        nodeId: NodeId.make(`node:${threadId}:user_input_request`),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status,
+        responseCapability: { type: "message" },
+        createdAt: now,
+        resolvedAt: status === "pending" ? null : now,
+      },
+    }),
+    item: (
+      item:
+        | { readonly type: "command_execution"; readonly input: string }
+        | { readonly type: "dynamic_tool"; readonly toolName: string; readonly input: unknown }
+        | { readonly type: "todo_list" }
+        | { readonly type: "user_input_request" },
+      status: OrchestrationV2TurnItem["status"],
+      nodeKind: OrchestrationV2ExecutionNode["kind"],
+    ): OrchestrationV2DomainEvent => {
+      const base = {
+        id: TurnItemId.make(`item:${threadId}:${item.type}`),
+        threadId,
+        runId,
+        nodeId: NodeId.make(`node:${threadId}:${nodeKind}`),
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status,
+        title: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      };
+      return {
+        ...scope,
+        id: eventId(),
+        type: "turn-item.updated",
+        payload:
+          item.type === "todo_list"
+            ? { ...base, ...item, planId: PlanId.make(`plan:${threadId}`), steps: [] }
+            : item.type === "user_input_request"
+              ? {
+                  ...base,
+                  ...item,
+                  requestId: RuntimeRequestId.make(`request:${threadId}`),
+                  questions: [],
+                }
+              : { ...base, ...item },
+      };
+    },
+    subagent: (status: OrchestrationV2Subagent["status"]): OrchestrationV2DomainEvent => ({
+      ...scope,
+      id: eventId(),
+      type: "subagent.updated",
+      payload: {
+        id: NodeId.make(`node:${threadId}:subagent`),
+        threadId,
+        runId,
+        parentNodeId: rootNodeId,
+        origin: "provider_native",
+        createdBy: "agent",
+        driver,
+        providerInstanceId,
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: null,
+        prompt: "Look around",
+        title: null,
+        model: null,
+        status,
+        result: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      },
+    }),
+    providerThread: (
+      pendingBackgroundTasks: OrchestrationV2ProviderThread["pendingBackgroundTasks"],
+    ): OrchestrationV2DomainEvent => ({
+      threadId,
+      occurredAt: now,
+      id: eventId(),
+      type: "provider-thread.updated",
+      payload: {
+        id: ProviderThreadId.make(`provider-thread:${threadId}`),
+        appThreadId: threadId,
+        ownerNodeId: null,
+        driver,
+        providerInstanceId,
+        providerSessionId: null,
+        nativeThreadRef: null,
+        nativeConversationHeadRef: null,
+        status: "idle",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        pendingBackgroundTasks,
+        createdAt: now,
+        updatedAt: now,
+      },
+    }),
+  };
+};
+
+it.effect("read, fence and reclaim agree on what holds a managed thread", () =>
+  Effect.gen(function* () {
+    const { send, request, sql, projections, appThreads } = yield* fixture(2);
+    const iso = "2026-12-20T12:56:31.018Z";
+    const apply = (...events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
+      Effect.forEach(events, projections.apply, { discard: true });
+    const launchSettled = Effect.fnUntraced(function* (id: string) {
+      const launched = yield* send("POST", "", "launch", request(id, { beadId: `bead-${id}` }));
+      assert.equal(launched.status, 201);
+      const threadId = ThreadId.make(String(launched.body.threadId));
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.settledAt', ${iso}, '$.settledOverride', 'settled')
+        WHERE thread_id = ${threadId}
+      `;
+      return threadId;
+    });
+    let relaunches = 0;
+    const relaunch = (id: string) =>
+      send("POST", "", "launch", request(`${id}-${++relaunches}`, { beadId: `bead-${id}` }));
+
+    const threadId = yield* launchSettled("held");
+    const records = threadRecords(threadId, yield* DateTime.now);
+    const handoff = {
+      state: "pending",
+      handoffId: "example-handoff",
+      environmentId: "example-peer",
+      label: "Peer",
+    };
+    const command = { type: "command_execution", input: "sleep 60" } as const;
+    const monitor = {
+      type: "dynamic_tool",
+      toolName: "Monitor",
+      input: { persistent: true },
+    } as const;
+    const task = { taskId: "background-1", kind: "command" } as const;
+    const later = threadRecords(threadId, yield* DateTime.now, 2);
+    yield* apply(records.run("completed"));
+    for (const [name, hold, release] of [
+      ["an active run", apply(records.run("running")), apply(records.run("completed"))],
+      ["a pending request", apply(records.request("pending")), apply(records.request("cancelled"))],
+      ["a subagent", apply(records.subagent("running")), apply(records.subagent("completed"))],
+      [
+        "a provider background task",
+        apply(records.providerThread([task])),
+        apply(records.providerThread([])),
+      ],
+      [
+        "a background command",
+        apply(records.node("tool_call", "running"), records.item(command, "running", "tool_call")),
+        apply(records.item(command, "completed", "tool_call")),
+      ],
+      [
+        // The shell does not list it as pending work, but its process still runs.
+        "a persistent monitor",
+        apply(records.node("tool_call", "running"), records.item(monitor, "running", "tool_call")),
+        apply(records.item(monitor, "completed", "tool_call")),
+      ],
+      [
+        // Neither the latest run nor an open node vouches for it; its own run does.
+        "a kept run's command behind a rolled back run",
+        apply(records.item(command, "running", "root_turn"), later.run("rolled_back")),
+        apply(records.item(command, "completed", "root_turn")),
+      ],
+      [
+        "a pending handoff",
+        sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.handoff', json(${JSON.stringify(handoff)}))
+          WHERE thread_id = ${threadId}
+        `,
+        sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_remove(payload_json, '$.handoff')
+          WHERE thread_id = ${threadId}
+        `,
+      ],
+      [
+        "queued exit work",
+        sql`
+          INSERT INTO orchestration_v2_effect_outbox (
+            effect_id, command_id, thread_id, effect_type, payload_json, status,
+            attempt_count, available_at, created_at, updated_at
+          ) VALUES (
+            'effect:held', 'command:held', ${threadId}, 'provider-runtime.continue', '{}',
+            'pending', 0, ${iso}, ${iso}, ${iso}
+          )
+        `,
+        sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded' WHERE effect_id = 'effect:held'`,
+      ],
+    ] as const) {
+      yield* hold;
+      assert.equal((yield* send("GET", "/held", "read")).body.threadState, "busy", name);
+      assert.equal((yield* send("POST", "/held/fence", "launch")).body.code, "thread_busy", name);
+      assert.equal((yield* relaunch("held")).body.code, "bead_already_active", name);
+      yield* release;
+      assert.equal((yield* send("GET", "/held", "read")).body.threadState, "quiescent", name);
+    }
+    assert.isUndefined(appThreads.get(threadId)?.delegationSealedAt);
+
+    // Leaves a finished run or a settled request left open hold nothing, and neither does a
+    // command on a run a rewind discarded, even once a later run completes.
+    const leaveOpen = Effect.fnUntraced(function* (threadId: ThreadId) {
+      const now = yield* DateTime.now;
+      const { item, node, request, run } = threadRecords(threadId, now);
+      const discarded = threadRecords(threadId, now, 2);
+      yield* apply(
+        run("completed"),
+        request("cancelled"),
+        node("user_input_request", "waiting"),
+        item({ type: "user_input_request" }, "waiting", "user_input_request"),
+        node("approval_request", "waiting"),
+        node("todo_list", "running"),
+        item({ type: "todo_list" }, "running", "todo_list"),
+        node("assistant_message", "running"),
+        node("reasoning", "running"),
+        discarded.run("rolled_back"),
+        discarded.node("tool_call", "running"),
+        discarded.item(command, "running", "tool_call"),
+        threadRecords(threadId, now, 3).run("completed"),
+      );
+    });
+    yield* leaveOpen(threadId);
+    assert.equal((yield* send("GET", "/held", "read")).body.threadState, "quiescent");
+    const fenced = yield* send("POST", "/held/fence", "launch");
+    assert.equal(fenced.status, 200);
+    assert.equal(fenced.body.threadState, "sealed");
+
+    const reclaimed = yield* launchSettled("reclaimed");
+    yield* leaveOpen(reclaimed);
+    assert.equal((yield* relaunch("reclaimed")).status, 201);
+    assert.isDefined(appThreads.get(reclaimed)?.delegationSealedAt);
+  }),
+);
+
 it.effect("refuses infeasible multi-slot cap reclamation without sealing an idle peer review", () =>
   Effect.gen(function* () {
-    const { send, request, reviewRequest, sql, appThreads, tokens, directory } = yield* fixture(
-      2,
-      false,
-      undefined,
-      { repo: true },
-    );
+    const { send, request, reviewRequest, sql, projections, appThreads, tokens, directory } =
+      yield* fixture(2, false, undefined, { repo: true });
     const store = Option.getOrThrow(tokens);
     const iso = "2026-12-20T12:56:31.018Z";
 
@@ -1153,13 +1482,8 @@ it.effect("refuses infeasible multi-slot cap reclamation without sealing an idle
         SET payload_json = json_set(payload_json, '$.settledAt', ${iso}, '$.settledOverride', 'settled')
         WHERE thread_id IN (${reviewThreadId}, ${workerThreadId})
       `;
-    yield* sql`
-        INSERT INTO orchestration_v2_projection_runs (
-          run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, payload_json
-        ) VALUES (
-          'run:infeasible-worker:1', ${workerThreadId}, 1, 'codex', NULL, 'running', ${iso}, NULL, '{}'
-        )
-      `;
+    const workerRecords = threadRecords(workerThreadId, yield* DateTime.now);
+    yield* projections.apply(workerRecords.run("running"));
     const policyPath = NodePath.join(directory, "policy.json");
     const trustDoc = JSON.parse(
       yield* Effect.promise(() => NodeFSP.readFile(policyPath, "utf8")),
@@ -1181,19 +1505,10 @@ it.effect("refuses infeasible multi-slot cap reclamation without sealing an idle
     );
 
     // Same invariant when the worker's run completed but a pending provider background task remains.
-    yield* sql`
-      UPDATE orchestration_v2_projection_runs
-      SET status = 'completed', completed_at = ${iso}
-      WHERE run_id = 'run:infeasible-worker:1'
-    `;
-    yield* sql`
-      INSERT INTO orchestration_v2_projection_provider_threads (
-        provider_thread_id, thread_id, provider, status, updated_at, payload_json
-      ) VALUES (
-        'pt:infeasible-worker:1', ${workerThreadId}, 'codex', 'idle', ${iso},
-        '{"pendingBackgroundTasks":[{"taskId":"bg-cmd-1","kind":"command"}]}'
-      )
-    `;
+    yield* projections.apply(workerRecords.run("completed"));
+    yield* projections.apply(
+      workerRecords.providerThread([{ taskId: "bg-cmd-1", kind: "command" }]),
+    );
     const refusedBg = yield* send(
       "POST",
       "",

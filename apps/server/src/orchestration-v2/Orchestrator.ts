@@ -41,6 +41,7 @@ import {
   isDeliveredProviderTurn,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
+  ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   isProviderNativeSubagentThread,
   MessageId,
   NodeId,
@@ -237,6 +238,7 @@ import {
   isSnoozed,
   threadShellFromProjection,
   ProjectionStoreV2,
+  type ProjectionStoreV2Shape,
   type ProjectionRecordField,
   type ProjectionTimelinePage,
   type ProjectionTimelinePageOptions,
@@ -821,6 +823,58 @@ export function threadHasUnfinishedWork(records: {
     ) || records.runtimeRequests.some((request) => request.status === "pending")
   );
 }
+
+/**
+ * Whether sealing the thread would cut off work. The fence, the reclaim preflight and the managed
+ * launch read all ask this, so they cannot disagree.
+ */
+export const hasDelegationSealBlocker = Effect.fn("Orchestrator.hasDelegationSealBlocker")(
+  function* (
+    projections: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "hasPendingDelegationExitWork">,
+    threadId: ThreadId,
+  ) {
+    // Every filter keeps only what can hold the thread, whichever run is the latest.
+    const { thread, runs, runtimeRequests, subagents, nodes, providerThreads, turnItems } =
+      yield* projections.getThreadRecords(
+        threadId,
+        ["runs", "runtimeRequests", "subagents", "nodes", "providerThreads", "turnItems"],
+        {
+          runStatuses: ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
+          runtimeRequestStatuses: ["pending"],
+          subagentStatuses: ["pending", "running", "waiting"],
+          liveNodesOnly: true,
+          providerThreadsWithPendingBackgroundTasksOnly: true,
+          liveTurnItems: "background",
+        },
+      );
+    const pullRequestWatches = derivePendingBackgroundWork({
+      latestRun: null,
+      providerThreads: [],
+      turnItems: [],
+      pullRequests: thread.pullRequests,
+    });
+    if (
+      threadHasUnfinishedWork({ runs, runtimeRequests }) ||
+      subagents.length > 0 ||
+      providerThreads.length > 0 ||
+      turnItems.length > 0 ||
+      pullRequestWatches.length > 0 ||
+      thread.handoff?.state === "pending" ||
+      thread.handoff?.state === "departing" ||
+      // A finished run leaves its todo list and sometimes other leaves open, so its nodes prove
+      // nothing beyond the records above. Request nodes count only through their request.
+      nodes.some(
+        (node) =>
+          node.runId === null &&
+          node.kind !== "approval_request" &&
+          node.kind !== "user_input_request",
+      )
+    ) {
+      return true;
+    }
+    return yield* projections.hasPendingDelegationExitWork(threadId);
+  },
+);
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   switch (command.type) {
@@ -19323,40 +19377,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           code: "thread_busy",
         });
       }
-      const projection = yield* loadProjectionForCommand(
-        command,
-        ["runs", "runtimeRequests", "subagents", "nodes", "providerThreads", "turnItems"],
-        {
-          runStatuses: ["preparing", "starting", "running", "queued", "waiting"],
-          includeLatestExecutedRun: true,
-          runtimeRequestStatuses: ["pending"],
-          omitSettledLeafNodes: true,
-          omitSettledSubagents: true,
-          turnItemStatuses: ["pending", "running", "waiting"],
-        },
+      const blocked = yield* hasDelegationSealBlocker(projectionStore, thread.id).pipe(
+        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: thread.id, cause })),
       );
-      if (
-        threadHasUnfinishedWork(projection) ||
-        projection.subagents.some((task) => isOrchestrationV2WorkActive(task.status)) ||
-        projection.providerThreads.some(
-          (providerThread) => (providerThread.pendingBackgroundTasks?.length ?? 0) > 0,
-        ) ||
-        derivePendingBackgroundWork({
-          latestRun: projection.runs.findLast((run) => run.status !== "queued"),
-          providerThreads: projection.providerThreads,
-          turnItems: projection.turnItems,
-          subagents: projection.subagents,
-          activeProviderThreadId: thread.activeProviderThreadId,
-          pullRequests: thread.pullRequests,
-          runs: projection.runs,
-        }).length > 0 ||
-        projection.nodes.some((node) => isOrchestrationV2WorkActive(node.status)) ||
-        thread.handoff?.state === "pending" ||
-        thread.handoff?.state === "departing" ||
-        (yield* projectionStore
-          .hasPendingDelegationExitWork(thread.id)
-          .pipe(mapDispatchError(command)))
-      ) {
+      if (blocked) {
         return yield* new OrchestratorDelegationFenceError({
           threadId: thread.id,
           code: "thread_busy",

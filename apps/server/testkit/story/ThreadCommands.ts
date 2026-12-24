@@ -34,12 +34,17 @@ export interface CommandContext {
   readonly nextMessageId: (prefix: string) => MessageId;
 }
 
-type Built = Effect.Effect<OrchestrationV2Command, StepFailed>;
+type Built = Effect.Effect<
+  Parameters<Orchestrator.OrchestratorV2["Service"]["dispatch"]>[0],
+  StepFailed
+>;
 
 interface CommandBuilderBase {
   readonly _tag: "CommandBuilder";
   readonly label: string;
   readonly threadId: ThreadId;
+  /** Dispatches the create as the launch receiver does, so the thread carries a managed launch stamp. */
+  readonly managed?: true;
   /** Binds a story alias to the thread this command created once it commits. */
   readonly bindAlias?: (
     stored: ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -160,11 +165,13 @@ export const Thread = {
       readonly interactionMode?: ProviderInteractionMode;
       readonly branch?: string;
       readonly worktreePath?: string;
+      readonly managed?: true;
     } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `thread.create (${options.title ?? threadId})`,
     threadId,
+    ...(options.managed === true ? { managed: true } : {}),
     build: (ctx, tid) =>
       Effect.succeed({
         type: "thread.create",
@@ -177,8 +184,21 @@ export const Thread = {
         interactionMode: options.interactionMode ?? "default",
         branch: options.branch ?? null,
         worktreePath: options.worktreePath ?? null,
-        createdBy: "user",
-        creationSource: "web",
+        createdBy: options.managed === true ? "agent" : "user",
+        creationSource: options.managed === true ? "server" : "web",
+      }),
+  }),
+
+  /** Fences the thread, as a managed launch fence does. */
+  seal: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.delegation.seal",
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.delegation.seal",
+        commandId: ctx.nextCommandId("seal"),
+        threadId: tid,
       }),
   }),
 

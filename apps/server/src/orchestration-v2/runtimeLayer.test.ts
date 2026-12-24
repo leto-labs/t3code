@@ -7335,6 +7335,33 @@ it.layer(Layer.fresh(layerManagedLaunchRuntimeTest))("delegation exit fence", (i
           },
         ],
       });
+      // What older servers left open on the completed run must not hold the seal at the end.
+      yield* eventSink.write({
+        events: (["user_input_request", "todo_list", "tool_call"] as const).map((kind) => ({
+          id: EventId.make(`event:seal-orphan:${kind}`),
+          type: "node.updated" as const,
+          threadId: childId,
+          runId,
+          occurredAt: now,
+          payload: {
+            id: NodeId.make(`node:seal-orphan:${kind}`),
+            threadId: childId,
+            runId,
+            parentNodeId: nodeId,
+            rootNodeId: nodeId,
+            kind,
+            status: kind === "user_input_request" ? "waiting" : "running",
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: kind === "user_input_request" ? requestId : null,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        })),
+      });
 
       const rollbackTarget = {
         providerThreadId: ProviderThreadId.make("provider-thread:seal"),

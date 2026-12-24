@@ -13,10 +13,12 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2AppThread,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
   NodeId,
@@ -54,6 +56,7 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import { hasDelegationSealBlocker } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import {
@@ -305,6 +308,560 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
 
   return threadId;
 });
+
+// Its own database: the row counts here steer the planner, and ANALYZE would steer other tests.
+it.effect("reads what holds or outlives a run without walking settled or foreign history", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:seal-read");
+    const runId = RunId.make("run:seal-read");
+    const ownerNodeId = NodeId.make("node:seal-read:owner");
+    const at = DateTime.makeUnsafe("2026-12-24T12:00:00.000Z");
+    const iso = DateTime.formatIso(at);
+    yield* store.apply(threadCreatedEvent("event:seal-read:thread", makeThread(threadId, at)));
+    yield* store.apply(
+      runEvent(
+        "event:seal-read:run",
+        "run.created",
+        makeRun(threadId, runId, at, { status: "completed", completedAt: at }),
+      ),
+    );
+    yield* store.apply({
+      id: EventId.make("event:seal-read:owner"),
+      type: "node.updated",
+      threadId,
+      occurredAt: at,
+      payload: {
+        id: ownerNodeId,
+        threadId,
+        runId,
+        parentNodeId: null,
+        rootNodeId: ownerNodeId,
+        kind: "subagent",
+        status: "completed",
+        countsForRun: false,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt: at,
+        completedAt: at,
+      },
+    });
+    const foreignRows = (count: number) => sql`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count})
+    `;
+    yield* sql`
+      ${foreignRows(5_000)}
+      INSERT INTO orchestration_v2_projection_turn_items (
+        turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+      ) SELECT 'item:settled:' || i, ${threadId}, ${runId}, i, 'command_execution', 'completed',
+        ${iso}, '{}' FROM n
+    `;
+    yield* sql`
+      ${foreignRows(1_000)}
+      INSERT INTO orchestration_v2_projection_runs (
+        run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json
+      ) SELECT 'run:foreign:' || i, 'thread:foreign:' || i, 1, 'codex', 'completed', ${iso}, ${iso},
+        '{}' FROM n
+    `;
+    yield* sql`
+      ${foreignRows(1_000)}
+      INSERT INTO orchestration_v2_projection_runtime_requests (
+        runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json
+      ) SELECT 'request:foreign:' || i, 'thread:foreign:' || i, 'node:foreign:' || i, 'user_input',
+        'resolved', ${iso}, '{}' FROM n
+    `;
+    yield* sql`
+      ${foreignRows(10_000)}
+      INSERT INTO orchestration_v2_projection_provider_threads (
+        provider_thread_id, thread_id, provider, status, updated_at, payload_json
+      ) SELECT 'provider-thread:foreign:' || i, 'thread:foreign:' || i, 'codex', 'idle', ${iso}, '{}'
+      FROM n
+    `;
+
+    const pendingFilter = { providerThreadsWithPendingBackgroundTasksOnly: true } as const;
+    const pendingFilters = [
+      pendingFilter,
+      { ...pendingFilter, omitSettledSubagentRecords: true },
+    ] as const;
+    const readPending = (filter: (typeof pendingFilters)[number]) =>
+      store
+        .getThreadRecords(threadId, ["providerThreads"], filter)
+        .pipe(Effect.map(({ providerThreads }) => providerThreads.map(({ id }) => id)));
+    const reads = Effect.all([
+      hasDelegationSealBlocker(store, threadId),
+      store.getThreadRecords(threadId, ["nodes", "turnItems", "runtimeRequests"], {
+        liveNodesOnly: true,
+        nodeRunId: runId,
+        turnItemRunIds: [runId],
+        liveTurnItems: "all",
+        runtimeRequestStatuses: ["pending"],
+      }),
+      ...pendingFilters.map(readPending),
+    ]);
+    /** Plans and VM steps of every projection read, over statistics from the rows just seeded. */
+    const measure = Effect.fnUntraced(function* (name: string) {
+      yield* sql`ANALYZE`;
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      yield* reads.pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          statements.push(statement.compile());
+          return Effect.succeed(statement);
+        }),
+      );
+      const path = `file:/seal-read-${name}?vfs=memdb`;
+      using copy = new NodeSqlite.DatabaseSync(path);
+      yield* sql`VACUUM INTO ${path}`;
+      let steps = 0;
+      const details: Array<string> = [];
+      for (const [query, params] of statements) {
+        if (!query.includes("orchestration_v2_projection_")) continue;
+        const values = params as ReadonlyArray<NodeSqlite.SQLInputValue>;
+        for (const row of copy.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...values)) {
+          details.push(String(row.detail));
+        }
+        const statement = copy.prepare(query);
+        statement.all(...values);
+        steps += statement.stat("vmStep");
+      }
+      for (const detail of details) {
+        // The pending index holds only provider threads with pending tasks.
+        assert.notMatch(
+          detail,
+          /^SCAN (?!json_each |pt USING INDEX \w+_provider_threads_pending_tasks_idx$)/,
+          `${name}: ${detail}`,
+        );
+        assert.notMatch(
+          detail,
+          /turn_items_(thread|run|window|fold|conversation)\w*_idx|provider_threads_owner_idx|subagent USING INDEX \w+_subagents_thread_idx/,
+          `${name}: ${detail}`,
+        );
+      }
+      for (const index of [
+        "turn_items_active_ordinal_idx",
+        "turn_items_active_run_idx",
+        "provider_threads_pending_tasks_idx",
+        "nodes_live_idx",
+      ]) {
+        assert.isTrue(
+          details.some((detail) => detail.includes(index)),
+          `${name}: ${index}`,
+        );
+      }
+      return steps;
+    });
+
+    const baseline = yield* measure("baseline");
+    yield* sql`
+      UPDATE orchestration_v2_projection_provider_threads
+      SET owner_node_id = 'node:foreign:' || provider_thread_id
+    `;
+    const foreignOwners = yield* measure("foreign-owners");
+    yield* sql`UPDATE orchestration_v2_projection_provider_threads SET owner_node_id = NULL`;
+    yield* sql`
+      ${foreignRows(10_000)}
+      INSERT INTO orchestration_v2_projection_subagents (
+        subagent_id, thread_id, run_id, parent_node_id, provider_thread_id, origin, provider, status,
+        started_at, updated_at, completion_delivery_state, payload_json
+      ) SELECT 'subagent:settled:' || i, ${threadId}, ${runId}, ${ownerNodeId},
+        'provider-thread:foreign:' || i, 'provider_native', 'codex', 'completed', ${iso}, ${iso},
+        'delivered', '{}' FROM n
+    `;
+    const settledSubagents = yield* measure("settled-subagents");
+    assert.isAtMost(foreignOwners, baseline * 1.1);
+    assert.isAtMost(settledSubagents, baseline * 1.1);
+    assert.deepEqual(yield* Effect.forEach(pendingFilters, readPending), [[], []]);
+    assert.isFalse(yield* hasDelegationSealBlocker(store, threadId));
+
+    // Pending work still counts through each link the thread can have to a provider thread.
+    const pendingThread = Effect.fnUntraced(function* (
+      name: string,
+      overrides: Partial<OrchestrationV2ProviderThread> = {},
+    ) {
+      const id = ProviderThreadId.make(`provider-thread:seal-read:${name}`);
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          `event:seal-read:${name}`,
+          makeProviderThread(ThreadId.make(`thread:seal-read:${name}`), id, at, {
+            pendingBackgroundTasks: [{ taskId: name, kind: "command" }],
+            ...overrides,
+          }),
+        ),
+      );
+      return id;
+    });
+    const link = (id: ProviderThreadId, status: "running" | "completed") => sql`
+      INSERT INTO orchestration_v2_projection_subagents (
+        subagent_id, thread_id, run_id, parent_node_id, provider_thread_id, origin, provider, status,
+        started_at, updated_at, completion_delivery_state, payload_json
+      ) VALUES (
+        ${`subagent:${id}`}, ${threadId}, ${runId}, ${ownerNodeId}, ${id}, 'provider_native', 'codex',
+        ${status}, ${iso}, ${iso}, ${status === "completed" ? "delivered" : null}, '{}'
+      )
+    `;
+    const direct = yield* pendingThread("direct", { appThreadId: threadId });
+    const owned = yield* pendingThread("owned", { ownerNodeId });
+    const settledLink = yield* pendingThread("settled-link");
+    yield* link(settledLink, "completed");
+    const liveLink = yield* pendingThread("live-link");
+    yield* link(liveLink, "running");
+    yield* pendingThread("foreign");
+    assert.deepEqual(yield* Effect.forEach(pendingFilters, readPending), [
+      [direct, liveLink, owned, settledLink],
+      [direct, liveLink, owned],
+    ]);
+    // Dropping settled tasks keeps one whose provider session this thread also uses.
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_provider_session_bindings (
+        provider_session_id, thread_id
+      ) VALUES ('provider-session:seal-read', ${threadId})
+    `;
+    yield* sql`
+      UPDATE orchestration_v2_projection_provider_threads
+      SET provider_session_id = 'provider-session:seal-read' WHERE provider_thread_id = ${settledLink}
+    `;
+    assert.deepEqual(yield* readPending(pendingFilters[1]), [direct, liveLink, owned, settledLink]);
+    for (const id of [direct, owned, settledLink]) {
+      const others = [direct, liveLink, owned, settledLink].filter((other) => other !== id);
+      yield* sql`
+        UPDATE orchestration_v2_projection_provider_threads
+        SET payload_json = json_set(payload_json, '$.pendingBackgroundTasks', json(
+          CASE WHEN provider_thread_id = ${id} THEN '[{"taskId":"held","kind":"command"}]' ELSE '[]' END
+        )) WHERE provider_thread_id IN (${id}, ${others[0]}, ${others[1]}, ${others[2]})
+      `;
+      yield* sql`UPDATE orchestration_v2_projection_subagents SET status = 'completed' WHERE status = 'running'`;
+      assert.isTrue(yield* hasDelegationSealBlocker(store, threadId), id);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+type SqlStatement = readonly [string, ReadonlyArray<unknown>];
+let measuredCopies = 0;
+/** VM steps and query plan of each read's statements that match, under statistics of the rows stored now. */
+const measureReads = Effect.fnUntraced(function* <E, R>(
+  reads: Readonly<Record<string, readonly [RegExp, Effect.Effect<unknown, E, R>]>>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ANALYZE`;
+  const path = `file:/measured-reads-${++measuredCopies}?vfs=memdb`;
+  using copy = new NodeSqlite.DatabaseSync(path);
+  yield* sql`VACUUM INTO ${path}`;
+  const measured: Record<string, { readonly steps: number; readonly plan: ReadonlyArray<string> }> =
+    {};
+  for (const [name, [matching, read]] of Object.entries(reads)) {
+    const statements: Array<SqlStatement> = [];
+    yield* read.pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        statements.push(statement.compile());
+        return Effect.succeed(statement);
+      }),
+    );
+    const matched = statements.filter(([query]) => matching.test(query));
+    assert.isNotEmpty(matched, name);
+    let steps = 0;
+    const plan: Array<string> = [];
+    for (const [query, params] of matched) {
+      const values = params as ReadonlyArray<NodeSqlite.SQLInputValue>;
+      const statement = copy.prepare(query);
+      statement.all(...values);
+      steps += statement.stat("vmStep");
+      for (const row of copy.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...values))
+        plan.push(String(row.detail));
+    }
+    measured[name] = { steps, plan };
+  }
+  return measured;
+});
+
+/** Settled, delivered tasks of a thread, on one provider thread or each on its own idle one. */
+const insertSettledTasks = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  provider: ProviderThreadId | null,
+  range: { readonly from: number; readonly to: number },
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const at = "2026-12-24T12:00:00.000Z";
+  // Bound JavaScript numbers are REAL, which would print the ids as 1.0.
+  yield* sql`
+    WITH RECURSIVE n(i) AS (
+      SELECT CAST(${range.from} AS INTEGER) UNION ALL SELECT i + 1 FROM n WHERE i < ${range.to}
+    )
+    INSERT INTO orchestration_v2_projection_subagents (
+      subagent_id, thread_id, run_id, parent_node_id, provider_thread_id, origin, provider, status,
+      started_at, updated_at, completion_delivery_state, payload_json
+    ) SELECT 'task:' || ${threadId} || ':' || ${provider ?? "own"} || ':' || i, ${threadId}, NULL,
+      'node:parent', COALESCE(${provider}, 'provider-thread:idle:' || i), 'app_owned', 'codex',
+      'completed', ${at}, ${at}, 'delivered', '{}' FROM n
+  `;
+});
+
+// Follow-ups to a delegated child, and calls that reuse a native one, each get a task on its one
+// provider thread.
+it.effect("finds a pending provider thread's links without walking a child's tasks", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const at = DateTime.makeUnsafe("2026-12-24T12:00:00.000Z");
+    const thread = Effect.fnUntraced(function* (
+      name: string,
+      overrides: Partial<OrchestrationV2AppThread> = {},
+    ) {
+      const id = ThreadId.make(`thread:links:${name}`);
+      yield* store.apply(threadCreatedEvent(`event:links:${name}`, makeThread(id, at, overrides)));
+      return id;
+    });
+    const lineage = (relationshipToParent: "fork" | "subagent", parentThreadId: ThreadId) => ({
+      lineage: { parentThreadId, relationshipToParent, rootThreadId: parentThreadId },
+    });
+    const session = ProviderSessionId.make("provider-session:links:shared");
+    const pending = Effect.fnUntraced(function* (threadId: ThreadId) {
+      const id = ProviderThreadId.make(`provider-${threadId}`);
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          `event:links:${id}`,
+          makeProviderThread(threadId, id, at, {
+            providerSessionId: session,
+            pendingBackgroundTasks: [{ taskId: "watch", kind: "command" }],
+          }),
+        ),
+      );
+      return id;
+    });
+
+    const parent = yield* thread("parent");
+    const delegated = yield* pending(yield* thread("delegated", lineage("subagent", parent)));
+    const native = yield* pending(
+      yield* thread("native", { creationSource: "provider", ...lineage("subagent", parent) }),
+    );
+    // Muse, Pi and OpenCode record a native subagent on its parent's own provider thread. A fork
+    // names its source as its lineage parent, but the source never ran a task there.
+    const forkSource = yield* thread("fork-source");
+    const selfLinked = yield* thread("self-linked", lineage("fork", forkSource));
+    const own = yield* pending(selfLinked);
+    const idleFork = yield* thread("idle-fork", lineage("fork", parent));
+    const busyFork = yield* thread("busy-fork", lineage("fork", parent));
+    const resumingFork = yield* thread("resuming-fork", lineage("fork", parent));
+    const readers = {
+      parent,
+      forkSource,
+      selfLinked,
+      idleFork,
+      busyFork,
+      resumingFork,
+      unrelated: yield* thread("unrelated"),
+      unrelatedWithTasks: yield* thread("unrelated-with-tasks"),
+    };
+    // OpenCode serves many threads from one session, so sharing it proves no link.
+    for (const threadId of Object.values(readers)) {
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_provider_session_bindings (
+          provider_session_id, thread_id
+        ) VALUES (${session}, ${threadId})
+      `;
+    }
+    const read = (threadId: ThreadId, omitSettled: boolean) =>
+      store
+        .getThreadRecords(threadId, ["providerThreads"], {
+          providerThreadsWithPendingBackgroundTasksOnly: true,
+          omitSettledSubagentRecords: omitSettled,
+        })
+        .pipe(Effect.map(({ providerThreads }) => providerThreads.map(({ id }) => id)));
+    const reads = Object.fromEntries(
+      Object.entries(readers).flatMap(([name, threadId]) =>
+        [false, true].map((omitSettled) => [
+          `${name}${omitSettled ? ", settled omitted" : ""}`,
+          [/pending_tasks_idx/, read(threadId, omitSettled)] as const,
+        ]),
+      ),
+    );
+    const addTasks = Effect.fnUntraced(function* (range: { from: number; to: number }) {
+      yield* insertSettledTasks(parent, delegated, range);
+      yield* insertSettledTasks(parent, native, range);
+      yield* insertSettledTasks(selfLinked, own, range);
+      yield* insertSettledTasks(readers.unrelatedWithTasks, null, range);
+      yield* insertSettledTasks(forkSource, null, range);
+      // Codex derives a native child's provider thread from the agent itself, so a fork that
+      // resumes it links the same one, behind every link its source already made.
+      yield* sql`
+        DELETE FROM orchestration_v2_projection_subagents WHERE thread_id = ${resumingFork}
+      `;
+      yield* insertSettledTasks(resumingFork, native, { from: 1, to: 1 });
+    });
+
+    yield* insertSettledTasks(busyFork, null, { from: 1, to: 32 });
+    yield* addTasks({ from: 1, to: 10_000 });
+    for (const [name, { steps, plan }] of Object.entries(yield* measureReads(reads))) {
+      // Visiting each of a child's 10,000 tasks would cost at least that many.
+      assert.isBelow(steps, 2_000, name);
+      assert.isEmpty(plan.filter((detail) => /^SCAN (?!pt USING INDEX )/.test(detail)));
+      // The one sort is of the provider threads found.
+      assert.lengthOf(
+        plan.filter((detail) => detail.includes("TEMP B-TREE")),
+        1,
+      );
+    }
+
+    for (const omitSettled of [false, true]) {
+      // The shared session keeps the parent's links even with settled tasks omitted.
+      assert.deepEqual(yield* read(parent, omitSettled), [delegated, native]);
+      assert.deepEqual(yield* read(selfLinked, omitSettled), [own]);
+      assert.deepEqual(yield* read(resumingFork, omitSettled), [native]);
+      for (const other of [
+        forkSource,
+        idleFork,
+        busyFork,
+        readers.unrelated,
+        readers.unrelatedWithTasks,
+      ])
+        assert.deepEqual(yield* read(other, omitSettled), [], other);
+    }
+
+    // A link older than the tasks checked first is still found.
+    yield* insertSettledTasks(resumingFork, null, { from: 1, to: 40 });
+    yield* sql`
+      UPDATE orchestration_v2_projection_subagents SET started_at = '2026-12-01T00:00:00.000Z'
+      WHERE thread_id = ${resumingFork} AND provider_thread_id = ${native}
+    `;
+    assert.deepEqual(yield* read(resumingFork, false), [native]);
+    assert.deepEqual(yield* read(resumingFork, true), [native]);
+
+    // Without the shared session only a task that is not settled keeps the link.
+    yield* sql`DELETE FROM orchestration_v2_projection_provider_session_bindings`;
+    assert.deepEqual(yield* read(parent, true), []);
+    yield* sql`
+      UPDATE orchestration_v2_projection_subagents SET completion_delivery_state = 'claimed'
+      WHERE subagent_id = ${`task:${parent}:${delegated}:5000`}
+    `;
+    assert.deepEqual(yield* read(parent, true), [delegated]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("omits exactly the settled tasks, without walking the thread's runs or tasks", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const at = DateTime.makeUnsafe("2026-12-24T12:00:00.000Z");
+    const threadId = ThreadId.make("thread:settled-tasks");
+    yield* store.apply(threadCreatedEvent("event:settled:thread", makeThread(threadId, at)));
+    const runIds = {
+      active: RunId.make("run:settled:active"),
+      ended: RunId.make("run:settled:ended"),
+    };
+    for (const [ordinal, [status, runId]] of Object.entries(runIds).entries()) {
+      yield* store.apply(
+        runEvent(
+          `event:settled:${status}`,
+          "run.created",
+          makeRun(threadId, runId, at, {
+            ordinal: ordinal + 1,
+            status: status === "active" ? "running" : "completed",
+          }),
+        ),
+      );
+    }
+    const templateId = NodeId.make("node:settled:template");
+    yield* store.apply({
+      id: EventId.make("event:settled:template"),
+      type: "subagent.updated",
+      threadId,
+      occurredAt: at,
+      payload: {
+        id: templateId,
+        threadId,
+        runId: null,
+        parentNodeId: templateId,
+        origin: "app_owned",
+        createdBy: "agent",
+        driver,
+        providerInstanceId,
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: null,
+        prompt: "Check",
+        title: null,
+        model: null,
+        status: "completed",
+        result: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+      },
+    });
+    // Every known status and delivery state, plus values on each side of the ones that settle.
+    yield* sql`
+      WITH statuses(status) AS (VALUES
+        (''), ('archived'), ('cancelled'), ('claimed'), ('completed'), ('done'), ('failed'), ('idle'),
+        ('interrupted'), ('pending'), ('running'), ('starting'), ('waiting')
+      ), deliveries(state) AS (VALUES
+        (NULL), (''), ('acknowledged'), ('claimed'), ('delivered'), ('diverted'), ('disposed'),
+        ('legacy'), ('pending')
+      ), runs(run_id) AS (VALUES (NULL), (${runIds.active}), (${runIds.ended}), ('run:unknown'))
+      INSERT INTO orchestration_v2_projection_subagents (
+        subagent_id, thread_id, run_id, parent_node_id, origin, provider, status, started_at,
+        updated_at, completion_delivery_state, payload_json
+      ) SELECT id, ${threadId}, run_id, ${templateId}, 'app_owned', 'codex', status,
+        '2026-12-24T12:00:00.000Z', '2026-12-24T12:00:00.000Z', state, json_set((
+          SELECT payload_json FROM orchestration_v2_projection_subagents
+          WHERE subagent_id = ${templateId}
+        ), '$.id', id)
+      FROM (
+        SELECT *, format('task:%s:%s:%s', status, coalesce(state, 'null'), coalesce(run_id, 'null')) id
+        FROM statuses, deliveries, runs
+      )
+    `;
+    const readTasks = store
+      .getThreadRecords(threadId, ["subagents"], { omitSettledSubagents: true })
+      .pipe(Effect.map(({ subagents }) => subagents.map(({ id }) => String(id)).toSorted()));
+    const unsettled = yield* sql<{ readonly subagent_id: string }>`
+      SELECT subagent_id FROM orchestration_v2_projection_subagents AS task
+      WHERE thread_id = ${threadId} AND NOT (
+        status IN ('completed', 'failed', 'cancelled', 'interrupted')
+        AND COALESCE(completion_delivery_state, '') IN ('acknowledged', 'delivered', 'disposed')
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs AS run WHERE run.run_id = task.run_id
+            AND run.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+        )
+      )
+    `;
+    const kept = unsettled.map((row) => row.subagent_id).toSorted();
+    // 4 settling statuses × 3 closed delivery states × 3 runs that are not active.
+    assert.lengthOf(kept, 13 * 9 * 4 + 1 - 36);
+    assert.deepEqual(yield* readTasks, kept);
+
+    yield* sql`DELETE FROM orchestration_v2_projection_subagents WHERE subagent_id <> ${templateId}`;
+    const reads = {
+      tasks: [/projection_subagents AS subagent/, readTasks],
+      records: [
+        /projection_(nodes|provider_threads)/,
+        store.getThreadRecords(threadId, ["nodes", "providerThreads"], {
+          omitSettledLeafNodes: true,
+          omitSettledSubagentRecords: true,
+        }),
+      ],
+    } as const;
+    yield* sql`
+      WITH RECURSIVE n(i) AS (SELECT 3 UNION ALL SELECT i + 1 FROM n WHERE i < 10002)
+      INSERT INTO orchestration_v2_projection_runs (
+        run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json
+      ) SELECT 'run:settled:' || i, ${threadId}, i, 'codex', 'completed',
+        '2026-12-24T12:00:00.000Z', '2026-12-24T12:00:00.000Z', '{}' FROM n
+    `;
+    const manyRuns = yield* measureReads(reads);
+    yield* insertSettledTasks(threadId, null, { from: 1, to: 10_000 });
+    const manyTasks = yield* measureReads(reads);
+    for (const [name, { steps, plan }] of [
+      ...Object.entries(manyRuns),
+      ...Object.entries(manyTasks),
+    ]) {
+      // Visiting each of the 10,000 rows would cost at least that many.
+      assert.isBelow(steps, 1_000, name);
+      assert.isEmpty(plan.filter((detail) => /^SCAN \w*projection_(runs|subagents)/.test(detail)));
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect("preserves bead node metadata when an update omits it", () =>
   Effect.gen(function* () {
@@ -2981,8 +3538,8 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
         "SEARCH node USING INTEGER PRIMARY KEY",
         "SEARCH settled USING COVERING INDEX",
         "SEARCH settled_node USING COVERING INDEX",
-        "subagents_settled_idx (thread_id=?)",
-        "SEARCH run USING COVERING INDEX orchestration_v2_projection_runs_run_status_idx",
+        "subagents_settled_idx (thread_id=? AND status=? AND completion_delivery_state=? AND run_id=?)",
+        "projection_runs_thread_status_idx (thread_id=? AND status=?)",
       ],
     ],
     [
@@ -2990,7 +3547,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
       [
         "SEARCH orchestration_v2_projection_provider_threads USING INTEGER PRIMARY KEY",
         "provider_threads_session_idx (provider_session_id=?)",
-        "SEARCH run USING COVERING INDEX orchestration_v2_projection_runs_run_status_idx",
+        "projection_runs_thread_status_idx (thread_id=? AND status=?)",
       ],
     ],
   ] as const) {
@@ -14530,31 +15087,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           `EXPLAIN QUERY PLAN ${providerThreadQuery}`,
           providerThreadParams,
         )).map((row) => row.detail);
-        assert.isTrue(
-          providerThreadPlan.some((detail) =>
-            /USING INDEX orchestration_v2_projection_provider_threads_pending_tasks_idx \(thread_id=\?\)/.test(
-              detail,
-            ),
-          ),
-          `Expected pending-tasks partial index seek on thread_id, got: ${providerThreadPlan.join(" | ")}`,
-        );
-        assert.isTrue(
-          providerThreadPlan.some((detail) =>
-            /USING INDEX orchestration_v2_projection_provider_threads_owner_idx/.test(detail),
-          ),
-          `Expected owner index seek for owner-linked provider threads, got: ${providerThreadPlan.join(" | ")}`,
-        );
-        assert.isTrue(
-          providerThreadPlan.some((detail) =>
-            /SEARCH pt USING INTEGER PRIMARY KEY \(rowid=\?\)/.test(detail),
-          ),
-          `Expected outer provider-thread rowid lookup, got: ${providerThreadPlan.join(" | ")}`,
-        );
-        assert.isFalse(
-          providerThreadPlan.some((detail) =>
-            /\bSCAN (?:orchestration_v2_projection_provider_threads|pt)\b/.test(detail),
-          ),
-          `Unexpected full scan on provider threads: ${providerThreadPlan.join(" | ")}`,
+        // Only pending provider threads are visited; each looks up its own links.
+        assert.deepEqual(
+          providerThreadPlan.filter((detail) => /provider_threads|\bpt\b/.test(detail)),
+          ["SCAN pt USING INDEX orchestration_v2_projection_provider_threads_pending_tasks_idx"],
         );
       }),
   );

@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Managed launches assign random thread IDs before admission.
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   autoPoolOwnerId,
   AutoPoolThreadClass,
@@ -46,6 +45,7 @@ import * as NodeCrypto from "node:crypto";
 
 import { ServerConfig } from "../config.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import { hasDelegationSealBlocker } from "../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
@@ -483,6 +483,12 @@ const make = Effect.gen(function* () {
       WHERE thread_id = ${thread.id} AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
       LIMIT 1
     `;
+    // `quiescent` promises that a fence will not find the thread busy.
+    const busy =
+      active !== undefined ||
+      (thread.deletedAt === null &&
+        thread.delegationSealedAt == null &&
+        (yield* hasDelegationSealBlocker(projections, thread.id)));
     const payload = Option.getOrUndefined(decodeRecordPayload(row.payload_json));
     return {
       ...common,
@@ -492,7 +498,7 @@ const make = Effect.gen(function* () {
       threadState:
         thread.delegationSealedAt != null
           ? ("sealed" as const)
-          : active !== undefined
+          : busy
             ? ("busy" as const)
             : thread.deletedAt !== null
               ? ("terminal" as const)
@@ -661,65 +667,7 @@ const make = Effect.gen(function* () {
   ) {
     const thread = yield* getThread(threadId);
     if (thread === undefined || thread.deletedAt !== null) return true;
-    if (
-      thread.pinnedAt != null ||
-      thread.handoff?.state === "pending" ||
-      thread.handoff?.state === "departing" ||
-      derivePendingBackgroundWork({
-        latestRun: null,
-        providerThreads: [],
-        turnItems: [],
-        pullRequests: thread.pullRequests,
-      }).length > 0
-    ) {
-      return false;
-    }
-    const [row] = yield* sql<{ readonly busy: number }>`
-      SELECT (
-        EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_runs
-          WHERE thread_id = ${threadId} AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-        )
-        OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_subagents
-          WHERE thread_id = ${threadId} AND status IN ('pending', 'running', 'waiting')
-        )
-        OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_runtime_requests
-          WHERE thread_id = ${threadId} AND status = 'pending'
-        )
-        OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_nodes
-          WHERE thread_id = ${threadId} AND status IN ('pending', 'running', 'waiting')
-        )
-        OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_provider_threads
-          WHERE thread_id = ${threadId}
-            AND COALESCE(json_array_length(payload_json, '$.pendingBackgroundTasks'), 0) > 0
-        )
-        OR (
-          (
-            SELECT r.status FROM orchestration_v2_projection_runs AS r
-            WHERE r.thread_id = ${threadId}
-              AND r.status <> 'queued'
-              AND NOT (
-                r.status = 'cancelled'
-                AND json_extract(r.payload_json, '$.startedAt') IS NULL
-              )
-            ORDER BY r.completed_at IS NULL DESC, r.completed_at DESC, r.ordinal DESC, r.run_id DESC
-            LIMIT 1
-          ) IN ('cancelled', 'completed', 'failed', 'interrupted', 'waiting')
-          AND EXISTS (
-            SELECT 1 FROM orchestration_v2_projection_turn_items AS ti
-            WHERE ti.thread_id = ${threadId}
-              AND ti.status IN ('pending', 'running', 'waiting')
-              AND ti.type IN ('command_execution', 'dynamic_tool', 'subagent')
-          )
-        )
-      ) AS busy
-    `;
-    if (row?.busy === 1) return false;
-    return !(yield* projections.hasPendingDelegationExitWork(threadId));
+    return thread.pinnedAt == null && !(yield* hasDelegationSealBlocker(projections, threadId));
   });
 
   const reclaimBeadCandidates = Effect.fn("ManagedLaunchService.reclaimBeadCandidates")(function* (

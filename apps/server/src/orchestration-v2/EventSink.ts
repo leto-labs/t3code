@@ -496,7 +496,9 @@ const layerBase: Layer.Layer<
             current?.status !== "pending" ||
             current.kind !== event.payload.kind ||
             current.providerTurnId !== event.payload.providerTurnId ||
-            current.responseCapability.type === "message"
+            // A question that moved to message mode outlives the callback this cancels.
+            (current.responseCapability.type === "message" &&
+              event.payload.responseCapability.type !== "message")
           ) {
             staleRequests.add(event.payload.id);
             staleNodes.add(event.payload.nodeId);
