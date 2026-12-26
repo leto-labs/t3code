@@ -2,9 +2,11 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   SPEECH_SYNTHESIS_MAX_TEXT,
   speechSpeedAppliedByProvider,
+  type CloudSpeechSynthesisProvider,
   type ReadAloudSettings,
   type SpeechSynthesisCatalog,
   type SpeechSynthesisLevel,
+  type SpeechSynthesisProvider,
   type SpeechSynthesisTimings,
   type SpeechSynthesisWord,
 } from "@t3tools/contracts/readAloud";
@@ -36,6 +38,7 @@ import { prepareReadAloudEmoji } from "./readAloudEmoji.ts";
 import { mSource, msg, type M } from "gt-i18n";
 
 const WARM_INTERVAL_MS = 4 * 60_000;
+const CLOUD_CATALOG_TTL_MS = 10 * 60_000;
 
 /**
  * Scales playback speed above 1× for Apple WebKit (`0.5 + (rate - 1) * 0.5`) and `expo-speech` on
@@ -365,9 +368,44 @@ export type RunEnvironmentSpeech = <A, E>(
 export function createEnvironmentReadAloud(options: {
   readonly connection: (environmentId: EnvironmentId) => PreparedConnection | null;
   readonly run: RunEnvironmentSpeech;
+  readonly now?: () => number;
 }) {
-  // A reply read in chunks asks for the catalog once, keyed by the reading's signal.
-  const catalogs = new WeakMap<AbortSignal, Promise<SpeechSynthesisCatalog>>();
+  const now = options.now ?? Date.now;
+  // A reply read in chunks asks for the catalog once per connection, keyed by the reading's signal.
+  const catalogs = new WeakMap<
+    AbortSignal,
+    {
+      readonly prepared: PreparedConnection;
+      readonly provider: SpeechSynthesisProvider;
+      readonly promise: Promise<SpeechSynthesisCatalog>;
+    }
+  >();
+  // Later readings reuse a cloud catalog. Local ones change as models download, so they never do.
+  const cloudCatalogs = new WeakMap<
+    PreparedConnection,
+    Map<
+      CloudSpeechSynthesisProvider,
+      { readonly catalog: SpeechSynthesisCatalog; readonly expiresAt: number }
+    >
+  >();
+  const loadCatalog = async (
+    prepared: PreparedConnection,
+    provider: SpeechSynthesisProvider,
+    signal: AbortSignal,
+  ) => {
+    const fetchCatalog = () => options.run(getSpeechSynthesisModels(prepared, provider), signal);
+    if (provider === "local") return fetchCatalog();
+    const cached = cloudCatalogs.get(prepared)?.get(provider);
+    if (cached && now() < cached.expiresAt) return cached.catalog;
+    cloudCatalogs.get(prepared)?.delete(provider);
+    const catalog = await fetchCatalog();
+    if (!catalog.error) {
+      const entries = cloudCatalogs.get(prepared) ?? new Map();
+      entries.set(provider, { catalog, expiresAt: now() + CLOUD_CATALOG_TTL_MS });
+      cloudCatalogs.set(prepared, entries);
+    }
+    return catalog;
+  };
   const connected = (environmentId: EnvironmentId | null) => {
     const prepared = environmentId ? options.connection(environmentId) : null;
     if (!prepared)
@@ -378,17 +416,44 @@ export function createEnvironmentReadAloud(options: {
     const { provider } = settings;
     if (provider === "off") throw new Error("Enable read aloud in Settings → Voice.");
     if (provider === "system") throw new Error("System voices are read on this device.");
-    const prepared = connected(settings.environmentId);
-    let pending = catalogs.get(signal);
-    if (!pending) {
-      pending = options.run(getSpeechSynthesisModels(prepared, provider), signal);
-      catalogs.set(signal, pending);
+    for (;;) {
+      const prepared = connected(settings.environmentId);
+      signal.throwIfAborted();
+      const existing = catalogs.get(signal);
+      let pending =
+        existing && existing.prepared === prepared && existing.provider === provider
+          ? existing.promise
+          : undefined;
+      if (!pending) {
+        const promise = loadCatalog(prepared, provider, signal);
+        catalogs.set(signal, { prepared, provider, promise });
+        pending = promise;
+      }
+      let catalog: SpeechSynthesisCatalog;
+      try {
+        catalog = await pending;
+      } catch (error) {
+        if (catalogs.get(signal)?.promise === pending) catalogs.delete(signal);
+        signal.throwIfAborted();
+        const replacement = settings.environmentId
+          ? options.connection(settings.environmentId)
+          : null;
+        if (replacement && replacement !== prepared) continue;
+        throw error;
+      }
+      signal.throwIfAborted();
+      if (catalog.error) {
+        if (catalogs.get(signal)?.promise === pending) catalogs.delete(signal);
+        const replacement = settings.environmentId
+          ? options.connection(settings.environmentId)
+          : null;
+        if (replacement && replacement !== prepared) continue;
+        throw new Error(catalog.error);
+      }
+      if (connected(settings.environmentId) !== prepared) continue;
+      const model = settings.model || catalog.defaultModel;
+      return { prepared, provider, model, catalog };
     }
-    const catalog = await pending;
-    signal.throwIfAborted();
-    if (catalog.error) throw new Error(catalog.error);
-    const model = settings.model || catalog.defaultModel;
-    return { prepared, provider, model, catalog };
   };
   return {
     usesPlayerSpeed: async (settings: ReadAloudSettings, signal: AbortSignal) => {
@@ -409,17 +474,27 @@ export function createEnvironmentReadAloud(options: {
     ) => {
       const { prepared, provider, model, catalog } = await resolveModel(settings, signal);
       signal.throwIfAborted();
-      const { url, token } = await options.run(
-        startSpeechSynthesis(prepared, provider, {
-          text,
-          model,
-          voice: settings.voice,
-          speed: settings.speed,
-          language: settings.language,
-          ...(from === undefined ? {} : { from }),
-        }),
-        signal,
-      );
+      let url: string;
+      let token: string;
+      try {
+        ({ url, token } = await options.run(
+          startSpeechSynthesis(prepared, provider, {
+            text,
+            model,
+            voice: settings.voice,
+            speed: settings.speed,
+            language: settings.language,
+            ...(from === undefined ? {} : { from }),
+          }),
+          signal,
+        ));
+      } catch (error) {
+        if (!signal.aborted && !settings.model && provider !== "local") {
+          cloudCatalogs.get(prepared)?.delete(provider);
+          if (catalogs.get(signal)?.prepared === prepared) catalogs.delete(signal);
+        }
+        throw error;
+      }
       signal.throwIfAborted();
       // Audio a provider already sped up plays at 1×; later speed changes are relative to it.
       const synthesizedSpeed = speechSpeedAppliedByProvider(catalog, model) ? settings.speed : 1;

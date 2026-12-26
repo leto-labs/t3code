@@ -1,9 +1,15 @@
 import { expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
+import {
+  DEFAULT_READ_ALOUD_SETTINGS,
+  EMPTY_SPEECH_SYNTHESIS_CATALOG,
+  type SpeechSynthesisCatalog,
+} from "@t3tools/contracts/readAloud";
 import { readAloudTapAtShown } from "@t3tools/shared/read-aloud";
+import { PrimaryConnectionTarget, type PreparedConnection } from "./connection/model.ts";
 import {
   appleSystemSpeechRate,
+  createEnvironmentReadAloud,
   createReadAloudController,
   createReadAloudWarmup,
   createTimedWords,
@@ -784,5 +790,192 @@ it("scales Apple system speech rates above 1x and detects Apple WebKit user agen
     "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36",
   ]) {
     expect(isAppleWebKit(ua)).toBe(false);
+  }
+});
+
+function catalogReadings() {
+  const environmentId = EnvironmentId.make("speech");
+  const connect = (): PreparedConnection => ({
+    environmentId,
+    label: "Speech",
+    httpBaseUrl: "https://speech.example.test",
+    socketUrl: "wss://speech.example.test",
+    httpAuthorization: null,
+    target: new PrimaryConnectionTarget({
+      environmentId,
+      label: "Speech",
+      httpBaseUrl: "https://speech.example.test",
+      wsBaseUrl: "wss://speech.example.test",
+    }),
+  });
+  const state = { now: 0, prepared: connect() };
+  // `usesPlayerSpeed` runs only the catalog request.
+  const request = vi.fn(
+    async (_signal?: AbortSignal): Promise<SpeechSynthesisCatalog> =>
+      EMPTY_SPEECH_SYNTHESIS_CATALOG,
+  );
+  const speech = createEnvironmentReadAloud({
+    connection: () => state.prepared,
+    run: async <A>(_effect: unknown, signal?: AbortSignal) => (await request(signal)) as A,
+    now: () => state.now,
+  });
+  return {
+    state,
+    request,
+    reconnect: () => {
+      state.prepared = connect();
+    },
+    read: (
+      provider: "elevenlabs" | "xai" | "openrouter" | "local",
+      signal = new AbortController().signal,
+    ) =>
+      speech.usesPlayerSpeed({ ...DEFAULT_READ_ALOUD_SETTINGS, environmentId, provider }, signal),
+  };
+}
+
+it("reuses a cloud catalog across readings for ten minutes on one connection", async () => {
+  const { state, request, reconnect, read } = catalogReadings();
+  for (const provider of ["elevenlabs", "xai", "openrouter"] as const) {
+    request.mockClear();
+    await read(provider);
+    state.now += 10 * 60_000 - 1;
+    const long = new AbortController().signal;
+    await read(provider, long);
+    expect(request).toHaveBeenCalledTimes(1);
+    state.now += 1;
+    // A reading that outlasts the cache keeps its catalog without extending it for the next one.
+    await read(provider, long);
+    expect(request).toHaveBeenCalledTimes(1);
+    await read(provider);
+    expect(request).toHaveBeenCalledTimes(2);
+    reconnect();
+    await read(provider);
+    await read(provider);
+    expect(request).toHaveBeenCalledTimes(3);
+  }
+});
+
+it("asks for the local catalog once per reading", async () => {
+  const { request, read } = catalogReadings();
+  const { signal } = new AbortController();
+  await Promise.all([read("local", signal), read("local", signal)]);
+  expect(request).toHaveBeenCalledTimes(1);
+  await read("local");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("asks again after a cloud catalog fails or reports an error", async () => {
+  const { request, read } = catalogReadings();
+  const { signal } = new AbortController();
+  request.mockRejectedValueOnce(new Error("offline"));
+  await expect(read("elevenlabs", signal)).rejects.toThrow("offline");
+  request.mockResolvedValueOnce({ ...EMPTY_SPEECH_SYNTHESIS_CATALOG, error: "Add your key." });
+  await expect(read("elevenlabs", signal)).rejects.toThrow("Add your key.");
+  await read("elevenlabs", signal);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("cancels only the aborted reading, even with a cached catalog", async () => {
+  const { request, read } = catalogReadings();
+  request.mockImplementationOnce(
+    (signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      }),
+  );
+  const first = new AbortController();
+  const cancelled = read("xai", first.signal);
+  const second = read("xai");
+  first.abort();
+  await expect(cancelled).rejects.toThrow("aborted");
+  await second;
+  expect(request).toHaveBeenCalledTimes(2);
+  await expect(read("xai", AbortSignal.abort())).rejects.toThrow("aborted");
+  await read("xai");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("refetches a cloud catalog after reconnect on the same signal or a failed default-model start", async () => {
+  const environmentId = EnvironmentId.make("speech");
+  const connect = (): PreparedConnection => ({
+    environmentId,
+    label: "Speech",
+    httpBaseUrl: "https://speech.example.test",
+    socketUrl: "wss://speech.example.test",
+    httpAuthorization: null,
+    target: new PrimaryConnectionTarget({
+      environmentId,
+      label: "Speech",
+      httpBaseUrl: "https://speech.example.test",
+      wsBaseUrl: "wss://speech.example.test",
+    }),
+  });
+  let prepared = connect();
+  let catalogFetches = 0;
+  let defaultModel = "retired-model";
+  let failStart = false;
+  const run = vi.fn(async (signal?: AbortSignal): Promise<unknown> => {
+    signal?.throwIfAborted();
+    if (run.mock.calls.length === 1 || run.mock.calls.length === 3 || run.mock.calls.length === 4) {
+      catalogFetches++;
+      return { ...EMPTY_SPEECH_SYNTHESIS_CATALOG, defaultModel };
+    }
+    if (failStart) throw new Error("model unavailable");
+    return { url: "https://speech.example.test/audio.mp3", token: "tok" };
+  });
+  const speech = createEnvironmentReadAloud({
+    connection: () => prepared,
+    run: async <A>(_effect: unknown, signal?: AbortSignal) => (await run(signal)) as A,
+  });
+  const settings = {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    environmentId,
+    provider: "openrouter" as const,
+  };
+
+  // A failed non-aborted start using a catalog-selected default evicts the cached cloud catalog.
+  failStart = true;
+  await expect(
+    speech.start("hello", settings, new AbortController().signal, undefined),
+  ).rejects.toThrow("model unavailable");
+  expect(catalogFetches).toBe(1);
+
+  defaultModel = "replacement-model";
+  failStart = false;
+  const reading = new AbortController().signal;
+  await speech.usesPlayerSpeed(settings, reading);
+  expect(catalogFetches).toBe(2);
+
+  // Reconnecting mid-reading does not reuse the old connection's per-signal catalog.
+  prepared = connect();
+  await speech.usesPlayerSpeed(settings, reading);
+  expect(catalogFetches).toBe(3);
+
+  // Reconnecting while a catalog fetch is in flight re-resolves on the new connection,
+  // whether the old connection's request succeeds, reports an error, or rejects.
+  for (const outcome of ["ok", "error", "reject"] as const) {
+    const inFlight = Promise.withResolvers<SpeechSynthesisCatalog>();
+    const oldConnection = connect();
+    const freshConnection = connect();
+    let activeConnection = oldConnection;
+    let freshFetches = 0;
+    const inflightSpeech = createEnvironmentReadAloud({
+      connection: () => activeConnection,
+      run: async <A>(_effect: unknown, signal?: AbortSignal) => {
+        signal?.throwIfAborted();
+        if (activeConnection === oldConnection) return (await inFlight.promise) as A;
+        freshFetches++;
+        return { ...EMPTY_SPEECH_SYNTHESIS_CATALOG, defaultModel: "fresh-model" } as A;
+      },
+    });
+    const pending = inflightSpeech.usesPlayerSpeed(settings, new AbortController().signal);
+    activeConnection = freshConnection;
+    if (outcome === "ok")
+      inFlight.resolve({ ...EMPTY_SPEECH_SYNTHESIS_CATALOG, defaultModel: "stale-model" });
+    else if (outcome === "error")
+      inFlight.resolve({ ...EMPTY_SPEECH_SYNTHESIS_CATALOG, error: "old connection error" });
+    else inFlight.reject(new Error("old connection closed"));
+    await pending;
+    expect(freshFetches).toBe(1);
   }
 });

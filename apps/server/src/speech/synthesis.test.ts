@@ -1,6 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { expect, vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -616,7 +618,7 @@ it.effect.each(["xai", "openrouter"] as const)(
             ),
           );
           if (operation === "catalog") {
-            if (provider === "openrouter") yield* TestClock.adjust("10 minutes");
+            yield* TestClock.adjust("10 minutes");
             const failedCatalog = yield* service.synthesisModels(provider);
             expect(failedCatalog.error).toBeDefined();
             expect(failedCatalog.apiKeyProvider).toBe(provider);
@@ -642,6 +644,215 @@ it.effect.each(["xai", "openrouter"] as const)(
             Layer.provide(NodeServices.layer),
             Layer.provideMerge(settingsLayer),
             Layer.provide(FetchHttpClient.layer),
+          ),
+        ),
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+      );
+    }),
+);
+
+const speechCatalogResponse = (url: string, voice: string) =>
+  url.endsWith("/v1/models")
+    ? Response.json([{ model_id: "eleven_v3", name: "v3", can_do_text_to_speech: true }])
+    : Response.json({ voices: [{ voice_id: voice, name: voice }] });
+
+it.effect.each(["elevenlabs", "xai"] as const)(
+  "reuses the %s catalog for ten minutes, only for the key that fetched it",
+  (provider) =>
+    Effect.gen(function* () {
+      const requestsPerLoad = provider === "elevenlabs" ? 2 : 1;
+      // Each key's account has one voice, named after the key.
+      const upstream = vi.fn<typeof fetch>(async (url, init) => {
+        const headers = new Headers(init?.headers);
+        const key = headers.get("xi-api-key") ?? headers.get("authorization")!.slice(7);
+        return speechCatalogResponse(String(url), key);
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* CloudSpeech.CloudSpeech;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const load = Effect.fnUntraced(function* () {
+          const before = upstream.mock.calls.length;
+          const catalog = yield* service.synthesisModels(provider);
+          return {
+            voices: catalog.models[0]?.voices,
+            error: catalog.error,
+            loads: (upstream.mock.calls.length - before) / requestsPerLoad,
+          };
+        });
+        const fetched = (key: string) => ({ voices: [key], error: undefined, loads: 1 });
+        const reused = (key: string) => ({ voices: [key], error: undefined, loads: 0 });
+        const missing = {
+          voices: undefined,
+          error: expect.stringContaining("Add your"),
+          loads: 0,
+        };
+
+        // A missing key is not remembered once one is saved.
+        expect(yield* load()).toEqual(missing);
+        yield* service.setKey(provider, Redacted.make("first"));
+        expect(yield* load()).toEqual(fetched("first"));
+        yield* TestClock.adjust("9 minutes");
+        expect(yield* load()).toEqual(reused("first"));
+        yield* TestClock.adjust("1 minute");
+        expect(yield* load()).toEqual(fetched("first"));
+
+        yield* service.setKey(
+          provider === "xai" ? "elevenlabs" : "xai",
+          Redacted.make("other-provider"),
+        );
+        expect(yield* load()).toEqual(reused("first"));
+        yield* service.setKey(provider, Redacted.make("second"));
+        expect(yield* load()).toEqual(fetched("second"));
+        // Saving the same key again also refreshes the account's voices.
+        yield* service.setKey(provider, Redacted.make("second"));
+        expect(yield* load()).toEqual(fetched("second"));
+        yield* service.setKey(provider, null);
+        expect(yield* load()).toEqual(missing);
+
+        yield* settings.updateSettings({ cloudSpeechCredentials: { [provider]: "third" } });
+        expect(yield* load()).toEqual(fetched("third"));
+        yield* settings.updateSettings({ cloudSpeechCredentials: { [provider]: "fourth" } });
+        expect(yield* load()).toEqual(fetched("fourth"));
+        yield* settings.updateSettings({ cloudSpeechCredentials: { [provider]: "" } });
+        expect(yield* load()).toEqual(missing);
+
+        yield* service.setKey(provider, Redacted.make("fifth"));
+        for (const status of [500, 401]) {
+          for (let request = 0; request < requestsPerLoad; request++)
+            upstream.mockResolvedValueOnce(new Response("failed", { status }));
+          expect((yield* load()).error).toBeDefined();
+          // Failing requests may stop each other, so drop any response left unused.
+          upstream
+            .mockReset()
+            .mockImplementation(async (url) => speechCatalogResponse(String(url), "fifth"));
+          expect(yield* load()).toEqual(fetched("fifth"));
+          yield* TestClock.adjust("10 minutes");
+        }
+      }).pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(SecretResolverLayer.layer),
+            Layer.provide(NodeCrypto.layerSecureRandom),
+            Layer.provide(NodeServices.layer),
+            Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+        ),
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+      );
+    }),
+);
+
+it.effect.each(
+  (["elevenlabs", "xai"] as const).flatMap((provider) =>
+    (["setKey", "updateSettings"] as const).map((path) => ({ provider, path })),
+  ),
+)("drops a $provider catalog whose key changed through $path mid-fetch", ({ provider, path }) =>
+  Effect.gen(function* () {
+    const requested = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const upstream = vi.fn<typeof fetch>(async (url, init) => {
+      const headers = new Headers(init?.headers);
+      const key = headers.get("xi-api-key") ?? headers.get("authorization")!.slice(7);
+      if (key === "old") {
+        requested.resolve();
+        await release.promise;
+      }
+      return speechCatalogResponse(String(url), key);
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* CloudSpeech.CloudSpeech;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* service.setKey(provider, Redacted.make("old"));
+      const pending = yield* Effect.forkChild(service.synthesisModels(provider));
+      yield* Effect.promise(() => requested.promise);
+      yield* path === "setKey"
+        ? service.setKey(provider, Redacted.make("new"))
+        : settings.updateSettings({ cloudSpeechCredentials: { [provider]: "new" } });
+      // A reading under the new key neither waits for nor fails with the old key's fetch.
+      expect((yield* service.synthesisModels(provider)).models[0]?.voices).toEqual(["new"]);
+      release.resolve();
+      expect(yield* Fiber.join(pending)).toMatchObject({
+        models: [],
+        error: expect.stringContaining("API key changed"),
+      });
+      const count = upstream.mock.calls.length;
+      expect((yield* service.synthesisModels(provider)).models[0]?.voices).toEqual(["new"]);
+      expect(upstream).toHaveBeenCalledTimes(count);
+    }).pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(SecretResolverLayer.layer),
+          Layer.provide(NodeCrypto.layerSecureRandom),
+          Layer.provide(NodeServices.layer),
+          Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provide(FetchHttpClient.layer),
+        ),
+      ),
+      Effect.provideService(FetchHttpClient.Fetch, upstream),
+    );
+  }),
+);
+
+it.effect.each(["elevenlabs", "xai"] as const)(
+  "bypasses catalog caching for %s vault references and coalesces concurrent cold inline loads",
+  (provider) =>
+    Effect.gen(function* () {
+      const requestsPerLoad = provider === "elevenlabs" ? 2 : 1;
+      const reference = {
+        provider: SecretProviderId.make("work"),
+        reference: "op://Work/Voice/key",
+      };
+      let secret: string | undefined = "vault-a";
+      let releaseCold: (() => void) | undefined;
+      const coldStarted = Promise.withResolvers<void>();
+      const coldGate = new Promise<void>((resolve) => {
+        releaseCold = resolve;
+      });
+      const upstream = vi.fn<typeof fetch>(async (url, init) => {
+        const headers = new Headers(init?.headers);
+        const key = headers.get("xi-api-key") ?? headers.get("authorization")!.slice(7);
+        if (key === "inline") {
+          coldStarted.resolve();
+          await coldGate;
+        }
+        return speechCatalogResponse(String(url), key);
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* CloudSpeech.CloudSpeech;
+        yield* service.setKey(provider, Redacted.make("inline"));
+        const first = yield* Effect.forkChild(service.synthesisModels(provider));
+        const second = yield* Effect.forkChild(service.synthesisModels(provider));
+        yield* Effect.promise(() => coldStarted.promise);
+        releaseCold?.();
+        const [a, b] = yield* Effect.all([Fiber.join(first), Fiber.join(second)]);
+        expect(a.models[0]?.voices).toEqual(["inline"]);
+        expect(b.models[0]?.voices).toEqual(["inline"]);
+        expect(upstream).toHaveBeenCalledTimes(requestsPerLoad);
+
+        // Switching to a vault reference resolves live on every load so rotation or locking applies immediately.
+        yield* service.setKey(provider, reference);
+        expect((yield* service.synthesisModels(provider)).models[0]?.voices).toEqual(["vault-a"]);
+        secret = "vault-b";
+        expect((yield* service.synthesisModels(provider)).models[0]?.voices).toEqual(["vault-b"]);
+        secret = undefined;
+        expect((yield* service.synthesisModels(provider)).error).toBeDefined();
+      }).pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(NodeServices.layer),
+            Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(
+              Layer.succeed(
+                SecretResolver.SecretResolver,
+                SecretResolver.SecretResolver.of({
+                  read: () => Effect.sync(() => [secret]),
+                  label: () => Effect.succeed("Work"),
+                  invalidate: () => Effect.void,
+                }),
+              ),
+            ),
           ),
         ),
         Effect.provideService(FetchHttpClient.Fetch, upstream),
