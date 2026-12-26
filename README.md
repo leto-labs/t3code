@@ -121,3 +121,43 @@ If you fork, redistribute, or build on T3 Code's source code:
 Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
 
 See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.
+
+<!-- fork-features:start -->
+
+## Fork additions
+
+Features and fixes maintained on top of upstream `v0.1.18` (`29` commits):
+
+| #   | Commit                                                                                               | Summary                                                                                                                     |
+| --- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 1   | [`21e5690b1fc`](https://github.com/leto-labs/t3code/commit/21e5690b1fca027db2d1307a9683ad8e90161f24) | docs(fork): document commit stack, rebase workflow, and AGENTS guidance                                                     |
+| 2   | [`8226eb36929`](https://github.com/leto-labs/t3code/commit/8226eb36929560dda8cf2165fc5a00d7efc17a6a) | ci(fork): add fork release workflow, self-updater, and local test harnesses                                                 |
+| 3   | [`9b7cbbc646b`](https://github.com/leto-labs/t3code/commit/9b7cbbc646be304eb385cd38509c7841af88535b) | feat(persistence): add fork_sql_migrations ledger, message/run origins, and turn-item index                                 |
+| 4   | [`a63d1f3ab54`](https://github.com/leto-labs/t3code/commit/a63d1f3ab54561448e1d7e9d995be940701ff7d8) | perf(server): tune SQLite caches, bounded snapshots, and optional PR refresh disable                                        |
+| 5   | [`87e0b3f765e`](https://github.com/leto-labs/t3code/commit/87e0b3f765e33af54787fb3ff4634fbcf21b4301) | fix(server): harden run scheduling, shutdown recovery, OOM policy, and run state logging                                    |
+| 6   | [`b028ba0ce9d`](https://github.com/leto-labs/t3code/commit/b028ba0ce9de5f94fa065590e3cb59ef9490686c) | feat(codex): add Codex Auto pool, shadow-home isolation, and server recovery                                                |
+| 7   | [`817c106a10b`](https://github.com/leto-labs/t3code/commit/817c106a10b5d7a686a34f1d386de111875f73e4) | feat(claude): add Claude Auto pool, account lifecycle, and resumed token cache split                                        |
+| 8   | [`10732ffc2bf`](https://github.com/leto-labs/t3code/commit/10732ffc2bfd42e6437fcad51ff5d138100b4ea3) | feat(pools): add shared Auto pool quota/restart resilience and routing hints                                                |
+| 9   | [`7d377f654c5`](https://github.com/leto-labs/t3code/commit/7d377f654c585a40c04bf12705fd3e91729003be) | feat(worktrees): add existing-worktree handoff, tracked-remote preference, and branchRename serialization                   |
+| 10  | [`cfcb521d862`](https://github.com/leto-labs/t3code/commit/cfcb521d8625b98a71db8e2301c222d8461b8275) | feat(worktrees): clean up locally merged and epic-merged worktrees                                                          |
+| 11  | [`da751613c7e`](https://github.com/leto-labs/t3code/commit/da751613c7e8d9a6244ada5a51e4cc6eeaccc5df) | fix(acp): harden Antigravity schedule detachment, carryover subagents, and yielded-command bounds                           |
+| 12  | [`bf8b1b1c178`](https://github.com/leto-labs/t3code/commit/bf8b1b1c17817ca52392b23606eff1d3305d8e9b) | feat(orchestration): harden remote/linked delegations, child question/approval wakeups, and follow-up settlement            |
+| 13  | [`43af1f032dc`](https://github.com/leto-labs/t3code/commit/43af1f032dcd78ef2b9cfc001d2fc71442a0806e) | feat(orchestration): add bead/dispatch metadata, monotonic exit fence, and authorized thread sealing                        |
+| 14  | [`904c71b3b08`](https://github.com/leto-labs/t3code/commit/904c71b3b083335f1d0c44512a7ac092d2e3497f) | feat(telemetry): add turn timing/wait buckets, passive linked host metrics, turn projections, and native subagent telemetry |
+| 15  | [`af2de5312d2`](https://github.com/leto-labs/t3code/commit/af2de5312d22de90fa70fc7b00e2f4a82d2430fa) | fix(mcp): tighten thread-link formatting and remote-only issue links                                                        |
+| 16  | [`7c22a5ef26f`](https://github.com/leto-labs/t3code/commit/7c22a5ef26f65a30a4d28fb0a22e1bf721248fb3) | feat(cli): add headless MCP client auth issuance (t3 auth mcp-client issue)                                                 |
+| 17  | [`e778f5e5fa2`](https://github.com/leto-labs/t3code/commit/e778f5e5fa2c93b98fd4190fb6d1dba774890d42) | feat(managed-launch): add v1 signed launch contracts, admission, identity assertion, pool routing, and parentTitle          |
+| 18  | [`c18fafbff74`](https://github.com/leto-labs/t3code/commit/c18fafbff7445346bcea1881b4ce81ddf9c15ae0) | feat(client): add connection diagnostics and resilient pending sends / queued questions                                     |
+| 19  | [`b5e9ad083c2`](https://github.com/leto-labs/t3code/commit/b5e9ad083c270aed1da8f6852bc1063d2f112fac) | fix(codex): propagate claim credentials and identity assertions to shell env                                                |
+| 20  | [`efe779157fd`](https://github.com/leto-labs/t3code/commit/efe779157fd67d34689bffd9ad1d2a9b6a568ad9) | feat(managed-launch): add v1 managed review launch receiver, read-only profile, and review MCP toolkit                      |
+| 21  | [`13243082dc1`](https://github.com/leto-labs/t3code/commit/13243082dc11b7eb879d6e27f5113b666e50c4bc) | fix(managed-launch): conditionally seal and reclaim settled or archived managed threads on admission                        |
+| 22  | [`a5f6cfe2dd7`](https://github.com/leto-labs/t3code/commit/a5f6cfe2dd7bc8c542f2a43e83385323a5148006) | fix(provider): show Auto pool usage limits and CLI update advisories                                                        |
+| 23  | [`8c3c17dc282`](https://github.com/leto-labs/t3code/commit/8c3c17dc282ddfd76d308b2cde5488aec336ad81) | fix(server): expose native Auto pool accounts to all clients and sync 5.6 manifest                                          |
+| 24  | [`3d2f8c5443d`](https://github.com/leto-labs/t3code/commit/3d2f8c5443d5279a0587270edce675299220d604) | fix(threads): keep orphan remote delegates out of top-level sidebar and shell snapshots                                     |
+| 25  | [`f8f2c338724`](https://github.com/leto-labs/t3code/commit/f8f2c338724ab5e9f767ee41dbc78ce7304188d9) | fix(server): clear orphaned waiting nodes on run end and recovery so delegation fences never stall                          |
+| 26  | [`ef0eebd7afd`](https://github.com/leto-labs/t3code/commit/ef0eebd7afdfb51c5cdc5967a937921f79b19497) | fix(codex): approve managed review MCP tools by name under read-only profile                                                |
+| 27  | [`2bb8d5d8660`](https://github.com/leto-labs/t3code/commit/2bb8d5d86609d8775a33b6698b0565f26e1e1b6e) | perf(speech): cache cloud Read Aloud catalogs for ten minutes on server and client                                          |
+| 28  | [`cc95aeafea9`](https://github.com/leto-labs/t3code/commit/cc95aeafea96669efef7e4e0ef348bb252974db5) | fix(speech): cap multi-chunk synthesis to two concurrent open HTTP streams                                                  |
+| 29  | [`a0535b05d72`](https://github.com/leto-labs/t3code/commit/a0535b05d72a7d5741fbd2dc967803983e12dd21) | feat(managed-launch): support parent lineage on reviews                                                                     |
+
+<!-- fork-features:end -->
