@@ -126,7 +126,7 @@ See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.
 
 ## Fork additions
 
-Features and fixes maintained on top of upstream `v0.1.18` (`29` commits):
+Features and fixes maintained on top of upstream `v0.1.18` (`30` commits):
 
 | #   | Commit                                                                                               | Summary                                                                                                                     |
 | --- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -159,5 +159,6 @@ Features and fixes maintained on top of upstream `v0.1.18` (`29` commits):
 | 27  | [`2bb8d5d8660`](https://github.com/leto-labs/t3code/commit/2bb8d5d86609d8775a33b6698b0565f26e1e1b6e) | perf(speech): cache cloud Read Aloud catalogs for ten minutes on server and client                                          |
 | 28  | [`cc95aeafea9`](https://github.com/leto-labs/t3code/commit/cc95aeafea96669efef7e4e0ef348bb252974db5) | fix(speech): cap multi-chunk synthesis to two concurrent open HTTP streams                                                  |
 | 29  | [`a0535b05d72`](https://github.com/leto-labs/t3code/commit/a0535b05d72a7d5741fbd2dc967803983e12dd21) | feat(managed-launch): support parent lineage on reviews                                                                     |
+| 30  | [`f33807cb3df`](https://github.com/leto-labs/t3code/commit/f33807cb3dff5ae712f701a0f30e8a3d6246c585) | feat(managed-launch): advertise managed_launch_review_parent capability                                                     |
 
 <!-- fork-features:end -->
