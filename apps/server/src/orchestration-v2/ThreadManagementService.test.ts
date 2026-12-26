@@ -1999,7 +1999,11 @@ const reviewFixture = Effect.fn("ThreadManagementServiceTest.reviewFixture")(fun
       projectSlug: projectId,
       reviewId,
     }).pipe(Effect.map(({ worktreePath }) => worktreePath));
-  const createReview = (threadId: ThreadId, worktreePath: string) =>
+  const createReview = (
+    threadId: ThreadId,
+    worktreePath: string,
+    lineage?: { parentThreadId: ThreadId; rootThreadId: ThreadId },
+  ) =>
     orchestrator
       .dispatch({
         type: "thread.create",
@@ -2018,12 +2022,18 @@ const reviewFixture = Effect.fn("ThreadManagementServiceTest.reviewFixture")(fun
       .pipe(
         Effect.provideService(ManagedLaunchCreation, {
           threadId,
+          ...(lineage === undefined
+            ? {}
+            : { lineage: { ...lineage, relationshipToParent: "subagent" } }),
           stamp: {
             launchPath: "daemon",
             launchKind: "review",
             beadId: `bead-${threadId}`,
             dispatchRequestId: `dispatch-${threadId}`,
             projectId,
+            ...(lineage === undefined
+              ? {}
+              : { parentThreadId: lineage.parentThreadId, notifyParentOnComplete: "never" }),
             review: {
               executionProfile: "read_only",
               handoffCommit: head,
@@ -2082,6 +2092,65 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       expect(yield* tokens.getByThread(second)).toBeUndefined();
       yield* removed(worktreePath);
       expect(registered(worktreePath)).toBe(false);
+    }).pipe(Effect.provide(makeLayer().pipe(Layer.provideMerge(ReviewVerdictTokens.layer))));
+  },
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "deleting a parent revokes verdict tokens and removes nested review checkouts",
+  () => {
+    const projectId = ProjectId.make("project:thread-management:review-cascade");
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const tokens = yield* ReviewVerdictTokens.ReviewVerdictTokenStore;
+      const { checkout, createReview, registered } = yield* reviewFixture(projectId);
+      const rootThreadId = ThreadId.make("review-cascade:root");
+      const childId = ThreadId.make("review-cascade:child");
+      const nestedId = ThreadId.make("review-cascade:nested");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("review-cascade:create"),
+        threadId: rootThreadId,
+        projectId,
+        title: "Review coordinator",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const childPath = yield* checkout("child");
+      const nestedPath = yield* checkout("nested");
+      yield* createReview(childId, childPath, { parentThreadId: rootThreadId, rootThreadId });
+      yield* createReview(nestedId, nestedPath, { parentThreadId: childId, rootThreadId });
+      for (const threadId of [childId, nestedId]) {
+        yield* tokens.store({
+          threadId,
+          dispatchRequestId: `dispatch-${threadId}`,
+          verdictToken: `token-${threadId}`,
+        });
+      }
+
+      yield* threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("review-cascade:delete"),
+        threadId: rootThreadId,
+      });
+      for (const [threadId, worktreePath] of [
+        [childId, childPath],
+        [nestedId, nestedPath],
+      ] as const) {
+        expect(
+          (yield* orchestrator.getThreadRecords(threadId, [])).thread.deletedAt,
+        ).not.toBeNull();
+        expect(yield* tokens.getByThread(threadId)).toBeUndefined();
+        yield* removed(worktreePath);
+        expect(registered(worktreePath)).toBe(false);
+      }
     }).pipe(Effect.provide(makeLayer().pipe(Layer.provideMerge(ReviewVerdictTokens.layer))));
   },
 );

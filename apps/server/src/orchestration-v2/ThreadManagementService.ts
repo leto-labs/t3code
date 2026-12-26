@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  type OrchestrationV2AppThread,
   type OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ProjectedTurnItem,
@@ -816,13 +817,11 @@ const make = Effect.gen(function* () {
   // A sealed or deleted review thread must never submit a verdict.
   const revokeVerdictToken = (threadId: ThreadId) =>
     Option.isSome(verdictTokens) ? verdictTokens.value.deleteByThread(threadId) : Effect.void;
-  // Only a delete that went through releases a review: `onlyIfUnused` can leave the thread live.
   // A detached review checkout has no branch, so nothing else would ever remove it. Only the
   // checkout recorded at launch is the review's own; the thread may have moved elsewhere since.
   const releaseDeletedReview = Effect.fn("orchestrationV2.threadManagement.releaseDeletedReview")(
-    function* (threadId: ThreadId) {
-      const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
-      if (thread.deletedAt === null) return;
+    function* (thread: OrchestrationV2AppThread) {
+      const threadId = thread.id;
       yield* revokeVerdictToken(threadId);
       const review =
         thread.managedLaunch?.launchKind === "review" ? thread.managedLaunch.review : undefined;
@@ -835,11 +834,11 @@ const make = Effect.gen(function* () {
         expectedCommitSha: review.handoffCommit,
       });
     },
-    (effect, threadId) =>
+    (effect, thread) =>
       effect.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Deleted review thread could not be fully released.", {
-            threadId,
+            threadId: thread.id,
             cause,
           }),
         ),
@@ -1127,9 +1126,14 @@ const make = Effect.gen(function* () {
         ),
       ),
       Effect.andThen(orchestrator.dispatch(command)),
-      Effect.tap(() =>
+      Effect.tap(({ storedEvents }) =>
         command.type === "thread.delete"
-          ? releaseDeletedReview(command.threadId)
+          ? Effect.forEach(
+              storedEvents,
+              ({ event }) =>
+                event.type === "thread.deleted" ? releaseDeletedReview(event.payload) : Effect.void,
+              { discard: true },
+            )
           : command.type === "thread.delegation.seal"
             ? revokeVerdictToken(command.threadId)
             : Effect.void,

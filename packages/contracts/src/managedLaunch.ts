@@ -266,6 +266,20 @@ const managedLaunchRoutePolicy = strict(
   }),
 );
 
+const parentFields = {
+  parentThreadId: Schema.optional(id),
+  parentEnvironmentId: Schema.optional(EnvironmentId),
+  parentTitle: Schema.optionalKey(
+    wellFormedString.check(
+      Schema.makeFilter(
+        (title) =>
+          /\P{White_Space}/u.test(title) && [...title].length <= 200 && !/\p{Cc}/u.test(title),
+        { message: "Parent title must be non-blank and at most 200 characters without controls." },
+      ),
+    ),
+  ),
+};
+
 const daemonFields = {
   ...dispatchFields,
   schemaVersion: Schema.Literal(1),
@@ -279,17 +293,7 @@ const daemonFields = {
   interactionMode: Schema.optional(Schema.Literal("default")),
   routePolicy: managedLaunchRoutePolicy,
   startDeadline: ManagedLaunchUtcTimestamp,
-  parentThreadId: Schema.optional(id),
-  parentEnvironmentId: Schema.optional(EnvironmentId),
-  parentTitle: Schema.optionalKey(
-    wellFormedString.check(
-      Schema.makeFilter(
-        (title) =>
-          /\P{White_Space}/u.test(title) && [...title].length <= 200 && !/\p{Cc}/u.test(title),
-        { message: "Parent title must be non-blank and at most 200 characters without controls." },
-      ),
-    ),
-  ),
+  ...parentFields,
   notifyParentOnComplete: Schema.optional(Schema.Literals(["always", "never", "on_failure"])),
 };
 
@@ -301,11 +305,18 @@ const hasValidParent = ({
   parentEnvironmentId,
   parentTitle,
   notifyParentOnComplete,
-}: ManagedLaunchDaemonDigestRequest) =>
+}: Pick<
+  ManagedLaunchDaemonDigestRequest,
+  "parentThreadId" | "parentEnvironmentId" | "parentTitle" | "notifyParentOnComplete"
+>) =>
   parentThreadId !== undefined ||
   (parentEnvironmentId === undefined &&
     parentTitle === undefined &&
     notifyParentOnComplete === undefined);
+
+const validParent = Schema.makeFilter(hasValidParent, {
+  message: "Parent options require parentThreadId.",
+});
 
 const manualOptionSelections = Schema.Array(
   Schema.Struct({ id: wellFormedString, value: Schema.Unknown }),
@@ -352,7 +363,7 @@ export const ManagedLaunchCreateRequest = strict(
     brief: Schema.String.check(Schema.isMaxLength(120_000)),
     startGrant: ManagedLaunchStartGrant,
   }),
-).check(Schema.makeFilter(hasValidParent, { message: "Parent options require parentThreadId." }));
+).check(validParent);
 export type ManagedLaunchCreateRequest = typeof ManagedLaunchCreateRequest.Type;
 
 export const ManagedLaunchReviewSubject = strict(
@@ -380,10 +391,12 @@ const reviewDaemonFields = {
   routePolicy: managedLaunchRoutePolicy,
   startDeadline: ManagedLaunchUtcTimestamp,
   verdictDeadline: ManagedLaunchUtcTimestamp,
+  ...parentFields,
 };
 
 export const ManagedLaunchReviewDigestRequest = strict(Schema.Struct(reviewDaemonFields)).check(
   orderedReviewDeadlines,
+  validParent,
 );
 export type ManagedLaunchReviewDigestRequest = typeof ManagedLaunchReviewDigestRequest.Type;
 
@@ -394,7 +407,7 @@ export const ManagedLaunchReviewCreateRequest = strict(
     verdictToken: TrimmedNonEmptyString,
     startGrant: ManagedLaunchReviewStartGrant,
   }),
-).check(orderedReviewDeadlines);
+).check(orderedReviewDeadlines, validParent);
 export type ManagedLaunchReviewCreateRequest = typeof ManagedLaunchReviewCreateRequest.Type;
 
 export const ManagedLaunchAnyCreateRequest = Schema.Union([
@@ -715,6 +728,7 @@ export function canonicalReviewPayloadDigestInput(
   if (!hasOrderedReviewDeadlines(request)) {
     throw new TypeError("Review startDeadline must not be after verdictDeadline.");
   }
+  if (!hasValidParent(request)) throw new TypeError("Parent options require parentThreadId.");
   const {
     dispatchRequestId,
     beadId,
@@ -734,6 +748,9 @@ export function canonicalReviewPayloadDigestInput(
     routePolicy,
     startDeadline,
     verdictDeadline,
+    parentThreadId,
+    parentEnvironmentId,
+    parentTitle,
   } = request;
   return canonicalizeJcs({
     launchPath: "daemon",
@@ -757,6 +774,9 @@ export function canonicalReviewPayloadDigestInput(
     routePolicy: normalizeRoutePolicy(routePolicy),
     startDeadline,
     verdictDeadline,
+    parentThreadId,
+    parentEnvironmentId,
+    parentTitle,
   });
 }
 

@@ -1,3 +1,4 @@
+import { EnvironmentId } from "./baseSchemas.ts";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -280,6 +281,41 @@ describe("managed launch review v1 contracts", () => {
     }
     const explicit = decodeReviewDigest(reviewMinimal.explicitDefaultsInput);
     expect(canonicalReviewPayloadDigestInput(explicit)).toBe(reviewMinimal.canonicalPayloadJson);
+  });
+
+  it("binds optional parent lineage into a review digest", () => {
+    const parentOptions = {
+      parentThreadId: "parent-thread",
+      parentEnvironmentId: EnvironmentId.make("parent-environment"),
+      parentTitle: "Parent review coordinator",
+    };
+    const baseline = JSON.parse(reviewMinimal.canonicalPayloadJson);
+    for (const lineage of [{ parentThreadId: parentOptions.parentThreadId }, parentOptions]) {
+      const digest = decodeReviewDigest({ ...reviewMinimal.input, ...lineage });
+      const create = decodeReviewCreate({ ...reviewCreate, ...lineage });
+      const expected = canonicalizeJcs({ ...baseline, ...lineage });
+      expect(canonicalReviewPayloadDigestInput(digest)).toBe(expected);
+      expect(canonicalReviewPayloadDigestInput(create)).toBe(expected);
+    }
+
+    const request = decodeReviewDigest(reviewMinimal.input);
+    for (const orphanOptions of [
+      { parentEnvironmentId: parentOptions.parentEnvironmentId },
+      { parentTitle: parentOptions.parentTitle },
+    ]) {
+      expect(() => decodeReviewDigest({ ...reviewMinimal.input, ...orphanOptions })).toThrow(
+        "Parent options require parentThreadId.",
+      );
+      expect(() => decodeReviewCreate({ ...reviewCreate, ...orphanOptions })).toThrow(
+        "Parent options require parentThreadId.",
+      );
+      expect(() => canonicalReviewPayloadDigestInput({ ...request, ...orphanOptions })).toThrow(
+        "Parent options require parentThreadId.",
+      );
+    }
+    expect(() =>
+      decodeReviewCreate({ ...reviewCreate, ...parentOptions, notifyParentOnComplete: "always" }),
+    ).toThrow(Schema.SchemaError);
   });
 
   it("dispatches implement and review create requests through one union", () => {

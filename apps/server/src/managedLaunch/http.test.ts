@@ -2182,6 +2182,12 @@ it.effect("launches a pinned read-only review and keeps its verdict token out of
 
     const threadId = ThreadId.make(String(created.body.threadId));
     const thread = appThreads.get(threadId);
+    assert.deepEqual(thread?.lineage, {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: threadId,
+    });
+    assert.isUndefined(thread?.delegatedFrom);
     assert.equal(thread?.title, "Review bead-review-one (deep)");
     assert.equal(thread?.runtimeMode, "approval-required");
     assert.deepEqual(thread?.managedLaunch, {
@@ -2254,6 +2260,130 @@ it.effect("launches a pinned read-only review and keeps its verdict token out of
       assert.notInclude(text, "verdictToken");
       assert.notInclude(text, "startGrant");
     }
+  }),
+);
+
+it.effect("launches reviews with silent local and linked parent lineage", () =>
+  Effect.gen(function* () {
+    const registration =
+      yield* Deferred.make<
+        Pick<
+          Parameters<PeerMcpClient["Service"]["call"]>[0],
+          "environmentId" | "tool" | "arguments"
+        >
+      >();
+    const peer: PeerMcpClient["Service"] = {
+      call: ({ environmentId, tool, arguments: args }) =>
+        Deferred.succeed(registration, { environmentId, tool, arguments: args }).pipe(
+          Effect.as({ taskId: "example-registered-review" } as never),
+        ),
+    };
+    const { send, request, reviewRequest, appThreads, projections } = yield* fixture(
+      4,
+      false,
+      peer,
+      { repo: true },
+    );
+    const parent = yield* send("POST", "", "launch", request("review-parent"));
+    assert.equal(parent.status, 201);
+    const parentThreadId = ThreadId.make(String(parent.body.threadId));
+    const local = yield* send(
+      "POST",
+      "",
+      "launch",
+      reviewRequest("local-review", { parentThreadId }),
+    );
+    assert.equal(local.status, 201);
+    const localThread = appThreads.get(ThreadId.make(String(local.body.threadId)));
+    assert.deepEqual(localThread?.lineage, {
+      parentThreadId,
+      relationshipToParent: "subagent",
+      rootThreadId: parentThreadId,
+    });
+    assert.isUndefined(localThread?.delegatedFrom);
+    assert.include(localThread?.managedLaunch, {
+      parentThreadId,
+      parentTitle: "bead-review-parent",
+      notifyParentOnComplete: "never",
+    });
+
+    const parentEnvironmentId = EnvironmentId.make("review-parent-peer");
+    const parentTitle = "Remote coordinator";
+    const signed = reviewRequest("remote-review", {
+      parentThreadId,
+      parentEnvironmentId,
+      parentTitle,
+    });
+    const remote = yield* send("POST", "", "launch", signed);
+    assert.equal(remote.status, 201);
+    const remoteThreadId = ThreadId.make(String(remote.body.threadId));
+    const remoteThread = appThreads.get(remoteThreadId);
+    assert.isNull(remoteThread?.lineage.parentThreadId);
+    assert.deepEqual(remoteThread?.delegatedFrom, {
+      threadId: parentThreadId,
+      environmentId: parentEnvironmentId,
+      title: parentTitle,
+      beadId: signed.beadId,
+      dispatchRequestId: signed.dispatchRequestId,
+      baseRef: signed.reviewSubject.handoffCommit,
+    });
+    assert.include(remoteThread?.managedLaunch, {
+      parentThreadId,
+      parentEnvironmentId,
+      parentTitle,
+      notifyParentOnComplete: "never",
+    });
+    const shell = yield* projections.getThreadShell(remoteThreadId);
+    assert.deepEqual(shell?.managedParent, {
+      threadId: parentThreadId,
+      environmentId: parentEnvironmentId,
+      title: parentTitle,
+    });
+    const registered = yield* Deferred.await(registration);
+    assert.equal(registered.tool, "t3_managed_subagent_register");
+    assert.equal(registered.environmentId, parentEnvironmentId);
+    assert.include(registered.arguments, {
+      parentThreadId,
+      childThreadId: remoteThreadId,
+      dispatchRequestId: signed.dispatchRequestId,
+    });
+  }),
+);
+
+it.effect("refuses missing and deleted local review parents before provisioning", () =>
+  Effect.gen(function* () {
+    const { send, request, reviewRequest, appThreads, sql, tokens, repo, directory } =
+      yield* fixture(4, false, undefined, { repo: true });
+    assert.isDefined(repo);
+    const parent = yield* send("POST", "", "launch", request("deleted-review-parent"));
+    assert.equal(parent.status, 201);
+    const deletedId = ThreadId.make(String(parent.body.threadId));
+    const thread = appThreads.get(deletedId);
+    assert.isDefined(thread);
+    appThreads.set(deletedId, { ...thread, deletedAt: thread.createdAt });
+
+    for (const [id, parentThreadId] of [
+      ["review-missing-parent", ThreadId.make("missing-review-parent")],
+      ["review-deleted-parent", deletedId],
+    ] as const) {
+      const result = yield* send("POST", "", "launch", reviewRequest(id, { parentThreadId }));
+      assert.equal(result.status, 400);
+      assert.equal(result.body.code, "invalid_request");
+      const receipts = yield* sql`
+        SELECT dispatch_request_id FROM managed_launch_requests WHERE dispatch_request_id = ${id}
+      `;
+      assert.deepEqual(receipts, []);
+      assert.isFalse(yield* Option.getOrThrow(tokens).deleteByDispatchRequest(id));
+    }
+    assert.notInclude(git(repo.root, "worktree", "list", "--porcelain"), "review-");
+    const checkoutDirectory = NodePath.join(directory, "worktrees", projectId);
+    const statError = yield* Effect.promise(() =>
+      NodeFSP.stat(checkoutDirectory).then(
+        () => undefined,
+        (error: NodeJS.ErrnoException) => error.code,
+      ),
+    );
+    assert.equal(statError, "ENOENT");
   }),
 );
 

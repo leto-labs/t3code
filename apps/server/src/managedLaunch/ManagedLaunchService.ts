@@ -86,6 +86,11 @@ const decodeRecordPayload = Schema.decodeUnknownOption(
 );
 const encodeRecordPayload = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
+type DaemonParentRequest = Pick<
+  ManagedLaunchCreateRequest,
+  "parentThreadId" | "parentEnvironmentId" | "parentTitle" | "beadId" | "dispatchRequestId"
+>;
+
 type DispatchRequestId = ManagedLaunchCreateRequest["dispatchRequestId"];
 type LaunchKind = "implement" | "review";
 
@@ -377,6 +382,71 @@ const make = Effect.gen(function* () {
     projections
       .getThread(ThreadId.make(id))
       .pipe(Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.undefined }));
+
+  const resolveDaemonParent = Effect.fn("ManagedLaunchService.resolveDaemonParent")(function* (
+    request: DaemonParentRequest,
+  ) {
+    const parentId =
+      request.parentThreadId === undefined ? undefined : ThreadId.make(request.parentThreadId);
+    const localParent =
+      request.parentEnvironmentId === undefined || request.parentEnvironmentId === environmentId;
+    const parent = parentId !== undefined && localParent ? yield* getThread(parentId) : undefined;
+    return {
+      parent,
+      invalid:
+        parentId !== undefined &&
+        localParent &&
+        (parent === undefined || parent.deletedAt !== null),
+    };
+  });
+
+  const daemonParentMetadata = Effect.fn("ManagedLaunchService.daemonParentMetadata")(function* (
+    request: DaemonParentRequest,
+    parent: OrchestrationV2AppThread | undefined,
+    baseRef: string,
+  ) {
+    const parentId =
+      request.parentThreadId === undefined ? undefined : ThreadId.make(request.parentThreadId);
+    const parentTitle =
+      request.parentTitle ??
+      (parent === undefined
+        ? undefined
+        : (yield* projections.getThreadTitles([parent.id]))[parent.id]?.trim() || undefined);
+    const { parentEnvironmentId } = request;
+    const delegatedFrom =
+      parentId === undefined ||
+      parentEnvironmentId === undefined ||
+      parentEnvironmentId === environmentId
+        ? undefined
+        : {
+            environmentId: parentEnvironmentId,
+            threadId: parentId,
+            title: request.parentTitle ?? parentId,
+            beadId: request.beadId,
+            dispatchRequestId: request.dispatchRequestId,
+            baseRef,
+          };
+    return {
+      needsRemoteParent: delegatedFrom !== undefined,
+      stamp: {
+        ...(parentId === undefined ? {} : { parentThreadId: parentId }),
+        ...(parentTitle === undefined ? {} : { parentTitle }),
+        ...(parentEnvironmentId === undefined ? {} : { parentEnvironmentId }),
+      },
+      creation: {
+        ...(parent === undefined
+          ? {}
+          : {
+              lineage: {
+                parentThreadId: parent.id,
+                relationshipToParent: "subagent" as const,
+                rootThreadId: parent.lineage.rootThreadId,
+              },
+            }),
+        ...(delegatedFrom === undefined ? {} : { delegatedFrom }),
+      },
+    };
+  });
 
   const registerRemoteParent = Effect.fn("ManagedLaunchService.registerRemoteParent")(function* (
     id: DispatchRequestId,
@@ -1111,6 +1181,10 @@ const make = Effect.gen(function* () {
     const replay = yield* inspectCreate(receipt, grant.storeEpoch);
     if (replay !== undefined) return replay;
 
+    if (request.parentThreadId !== undefined && (yield* resolveDaemonParent(request)).invalid) {
+      return failure("invalid_request");
+    }
+
     const repoRoot = project.value.workspaceRoot;
     const tokenStore = Option.getOrUndefined(verdictTokens);
     const profileAvailable =
@@ -1189,6 +1263,9 @@ const make = Effect.gen(function* () {
               conflictingThreadId: bead.conflict.thread_id,
             });
           }
+          const resolvedParent =
+            request.parentThreadId === undefined ? undefined : yield* resolveDaemonParent(request);
+          if (resolvedParent?.invalid === true) return failure("invalid_request");
           const cap = yield* inspectLaunchCap(projectId, policy.maxConcurrentLaunches);
           if (cap.blocked) return failure("launch_cap", { result: "unknown" });
           if (!profileAvailable || tokenStore === undefined) {
@@ -1224,6 +1301,11 @@ const make = Effect.gen(function* () {
           ) {
             return yield* refuse("launch_deadline_expired");
           }
+          const parentMetadata =
+            resolvedParent === undefined
+              ? undefined
+              : yield* daemonParentMetadata(request, resolvedParent.parent, subject.handoffCommit);
+          const needsRemoteParent = parentMetadata?.needsRemoteParent === true;
           provisionedWorktreePath = undefined;
           const discard = discardReviewAttempt(id, threadId, repoRoot, worktreePath);
           const { accountRef: _previewAccount, ...route } = selected.route;
@@ -1241,6 +1323,7 @@ const make = Effect.gen(function* () {
               executionProfile: request.executionProfile,
               realizedRoute: route,
               baseSha: subject.handoffCommit,
+              ...(needsRemoteParent ? { remoteParentPending: true } : {}),
               handoffCommit: subject.handoffCommit,
               handoffRev: subject.handoffRev,
               reviewDepth: subject.reviewDepth,
@@ -1272,6 +1355,9 @@ const make = Effect.gen(function* () {
                   beadId: request.beadId,
                   dispatchRequestId: id,
                   projectId,
+                  ...(parentMetadata === undefined
+                    ? {}
+                    : { ...parentMetadata.stamp, notifyParentOnComplete: "never" }),
                   review: {
                     executionProfile: request.executionProfile,
                     handoffCommit: subject.handoffCommit,
@@ -1290,11 +1376,13 @@ const make = Effect.gen(function* () {
                   },
                 },
                 baseRef: subject.handoffCommit,
+                ...parentMetadata?.creation,
               }),
               Effect.result,
               Effect.onError(() =>
                 clearUncommitted(id, threadId).pipe(Effect.andThen(discard), Effect.orDie),
               ),
+              Effect.ensuring(needsRemoteParent ? enqueueRemoteParent(id, threadId) : Effect.void),
             );
           if (launched._tag === "Failure") {
             const discarded = yield* discard;
@@ -1410,13 +1498,7 @@ const make = Effect.gen(function* () {
         if (isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)) {
           return yield* refuse("launch_deadline_expired");
         }
-        const parentId =
-          request.parentThreadId === undefined ? undefined : ThreadId.make(request.parentThreadId);
-        const localParent =
-          request.parentEnvironmentId === undefined ||
-          request.parentEnvironmentId === environmentId;
-        const parent =
-          parentId !== undefined && localParent ? yield* getThread(parentId) : undefined;
+        const { parent, invalid: invalidParent } = yield* resolveDaemonParent(request);
         const notifyParentThreadId =
           parent !== undefined &&
           (request.notifyParentOnComplete === "always" ||
@@ -1435,12 +1517,7 @@ const make = Effect.gen(function* () {
             conflictingThreadId: bead.conflict.thread_id,
           });
         }
-        if (
-          parentId !== undefined &&
-          localParent &&
-          (parent === undefined || parent.deletedAt !== null)
-        )
-          return failure("invalid_request");
+        if (invalidParent) return failure("invalid_request");
         const cap = yield* inspectLaunchCap(
           projectId,
           policy.maxConcurrentLaunches,
@@ -1465,14 +1542,10 @@ const make = Effect.gen(function* () {
         if (isManagedLaunchDeadlineExpired(request.startDeadline, yield* Clock.currentTimeMillis)) {
           return yield* refuse("launch_deadline_expired");
         }
-        const parentTitle =
-          request.parentTitle ??
-          (parent === undefined
-            ? undefined
-            : (yield* projections.getThreadTitles([parent.id]))[parent.id]?.trim() || undefined);
+        const parentMetadata = yield* daemonParentMetadata(request, parent, request.baseSha);
+        const { needsRemoteParent } = parentMetadata;
         const threadId = ThreadId.make(NodeCrypto.randomUUID());
         const { accountRef: _previewAccount, ...route } = selected.route;
-        const needsRemoteParent = parentId !== undefined && !localParent;
         const payload = {
           realizedRoute: route,
           baseSha: request.baseSha,
@@ -1511,35 +1584,11 @@ const make = Effect.gen(function* () {
                 beadId: request.beadId,
                 dispatchRequestId: id,
                 projectId,
-                ...(parentId === undefined ? {} : { parentThreadId: parentId }),
-                ...(parentTitle === undefined ? {} : { parentTitle }),
-                ...(request.parentEnvironmentId === undefined
-                  ? {}
-                  : { parentEnvironmentId: request.parentEnvironmentId }),
+                ...parentMetadata.stamp,
                 notifyParentOnComplete: request.notifyParentOnComplete ?? "never",
               },
               baseRef: request.baseSha,
-              ...(parent === undefined
-                ? {}
-                : {
-                    lineage: {
-                      parentThreadId: parent.id,
-                      relationshipToParent: "subagent",
-                      rootThreadId: parent.lineage.rootThreadId,
-                    },
-                  }),
-              ...(parentId === undefined || request.parentEnvironmentId === undefined || localParent
-                ? {}
-                : {
-                    delegatedFrom: {
-                      environmentId: request.parentEnvironmentId,
-                      threadId: parentId,
-                      title: request.parentTitle ?? parentId,
-                      beadId: request.beadId,
-                      dispatchRequestId: id,
-                      baseRef: request.baseSha,
-                    },
-                  }),
+              ...parentMetadata.creation,
             }),
             Effect.result,
             Effect.onError(() => clearUncommitted(id, threadId).pipe(Effect.orDie)),
