@@ -31,6 +31,8 @@ import * as Context from "effect/Context";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -333,6 +335,13 @@ export const layer = Layer.effect(
     });
     const execute = (request: HttpClientRequest.HttpClientRequest) =>
       http
+        .execute(request)
+        .pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+          Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        );
+    const executeScoped = (request: HttpClientRequest.HttpClientRequest) =>
+      HttpClient.withScope(http)
         .execute(request)
         .pipe(
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
@@ -664,7 +673,7 @@ export const layer = Layer.effect(
         const current = (yield* credentials)[provider];
         if (!current || !source || !sameCredential(source, current))
           return yield* new SpeechSynthesisError({ provider, reason: "key-changed" });
-        const response = yield* execute(synthesisRequest.pipe(authorize(provider, key))).pipe(
+        const response = yield* executeScoped(synthesisRequest.pipe(authorize(provider, key))).pipe(
           Effect.mapError(unavailable),
         );
         if (response.status < 200 || response.status >= 300)
@@ -761,62 +770,81 @@ export const layer = Layer.effect(
           }),
         ),
     );
-    // Pieces play back to back as one stream; each is requested once the last one ends. A piece's
-    // words move to its place in the request text and to where its audio starts.
-    const stream = (provider: CloudSpeechSynthesisProvider, request: SpeechSynthesisRequest) =>
-      Stream.suspend(() => {
-        let elapsed = 0;
-        return Stream.fromIterable(
-          splitReadAloudSpans(request.text, CLOUD_SYNTHESIS_TEXT_LIMIT),
-        ).pipe(
-          // Some providers return audio only once a whole piece is spoken, so the next piece is
-          // requested while this one plays.
-          Stream.mapEffect(
-            (span) =>
-              synthesizePiece(provider, { ...request, text: span.text }).pipe(
-                Effect.map((parts) => ({ span, parts })),
-              ),
-            { concurrency: 2 },
-          ),
-          Stream.flatMap(({ span, parts }) =>
-            Stream.suspend(() => {
-              const offset = elapsed;
-              const duration = mp3Duration();
-              return parts.pipe(
-                Stream.map((part): SpeechSynthesisPart => {
-                  if (part instanceof Uint8Array) {
-                    duration.push(part);
-                    return part;
+    // Pieces play back to back as one stream; at most one next piece prefetches while the current
+    // piece's body streams so concurrent open HTTP streams stay capped at two. A piece's words
+    // move to its place in the request text and to where its audio starts.
+    const stream = (provider: CloudSpeechSynthesisProvider, request: SpeechSynthesisRequest) => {
+      const spans = splitReadAloudSpans(request.text, CLOUD_SYNTHESIS_TEXT_LIMIT);
+      return Stream.unwrap(
+        Effect.gen(function* () {
+          const streamScope = yield* Effect.scope;
+          let elapsed = 0;
+          let nextFiber:
+            | Fiber.Fiber<
+                Stream.Stream<SpeechSynthesisPart, SpeechSynthesisError>,
+                SpeechSynthesisError | ServerSettingsError
+              >
+            | undefined;
+          const startPiece = Effect.fn("CloudSpeech.startPiece")(function* (text: string) {
+            const pieceScope = yield* Scope.fork(streamScope);
+            const parts = yield* synthesizePiece(provider, { ...request, text }).pipe(
+              Scope.provide(pieceScope),
+              Effect.onError(() => Scope.close(pieceScope, Exit.void)),
+            );
+            return parts.pipe(Stream.ensuring(Scope.close(pieceScope, Exit.void)));
+          });
+          return Stream.fromIterable(spans.entries()).pipe(
+            Stream.flatMap(([index, span]) =>
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  const parts =
+                    nextFiber === undefined
+                      ? yield* startPiece(span.text)
+                      : yield* Fiber.join(nextFiber);
+                  nextFiber = undefined;
+                  const following = spans[index + 1];
+                  if (following !== undefined) {
+                    nextFiber = yield* startPiece(following.text).pipe(Effect.forkIn(streamScope));
                   }
-                  if ("pcm" in part)
-                    return {
-                      ...part,
-                      startSeconds: part.startSeconds + offset,
-                      span: {
-                        start: part.span.start + span.start,
-                        end: part.span.end + span.start,
-                      },
-                    };
-                  return {
-                    words: part.words.map((word) => ({
-                      start: word.start + span.start,
-                      end: word.end + span.start,
-                      startSeconds: word.startSeconds + offset,
-                      endSeconds: word.endSeconds + offset,
-                    })),
-                  };
+                  const offset = elapsed;
+                  const duration = mp3Duration();
+                  return parts.pipe(
+                    Stream.map((part): SpeechSynthesisPart => {
+                      if (part instanceof Uint8Array) {
+                        duration.push(part);
+                        return part;
+                      }
+                      if ("pcm" in part)
+                        return {
+                          ...part,
+                          startSeconds: part.startSeconds + offset,
+                          span: {
+                            start: part.span.start + span.start,
+                            end: part.span.end + span.start,
+                          },
+                        };
+                      return {
+                        words: part.words.map((word) => ({
+                          start: word.start + span.start,
+                          end: word.end + span.start,
+                          startSeconds: word.startSeconds + offset,
+                          endSeconds: word.endSeconds + offset,
+                        })),
+                      };
+                    }),
+                    Stream.onEnd(
+                      Effect.sync(() => {
+                        elapsed = offset + duration.seconds;
+                      }),
+                    ),
+                  );
                 }),
-                Stream.onEnd(
-                  Effect.sync(() => {
-                    elapsed = offset + duration.seconds;
-                  }),
-                ),
-              );
-            }),
-          ),
-          Stream.withSpan("CloudSpeech.stream"),
-        );
-      });
+              ),
+            ),
+          );
+        }),
+      ).pipe(Stream.scoped, Stream.withSpan("CloudSpeech.stream"));
+    };
     const setKey = Effect.fn("CloudSpeech.setKey")(function* (
       provider: CloudSpeechProvider,
       key: Redacted.Redacted<string> | SecretReference | null,

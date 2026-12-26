@@ -441,3 +441,164 @@ it.effect(
     }).pipe(Effect.provide(cloudLayer), Effect.provideService(FetchHttpClient.Fetch, upstream));
   },
 );
+
+it.effect.each(["elevenlabs", "xai"] as const)(
+  "overlaps at most one prefetched piece while capping open %s streams at two",
+  (provider) =>
+    Effect.gen(function* () {
+      const minChunks = 4;
+      let open = 0;
+      let peakOpen = 0;
+      let totalRequests = 0;
+      let autoRelease = false;
+      const opened: Array<ReturnType<typeof Promise.withResolvers<void>>> = Array.from(
+        { length: minChunks },
+        () => Promise.withResolvers<void>(),
+      );
+      const releases: Array<() => void> = [];
+      const payload =
+        provider === "elevenlabs"
+          ? new TextEncoder().encode(
+              `${JSON.stringify({ audio_base64: Buffer.from([0xff, 0xfb]).toString("base64"), alignment: null })}\n`,
+            )
+          : Uint8Array.of(0xff, 0xfb);
+      const upstream = vi.fn<typeof fetch>(async () => {
+        const index = totalRequests;
+        totalRequests += 1;
+        open += 1;
+        peakOpen = Math.max(peakOpen, open);
+        const gate = Promise.withResolvers<void>();
+        if (autoRelease) gate.resolve();
+        else releases.push(() => gate.resolve());
+        opened[index]?.resolve();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              await gate.promise;
+              controller.enqueue(payload);
+              controller.close();
+              open -= 1;
+            },
+            cancel() {
+              open -= 1;
+            },
+          }),
+          {
+            headers: {
+              "content-type": provider === "elevenlabs" ? "application/json" : "audio/mpeg",
+            },
+          },
+        );
+      });
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(SecretResolverLayer.layer),
+            Layer.provide(NodeCrypto.layerSecureRandom),
+            Layer.provide(NodeServices.layer),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          ),
+        ),
+      );
+      yield* service.setKey(provider, Redacted.make("speech-key"));
+      const fiber = yield* service
+        .stream(provider, {
+          text: "Read this multi-chunk sentence aloud cleanly. ".repeat(80),
+          model: "",
+          voice: "",
+          speed: 1,
+          language: "en",
+        })
+        .pipe(
+          Stream.runDrain,
+          Effect.provideService(FetchHttpClient.Fetch, upstream),
+          Effect.forkChild,
+        );
+      // Wait for chunk 1 and its 1-ahead prefetch (chunk 2), then confirm chunk 3 stays gated
+      // until chunk 1's response body finishes.
+      yield* Effect.promise(() => opened[0]!.promise);
+      yield* Effect.promise(() => opened[1]!.promise);
+      expect(peakOpen).toBe(2);
+      expect(totalRequests).toBe(2);
+      for (let step = 0; step < minChunks; step += 1) {
+        yield* Effect.promise(() => opened[step]!.promise);
+        expect(peakOpen).toBeLessThanOrEqual(2);
+        releases[step]?.();
+      }
+      autoRelease = true;
+      for (const release of releases.slice(minChunks)) release();
+      yield* Fiber.join(fiber);
+      expect(totalRequests).toBeGreaterThanOrEqual(minChunks);
+      expect(peakOpen).toBe(2);
+      expect(open).toBe(0);
+    }),
+);
+
+it.effect.each(["cancel", "error"] as const)(
+  "aborts a prefetched ElevenLabs response whose headers arrived before piece 1 ends via %s",
+  (mode) =>
+    Effect.gen(function* () {
+      const signals: Array<AbortSignal | undefined> = [];
+      const secondHeaders = Promise.withResolvers<void>();
+      const firstBody = Promise.withResolvers<void>();
+      const upstream = vi.fn<typeof fetch>(async (_url, init) => {
+        const index = signals.length;
+        signals.push(init?.signal ?? undefined);
+        if (index === 1) secondHeaders.resolve();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              if (index === 0) {
+                await firstBody.promise;
+                if (mode === "error") {
+                  controller.enqueue(new TextEncoder().encode("not-json\n"));
+                  controller.close();
+                }
+              }
+            },
+          }),
+          { headers: { "content-type": "application/json" } },
+        );
+      });
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(SecretResolverLayer.layer),
+            Layer.provide(NodeCrypto.layerSecureRandom),
+            Layer.provide(NodeServices.layer),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          ),
+        ),
+      );
+      yield* service.setKey("elevenlabs", Redacted.make("speech-key"));
+      const fiber = yield* service
+        .stream("elevenlabs", {
+          text: "Read this multi-chunk sentence aloud cleanly. ".repeat(80),
+          model: "",
+          voice: "",
+          speed: 1,
+          language: "en",
+        })
+        .pipe(
+          Stream.runDrain,
+          Effect.provideService(FetchHttpClient.Fetch, upstream),
+          Effect.forkChild,
+        );
+      // Wait until chunk 2's fetch has already returned headers while chunk 1 is still open.
+      yield* Effect.promise(() => secondHeaders.promise);
+      if (mode === "cancel") {
+        yield* Fiber.interrupt(fiber);
+      } else {
+        firstBody.resolve();
+        expect(yield* Effect.flip(Fiber.join(fiber))).toMatchObject({
+          provider: "elevenlabs",
+          reason: "unavailable",
+        });
+      }
+      expect(signals).toHaveLength(2);
+      expect(signals[0]?.aborted).toBe(true);
+      expect(signals[1]?.aborted).toBe(true);
+    }),
+);
