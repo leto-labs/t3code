@@ -1718,7 +1718,11 @@ const make = Effect.gen(function* () {
               "managed_launch",
               "managed_launch_parent_title",
               ...(review
-                ? ["managed_launch_review", "managed_launch_review_readonly_profile"]
+                ? [
+                    "managed_launch_review",
+                    "managed_launch_review_parent",
+                    "managed_launch_review_readonly_profile",
+                  ]
                 : []),
               ...(reviewDocs ? ["managed_launch_review_docs_openspec"] : []),
             ],

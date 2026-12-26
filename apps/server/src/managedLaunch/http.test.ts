@@ -934,6 +934,7 @@ it.effect("authenticates, resolves without writing, creates, replays, and seals"
       "managed_launch",
       "managed_launch_parent_title",
       "managed_launch_review",
+      "managed_launch_review_parent",
       "managed_launch_review_readonly_profile",
     ]);
     assert.deepEqual(capabilities.body.reviewProfiles, ["read_only"]);
@@ -2102,6 +2103,7 @@ it.effect("advertises managed review only with a verdict store, and docs only wi
       "managed_launch",
       "managed_launch_parent_title",
       "managed_launch_review",
+      "managed_launch_review_parent",
       "managed_launch_review_readonly_profile",
     ]);
     assert.deepEqual(readOnly.reviewProfiles, ["read_only"]);
@@ -2111,6 +2113,7 @@ it.effect("advertises managed review only with a verdict store, and docs only wi
       "managed_launch",
       "managed_launch_parent_title",
       "managed_launch_review",
+      "managed_launch_review_parent",
       "managed_launch_review_readonly_profile",
       "managed_launch_review_docs_openspec",
     ]);
