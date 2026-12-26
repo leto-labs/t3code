@@ -274,10 +274,27 @@ it.effect.each(profiles)("isolates Codex's %s review thread and turn", (profile)
       mcpToolRefresh: true,
     });
     expect(params).toMatchObject({ approvalPolicy: "never", sandbox: "read-only" });
-    expect(params.config["mcp_servers.t3-code"]).toMatchObject({
+    // Exact: a server-wide `default_tools_approval_mode` or an approval for any other tool fails.
+    const approve = { approval_mode: "approve" };
+    expect(params.config["mcp_servers.t3-code"]).toEqual({
+      url: mcpSession.endpoint,
+      tool_timeout_sec: expect.any(Number),
+      http_headers: { Authorization: mcpSession.authorizationHeader },
       enabled_tools: managedReviewAllowedT3Tools(profile),
+      tools: {
+        t3_review_git_diff: approve,
+        t3_review_git_show: approve,
+        t3_review_git_log: approve,
+        t3_review_read_file: approve,
+        t3_review_list_files: approve,
+        t3_review_search_files: approve,
+        t3_review_submit_pass: approve,
+        t3_review_submit_rework: approve,
+        ...(profile === "read_only_docs" ? { t3_review_openspec_validate: approve } : {}),
+      },
     });
-    expect(params.config["mcp_servers.t3-code"]).not.toHaveProperty("disabled_tools");
+    const approvalKeys = Object.keys(params.config).filter((key) => /approval/.test(key));
+    expect(approvalKeys).toEqual([]);
     for (const name of names) expect(params.config[`mcp_servers.${name}.enabled`]).toBe(false);
     expect(params.config["mcp_servers.t3-code-direct"]).toBeUndefined();
     expect(params.config["mcp_servers.user-stdio"]).toBeUndefined();

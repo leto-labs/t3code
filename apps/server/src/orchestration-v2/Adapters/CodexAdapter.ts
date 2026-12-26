@@ -2024,6 +2024,7 @@ export function codexThreadRuntimeParams(input: {
       : { model_reasoning_effort: input.reasoningEffort }),
   };
   if (mcpSession?.reviewProfile !== undefined) {
+    const reviewTools = McpProviderSession.managedReviewAllowedT3Tools(mcpSession.reviewProfile);
     return {
       ...threadParams,
       approvalPolicy: "never",
@@ -2064,9 +2065,12 @@ export function codexThreadRuntimeParams(input: {
           url: mcpSession.endpoint,
           tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC,
           http_headers: { Authorization: mcpSession.authorizationHeader },
-          enabled_tools: [
-            ...McpProviderSession.managedReviewAllowedT3Tools(mcpSession.reviewProfile),
-          ],
+          enabled_tools: [...reviewTools],
+          // With approvals off, Codex itself refuses open-world write tools, such as the verdict
+          // tools, unless they are approved by name.
+          tools: Object.fromEntries(
+            reviewTools.map((name) => [name, { approval_mode: "approve" }]),
+          ),
         },
       },
     };
