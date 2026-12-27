@@ -13,6 +13,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
+import { liveVoiceHandoffMessageId } from "@t3tools/contracts/liveVoice";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ProjectedTurnItem,
@@ -21,17 +22,22 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
@@ -63,6 +69,8 @@ import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import * as LiveVoiceDecisions from "../../voice/LiveVoiceDecisions.ts";
+import * as LiveVoiceService from "../../voice/LiveVoiceService.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../McpToolAccess.testkit.ts";
@@ -124,6 +132,7 @@ const client = McpSchema.McpServerClient.of({
 
 interface CoreSupportOptions {
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly providers?: ReadonlyArray<ServerProvider>;
   readonly wrapProviderRegistry?: (
     real: ProviderRegistry.ProviderRegistry["Service"],
   ) => ProviderRegistry.ProviderRegistry["Service"];
@@ -166,6 +175,17 @@ const layerCoreSupport = (options: CoreSupportOptions = {}) => {
   const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
     ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.adapterRegistry ? { adapterRegistry: options.adapterRegistry } : {}),
+    ...(options.providers
+      ? {
+          providerRegistry: Layer.effect(
+            ProviderRegistry.ProviderRegistry,
+            Effect.map(ProviderRegistry.ProviderRegistry, (real) => ({
+              ...real,
+              getProviders: Effect.succeed(options.providers ?? []),
+            })),
+          ).pipe(Layer.provide(ProviderRegistry.layerEmpty)),
+        }
+      : {}),
     prefix: options.prefix ?? "t3-mcp-core-",
     name: "mcp-core",
     environmentDescriptor: {
@@ -833,6 +853,356 @@ it.effect("a read-only client reads threads and is refused every write before it
   );
 });
 
+const configurableProvider = (instance: string): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(instance),
+  driver: ProviderDriverKind.make("codex"),
+  enabled: true,
+  installed: true,
+  version: "test",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-09-13T00:00:00.000Z",
+  models: [
+    {
+      slug: "gpt-5",
+      name: "GPT-5",
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning",
+            type: "select",
+            options: [{ id: "low", label: "Low" }],
+          },
+          {
+            id: "serviceTier",
+            label: "Speed",
+            type: "select",
+            options: [{ id: "priority", label: "Fast" }],
+          },
+          {
+            id: "_t3/session-mode",
+            label: "Mode",
+            type: "select",
+            role: "mode",
+            options: [
+              { id: "ask", label: "Ask" },
+              { id: "yolo", label: "Always" },
+            ],
+          },
+        ],
+      },
+    },
+  ],
+  slashCommands: [],
+  skills: [],
+});
+
+const configuredAdapter = (provider: ServerProvider) => {
+  const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+    instanceId: provider.instanceId,
+    driver: provider.driver,
+    model: provider.models[0]!.slug,
+    cwd: "/tmp",
+    capabilities: CodexProviderCapabilities,
+    turns: [],
+  });
+
+  return {
+    ...adapter,
+    openSession: (input: Parameters<typeof adapter.openSession>[0]) =>
+      adapter.openSession(input).pipe(
+        Effect.map((session) => ({
+          ...session,
+          realtime: {
+            subscribe: Effect.succeed(
+              Stream.make({
+                type: "sdp" as const,
+                threadId: `native:${threadId}`,
+                answerSdp: "answer",
+              }),
+            ),
+            start: () => Effect.void,
+            stop: () => Effect.void,
+          },
+        })),
+      ),
+  };
+};
+
+it.effect.each(["options", "failed", "interrupted", "cancelled", "completed", "hangup"] as const)(
+  "a thread agent changes its configuration during a turn (%s)",
+  (change) => {
+    const initial = McpToolAccessTestkit.liveThreadShell(threadId);
+    const shell = {
+      ...initial,
+      modelSelection: {
+        ...initial.modelSelection,
+        options: [{ id: "removedOption", value: true }],
+      },
+    };
+    const providers = [configurableProvider("codex"), configurableProvider("other")];
+    const instanceId = change === "options" ? "codex" : "other";
+    let nextId: RunId | undefined;
+    const dropped = Deferred.makeUnsafe<void>();
+    const logging = Logger.layer([
+      Logger.make(({ message }) => {
+        if (
+          Array.isArray(message) &&
+          message[0] === "thread.configuration.dropped" &&
+          message[1]?.reason === "selection_changed"
+        )
+          Deferred.doneUnsafe(dropped, Effect.void);
+      }),
+    ]);
+    const waitingForNext = Deferred.makeUnsafe<void>();
+    const resumeNext = Deferred.makeUnsafe<void>();
+    const adapters = providers.map((provider) => {
+      const adapter = configuredAdapter(provider);
+      return {
+        ...adapter,
+        // Pause queue delivery in the gap between turns until the deferred switch sees it.
+        getCapabilities: () =>
+          (nextId ? Deferred.await(resumeNext) : Effect.void).pipe(
+            Effect.andThen(adapter.getCapabilities()),
+          ),
+      };
+    });
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const sink = yield* EventSink.EventSinkV2;
+      const send = (id: string) =>
+        threads.sendToThread({
+          threadId,
+          projectId: shell.projectId,
+          commandId: CommandId.make(id),
+          messageId: MessageId.make(id),
+          text: id,
+          attachments: [],
+          mode: "queue",
+          createdBy: "user",
+          creationSource: "web",
+        });
+      const activeRunId =
+        change === "completed" ? (yield* send("first")).run.id : shell.activeRunId;
+      const configure = (args: Record<string, unknown>, invocation = scope) =>
+        server
+          .callTool({ name: "t3_thread_configure", arguments: args })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      const voice = yield* LiveVoiceService.LiveVoiceService;
+      const attempt = { threadId, attemptId: "92df7d1b-606b-4495-8cee-01a98ed8bee5" };
+      const handoffConfig = {
+        modelSelection: initial.modelSelection,
+        runtimeMode: shell.runtimeMode,
+        interactionMode: shell.interactionMode,
+      };
+      if (change === "hangup") {
+        yield* voice.start({ ...attempt, offerSdp: "v=0\r\n", handoffConfig });
+        expect(voice.composerRevision(threadId)).toBeDefined();
+      }
+      const options = { reasoningEffort: "low", serviceTier: "priority" };
+      expect(
+        declaredFailure(yield* configure({ threadId, options }, clientScope("read-only"))),
+      ).toMatchObject({ code: "capability_denied" });
+      for (const invalid of [
+        { options: { reasoningEffort: "invented" } },
+        { options: { unknown: true } },
+        { modelSelection: { instanceId: "missing", model: "gpt-5" } },
+      ])
+        expect(declaredFailure(yield* configure(invalid))).toMatchObject({
+          code: "invalid_request",
+        });
+      expect(
+        declaredFailure(
+          yield* configure({ modelSelection: { instanceId: "codex", model: "missing" } }),
+        ),
+      ).toMatchObject({ code: "model_unavailable" });
+      if (change !== "options") {
+        const first = yield* configure({
+          modelSelection: { instanceId, model: "gpt-5", options: { reasoningEffort: "low" } },
+        });
+        expect(first.structuredContent).toMatchObject({ appliesAfterRunId: activeRunId });
+      }
+      const result = yield* configure({
+        options: change === "options" ? options : { serviceTier: "priority" },
+      });
+      const expected = {
+        instanceId,
+        model: "gpt-5",
+        options: [
+          { id: "reasoningEffort", value: "low" },
+          { id: "serviceTier", value: "priority" },
+        ],
+      };
+      expect((yield* configure({})).structuredContent).toMatchObject({ modelSelection: expected });
+      expect(result.structuredContent).toMatchObject({
+        threadId,
+        ...(change === "options"
+          ? { sequence: expect.any(Number) }
+          : { appliesAfterRunId: activeRunId }),
+        modelSelection: expected,
+      });
+      const before = yield* threads.getThreadRecords(threadId, ["runs"]);
+      const run = before.runs[0]!;
+      expect(ThreadManagement.isActiveRun(run)).toBe(true);
+      expect(run.modelSelection).toEqual(shell.modelSelection);
+      if (change === "options") {
+        expect(before.thread.modelSelection).toEqual(expected);
+        return;
+      }
+      expect(before.thread.modelSelection).toEqual(shell.modelSelection);
+      if (change === "cancelled") {
+        // Persisting the call's previous selection must not supersede the requested switch.
+        yield* threads.dispatch({
+          type: "thread.model-selection.set",
+          threadId,
+          commandId: CommandId.make(liveVoiceHandoffMessageId(threadId, "prior")),
+          modelSelection: initial.modelSelection,
+        });
+      }
+      if (change === "hangup") {
+        yield* voice.configure({
+          threadId,
+          handoffConfig: {
+            ...handoffConfig,
+            modelSelection: {
+              ...initial.modelSelection,
+              options: [{ id: "reasoningEffort", value: "low" }],
+            },
+          },
+        });
+        yield* voice.stop(attempt);
+      }
+      if (change === "completed") {
+        const next = yield* send("next");
+        expect(next.run.status).toBe("queued");
+        nextId = next.run.id;
+      }
+      yield* sink.write({
+        events: [
+          runEvent("config-done", "run.updated", {
+            ...run,
+            status: change === "hangup" ? "completed" : change,
+            completedAt: shell.updatedAt,
+          }),
+        ],
+      });
+      if (change === "hangup") {
+        yield* Deferred.await(dropped);
+        expect((yield* threads.getThreadShell(threadId))?.modelSelection).toEqual(
+          shell.modelSelection,
+        );
+        return;
+      }
+      if (nextId) {
+        yield* Deferred.await(waitingForNext);
+        expect(yield* threads.getThreadShell(threadId)).toMatchObject({
+          providerInstanceId: "codex",
+          activeRunId: null,
+        });
+        yield* Deferred.succeed(resumeNext, undefined);
+        const next = yield* sink.stream({ threadId, eventType: "run.updated" }).pipe(
+          Stream.map(({ event }) => (event.type === "run.updated" ? event.payload : undefined)),
+          Stream.filter((run) => run !== undefined),
+          Stream.filter((run) => run.id === nextId && ThreadManagement.isActiveRun(run)),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        yield* sink.write({
+          events: [
+            runEvent("next-ended", "run.updated", {
+              ...next,
+              status: "completed",
+              completedAt: shell.updatedAt,
+            }),
+          ],
+        });
+      }
+      yield* sink
+        .stream({
+          threadId,
+          eventType: "thread.provider-switched",
+        })
+        .pipe(Stream.runHead);
+      const updated = yield* threads.getThreadShell(threadId);
+      expect(updated?.providerInstanceId).toBe(instanceId);
+      expect(updated?.modelSelection.options).toEqual([
+        { id: "reasoningEffort", value: "low" },
+        { id: "serviceTier", value: "priority" },
+      ]);
+    }).pipe(
+      Effect.provide([
+        logging,
+        McpHttpServer.layerThreadToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(
+            LiveVoiceService.layer.pipe(
+              Layer.provide(
+                Layer.succeed(LiveVoiceDecisions.LiveVoiceDecisions, {
+                  decide: () => Effect.die("unused"),
+                }),
+              ),
+            ),
+          ),
+          Layer.provideMerge(
+            layerCoreSupport({
+              seedThreads: [change === "completed" ? { ...shell, activeRunId: null } : shell],
+              wrapThreads: (real) => ({
+                waitForThread: (input) =>
+                  (nextId && input.runId === nextId
+                    ? Deferred.succeed(waitingForNext, undefined)
+                    : Effect.void
+                  ).pipe(Effect.andThen(real.waitForThread(input))),
+              }),
+              providers,
+              settings: {
+                providerInstances: {
+                  [ProviderInstanceId.make("other")]: {
+                    driver: ProviderDriverKind.make("codex"),
+                    enabled: true,
+                    config: {},
+                  },
+                },
+              },
+              adapterRegistry: ProviderAdapterRegistry.layerFromAdapters(adapters),
+            }),
+          ),
+        ),
+      ]),
+    );
+  },
+);
+
+it.effect("a provider with no static model list accepts a named model", () => {
+  const provider = configurableProvider("codex");
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const modelSelection = { instanceId: "codex", model: "account-specific" };
+    const result = yield* server
+      .callTool({ name: "t3_thread_configure", arguments: { modelSelection } })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(result.structuredContent).toMatchObject({
+      modelSelection,
+    });
+  }).pipe(
+    Effect.provide(
+      layerThreadServer({
+        seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
+        providers: [{ ...provider, models: [] }],
+        adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([configuredAdapter(provider)]),
+      }),
+    ),
+  );
+});
+
 it.effect("only a full-access client may change a thread's own agent mode", () => {
   const agentThreadId = ThreadId.make("agent-thread");
   const picks: Array<unknown> = [];
@@ -846,7 +1216,7 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
             threadId: agentThreadId,
             modelSelection: {
               instanceId: "acp-agent",
-              model: "default",
+              model: "gpt-5",
               options: [{ id: "_t3/session-mode", value: mode }],
             },
           },
@@ -868,6 +1238,19 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
   }).pipe(
     Effect.provide(
       layerThreadServer({
+        providers: [configurableProvider("acp-agent")],
+        adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
+          configuredAdapter(configurableProvider("acp-agent")),
+        ]),
+        settings: {
+          providerInstances: {
+            [ProviderInstanceId.make("acp-agent")]: {
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              config: {},
+            },
+          },
+        },
         seedThreads: [
           {
             ...McpToolAccessTestkit.liveThreadShell(agentThreadId, {
@@ -879,7 +1262,7 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
             providerInstanceId: ProviderInstanceId.make("acp-agent"),
             modelSelection: {
               instanceId: ProviderInstanceId.make("acp-agent"),
-              model: "default",
+              model: "gpt-5",
               options: [{ id: "_t3/session-mode", value: "ask" }],
             },
           },

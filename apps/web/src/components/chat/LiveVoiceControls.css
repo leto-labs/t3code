@@ -1,0 +1,10 @@
+/* The portal sits beside the maximized panel, inside an extra host on narrow screens. */
+[data-live-voice-dock] ~ [data-preview-panel-mode="inline"],
+[data-preview-panel-mode="inline"]:has(~ [data-live-voice-dock]),
+[data-preview-panel-mode="sheet"]:has(~ * > [data-live-voice-dock]) {
+  padding-bottom: calc(3.25rem + env(safe-area-inset-bottom));
+}
+
+[data-live-voice-dock] {
+  margin-bottom: env(safe-area-inset-bottom);
+}
