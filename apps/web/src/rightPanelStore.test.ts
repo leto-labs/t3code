@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useClosedViewStore } from "./closedViewStore";
 import { createMemoryStorage } from "./lib/storage";
+import { closeRightPanel } from "./lib/closeRightPanel";
 import {
   hostRightPanel,
   isPreviewFileSurface,
@@ -160,7 +161,43 @@ describe("rightPanelStore", () => {
     store.toggleVisibility(refA);
     store.toggleVisibility(refA);
     expect(panel().maximized).toBeUndefined();
+
+    // A maximized terminal is not the Stage hiding the chat, though a file is open behind it.
+    store.openTerminal(refA, "term-1");
+    store.setMaximized(refA, true);
+    closeRightPanel(refA, null);
+    store.toggleVisibility(refA);
+    expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "terminal:term-1" });
+    expect(panel().maximized).toBeUndefined();
   });
+
+  it.each(["while the panel is open", "after the panel was closed"])(
+    "opens a file beside the chat when the last tab of a Stage that hid it was closed %s",
+    (when) => {
+      const store = useRightPanelStore.getState();
+      const item = { id: "file:a.ts", kind: "file" as const, path: "a.ts" };
+      store.applyStage(
+        refA,
+        {
+          threadId: refA.threadId,
+          revision: 1,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          layout: "stage",
+          activePane: 1,
+          panes: [{ paneIndex: 1, activeItemId: item.id, items: [item] }],
+          selection: null,
+        },
+        true,
+      );
+      if (when === "after the panel was closed") store.close(refA);
+      store.closeSurface(refA, item.id);
+      store.openFile(refA, "b.ts");
+      const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+      expect(panel).toMatchObject({ isOpen: true, activeSurfaceId: "file:b.ts" });
+      expect(panel.maximized).toBeUndefined();
+      expect(panel.chatHidden).toBeUndefined();
+    },
+  );
 
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();

@@ -75,7 +75,7 @@ export function createStageEnvironment<R, E>(
       const result = await runAtomCommand(
         registry,
         sync,
-        { environmentId, input: { threadId, baseRevision, viewport: next } },
+        { environmentId, input: { threadId, baseRevision, ...next } },
         { reportFailure: false },
       );
       return result._tag === "Success";

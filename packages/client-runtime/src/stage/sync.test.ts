@@ -134,8 +134,8 @@ it("reports a viewport once it is still, and not again until it differs or the s
     ],
   });
   let line = 1;
-  const measure = vi.fn(() => viewport(line));
-  const send = vi.fn(async (_viewport: unknown, _baseRevision: number) => true);
+  const measure = vi.fn(() => ({ viewport: viewport(line), sidebarVisible: true }));
+  const send = vi.fn(async (_report: unknown, _baseRevision: number) => true);
   const reporter = createStageViewportReporter(send);
   const stop = reporter.follow(measure);
   try {
@@ -147,7 +147,10 @@ it("reports a viewport once it is still, and not again until it differs or the s
     }
     expect(measure).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);
-    expect(send).toHaveBeenCalledExactlyOnceWith(viewport(21), 7);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      { viewport: viewport(21), sidebarVisible: true },
+      7,
+    );
 
     const sentAfter = async (next: Partial<StageSnapshot>) => {
       reporter.receive({ ...stage, ...next });
@@ -159,7 +162,7 @@ it("reports a viewport once it is still, and not again until it differs or the s
     const selection = { path: "readme.md", startLine: 3, endLine: 5 };
     expect(await sentAfter({ revision: 9, chatWidthPct: 35, selection })).toBe(2);
     expect(await sentAfter({ revision: 10, chatWidthPct: 40 })).toBe(3);
-    expect(send).toHaveBeenLastCalledWith(viewport(21), 10);
+    expect(send).toHaveBeenLastCalledWith({ viewport: viewport(21), sidebarVisible: true }, 10);
     // Changed and changed back between two snapshots, so the server dropped the report.
     expect(await sentAfter({ revision: 12, chatWidthPct: 40 })).toBe(4);
     expect(await sentAfter({ revision: 0 })).toBe(5);

@@ -591,9 +591,10 @@ function serveStage(initial: Pick<StageSnapshot, "threadId" | "activePane" | "pa
     selection: null,
     chatWidthPct: null,
   };
+  let sidebarVisible: boolean | undefined;
   let subscriber: ReadableStreamDefaultController<StageSnapshot> | undefined;
   const viewports: Array<NonNullable<StageSyncInput["viewport"]>> = [];
-  const change = (next: Partial<StageSyncInput>) => {
+  const change = (next: Partial<StageSnapshot>) => {
     stage = { ...stage, ...next, revision: stage.revision + 1 } as StageSnapshot;
     return stage;
   };
@@ -613,15 +614,31 @@ function serveStage(initial: Pick<StageSnapshot, "threadId" | "activePane" | "pa
     ),
   );
   rpcs.use(
-    answerRpc(WS_METHODS.stageSync, ({ viewport, baseRevision: _, ...input }: StageSyncInput) => {
-      if (viewport) viewports.push(viewport);
-      return Effect.succeed(viewport ? stage : change(input));
-    }),
+    answerRpc(
+      WS_METHODS.stageSync,
+      ({
+        viewport,
+        sidebarVisible: shown,
+        baseRevision: _,
+        threadId,
+        ...input
+      }: StageSyncInput) => {
+        if (viewport) viewports.push(viewport);
+        if (threadId === initial.threadId) sidebarVisible = shown ?? sidebarVisible;
+        return Effect.succeed(
+          Object.keys(input).length > 0 ? change(input as Partial<StageSnapshot>) : stage,
+        );
+      },
+    ),
   );
   return {
     viewports,
     current: () => stage,
-    agent: (next: Partial<StageSyncInput>) => subscriber?.enqueue(change(next)),
+    /** As the client last reported it. */
+    sidebar: () => sidebarVisible,
+    agent: (next: Partial<StageSnapshot>) => subscriber?.enqueue(change(next)),
+    askSidebar: (visible: boolean) =>
+      subscriber?.enqueue(change({ sidebarRequest: { visible, revision: stage.revision + 1 } })),
     [Symbol.dispose]: () => rpcs.dispose(),
   };
 }
@@ -767,21 +784,28 @@ it("lets a Stage hide the sidebar, and never undoes what the user did with it si
     act(() => document.querySelector<HTMLElement>("[data-sidebar-control] button")!.click());
   expect(sidebar()).toBe("expanded");
 
-  server.agent({ sidebarVisible: false });
+  server.askSidebar(false);
   await vi.waitFor(() => expect(sidebar()).toBe("collapsed"));
-  await vi.waitFor(() => expect(server.viewports.at(-1)?.sidebarVisible).toBe(false));
+  await vi.waitFor(() => expect(server.sidebar()).toBe(false));
 
   await toggleSidebar();
-  await vi.waitFor(() => expect(server.current().sidebarVisible).toBe(true));
+  await vi.waitFor(() => expect(server.sidebar()).toBe(true));
   server.agent({ panes: ([1, 2] as const).map(stagePane) });
   await expect
     .element(app.getByRole("button", { name: "Stage page 2", exact: true }))
     .toBeVisible();
   expect(sidebar()).toBe("expanded");
 
+  // With nothing on the Stage, the agent still reads what the window shows.
+  server.agent({ layout: "chat", panes: [] });
+  await toggleSidebar();
+  await vi.waitFor(() => expect(server.sidebar()).toBe(false));
+  await toggleSidebar();
+  await vi.waitFor(() => expect(server.sidebar()).toBe(true));
+
   // Reopened from another thread, it stays open here, and the agent can still hide it again.
-  server.agent({ sidebarVisible: false });
-  await vi.waitFor(() => expect(sidebar()).toBe("collapsed"));
+  server.askSidebar(false);
+  await vi.waitFor(() => expect(server.sidebar()).toBe(false));
   using _otherStage = answerRpc(WS_METHODS.subscribeStage, () => Stream.never);
   await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
   await expect.element(app.getByText("Answer 0 for thread-stage-sidebar-other.")).toBeVisible();
@@ -789,9 +813,9 @@ it("lets a Stage hide the sidebar, and never undoes what the user did with it si
   await vi.waitFor(() => expect(sidebar()).toBe("expanded"));
   _otherStage[Symbol.dispose]();
   await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${thread.id}` });
-  await vi.waitFor(() => expect(server.current().sidebarVisible).toBeNull());
+  await vi.waitFor(() => expect(server.sidebar()).toBe(true));
   expect(sidebar()).toBe("expanded");
-  server.agent({ sidebarVisible: false });
+  server.askSidebar(false);
   await vi.waitFor(() => expect(sidebar()).toBe("collapsed"));
 });
 

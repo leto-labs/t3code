@@ -41,11 +41,10 @@ oldest item.
 
 ### Requirement: panes in one row or two
 
-The agent and the user MUST both be able to put the panes in one row or in two. Panes MUST fill the
-rows from the top left, as evenly as they can, and the last pane MUST take what is left of its row.
-One row MUST hold up to four panes, and more MUST always be in two rows. Without a choice, panes
-share one row, and so do the panes of a Stage that was closed and opened again. The user MUST be able to
-resize columns and rows. A new arrangement of rows MUST NOT change the tab a client shows.
+The agent and the user MUST both be able to put the panes in one row or in two, and the user MUST be
+able to resize columns and rows. Panes MUST fill the rows from the top left, as evenly as they can, and
+the last pane MUST take what is left of its row. One row MUST hold up to four panes, and more MUST
+always be in two rows. A new arrangement of rows MUST NOT change the tab a client shows.
 
 #### Scenario: a grid for a review
 
@@ -62,27 +61,53 @@ resize columns and rows. A new arrangement of rows MUST NOT change the tab a cli
 - **WHEN** two panes are open and the user puts them in two rows
 - **THEN** each takes the whole width
 
+### Requirement: a Stage starts with one row
+
+Panes MUST share one row until someone chooses two. Once everything on the Stage is closed, by the agent
+or by the user, that choice MUST be gone.
+
+#### Scenario: the user closes a stacked pair
+
+- **WHEN** two panes are in two rows, the user closes both, and the agent opens two files
+- **THEN** the files are side by side
+
 ### Requirement: the thread sidebar
 
 The agent MUST be able to show and hide the app's thread sidebar from the Stage of its thread, whether
-or not anything is open on it. The last change MUST win, whether the agent or the user made it.
-`t3_stage_read` MUST say whether the sidebar is open: as the screen shows it, or else as it was last set.
+or not anything is open on it. Every request MUST be a change of its own with its own revision, even
+when it asks for the same as the one before. The last action MUST win, the agent's or the user's.
 
 #### Scenario: the user opens it again
 
 - **WHEN** the agent hid the sidebar, the user opens it, and the agent shows another file
 - **THEN** the sidebar stays open
 
+#### Scenario: the agent asks twice
+
+- **WHEN** the agent hid the sidebar, the user opened it, and the agent hides it again
+- **THEN** it is hidden
+
 ### Requirement: the sidebar belongs to all threads
 
 Web and desktop MUST change the sidebar only when a Stage they are showing newly asks, never because a
-thread was opened, and MUST drop a request that the user has overruled since. A window too narrow for a
-sidebar beside the chat MUST leave it alone, and so MUST the Android app.
+thread was opened. What the user does with it MUST NOT change the Stage or another window. A window too
+narrow for a sidebar beside the chat MUST leave it alone, and so MUST the Android app.
 
 #### Scenario: the user opens it in another thread
 
 - **WHEN** the agent hid the sidebar in one thread, and the user opens it in another and comes back
-- **THEN** it stays open, and the agent can hide it again
+- **THEN** it stays open, and the agent can hide it again at once
+
+### Requirement: the agent knows whether the sidebar is open
+
+Web and desktop MUST report whether they show the sidebar for the thread they have open, also while its
+Stage is empty or hidden. `t3_stage_read` MUST say what was reported last, or what the agent asked for
+since. A report from before that request MUST be ignored.
+
+#### Scenario: nothing is on the Stage
+
+- **WHEN** the user closes the sidebar beside a thread with an empty Stage and the agent reads it
+- **THEN** it is told that the sidebar is closed
 
 ### Requirement: highlights and scrolling
 
@@ -240,7 +265,7 @@ only when it is the last one the conversation was given. Without anything in vie
 
 A client that may change the Stage MUST report what it shows once the view has been still for a
 moment, and only when that differs from its last report. A report has the window's width, the chat's
-share, whether the thread sidebar is open, and each visible pane's width, open file tree, lines in view, and HTML page height and load
+share, and each visible pane's width, open file tree, lines in view, and HTML page height and load
 state. The Android app MUST NOT report, because its sheet has no panes to squeeze.
 
 #### Scenario: panes are too narrow
@@ -336,7 +361,13 @@ hide the chat and show it again.
 
 Closing the right panel MUST show the chat. If a Stage had hidden it, reopening the panel with its
 toggle MUST hide it again. A file the user opens from the chat MUST open beside it. Showing the
-chat, or an agent's split layout, MUST end this.
+chat, an agent's split layout, or closing the last tab MUST end this. A maximized tab that is not on
+the Stage, such as a terminal, MUST NOT count as a Stage that hides the chat.
+
+#### Scenario: the last tab closes
+
+- **WHEN** the Stage hides the chat, the user closes its last tab, and then opens a file from the chat
+- **THEN** the file opens beside the chat
 
 #### Scenario: the panel is toggled twice
 

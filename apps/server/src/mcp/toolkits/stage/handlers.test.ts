@@ -167,10 +167,11 @@ it.effect("shows a client each change before the call that made it returns", () 
       rows: 2,
       sidebarVisible: false,
     });
-    const viewport = { viewportWidth: 1700, chatWidthPct: 33, sidebarVisible: true, panes: [] };
+    const viewport = { viewportWidth: 1700, chatWidthPct: 33, panes: [] };
     yield* stage.syncFromClient(threadId, {
       selection: { path: "src/a.ts", startLine: 4, endLine: 5 },
       viewport,
+      sidebarVisible: true,
       baseRevision: (yield* stage.get(threadId)).revision,
     });
     yield* shown;
@@ -214,6 +215,8 @@ it.effect("shows a client each change before the call that made it returns", () 
       panes: [],
     });
     yield* renders("t3_stage_close", { all: true });
+    // Nothing is on the Stage, and the sidebar is as open as it was.
+    expect(yield* call("t3_stage_read")).toMatchObject({ panes: [], sidebarVisible: true });
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 

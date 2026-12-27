@@ -199,7 +199,11 @@ export class StageService extends Context.Service<
     /** The current snapshot, then every change. */
     readonly subscribe: (threadId: ThreadId) => Stream.Stream<StageSnapshot>;
     readonly show: (threadId: ThreadId, input: StageShowInput) => Mutation;
-    readonly setLayout: (threadId: ThreadId, input: StageArrangement & ChangeOptions) => Mutation;
+    /** Each `sidebarVisible` is a new request, even for what was asked before. */
+    readonly setLayout: (
+      threadId: ThreadId,
+      input: StageArrangement & ChangeOptions & { readonly sidebarVisible?: boolean | undefined },
+    ) => Mutation;
     /** Closing the last pane goes back to the chat. */
     readonly close: (threadId: ThreadId, input: StageCloseInput) => Mutation;
     /** Takes an arrangement only on the current revision, and a selection on any. */
@@ -212,6 +216,11 @@ export class StageService extends Context.Service<
      * or no client has reported since.
      */
     readonly viewport: (threadId: ThreadId) => Effect.Effect<StageViewport | null>;
+    /**
+     * Whether the user's window shows the thread list, in view or not: as a client last reported,
+     * or as the agent asked since. Undefined when neither happened.
+     */
+    readonly sidebarVisible: (threadId: ThreadId) => Effect.Effect<boolean | undefined>;
     /** What is on screen, in 2 to 5 lines for a model, or null while the Stage is not in view. */
     readonly formatPromptContext: (threadId: ThreadId) => Effect.Effect<string | null>;
   }
@@ -241,6 +250,8 @@ const make = Effect.gen(function* () {
   const htmlRenders = yield* HtmlRenderOwners.HtmlRenderOwners;
   const stages = new Map<ThreadId, StageSnapshot>();
   const viewports = new Map<ThreadId, StageViewport>();
+  /** What clients reported, each with the revision it was seen on. */
+  const sidebars = new Map<ThreadId, NonNullable<StageSnapshot["sidebarRequest"]>>();
   /** The revision of each Stage's last change to more than the selection. */
   const arrangedAt = new Map<ThreadId, number>();
   const changes = yield* PubSub.unbounded<StageSnapshot>();
@@ -452,7 +463,11 @@ const make = Effect.gen(function* () {
         threadId,
         (stage) => {
           const { panes } = stage;
-          const { activePane, itemId, layout, swapPanes } = input;
+          const { activePane, itemId, layout, swapPanes, sidebarVisible } = input;
+          const sidebarRequest =
+            sidebarVisible === undefined
+              ? undefined
+              : { visible: sidebarVisible, revision: stage.revision + 1 };
           const missing =
             activePane !== undefined && activePane > panes.length
               ? "pane"
@@ -467,7 +482,7 @@ const make = Effect.gen(function* () {
                     : undefined;
           return missing === undefined
             ? Result.succeed(
-                arrange(stage, {
+                arrange(sidebarRequest === undefined ? stage : { ...stage, sidebarRequest }, {
                   ...input,
                   chatWidthPct:
                     input.chatWidthPct === undefined
@@ -548,9 +563,19 @@ const make = Effect.gen(function* () {
 
   const syncFromClient: StageService["Service"]["syncFromClient"] = Effect.fn(
     "StageService.syncFromClient",
-  )(function* (threadId, { baseRevision, panes, selection, viewport, ...arranged }) {
+  )(function* (
+    threadId,
+    { baseRevision, panes, selection, viewport, sidebarVisible, ...arranged },
+  ) {
     const fromRoot = yield* openThread(threadId);
-    const { panes: open, revision: latest } = current(threadId);
+    const { panes: open, revision: latest, sidebarRequest } = current(threadId);
+    if (
+      sidebarVisible !== undefined &&
+      baseRevision !== undefined &&
+      baseRevision >= (sidebarRequest?.revision ?? 0) &&
+      baseRevision <= latest
+    )
+      sidebars.set(threadId, { visible: sidebarVisible, revision: baseRevision });
     if (
       viewport !== undefined &&
       baseRevision !== undefined &&
@@ -601,6 +626,18 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const sidebarVisible: StageService["Service"]["sidebarVisible"] = Effect.fn(
+    "StageService.sidebarVisible",
+  )(function* (threadId) {
+    return yield* Effect.sync(() => {
+      const { sidebarRequest } = current(threadId);
+      const reported = sidebars.get(threadId);
+      return reported !== undefined && reported.revision >= (sidebarRequest?.revision ?? 0)
+        ? reported.visible
+        : sidebarRequest?.visible;
+    });
+  });
+
   const formatPromptContext: StageService["Service"]["formatPromptContext"] = Effect.fn(
     "StageService.formatPromptContext",
   )(function* (threadId) {
@@ -622,6 +659,7 @@ const make = Effect.gen(function* () {
     close,
     syncFromClient,
     viewport,
+    sidebarVisible,
     formatPromptContext,
   });
 });

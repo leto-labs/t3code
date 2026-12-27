@@ -106,10 +106,11 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_stage_read");
       const stage = yield* StageService.StageService;
-      const { layout, activePane, panes, selection, chatWidthPct, rows, ...snapshot } =
-        yield* stage.get(thread.threadId);
+      const { layout, activePane, panes, selection, chatWidthPct, rows } = yield* stage.get(
+        thread.threadId,
+      );
       const viewport = yield* stage.viewport(thread.threadId);
-      const sidebarVisible = viewport?.sidebarVisible ?? snapshot.sidebarVisible;
+      const sidebarVisible = yield* stage.sidebarVisible(thread.threadId);
       return {
         layout,
         activePane,
@@ -117,7 +118,7 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
         selection,
         rows,
         ...(chatWidthPct == null ? {} : { chatWidthPct }),
-        ...(sidebarVisible == null ? {} : { sidebarVisible }),
+        ...(sidebarVisible === undefined ? {} : { sidebarVisible }),
         ...(viewport === null ? {} : { viewport }),
       };
     }),

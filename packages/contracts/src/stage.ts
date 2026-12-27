@@ -173,10 +173,13 @@ export const StageSnapshot = Schema.Struct({
   /** 1 without it. Always 2 with more than `STAGE_MAX_COLUMNS` panes. */
   rows: Schema.optional(StageRows),
   /**
-   * Whether the thread list at the window's left edge was last shown or hidden here, by the agent
-   * or by hand. Null once that is out of date: other threads share the list.
+   * The agent's last request to show or hide the thread list at the window's left edge, and the
+   * revision that made it. The list is the user's and all threads share it, so a client follows
+   * each request once and changes nothing here when the user moves on.
    */
-  sidebarVisible: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  sidebarRequest: Schema.optional(
+    Schema.Struct({ visible: Schema.Boolean, revision: NonNegativeInt }),
+  ),
 });
 export type StageSnapshot = typeof StageSnapshot.Type;
 
@@ -205,8 +208,6 @@ export const StageViewport = Schema.Struct({
   viewportWidth: StagePixels,
   /** 0 while the chat is hidden or covered. */
   chatWidthPct: NonNegativeInt.check(Schema.isLessThanOrEqualTo(100)),
-  /** Missing where there is no thread list, as in a thread's own window. */
-  sidebarVisible: Schema.optional(Schema.Boolean),
   panes: Schema.Array(StagePaneViewport).check(
     Schema.isMaxLength(STAGE_MAX_PANES),
     Schema.makeFilter(
@@ -222,8 +223,8 @@ export type StageViewport = typeof StageViewport.Type;
 export const StageSyncInput = Schema.Struct({
   threadId: ThreadId,
   /**
-   * The revision the change was made on. The server takes everything but `selection` only when it
-   * is the current one. Without it, or with any other, it takes only `selection` and answers with
+   * The revision the change was made on. The server takes an arrangement only when it is the
+   * current one. Without it, or with any other, it takes only `selection` and answers with
    * its own snapshot, which the client then shows.
    */
   baseRevision: Schema.optional(NonNegativeInt),
@@ -234,7 +235,11 @@ export const StageSyncInput = Schema.Struct({
   selection: Schema.optional(Schema.NullOr(StageUserSelection)),
   chatWidthPct: Schema.optional(Schema.NullOr(StageChatWidthPct)),
   rows: Schema.optional(StageRows),
-  sidebarVisible: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  /**
+   * Whether the user's window shows the thread list. Like `viewport` it is kept for the agent to
+   * read. The server ignores one older than the last `sidebarRequest`, or without `baseRevision`.
+   */
+  sidebarVisible: Schema.optional(Schema.Boolean),
   /**
    * Kept for the agent to read. It is no change to the Stage, so it reaches no subscriber. The
    * server ignores one measured before the last change on screen, or without `baseRevision`.

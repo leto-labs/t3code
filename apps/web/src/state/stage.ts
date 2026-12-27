@@ -30,6 +30,8 @@ export const stageEnvironment = createStageEnvironment(connectionAtomRuntime, ap
 const panels = new Map<string, ReturnType<typeof connectRightPanelStage>>();
 /** Kept apart from `panels`: a thread's panel can mount before its Stage connects. */
 const viewportMeasures = new Map<string, () => StageViewport | null>();
+/** Whether the window showing a thread shows the thread list, with or without anything on its Stage. */
+const sidebars = new Map<string, () => boolean>();
 
 function toStageItem(surface: RightPanelSurface): StageItem | undefined {
   switch (surface.kind) {
@@ -76,12 +78,17 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
     useRightPanelStore.getState().applyStage(ref, snapshot, !applyingLocal);
     projecting = false;
   };
-  const unfollowViewport = channel.viewport.follow(() =>
-    (channel.getSnapshot()?.panes.length ?? 0) > 0 &&
-    appAtomRegistry.get(stageEnvironment.permissionAtom(ref.environmentId))
-      ? (viewportMeasures.get(key)?.() ?? null)
-      : null,
-  );
+  const unfollowViewport = channel.viewport.follow(() => {
+    if (!appAtomRegistry.get(stageEnvironment.permissionAtom(ref.environmentId))) return null;
+    const viewport = channel.getSnapshot()?.panes.length ? viewportMeasures.get(key)?.() : null;
+    const sidebarVisible = sidebars.get(key)?.();
+    return viewport || sidebarVisible !== undefined
+      ? {
+          ...(viewport ? { viewport } : {}),
+          ...(sidebarVisible === undefined ? {} : { sidebarVisible }),
+        }
+      : null;
+  });
   const unfollowStage = channel.subscribe(project);
   project();
 
@@ -212,50 +219,41 @@ export function arrangeStage(
 }
 
 /**
- * Lets the open thread's Stage show and hide the app's thread list. The list is the user's and all
- * threads share it, so it changes only when a Stage newly asks, never because a thread was opened.
+ * Lets the open thread's Stage show and hide the app's thread list, and tells the agent whether it
+ * is shown. The list is the user's and all threads share it, so it changes only when a Stage newly
+ * asks, never because a thread was opened.
  */
 export function createStageSidebar(setOpen: (open: boolean) => void) {
-  let isOpen = true;
-  let tell: ((sidebarVisible: boolean | null) => void) | undefined;
+  let visible = true;
+  let followed: ScopedThreadRef | undefined;
   return {
     /** The list was shown or hidden, by hand or by `setOpen`. */
-    changed(open: boolean) {
-      isOpen = open;
-      tell?.(open);
+    changed(next: boolean) {
+      visible = next;
+      if (followed) noteStageViewChange(followed);
     },
-    follow(ref: ScopedThreadRef) {
+    follow(ref: ScopedThreadRef, takesRequests: boolean) {
+      const key = scopedThreadKey(ref);
       const release = followRightPanelStage(ref);
-      const channel = panels.get(scopedThreadKey(ref))!.channel;
-      let seen: { readonly revision: number; readonly wanted: boolean | null } | undefined;
-      tell = (sidebarVisible) => {
-        if (
-          (channel.getSnapshot()?.sidebarVisible ?? null) !== sidebarVisible &&
-          appAtomRegistry.get(stageEnvironment.permissionAtom(ref.environmentId))
-        )
-          channel.update({ sidebarVisible });
-      };
+      const channel = panels.get(key)!.channel;
+      const isVisible = () => visible;
+      let seen: { readonly request: number | undefined } | undefined;
       const project = () => {
         const stage = channel.getSnapshot();
         if (!stage) return;
-        const wanted = stage.sidebarVisible ?? null;
-        const { revision } = stage;
-        // Without a new revision it is the user's own change, on its way to the server.
-        if (seen?.revision !== revision) {
-          const asks = seen !== undefined && wanted !== null && wanted !== seen.wanted;
-          seen = { revision, wanted };
-          if (asks) {
-            isOpen = wanted;
-            setOpen(wanted);
-          }
-        }
-        // From before the user changed it, maybe in another thread. The next ask counts as new.
-        if (wanted !== null && wanted !== isOpen) tell?.(null);
+        const request = stage.sidebarRequest;
+        const isNew = seen !== undefined && request?.revision !== seen.request;
+        seen = { request: request?.revision };
+        if (isNew && request && takesRequests) setOpen(request.visible);
       };
+      followed = ref;
+      sidebars.set(key, isVisible);
       const unfollow = channel.subscribe(project);
       project();
+      channel.viewport.changed();
       return () => {
-        tell = undefined;
+        followed = undefined;
+        if (sidebars.get(key) === isVisible) sidebars.delete(key);
         unfollow();
         release();
       };

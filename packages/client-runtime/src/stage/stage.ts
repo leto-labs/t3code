@@ -13,10 +13,7 @@ import {
 import { sameData } from "../state/sameData.ts";
 
 export type StageChange = Partial<
-  Pick<
-    StageSnapshot,
-    "layout" | "activePane" | "panes" | "selection" | "chatWidthPct" | "rows" | "sidebarVisible"
-  >
+  Pick<StageSnapshot, "layout" | "activePane" | "panes" | "selection" | "chatWidthPct" | "rows">
 >;
 
 export function matchesStageArrangement(snapshot: StageSnapshot, change: StageChange): boolean {
@@ -26,8 +23,6 @@ export function matchesStageArrangement(snapshot: StageSnapshot, change: StageCh
     (change.chatWidthPct === undefined ||
       (snapshot.chatWidthPct ?? null) === change.chatWidthPct) &&
     (change.rows === undefined || (snapshot.rows ?? 1) === change.rows) &&
-    (change.sidebarVisible === undefined ||
-      (snapshot.sidebarVisible ?? null) === change.sidebarVisible) &&
     (change.panes === undefined || sameData(snapshot.panes, change.panes))
   );
 }

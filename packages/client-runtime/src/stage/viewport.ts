@@ -1,19 +1,22 @@
-import type { StageSnapshot, StageViewport } from "@t3tools/contracts/stage";
+import type { StageSnapshot, StageSyncInput } from "@t3tools/contracts/stage";
 
 import { sameData } from "../state/sameData.ts";
 import { matchesStageArrangement } from "./stage.ts";
 
 const SETTLE_MS = 500;
 
+/** What a client tells the agent about its window. It changes nothing on the Stage. */
+export type StageReport = Pick<StageSyncInput, "viewport" | "sidebarVisible">;
+
 /**
  * Tells the server what the Stage measures on screen, once it has been still for a moment and only
  * when that differs from what it was last told. It measures then too, never while the user scrolls.
  */
 export function createStageViewportReporter(
-  send: (viewport: StageViewport, baseRevision: number) => Promise<boolean>,
+  send: (report: StageReport, baseRevision: number) => Promise<boolean>,
 ) {
-  let measure: (() => StageViewport | null) | undefined;
-  let sent: StageViewport | undefined;
+  let measure: (() => StageReport | null) | undefined;
+  let sent: StageReport | undefined;
   let stage: StageSnapshot | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -26,17 +29,17 @@ export function createStageViewportReporter(
     timer = undefined;
     // Without a Stage there is no revision to measure it on, and the first one asks again.
     if (stage === undefined) return;
-    const viewport = measure?.() ?? null;
-    if (viewport === null || sameData(viewport, sent)) return;
-    sent = viewport;
-    void send(viewport, stage.revision).then((taken) => {
-      if (!taken && sent === viewport) sent = undefined;
+    const next = measure?.() ?? null;
+    if (next === null || sameData(next, sent)) return;
+    sent = next;
+    void send(next, stage.revision).then((taken) => {
+      if (!taken && sent === next) sent = undefined;
     });
   };
   return {
     changed,
     /** Reports what `next` measures until the returned function is called. */
-    follow(next: () => StageViewport | null) {
+    follow(next: () => StageReport | null) {
       measure = next;
       changed();
       return () => {
@@ -55,13 +58,13 @@ export function createStageViewportReporter(
       if (
         previous !== undefined &&
         next.revision === previous.revision + 1 &&
+        next.sidebarRequest?.revision === previous.sidebarRequest?.revision &&
         matchesStageArrangement(previous, {
           layout: next.layout,
           activePane: next.activePane,
           panes: next.panes,
           chatWidthPct: next.chatWidthPct ?? null,
           rows: next.rows ?? 1,
-          sidebarVisible: next.sidebarVisible ?? null,
         })
       )
         return;

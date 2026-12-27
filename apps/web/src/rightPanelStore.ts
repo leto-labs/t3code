@@ -642,11 +642,28 @@ const hasLocalPanelState = (panel: ThreadRightPanelState): boolean =>
   panel.proactivePullRequestsKey !== undefined ||
   panel.chatHidden === true;
 
+/** Whether the open panel's Stage hides the chat, rather than a maximized terminal or browser. */
+export const stageHidesChat = ({
+  maximized,
+  stage,
+  activeSurfaceId,
+}: ThreadRightPanelState): boolean =>
+  maximized === true &&
+  stage?.panes.some(({ items }) => items.some(({ id }) => id === activeSurfaceId)) === true;
+
 const closedPanel = (current: ThreadRightPanelState): ThreadRightPanelState => {
   const { chatHidden: _chatHidden, ...open } = current;
-  if (!current.maximized || !current.stage?.panes.length) return { ...open, isOpen: false };
+  if (!stageHidesChat(current)) return { ...open, isOpen: false };
   const { maximized: _maximized, ...rest } = open;
   return { ...rest, isOpen: false, chatHidden: true };
+};
+
+/** Once its last tab closes, a panel has nothing left that should hide the chat when it opens. */
+const withoutStaleMaximize = (panel: ThreadRightPanelState): ThreadRightPanelState => {
+  if (panel.isOpen || panel.surfaces.length > 0 || !(panel.maximized || panel.chatHidden))
+    return panel;
+  const { maximized: _maximized, chatHidden: _chatHidden, ...rest } = panel;
+  return rest;
 };
 
 const updateThreadStateMap = (
@@ -655,7 +672,7 @@ const updateThreadStateMap = (
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
 ): Record<string, ThreadRightPanelState> => {
   const current = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
-  const next = updater(current);
+  const next = withoutStaleMaximize(updater(current));
   if (!next.stage && !hasLocalPanelState(next)) {
     if (!(threadKey in byThreadKey)) return byThreadKey;
     const { [threadKey]: _removed, ...rest } = byThreadKey;
@@ -1952,7 +1969,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 (previous !== undefined && previous.layout !== "chat"));
             const { maximized: _maximized, chatHidden, ...rest } = current;
             const isOpen = followsLayout ? stage.layout !== "chat" : current.isOpen;
-            const hadHiddenChat = current.isOpen ? current.maximized : chatHidden;
+            const hadHiddenChat = current.isOpen ? stageHidesChat(current) : chatHidden;
             return {
               ...rest,
               stage,

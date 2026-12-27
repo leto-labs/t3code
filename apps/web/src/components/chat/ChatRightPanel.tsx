@@ -4,11 +4,7 @@ import {
   resolveStageChatWidthPct,
   resolveStageGrid,
 } from "@t3tools/client-runtime/stage";
-import {
-  STAGE_MAX_COLUMNS,
-  type StageSnapshot,
-  type StageViewport,
-} from "@t3tools/contracts/stage";
+import { STAGE_MAX_COLUMNS, type StageSnapshot } from "@t3tools/contracts/stage";
 import { Columns2, Columns3, Rows2 } from "lucide-react";
 import { useGT } from "gt-react";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -56,13 +52,6 @@ type ChatRightPanelProps = Omit<
   readonly sheetAnimationDurationMs: number;
   readonly onCloseSheet: () => void;
 };
-
-/** Adds whether the window the Stage is in shows the thread list. A thread's own window has none. */
-function withSidebar(row: HTMLElement, viewport: StageViewport | null): StageViewport | null {
-  const state = row.ownerDocument.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')
-    ?.dataset.sidebarState;
-  return viewport && state ? { ...viewport, sidebarVisible: state === "expanded" } : viewport;
-}
 
 /**
  * The right panel, inline beside the chat column or as a sheet on narrow
@@ -145,7 +134,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     row.addEventListener("load", noteChange, true);
     const unfollow = open
       ? followStageViewport(threadRef, () =>
-          withSidebar(row, measureStageViewport(row, sheet ? null : workspaceLayoutElement)),
+          measureStageViewport(row, sheet ? null : workspaceLayoutElement),
         )
       : undefined;
     return () => {

@@ -165,7 +165,7 @@ const StageCloseTool = Tool.make("t3_stage_close", {
 const StageReadTool = Tool.make("t3_stage_read", {
   ...shared,
   description:
-    "Read what the user has on the Stage: panes, tabs, highlighted lines, and the lines they selected. `viewport` is what their screen shows, missing for a second after a change: pane widths, visible lines, the chat's width, the thread sidebar. Use it to check that nothing is squeezed.",
+    "Read what the user has on the Stage: panes, tabs, highlighted lines, and the lines they selected. `viewport` is what their screen shows, missing for a second after a change: pane widths, visible lines, the chat's width. Use it to check that nothing is squeezed. `sidebarVisible`: whether the thread sidebar is open.",
   success: Schema.Struct({
     layout: StageSnapshot.fields.layout,
     activePane: StageSnapshot.fields.activePane,

@@ -486,32 +486,59 @@ it.effect("keeps the chat's width as the user and the agent last set it", () =>
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("keeps the sidebar and the rows as the user and the agent last set them", () =>
+it.effect("keeps the rows as the user and the agent last set them, until nothing is open", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
-    const hidden = yield* stage.setLayout(threadId, { sidebarVisible: false });
-    // The sidebar is no part of the Stage's own panes, so an empty one stays closed.
-    expect(hidden).toMatchObject({ sidebarVisible: false, layout: "chat", panes: [] });
-    expect(yield* stage.setLayout(threadId, { sidebarVisible: false })).toEqual(hidden);
-    const sync = (baseRevision: number, sidebarVisible: boolean | null) =>
-      stage.syncFromClient(threadId, { baseRevision, sidebarVisible });
-    const reopened = yield* sync(hidden.revision, true);
-    expect(reopened).toMatchObject({ sidebarVisible: true, revision: hidden.revision + 1 });
-    expect(yield* sync(hidden.revision, false)).toEqual(reopened);
-    expect(yield* sync(reopened.revision, null)).toMatchObject({ sidebarVisible: null });
-
-    yield* stage.setLayout(threadId, { sidebarVisible: false });
     yield* stage.show(threadId, file("a.ts"));
     const stacked = yield* stage.show(threadId, { ...file("b.ts"), pane: "new", rows: 2 });
-    expect(stacked).toMatchObject({ rows: 2, sidebarVisible: false });
+    expect(stacked).toMatchObject({ rows: 2 });
     expect(yield* stage.formatPromptContext(threadId)).toContain("its panes in two rows");
     expect(
       yield* stage.syncFromClient(threadId, { baseRevision: stacked.revision, rows: 1 }),
-    ).toMatchObject({ rows: 1, sidebarVisible: false });
-    yield* stage.setLayout(threadId, { rows: 2 });
+    ).toMatchObject({ rows: 1 });
+    // The agent closes everything, or the user does, whose client names the layout as well.
+    for (const close of [
+      () => stage.close(threadId, { all: true }),
+      (baseRevision: number) =>
+        stage.syncFromClient(threadId, { baseRevision, layout: "chat", activePane: 1, panes: [] }),
+    ]) {
+      yield* stage.show(threadId, file("a.ts"));
+      const { revision } = yield* stage.show(threadId, { ...file("b.ts"), pane: "new", rows: 2 });
+      expect(yield* close(revision)).toMatchObject({ layout: "chat", panes: [], rows: 1 });
+    }
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("makes every sidebar request a new one, and reads back what the window shows", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const visible = stage.sidebarVisible(threadId);
+    expect(yield* visible).toBeUndefined();
+    const hidden = yield* stage.setLayout(threadId, { sidebarVisible: false });
+    // Nothing is open, and the Stage stays closed.
+    expect(hidden).toMatchObject({
+      layout: "chat",
+      panes: [],
+      sidebarRequest: { visible: false, revision: hidden.revision },
+    });
+    expect(yield* visible).toBe(false);
+
+    // The user opens it again. That is a report, so nobody else's sidebar moves.
+    const report = (baseRevision: number, sidebarVisible: boolean) =>
+      stage.syncFromClient(threadId, { baseRevision, sidebarVisible });
+    expect(yield* report(hidden.revision, true)).toEqual(hidden);
+    expect(yield* visible).toBe(true);
+    yield* stage.show(threadId, file("a.ts"));
+    expect(yield* visible).toBe(true);
+
+    // The same request again reaches clients, and a report from before it cannot undo it.
+    const again = yield* stage.setLayout(threadId, { sidebarVisible: false });
+    expect(again.sidebarRequest).toEqual({ visible: false, revision: again.revision });
+    expect(again.revision).toBe(hidden.revision + 2);
+    expect(yield* report(hidden.revision, true)).toEqual(again);
+    expect(yield* visible).toBe(false);
     expect(yield* stage.close(threadId, { all: true })).toMatchObject({
-      rows: 1,
-      sidebarVisible: false,
+      sidebarRequest: again.sidebarRequest,
     });
   }).pipe(Effect.provide(layer)),
 );

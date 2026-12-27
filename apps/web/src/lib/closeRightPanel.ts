@@ -10,6 +10,7 @@ import { readThreadPreviewState } from "../previewStateStore";
 import {
   type RightPanelSurface,
   selectThreadRightPanelState,
+  stageHidesChat,
   useRightPanelStore,
 } from "../rightPanelStore";
 import { readLoadedDeviceState } from "../state/device";
@@ -32,8 +33,8 @@ export function closeRightPanel(
   }
   closeThreadDevTools(threadRef);
   const panels = useRightPanelStore.getState();
-  const { stage } = selectThreadRightPanelState(panels.byThreadKey, threadRef);
   // A Stage that hides the chat does so again once the panel is reopened.
-  if (!stage?.panes.length) panels.setMaximized(threadRef, false);
+  if (!stageHidesChat(selectThreadRightPanelState(panels.byThreadKey, threadRef)))
+    panels.setMaximized(threadRef, false);
   panels.close(threadRef);
 }

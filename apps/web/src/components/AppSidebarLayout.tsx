@@ -430,15 +430,16 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
 
 /** Keeps the thread list and the open thread's Stage in step. A phone's sheet stays the user's. */
 function StageSidebarSync() {
-  const { isMobile, open, setOpen } = useSidebar();
+  const { isMobile, setOpen } = useSidebar();
+  const visible = useSidebarVisibility();
   const [sidebar] = useState(() => createStageSidebar(setOpen));
   const { environmentId, threadId } = useThreadRouteRef() ?? {};
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the shared Stage, on the server, about the user's change
-  useEffect(() => sidebar.changed(open), [sidebar, open]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server, for the agent, what the window shows
+  useEffect(() => sidebar.changed(visible), [sidebar, visible]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the open thread's Stage subscription
   useEffect(() => {
-    if (isMobile || !environmentId || !threadId) return;
-    return sidebar.follow({ environmentId, threadId });
+    if (!environmentId || !threadId) return;
+    return sidebar.follow({ environmentId, threadId }, !isMobile);
   }, [sidebar, isMobile, environmentId, threadId]);
   return null;
 }

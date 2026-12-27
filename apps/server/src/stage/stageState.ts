@@ -14,7 +14,7 @@ import {
 
 export type StageState = Pick<
   StageSnapshot,
-  "layout" | "activePane" | "panes" | "selection" | "chatWidthPct" | "rows" | "sidebarVisible"
+  "layout" | "activePane" | "panes" | "selection" | "chatWidthPct" | "rows" | "sidebarRequest"
 >;
 
 export const EMPTY_STAGE: StageState = {
@@ -24,7 +24,6 @@ export const EMPTY_STAGE: StageState = {
   selection: null,
   chatWidthPct: null,
   rows: 1,
-  sidebarVisible: null,
 };
 
 interface DraftPane {
@@ -83,8 +82,8 @@ const settle = (
     selection:
       state.selection !== null && isFileOpen(panes, state.selection.path) ? state.selection : null,
     chatWidthPct: state.chatWidthPct,
-    rows: panes.length > STAGE_MAX_COLUMNS ? 2 : state.rows,
-    sidebarVisible: state.sidebarVisible,
+    rows: panes.length > STAGE_MAX_COLUMNS ? 2 : panes.length === 0 ? 1 : state.rows,
+    sidebarRequest: state.sidebarRequest,
   };
 };
 
@@ -157,13 +156,12 @@ export interface StageArrangement {
   readonly swapPanes?: readonly [StagePaneIndex, StagePaneIndex] | undefined;
   readonly chatWidthPct?: number | undefined;
   readonly rows?: StageRows | undefined;
-  readonly sidebarVisible?: boolean | undefined;
 }
 
 /** Focus stays on what was focused when panes swap. Focusing something shows a hidden Stage. */
 export const arrange = (
   state: StageState,
-  { layout, activePane, itemId, swapPanes, chatWidthPct, rows, sidebarVisible }: StageArrangement,
+  { layout, activePane, itemId, swapPanes, chatWidthPct, rows }: StageArrangement,
 ): StageState => {
   const drafts = draftsOf(state.panes);
   let focused = drafts[state.activePane - 1];
@@ -187,7 +185,6 @@ export const arrange = (
       layout: layout ?? (focuses && state.layout === "chat" ? "split" : state.layout),
       chatWidthPct: chatWidthPct ?? state.chatWidthPct,
       rows: rows ?? state.rows,
-      sidebarVisible: sidebarVisible ?? state.sidebarVisible,
     },
     drafts,
     focused,
@@ -195,10 +192,10 @@ export const arrange = (
 };
 
 /** What is beside the Stage outlives what was open on it. */
-export const closeAll = ({ chatWidthPct, sidebarVisible }: StageState): StageState => ({
+export const closeAll = ({ chatWidthPct, sidebarRequest }: StageState): StageState => ({
   ...EMPTY_STAGE,
   chatWidthPct,
-  sidebarVisible,
+  sidebarRequest,
 });
 
 const afterClosing = (state: StageState): StageState =>
@@ -221,7 +218,10 @@ export const closePath = (state: StageState, path: string): StageState => {
   return afterClosing(settle(state, drafts, focused));
 };
 
-type StageClientChange = Omit<StageSyncInput, "threadId" | "baseRevision" | "viewport">;
+type StageClientChange = Omit<
+  StageSyncInput,
+  "threadId" | "baseRevision" | "viewport" | "sidebarVisible"
+>;
 
 /**
  * Applies what a client changed. One that did not make its change on the current revision keeps only
@@ -271,8 +271,6 @@ const withClientPanes = (state: StageState, input: StageClientChange): StageStat
       layout: input.layout ?? state.layout,
       chatWidthPct: input.chatWidthPct === undefined ? state.chatWidthPct : input.chatWidthPct,
       rows: input.rows ?? state.rows,
-      sidebarVisible:
-        input.sidebarVisible === undefined ? state.sidebarVisible : input.sidebarVisible,
     },
     drafts,
     focused,
