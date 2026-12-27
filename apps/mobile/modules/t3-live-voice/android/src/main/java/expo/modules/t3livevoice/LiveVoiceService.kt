@@ -97,6 +97,12 @@ class LiveVoiceService : Service() {
     else connection.getMicrophoneLevel(promise)
   }
 
+  internal fun getPlaybackLevel(promise: Promise) {
+    val connection = peer
+    if (!ready || held || reconnecting || connection == null) promise.resolve(null)
+    else connection.getPlaybackLevel(promise)
+  }
+
   internal fun setReady() {
     ready = true
     updateNotification()
@@ -123,8 +129,10 @@ class LiveVoiceService : Service() {
       finishCall(event)
       return
     }
-    reconnecting = event == "reconnecting"
-    updateNotification()
+    if (event == "connected" || event == "reconnecting") {
+      reconnecting = event == "reconnecting"
+      updateNotification()
+    }
     request?.emit?.invoke(event)
   }
 

@@ -4,16 +4,21 @@ import type {
   LiveVoiceCallStatus,
   LiveVoiceEvent,
   LiveVoiceHandoffConfig,
+  LiveVoiceHandoffTiming,
+  LiveVoiceReportTimingInput,
 } from "@t3tools/contracts/liveVoice";
 import { splitLiveVoiceText } from "@t3tools/shared/liveVoiceText";
 
+import { toServerClock } from "../clock.ts";
 import { LiveVoiceCall, type LiveVoiceMedia, type LiveVoicePeer } from "./call.ts";
+import { LiveVoiceClientTelemetry } from "./telemetry.ts";
 
 interface LiveVoiceHandoff {
   readonly kind: "handoff" | "checkin";
   readonly text: string;
   readonly done: boolean;
   readonly deliveredByServer?: boolean | undefined;
+  readonly timing?: LiveVoiceHandoffTiming | undefined;
 }
 
 export interface LiveVoicePhrase {
@@ -131,6 +136,7 @@ export function reduceLiveVoiceEvent(
               text: event.text,
               done: event.done,
               deliveredByServer: event.deliveredByServer,
+              timing: event.timing,
             }),
           }
         : { ...base, phrases: appendPhrase(base.phrases, event) };
@@ -184,6 +190,7 @@ export interface LiveVoicePeerEvents {
   /** The media connection cannot recover. */
   readonly onFailed: () => void;
   readonly onReconnecting: (reconnecting: boolean) => void;
+  readonly onSpeech?: (event: "started" | "stopped") => void;
 }
 
 export interface LiveVoicePlatform<Stream> {
@@ -212,6 +219,7 @@ export interface LiveVoicePlatform<Stream> {
     onState: (state: LiveVoiceServerState) => void,
     onLink: (connected: boolean) => void,
   ) => () => void;
+  readonly reportTiming?: (environmentId: EnvironmentId, input: LiveVoiceReportTimingInput) => void;
   /** A call ended without anyone ending it, and can be rejoined. */
   readonly reportDropped: (target: LiveVoiceTarget, error: string | undefined) => void;
 }
@@ -236,6 +244,8 @@ interface Entry<Stream> {
   stopMeter: (() => void) | null;
   view: LiveVoiceCallView | null;
   readonly delivered: Set<string>;
+  readonly telemetry: LiveVoiceClientTelemetry | undefined;
+  timingHandoffs: LiveVoiceServerCall["handoffs"] | undefined;
 }
 
 /** More levels than any meter draws at once. */
@@ -313,7 +323,12 @@ export function createLiveVoiceRegistry<Stream>(
     const metering =
       entry.state === "active" && stream !== undefined && entries.get(entry.key) === entry;
     if (metering && entry.stopMeter === null) {
-      entry.stopMeter = platform.startMeter(stream, (level) => addLevel(entry, level));
+      entry.stopMeter = platform.startMeter(stream, (level) => {
+        if (entry.call.microphoneReady && !entry.peerReconnecting)
+          entry.telemetry?.microphoneLevel(level);
+        else entry.telemetry?.microphoneUnavailable();
+        addLevel(entry, level);
+      });
     } else if (!metering && entry.stopMeter !== null) {
       entry.stopMeter();
       entry.stopMeter = null;
@@ -331,6 +346,7 @@ export function createLiveVoiceRegistry<Stream>(
   /** Ends what is left of a call that is no longer one of the entries. */
   const discard = (entry: Entry<Stream>) => {
     syncMeter(entry);
+    entry.telemetry?.close();
     entry.call.close();
     const environmentHasCalls = Array.from(entries.values()).some(
       (other) => other.environmentId === entry.environmentId,
@@ -354,6 +370,7 @@ export function createLiveVoiceRegistry<Stream>(
 
   const hold = (entry: Entry<Stream>) => {
     if (entry.state === "held") return;
+    entry.telemetry?.microphoneUnavailable();
     entry.call.hold();
     if (entry.state === "active") entry.state = "held";
     syncMeter(entry);
@@ -478,6 +495,18 @@ export function createLiveVoiceRegistry<Stream>(
         : remove(entry);
     }
     entry.providerInstanceId = call.providerInstanceId ?? entry.providerInstanceId;
+    if (entry.telemetry && entry.timingHandoffs !== call.handoffs) {
+      for (const [id, handoff] of call.handoffs) {
+        if (handoff.timing === undefined || entry.timingHandoffs?.get(id) === handoff) continue;
+        entry.telemetry.observe(
+          handoff.timing,
+          handoff.done,
+          entry.state === "active" && !entry.peerReconnecting && entry.call.microphoneReady,
+          entry.call.readPlaybackLevel,
+        );
+      }
+      entry.timingHandoffs = call.handoffs;
+    }
     deliverHandoffs(entry, call);
   };
 
@@ -546,9 +575,14 @@ export function createLiveVoiceRegistry<Stream>(
             if (entry.callId === null) void entry.call.stop(true);
             else drop(entry, entry.callId);
           },
+          onSpeech: (event) => {
+            if (entry.state === "active" && !entry.peerReconnecting && entry.call.microphoneReady)
+              entry.telemetry?.speech(event);
+          },
           onReconnecting: (reconnecting) => {
             if (entry.peerReconnecting === reconnecting) return;
             entry.peerReconnecting = reconnecting;
+            if (reconnecting) entry.telemetry?.microphoneUnavailable();
             publish();
           },
         }),
@@ -596,6 +630,19 @@ export function createLiveVoiceRegistry<Stream>(
       stopMeter: null,
       view: null,
       delivered: new Set(),
+      telemetry: platform.reportTiming
+        ? new LiveVoiceClientTelemetry(
+            (input) =>
+              platform.reportTiming?.(target.environmentId, {
+                ...input,
+                attemptId: attempt.attemptId,
+              }),
+            undefined,
+            // oxlint-disable-next-line effecttsgo/global-date -- maps media observations to the host clock outside Effect
+            () => toServerClock(target.environmentId, Date.now()),
+          )
+        : undefined,
+      timingHandoffs: undefined,
     };
     entries.set(key, entry);
     // Subscribe before starting so no server event for this call is missed.
@@ -671,6 +718,8 @@ export function createLiveVoiceRegistry<Stream>(
       moveListeners.add(listener);
       return () => moveListeners.delete(listener);
     },
+    reportStagePaint: (target: LiveVoiceTarget, revision: number): void =>
+      entryFor(target)?.telemetry?.painted(target.threadId, revision),
     /** The server's view of an owned call, for its live phrases and handoff progress. */
     serverCall: (target: LiveVoiceTarget): LiveVoiceServerCall | undefined =>
       entryFor(target) === undefined

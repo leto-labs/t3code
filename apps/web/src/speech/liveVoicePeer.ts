@@ -42,11 +42,34 @@ export function createLiveVoicePeer(events: LiveVoicePeerEvents) {
   const flush = () => {
     while (channel.readyState === "open" && pending.length > 0) channel.send(pending.shift()!);
   };
-  channel.addEventListener("open", flush);
+  const onMessage = (event: MessageEvent<unknown>) => {
+    if (
+      typeof event.data !== "string" ||
+      event.data.length > 1024 ||
+      !event.data.includes("input_audio_buffer.speech_") ||
+      !events.onSpeech
+    )
+      return;
+    try {
+      const frame: unknown = JSON.parse(event.data);
+      if (frame === null || typeof frame !== "object" || !("type" in frame)) return;
+      if (frame.type === "input_audio_buffer.speech_started") events.onSpeech("started");
+      if (frame.type === "input_audio_buffer.speech_stopped") events.onSpeech("stopped");
+    } catch {
+      // Ignore frames that are not realtime events.
+    }
+  };
+  const listen = () => {
+    channel.addEventListener("open", flush);
+    channel.addEventListener("message", onMessage);
+  };
+  listen();
   connection.addEventListener("datachannel", (event) => {
     if (event.channel.label !== "oai-events") return;
+    channel.removeEventListener("open", flush);
+    channel.removeEventListener("message", onMessage);
     channel = event.channel;
-    channel.addEventListener("open", flush);
+    listen();
     flush();
   });
 
@@ -105,6 +128,20 @@ export function createLiveVoicePeer(events: LiveVoicePeerEvents) {
     sendRealtimeEvent: (message: string) => {
       pending.push(message);
       flush();
+    },
+    readPlaybackLevel: async () => {
+      if (held || audio.paused || audio.muted || audio.volume === 0 || !remote) return null;
+      const stats = await connection.getStats();
+      let level: number | null = null;
+      stats.forEach((stat) => {
+        if (
+          stat.type === "inbound-rtp" &&
+          (stat.kind ?? stat.mediaType) === "audio" &&
+          typeof stat.audioLevel === "number"
+        )
+          level = Math.max(level ?? 0, stat.audioLevel);
+      });
+      return level;
     },
     hold: () => {
       held = true;

@@ -43,7 +43,7 @@ class LiveVoiceDecisionError extends Schema.TaggedError<LiveVoiceDecisionError>(
 }
 
 interface LiveVoiceDecision {
-  readonly apply: Effect.Effect<void, StageService.StageError>;
+  readonly apply: Effect.Effect<number | undefined, StageService.StageError>;
   /** What the call says once it has moved. */
   readonly confirmation: string;
   /** Whether the request also asks for something only the agent can do. */
@@ -95,7 +95,7 @@ interface ViewportChoice {
   readonly value: string;
   readonly description: string;
   readonly confirmation: string;
-  readonly apply: Effect.Effect<unknown, StageService.StageError>;
+  readonly apply: Effect.Effect<StageSnapshot, StageService.StageError>;
 }
 
 const itemName = (item: StageItem): string => {
@@ -366,7 +366,9 @@ const make = Effect.gen(function* () {
             : {
                 confirmation: chosen.confirmation,
                 needsAgent: agent.probability >= AGENT_PROBABILITY,
-                apply: Effect.asVoid(chosen.apply),
+                apply: Effect.map(chosen.apply, (applied) =>
+                  applied.revision === shown.revision ? undefined : applied.revision,
+                ),
               },
       };
     },

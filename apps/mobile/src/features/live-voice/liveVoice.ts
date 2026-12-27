@@ -56,6 +56,8 @@ type NativeEvent =
   | "focus-unavailable"
   | "connected"
   | "reconnecting"
+  | "speech-started"
+  | "speech-stopped"
   | "failed";
 
 type NativeEvents = {
@@ -72,6 +74,7 @@ interface NativeLiveVoice {
   sendRealtimeEvent(id: string, message: string): Promise<void>;
   setReady(id: string): Promise<void>;
   getMicrophoneLevel?(id: string): Promise<number>;
+  getPlaybackLevel?(id: string): Promise<number | null>;
   setHeld(id: string, held: boolean): Promise<boolean>;
   stop(id: string): Promise<void>;
 }
@@ -207,6 +210,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
         sendRealtimeEvent: (message) => {
           void module.sendRealtimeEvent(id, message).catch(() => {});
         },
+        readPlaybackLevel: async () => (await module.getPlaybackLevel?.(id)) ?? null,
         hold: () => {
           void module.setHeld(id, true).catch(() => {});
         },
@@ -255,6 +259,9 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
     sendText: async ({ environmentId, threadId }, text, attemptId) => {
       await run(rpc.sendText, { environmentId, input: { threadId, text, attemptId } });
     },
+    reportTiming: (environmentId, input) => {
+      void run(rpc.reportTiming, { environmentId, input }).catch(() => undefined);
+    },
     stop: async ({ environmentId, ...input }) => {
       await run(rpc.stop, { environmentId, input });
     },
@@ -296,6 +303,10 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       case "hold":
       case "resume":
         registry.setHeld(target, event === "hold");
+        break;
+      case "speech-started":
+      case "speech-stopped":
+        call.peerEvents?.onSpeech?.(event === "speech-started" ? "started" : "stopped");
         break;
       case "connected":
       case "reconnecting":
@@ -345,6 +356,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
     subscribeLevel: (on: LiveVoiceTarget, listener: () => void) =>
       registry.subscribeLevel(on, listener),
     subscribe: registry.subscribe,
+    reportStagePaint: registry.reportStagePaint,
     configure: (handoffConfig: LiveVoiceHandoffConfig) => {
       registry.configure(target, handoffConfig);
     },
@@ -407,6 +419,10 @@ function subscribe(listener: () => void) {
 
 export function useMobileLiveVoice() {
   return useSyncExternalStore(subscribe, () => snapshot);
+}
+
+export function reportMobileLiveVoiceStagePaint(target: LiveVoiceTarget, revision: number): void {
+  current?.reportStagePaint(target, revision);
 }
 
 export function liveVoiceBlocksDictation(): boolean {

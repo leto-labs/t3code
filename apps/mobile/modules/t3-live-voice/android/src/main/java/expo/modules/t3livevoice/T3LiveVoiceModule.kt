@@ -48,6 +48,12 @@ class T3LiveVoiceModule : Module() {
       else call.getMicrophoneLevel(promise)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("getPlaybackLevel") { id: String, promise: Promise ->
+      val call = LiveVoiceService.call(id)
+      if (call == null) promise.resolve(null)
+      else call.getPlaybackLevel(promise)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("setReady") { id: String ->
       LiveVoiceService.call(id)?.setReady()
     }.runOnQueue(Queues.MAIN)

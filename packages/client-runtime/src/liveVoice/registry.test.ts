@@ -519,6 +519,34 @@ describe("createLiveVoiceRegistry", () => {
     },
   );
 
+  it("reports a handoff's timing for the thread that was asked after the call moved", async () => {
+    const { registry, platform, emit } = setup();
+    const reportTiming = vi.fn();
+    Object.assign(platform, { reportTiming });
+    await registry.start(request(environmentA, threadA));
+    const timing = {
+      handoffId: "d1f01300-a297-461a-928e-048dd1d33514",
+      stageRevision: 3,
+      stageThreadId: threadA,
+    };
+    const handoff = { handoffId: "handoff-1", kind: "handoff", text: "", timing } as const;
+    const callOn = (threadId: ThreadId, done: boolean): LiveVoiceEvent => ({
+      type: "snapshot",
+      calls: [{ threadId, callId: "call-1", status: "active", handoffs: [{ ...handoff, done }] }],
+    });
+    emit(environmentA, callOn(threadA, false));
+    emit(environmentA, callOn(threadB, false));
+    registry.reportStagePaint(request(environmentA, threadB), 3);
+    expect(reportTiming).not.toHaveBeenCalled();
+    emit(environmentA, callOn(threadB, true));
+    expect(reportTiming).toHaveBeenCalledExactlyOnceWith(environmentA, {
+      handoffId: timing.handoffId,
+      attemptId: "attempt-1",
+      micReadyWhileWorking: true,
+    });
+    await registry.stop(request(environmentA, threadB));
+  });
+
   it("keeps every call that moved while it was away, one to where another one was", async () => {
     const { registry, platform, leg, emit, view } = setup();
     await registry.start(request(environmentA, threadA));

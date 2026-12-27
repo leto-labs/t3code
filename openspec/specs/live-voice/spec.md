@@ -827,6 +827,78 @@ raw provider responses or errors.
 - **WHEN** the provider takes the first piece but rejects a later piece
 - **THEN** the completion event has no speech acknowledgement latency
 
+### Requirement: correlated handoff latency telemetry
+
+The server MUST assign each distinct spoken handoff an opaque ID shared with routing
+and completion diagnostics. It MUST emit `live_voice.handoff.telemetry` at INFO when
+the handoff settles. The in-memory tracker MUST cap its entries and expire them
+automatically. It MUST accept late client observations for five seconds and emit
+at most one correlated update when observations were added. Telemetry MUST NOT
+delay routing, Stage changes, or speech.
+
+#### Scenario: a late Stage timing arrives
+
+- **WHEN** the owning client reports Stage paint within five seconds of settlement
+- **THEN** a correlated update records it alongside the original milestones
+
+### Requirement: backend handoff milestones
+
+Telemetry MUST record receipt, Decisions and direct Stage durations when attempted,
+dispatch and queue wait for a newly queued turn, first model output or tool call
+relative to run start, tool count and time, and answering turn duration when available.
+It MUST prefer provider-reported model, service tier, and tool timing over estimates.
+It MUST report the effective provider and resolved effort when available, and distinguish
+requested settings from effective settings when known and different.
+
+#### Scenario: a tool runs before the first answer
+
+- **WHEN** a spoken handoff queues a turn and its first model output is a tool call
+- **THEN** the telemetry identifies queue wait, the first model event, and tool time separately
+
+### Requirement: handoff responsiveness telemetry
+
+The server MUST record whether a distinct spoken handoff arrived on the same call
+while earlier work was in progress. Speech acknowledgement latency MUST be present
+only after the provider confirms every piece.
+
+#### Scenario: another spoken handoff arrives while an earlier one is working
+
+- **WHEN** a distinct handoff is received on the same call before the earlier work finishes
+- **THEN** the earlier handoff's telemetry reports that it received a follow-up while active
+
+### Requirement: client handoff timing reports
+
+The owning client MAY report timing asynchronously via `liveVoice.reportTiming`.
+The server MUST accept only reports matching the handoff and call attempt. Durations
+MUST be finite non-negative integers no greater than 3,600,000 ms and correlation IDs
+MUST be bounded UUIDs. The client MAY also report whether the microphone stayed ready
+while it observed the work and how long a thread switch took to render. Unobservable
+or ambiguous milestones MUST be omitted.
+
+#### Scenario: a client observes speech, paint and playback
+
+- **WHEN** the client observes speech stop or microphone quiet and receives the handoff notice
+- **THEN** speech-end timing estimates the interval to server receipt using the existing host clock estimate, or to the notice if the receipt time is unavailable
+- **AND** Stage paint timing covers the interval from the notice to the first rendered frame of the exact committed revision
+- **AND** playback timing covers the interval from acknowledgement receipt to the first observable remote audio onset
+
+#### Scenario: the call moves while it works on a handoff
+
+- **WHEN** a call moves to another thread before a handoff of the earlier thread settles
+- **THEN** its client's timing reports still reach that handoff
+- **AND** a Stage paint of the thread it moved to is never taken for the earlier thread's, even at the same revision
+
+### Requirement: handoff telemetry privacy
+
+Telemetry MUST NEVER contain transcripts, prompts, assistant output, tool input or
+output, file paths, credentials, or raw provider errors. Identifiers and metadata
+MUST be limited to opaque correlation IDs and privacy-filtered execution attributes.
+
+#### Scenario: a turn uses sensitive content
+
+- **WHEN** a spoken request, tool run or answer contains secrets
+- **THEN** neither the telemetry log nor its client update contains the sensitive content
+
 ### Requirement: the key for decisions
 
 A key kept in a vault MUST be read again for each request, so a rotated key works at once. The key
