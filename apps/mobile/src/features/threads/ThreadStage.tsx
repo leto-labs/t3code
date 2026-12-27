@@ -13,7 +13,7 @@ import type { StageItem, StageSnapshot } from "@t3tools/contracts/stage";
 import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 import { useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { AppState, Pressable, ScrollView, View } from "react-native";
 
 import { Sheet } from "../../components/ui/Sheet";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -26,6 +26,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { SourceFileSurface } from "../files/SourceFileSurface";
 import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
 import { prepareSourceFileDocument } from "../files/source-file-document";
+import { liveVoiceBlocksDictation, reportMobileLiveVoiceStagePaint } from "../live-voice/liveVoice";
 import { StageReview } from "../review/ReviewSheet";
 import { HtmlRenderWebView } from "./HtmlRenderWebView";
 import { StageDiagram } from "./StageDiagram";
@@ -187,6 +188,18 @@ export function ThreadStage({
       current.release();
     };
   }, [environmentId, focusedThread, threadId]);
+  const stageRevision = view?.snapshot.threadId === threadId ? view.snapshot.revision : undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure the frame after this Stage layout has been committed
+  useEffect(() => {
+    if (!focusedThread || stageRevision === undefined || !liveVoiceBlocksDictation()) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        if (AppState.currentState === "active")
+          reportMobileLiveVoiceStagePaint({ environmentId, threadId }, stageRevision);
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [environmentId, focusedThread, stageRevision, threadId]);
   if (!focusedThread || !view || view.snapshot.panes.length === 0) return null;
   const { snapshot, open } = view;
   const items = snapshot.panes.flatMap((pane) => pane.items);

@@ -92,6 +92,9 @@ const platform: LiveVoicePlatform<MediaStream> = {
       input: { threadId, text, attemptId },
     });
   },
+  reportTiming: (environmentId, input) => {
+    void run(liveVoiceEnvironment.reportTiming, { environmentId, input }).catch(() => undefined);
+  },
   stop: async ({ environmentId, ...input }) => {
     await run(liveVoiceEnvironment.stop, { environmentId, input });
   },

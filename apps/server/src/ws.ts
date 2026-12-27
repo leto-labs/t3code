@@ -1456,6 +1456,7 @@ const LIVE_VOICE_WS_RPC_TAGS = [
   WS_METHODS.liveVoiceSendText,
   WS_METHODS.liveVoiceSwitchThread,
   WS_METHODS.liveVoiceRefreshContext,
+  WS_METHODS.liveVoiceReportTiming,
   WS_METHODS.liveVoiceAccountVoices,
   WS_METHODS.liveVoiceSubscribe,
 ] as const;
@@ -3640,6 +3641,7 @@ const layerLiveVoiceWsRpc = LiveVoiceWsRpcGroup.toLayer(
       [WS_METHODS.liveVoiceSendText]: liveVoice.sendText,
       [WS_METHODS.liveVoiceSwitchThread]: liveVoice.switchThread,
       [WS_METHODS.liveVoiceRefreshContext]: liveVoice.refreshContext,
+      [WS_METHODS.liveVoiceReportTiming]: liveVoice.reportTiming,
       [WS_METHODS.liveVoiceAccountVoices]: accounts.voices,
       [WS_METHODS.liveVoiceSubscribe]: () => liveVoice.subscribe,
     });

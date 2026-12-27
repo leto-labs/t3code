@@ -281,6 +281,7 @@ import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
+import { liveVoiceCalls } from "~/state/liveVoice";
 import {
   lockSelectionDuringTimelineDrag,
   TIMELINE_SELECTION_DRAG_LOCK_CLASS,
@@ -1359,6 +1360,26 @@ export default function ChatView(props: ChatViewProps) {
     rightPanelPresence.value !== null && poppedOut
       ? withoutConversationSurfaces(rightPanelPresence.value)
       : rightPanelPresence.value;
+  const paintedStageRevision = rightPanelOpen
+    ? renderedRightPanelState?.stage?.revision
+    : rightPanelState.stage?.revision;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure the frame after this Stage layout has been committed
+  useEffect(() => {
+    if (
+      embedded ||
+      backgroundThread ||
+      paintedStageRevision === undefined ||
+      liveVoiceCalls.getSnapshot().size === 0
+    )
+      return;
+    let frame = view.requestAnimationFrame(() => {
+      frame = view.requestAnimationFrame(() => {
+        if (view.document.visibilityState === "visible")
+          liveVoiceCalls.reportStagePaint({ environmentId, threadId }, paintedStageRevision);
+      });
+    });
+    return () => view.cancelAnimationFrame(frame);
+  }, [backgroundThread, embedded, environmentId, paintedStageRevision, threadId, view]);
   const renderedRightPanelSurfaces = renderedRightPanelState?.surfaces ?? [];
   const renderedRightPanelSurface =
     renderedRightPanelSurfaces.find(
