@@ -74,6 +74,7 @@ import {
   startupContext,
   type LiveVoiceContextMessage,
 } from "./liveVoiceContext.ts";
+import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
 import { LiveVoiceTranscript, type LiveVoiceRow } from "./liveVoiceTranscript.ts";
 
 export interface LiveVoiceServiceShape {
@@ -186,6 +187,10 @@ interface Handoff {
   readonly config: LiveVoiceHandoffConfig | undefined;
   /** An earlier call asked for it and ended before anyone could hear the result. */
   readonly owed?: true;
+  /** Decided already, and any Stage change made. A later call only has the result to give. */
+  readonly routed?: true;
+  /** All there is to say about a request that only moved the Stage. No turn runs for it. */
+  readonly confirmation?: string;
 }
 
 interface ThreadVoice {
@@ -278,6 +283,7 @@ const make = Effect.gen(function* () {
   const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const runtimePolicies = yield* RuntimePolicy.RuntimePolicyV2;
+  const decisions = yield* LiveVoiceDecisions.LiveVoiceDecisions;
   const random = yield* SecureRandom.SecureRandom;
   const serviceScope = yield* Effect.scope;
   const locks = yield* KeyedLock.make<ThreadId>();
@@ -818,6 +824,35 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /**
+   * Moves the Stage at once when a request asks for that. Returns what the call says about a
+   * request that asked for nothing else, which then never becomes a turn, or null.
+   */
+  const moveStage = Effect.fn("LiveVoiceService.moveStage")(function* (
+    threadId: ThreadId,
+    call: Call,
+    handoff: Handoff,
+  ) {
+    if (handoff.routed === true) return handoff.confirmation ?? null;
+    const { messageId, request } = handoff;
+    const decision = yield* decisions.decide(threadId, request);
+    // A call can end here, and the next one repeats what this one owes. It must not move twice.
+    return yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const moved = decision !== null && (yield* decision.apply);
+        if (decision === null || !moved || decision.needsAgent) {
+          call.requests.set(messageId, { ...handoff, routed: true });
+          return null;
+        }
+        const { confirmation } = decision;
+        call.requests.set(messageId, { ...handoff, routed: true, confirmation });
+        // No turn takes the message in, so it is saved as something said.
+        yield* saveRow(threadId, call, { messageId, role: "user", text: request });
+        return confirmation;
+      }),
+    );
+  });
+
   const runHandoff = Effect.fn("LiveVoiceService.runHandoff")(function* (
     threadId: ThreadId,
     call: Call,
@@ -825,6 +860,9 @@ const make = Effect.gen(function* () {
     handoff: Handoff,
   ) {
     const { config, messageId } = handoff;
+    const finish = (text: string) => returnResult(threadId, call, binding, handoff, text);
+    const moved = yield* moveStage(threadId, call, handoff);
+    if (moved !== null) return yield* call.giving.withPermits(1)(finish(moved));
     // Deterministic, so a replayed or owed request reuses the run it already started.
     const commandId = liveVoiceHandoffMessageId(threadId, handoff.handoffId);
     if (config !== undefined) {
@@ -867,7 +905,6 @@ const make = Effect.gen(function* () {
       done: false,
       phase: "working",
     });
-    const finish = (text: string) => returnResult(threadId, call, binding, handoff, text);
     const executed = yield* awaitExecution(binding.projectId, threadId, messageId).pipe(
       Effect.timeoutOption(HANDOFF_WAIT_MS),
     );

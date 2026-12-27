@@ -2277,11 +2277,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       )}
                     >
                       <PhoneIcon aria-hidden className="size-3.5 shrink-0" />
-                      {liveVoiceCall.state === "held"
-                        ? liveVoiceCall.responseWaiting
-                          ? gt`Response waiting`
-                          : gt`On hold`
-                        : gt`On call`}
+                      {liveVoiceCall.state === "held" ? gt`On hold` : gt`On call`}
                     </span>
                   )}
                   {statusInSlot && statusNode !== null ? (

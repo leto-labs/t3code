@@ -2,12 +2,18 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import { SecretProviderKind } from "@t3tools/contracts/settings";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
+import { defineSecretProviderDriver } from "@t3tools/secret-provider-core/server/driver";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { defineSecretProvider } from "@t3tools/secret-provider-core/shared/definition";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -31,8 +37,9 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
         reference: "op://Work/Voice/key",
       };
       let resolved: string | undefined;
-      let cached: string | undefined;
-      const read = vi.fn(() => Effect.sync(() => [(cached ??= resolved)]));
+      const read = vi.fn<SecretResolver.SecretResolver["Service"]["read"]>(() =>
+        Effect.sync(() => [resolved]),
+      );
       const upstream = vi.fn<typeof fetch>(async () => Response.json({ text: "hello" }));
       const service = yield* CloudSpeech.CloudSpeech.pipe(
         Effect.provide(
@@ -46,10 +53,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
                 SecretResolver.SecretResolver.of({
                   read,
                   label: () => Effect.succeed("Work"),
-                  invalidate: () =>
-                    Effect.sync(() => {
-                      cached = undefined;
-                    }),
+                  invalidate: () => Effect.void,
                 }),
               ),
             ),
@@ -129,7 +133,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
       expect(read).not.toHaveBeenCalled();
       resolved = "resolved-fixture";
       expect(yield* transcribe()).toBe("hello");
-      expect(read).toHaveBeenCalledWith([reference]);
+      expect(read).toHaveBeenCalledWith([reference], { fresh: true });
       expect(sentKey(upstream.mock.calls[2]?.[1])).toBe("resolved-fixture");
       resolved = undefined;
       expect(yield* Effect.flip(transcribe())).toMatchObject({
@@ -147,6 +151,89 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
       expect(file.type).toBe("audio/mp4");
       expect(new Uint8Array(yield* Effect.promise(() => file.arrayBuffer()))).toEqual(original);
     }),
+);
+
+it.effect(
+  "each request reads a vault key itself, also when several wait for the vault at once",
+  () =>
+    Effect.gen(function* () {
+      const busy = yield* Deferred.make<void>();
+      const bothWait = yield* Deferred.make<void>();
+      const unlocked = yield* Deferred.make<void>();
+      // The key changes between the two reads.
+      const answers = ["sk-before", "sk-rotated"];
+      const kind = SecretProviderKind.make("fake");
+      const driver = defineSecretProviderDriver({
+        kind,
+        definition: defineSecretProvider({
+          kind,
+          label: "Fake",
+          configSchema: Schema.Struct({}),
+          isReference: () => true,
+          referencePlaceholder: "fake://item",
+          invalidReferenceMessage: "Use fake://item.",
+        }),
+        read: (_config, [reference]) =>
+          reference === "fake://openai"
+            ? Effect.sync(() => [answers.shift()])
+            : Deferred.succeed(busy, undefined).pipe(
+                Effect.andThen(Deferred.await(unlocked)),
+                Effect.as(["sk-xai"]),
+              ),
+      });
+      const work = SecretProviderId.make("work");
+      const openai = { provider: work, reference: "fake://openai" };
+      let waiting = 0;
+      const asks = (references: ReadonlyArray<{ readonly reference: string }> = []) =>
+        Effect.suspend(() => {
+          if (references.some(({ reference }) => reference === openai.reference)) waiting += 1;
+          return waiting === 2 ? Deferred.succeed(bothWait, undefined) : Effect.void;
+        });
+      const layerVault = Layer.effect(
+        SecretResolver.SecretResolver,
+        Effect.map(SecretResolver.SecretResolver, (resolver) =>
+          SecretResolver.SecretResolver.of({
+            ...resolver,
+            read: (references, options) =>
+              asks(references).pipe(Effect.andThen(resolver.read(references, options))),
+            invalidate: (references) =>
+              asks(references).pipe(Effect.andThen(resolver.invalidate(references))),
+          }),
+        ),
+      ).pipe(
+        Layer.provide(
+          SecretResolver.layer({
+            drivers: [driver],
+            secretProviders: Effect.succeed({ [work]: { kind, label: "Work", config: {} } }),
+          }),
+        ),
+      );
+      const services = yield* Layer.build(
+        CloudSpeech.layer.pipe(
+          Layer.provide(layerVault),
+          Layer.provide(
+            ServerSettings.ServerSettingsService.layerTest({
+              cloudSpeechCredentials: {
+                openai,
+                xai: { provider: work, reference: "fake://xai" },
+              },
+            }),
+          ),
+          Layer.provide(
+            Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
+          ),
+        ),
+      );
+      const { apiKey } = Context.get(services, CloudSpeech.CloudSpeech);
+      yield* apiKey("xai").pipe(Effect.forkScoped);
+      yield* Deferred.await(busy);
+      const first = yield* apiKey("openai").pipe(Effect.forkScoped);
+      const second = yield* apiKey("openai").pipe(Effect.forkScoped);
+      yield* Deferred.await(bothWait);
+      yield* Deferred.succeed(unlocked, undefined);
+      const keys = yield* Effect.forEach([first, second], Fiber.join);
+      expect(keys.map(Redacted.value).toSorted()).toEqual(["sk-before", "sk-rotated"]);
+    }).pipe(Effect.scoped),
 );
 
 it.effect.each([

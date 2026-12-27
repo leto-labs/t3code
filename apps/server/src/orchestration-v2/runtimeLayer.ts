@@ -77,7 +77,9 @@ import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as StageService from "../stage/StageService.ts";
+import * as CloudSpeech from "../speech/CloudSpeech.ts";
 import * as LiveVoiceAccounts from "../voice/LiveVoiceAccounts.ts";
+import * as LiveVoiceDecisions from "../voice/LiveVoiceDecisions.ts";
 import * as LiveVoiceService from "../voice/LiveVoiceService.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
@@ -177,7 +179,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
       DelegateLaunches.layer,
       McpAppModelContext.layer,
       PreviewAgentActivity.layer,
-      // By memoization, the one Stage that MCP tools and clients change.
+      // By memoization, the one Stage that MCP tools, clients and voice calls change.
       StageService.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
@@ -478,7 +480,15 @@ export const layerProduction = Layer.mergeAll(
   layerAgentSessionImporterProvided,
   LiveVoiceAccounts.layer,
   LiveVoiceService.layer.pipe(
-    Layer.provide(Layer.merge(layerThreadManagementProvided, layerProviderSessionManagerProvided)),
+    Layer.provide(
+      Layer.mergeAll(
+        layerThreadManagementProvided,
+        layerProviderSessionManagerProvided,
+        LiveVoiceDecisions.layer.pipe(
+          Layer.provide(Layer.merge(CloudSpeech.layer, StageService.layer)),
+        ),
+      ),
+    ),
   ),
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
