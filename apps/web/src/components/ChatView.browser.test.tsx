@@ -80,6 +80,7 @@ import {
 } from "~/components/chat/preparingComposerImages";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
+import { draftSendState } from "~/components/chat/chatViewSend";
 import { liveVoiceCalls } from "~/state/liveVoice";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
@@ -1370,15 +1371,21 @@ it("shows a call's state above the composer and its controls in it", async () =>
     [{}, ""],
     [{ state: "starting" }, "Connecting"],
     [{ reconnecting: true }, "Connecting"],
-    [{ state: "held" }, "On hold"],
   ] as const) {
     await call.show(view);
     await vi.waitFor(() => expect(pill.element().textContent).toBe(status));
     expect(pill.element().querySelector("button")).toBeNull();
     await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();
   }
+  await call.show({ state: "held", reconnecting: true });
+  await expect.element(pill).not.toBeInTheDocument();
   const resume = screen.getByRole("button", { name: "Resume call" });
-  await expect.element(resume).toHaveTextContent("Resume");
+  await expect.element(resume).toHaveTextContent("On hold · Connecting");
+  await call.show({ state: "held" });
+  await expect.element(resume).toHaveTextContent("On hold");
+  expect(resume.element().parentElement?.querySelector('[role="status"]')?.textContent).toBe(
+    "On hold",
+  );
   await userEvent.click(resume);
   expect(call.setHeld).toHaveBeenLastCalledWith(call.target, false);
 
@@ -1421,10 +1428,19 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
   await page.viewport(1400, 900);
   await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await call.show({});
-  await screen.getByRole("button", { name: "Maximize panel", exact: true }).click();
+  await screen.getByRole("button", { name: "Hide chat", exact: true }).click();
   const pill = screen.getByRole("group", { name: "Voice call" });
   await expect.element(pill).toBeVisible();
   expect(pill.element().closest("[data-chat-column]")).toBeNull();
+  await vi.waitFor(() => {
+    const panel = document.querySelector(
+      '[data-preview-panel-maximized="true"] [data-right-panel-surface-content]',
+    )!;
+    const dock = pill.element().closest("[data-live-voice-dock]")!;
+    expect(panel.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      dock.getBoundingClientRect().top,
+    );
+  });
   await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeEnabled();
   await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();
   await vi.waitFor(() =>
@@ -1518,8 +1534,15 @@ it("speaks plain text to a live call and gives other work to the thread", async 
       userMessageId: heldCallMessage!.messageId,
     },
   });
-  await expect.element(editor).toHaveTextContent("");
+  // The fake run clears the busy UI independently of the dispatch promise's send guard.
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  await vi.waitFor(() => {
+    expect(draftSendState(scopedThreadKey(ref)).sendInFlight.current).toBe(false);
+    expect(readComposerDraftPrompt(ref)).toBe("");
+  });
+  await expect.element(editor).not.toHaveTextContent("And port 5000");
   await call.show({});
+  await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeVisible();
 
   // The call cannot see an image, so its message goes to the thread as usual.
   const files = new DataTransfer();
@@ -1532,8 +1555,9 @@ it("speaks plain text to a live call and gives other work to the thread", async 
   await expect.element(screen.getByRole("button", { name: "Preview screen.png" })).toBeEnabled();
   await userEvent.click(editor);
   await insertText("What is wrong here?");
-  await expect.element(submitToThread).toBeEnabled();
-  await userEvent.keyboard("{Enter}");
+  // The image alone enables submit before Lexical has committed the question.
+  await vi.waitFor(() => expect(readComposerDraftPrompt(ref)).toContain("What is wrong here?"));
+  await submitToThread.click();
   await vi.waitFor(() =>
     expect(sentToThread()).toEqual([
       heldCallMessage,

@@ -30,17 +30,18 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import {
-  autoPoolOwnerId,
-  readAutoPools,
-  resolveProjectProviderInstanceEnabled,
-} from "@t3tools/contracts/settings";
+import { readAutoPools, resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { splitLiveVoiceText } from "@t3tools/shared/liveVoiceText";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { resolveProviderTurnServiceTier } from "@t3tools/provider-core/server/turnTiming";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { scrubModelId } from "@t3tools/shared/telemetryScrub";
+import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -74,6 +75,7 @@ import {
   startupContext,
   type LiveVoiceContextMessage,
 } from "./liveVoiceContext.ts";
+import { selectionChangedSince } from "./liveVoiceSelection.ts";
 import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
 import { LiveVoiceTranscript, type LiveVoiceRow } from "./liveVoiceTranscript.ts";
 
@@ -82,7 +84,9 @@ export interface LiveVoiceServiceShape {
   readonly prepare: (
     input: LiveVoicePrepareInput,
   ) => Effect.Effect<{ readonly prepared: boolean }, LiveVoiceRpcError>;
-  /** Changes the settings the next handoff snapshots; no effect without a call. */
+  /** A draft provider choice need not have a thread event yet. */
+  readonly composerRevision: (threadId: ThreadId) => symbol | undefined;
+  /** Updates the settings for work that has not been dispatched yet. */
   readonly configure: (
     input: LiveVoiceConfigureInput,
   ) => Effect.Effect<{ readonly configured: boolean }, LiveVoiceRpcError>;
@@ -120,8 +124,6 @@ type AppendOutcome = "taken" | "refused" | "unknown";
 /** A Codex account a call can run on. */
 interface Seat {
   readonly modelSelection: ModelSelection;
-  /** Runs in a session of its own, beside the one the thread's turns run in. */
-  readonly separate: boolean;
 }
 
 interface Binding {
@@ -140,6 +142,11 @@ interface Binding {
   nativeThreadId: string;
 }
 
+interface HandoffConfig extends LiveVoiceHandoffConfig {
+  /** The last thread event observed by the composer pick, or null once the thread supersedes it. */
+  checkedThrough: number | null;
+}
+
 interface Call {
   readonly attemptId: string;
   readonly callId: string;
@@ -150,7 +157,7 @@ interface Call {
   readonly followers: Scope.Closeable;
   /** Replaced when the start is retried. */
   answer: Deferred.Deferred<string, LiveVoiceRpcError>;
-  handoffConfig: LiveVoiceHandoffConfig | undefined;
+  handoffConfig: HandoffConfig | undefined;
   readonly handoffs: Map<string, HandoffUpdate>;
   /** Thread messages the call has already been given, by either a shared turn or a handoff. */
   readonly knownMessages: Set<MessageId>;
@@ -183,14 +190,19 @@ interface Handoff {
   /** The message that starts the work, which may already be a row of the conversation. */
   readonly messageId: MessageId;
   readonly request: string;
-  /** The run settings the work starts with. */
-  readonly config: LiveVoiceHandoffConfig | undefined;
   /** An earlier call asked for it and ended before anyone could hear the result. */
   readonly owed?: true;
-  /** Decided already, and any Stage change made. A later call only has the result to give. */
-  readonly routed?: true;
-  /** All there is to say about a request that only moved the Stage. No turn runs for it. */
-  readonly confirmation?: string;
+  readonly receivedAt: number;
+  /** A dropped call can replay delivery, but must neither apply nor log the route twice. */
+  routing?: {
+    readonly details: LiveVoiceDecisions.DecisionDetails;
+    readonly handoffToDecisionsMs: number | null;
+    turnId?: RunId;
+    readonly handoffToStageApplyMs: number | null;
+    readonly confirmation: string | null;
+    logged?: true;
+    completed?: true;
+  };
 }
 
 interface ThreadVoice {
@@ -289,6 +301,14 @@ const make = Effect.gen(function* () {
   const locks = yield* KeyedLock.make<ThreadId>();
   const events = yield* PubSub.unbounded<LiveVoiceEvent>();
   const voices = new Map<ThreadId, ThreadVoice>();
+  // A deferred provider switch can outlive the call that superseded it.
+  const composerRevisions = new Map<ThreadId, symbol>();
+  const recordComposerPick = (threadId: ThreadId) => {
+    composerRevisions.delete(threadId);
+    composerRevisions.set(threadId, Symbol());
+    if (composerRevisions.size > 1024)
+      composerRevisions.delete(composerRevisions.keys().next().value!);
+  };
   /** Work that calls handed over and ended without its result. Asking again finds the same run. */
   const owed = new Map<
     ThreadId,
@@ -372,12 +392,8 @@ const make = Effect.gen(function* () {
         unusable += 1;
         return;
       }
-      // A pool lends its accounts only to sessions that run no turns, even to a thread from before it.
-      const separate =
-        instanceId !== own.instanceId ||
-        autoPoolOwnerId(current.providerInstances, instanceId) !== undefined;
       seats.set(instanceId, {
-        seat: { separate, modelSelection: separate ? { instanceId, model } : own },
+        seat: { modelSelection: { instanceId, model } },
         rank: choice * 2 + (readiness === "ready" ? 0 : 1),
       });
     });
@@ -436,29 +452,14 @@ const make = Effect.gen(function* () {
     seat: Seat,
     failed: ReadonlySet<ProviderInstanceId>,
   ) {
-    const { modelSelection, separate } = seat;
-    const records = yield* threads.getThreadRecords(threadId, [
-      "providerThreads",
-      "providerSessions",
-    ]);
-    const thread = records.thread;
-    const providerThread = separate
-      ? undefined
-      : records.providerThreads.findLast(
-          (candidate) =>
-            candidate.appThreadId === threadId &&
-            candidate.providerInstanceId === modelSelection.instanceId,
-        );
-    const providerSessionId =
-      providerThread?.providerSessionId ??
-      ProviderSessionId.make(
-        separate ? `live-voice:${threadId}:${modelSelection.instanceId}` : `live-voice:${threadId}`,
-      );
+    const { modelSelection } = seat;
+    const { thread } = yield* threads.getThreadRecords(threadId, []);
+    // Switching the text provider releases its session, even on the call's own account.
+    const providerSessionId = ProviderSessionId.make(
+      `live-voice:${threadId}:${modelSelection.instanceId}`,
+    );
     const runtimePolicy = yield* runtimePolicies.resolve({ thread, modelSelection });
     const live = yield* sessions.get(providerSessionId);
-    const persistedSession = records.providerSessions.find(
-      (candidate) => candidate.id === providerSessionId,
-    );
     const runtime = Option.isSome(live)
       ? live.value
       : yield* sessions.open({
@@ -467,29 +468,17 @@ const make = Effect.gen(function* () {
           providerSessionId,
           modelSelection,
           runtimePolicy,
-          ...(separate ? { turnless: true } : {}),
-          ...(persistedSession === undefined ? {} : { resumeFromSession: persistedSession }),
+          turnless: true,
         });
     if (runtime.driver !== "codex" || runtime.realtime === undefined) {
       return yield* voiceError(threadId, "This Codex version has no live voice.");
     }
-    // Resuming is a no-op when the native thread is already loaded, and
-    // reloads it after an app-server restart.
-    const loaded =
-      providerThread?.nativeThreadRef?.nativeId == null
-        ? yield* runtime.ensureThread({
-            threadId,
-            modelSelection,
-            runtimePolicy,
-            providerSessionId,
-            ...(providerThread === undefined ? {} : { existingProviderThread: providerThread }),
-          })
-        : yield* runtime.resumeThread({
-            providerThread,
-            threadId,
-            modelSelection,
-            runtimePolicy,
-          });
+    const loaded = yield* runtime.ensureThread({
+      threadId,
+      modelSelection,
+      runtimePolicy,
+      providerSessionId,
+    });
     const nativeThreadId = loaded.nativeThreadRef?.nativeId;
     if (nativeThreadId == null) {
       return yield* voiceError(threadId, "The Codex thread has no native id.");
@@ -554,8 +543,7 @@ const make = Effect.gen(function* () {
       );
       voice.binding =
         prepared !== null &&
-        best?.separate === prepared.seat.separate &&
-        best.modelSelection.instanceId === prepared.seat.modelSelection.instanceId
+        best?.modelSelection.instanceId === prepared.seat.modelSelection.instanceId
           ? prepared
           : yield* bind(threadId, seats);
       return { voice, binding: voice.binding };
@@ -700,12 +688,42 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     call: Call,
     binding: Binding,
-    { handoffId, request }: Handoff,
+    handoff: Handoff,
     result: string,
+    status: "ok" | "failed" | "timeout" | "cancelled" | "error",
+    run?: OrchestrationV2Run,
   ) {
+    const { handoffId, request, routing, receivedAt } = handoff;
     const text = result === "" ? "" : describeResult(request, result);
     const { rest } = text === "" ? { rest: "" } : yield* speak(threadId, call, binding, text);
-    call.returnedAt.set(handoffId, yield* Clock.currentTimeMillis);
+    const now = yield* Clock.currentTimeMillis;
+    call.returnedAt.set(handoffId, now);
+    if (routing && !routing.completed) {
+      routing.completed = true;
+      const selection = run?.modelSelection;
+      const effort = selection?.options?.find(({ id }) =>
+        ["reasoningEffort", "effort", "effortLevel", "reasoning_effort", "variant"].includes(id),
+      )?.value;
+      yield* Effect.logInfo("live_voice.handoff.completed", {
+        handoffId: scrubModelId(handoffId) ?? null,
+        threadId,
+        turnId: run?.id ?? routing.turnId ?? null,
+        status,
+        agentTurnMs:
+          run?.startedAt && run.completedAt
+            ? DateTime.toEpochMillis(run.completedAt) - DateTime.toEpochMillis(run.startedAt)
+            : null,
+        handoffToSpeechAckMs: rest === "" && text !== "" ? now - receivedAt : null,
+        provider: selection ? (scrubModelId(selection.instanceId) ?? null) : null,
+        model: selection ? (scrubModelId(selection.model) ?? null) : null,
+        effort:
+          typeof effort === "string" &&
+          /^(none|minimal|low|medium|high|xhigh|max|ultrathink|ultracode|brutal)$/.test(effort)
+            ? effort
+            : null,
+        serviceTier: selection ? resolveProviderTurnServiceTier(selection) : null,
+      });
+    }
     // A client that is awake sends what Codex did not confirm. Hearing a piece twice is better than
     // a result nobody hears.
     const undelivered = rest === text ? result : rest;
@@ -824,47 +842,54 @@ const make = Effect.gen(function* () {
     }
   });
 
-  /**
-   * Moves the Stage at once when a request asks for that. Returns what the call says about a
-   * request that asked for nothing else, which then never becomes a turn, or null.
-   */
   const moveStage = Effect.fn("LiveVoiceService.moveStage")(function* (
     threadId: ThreadId,
     call: Call,
     handoff: Handoff,
-  ) {
-    if (handoff.routed === true) return handoff.confirmation ?? null;
-    const { messageId, request } = handoff;
-    const decision = yield* decisions.decide(threadId, request);
-    // A call can end here, and the next one repeats what this one owes. It must not move twice.
+  ): Effect.fn.Return<NonNullable<Handoff["routing"]>> {
+    if (handoff.routing) return handoff.routing;
+    const { messageId, request, receivedAt } = handoff;
+    const { decision, details } = yield* decisions.decide(threadId, request);
+    const handoffToDecisionsMs = details.decisionsEnabled
+      ? (yield* Clock.currentTimeMillis) - receivedAt
+      : null;
+    // Finish recording the move before a dropped call can pass this request to a new call.
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
-        const moved = decision !== null && (yield* decision.apply);
-        if (decision === null || !moved || decision.needsAgent) {
-          call.requests.set(messageId, { ...handoff, routed: true });
-          return null;
-        }
-        const { confirmation } = decision;
-        call.requests.set(messageId, { ...handoff, routed: true, confirmation });
-        // No turn takes the message in, so it is saved as something said.
-        yield* saveRow(threadId, call, { messageId, role: "user", text: request });
-        return confirmation;
+        const applied = decision && (yield* Effect.result(decision.apply));
+        const moved = applied?._tag === "Success";
+        const skipReason =
+          applied?._tag === "Failure"
+            ? applied.failure._tag === "StageChangedError"
+              ? "stale_revision"
+              : "stage_error"
+            : details.skipReason;
+        const confirmation =
+          moved && decision && !decision.needsAgent ? decision.confirmation : null;
+        handoff.routing = {
+          details: { ...details, skipReason },
+          handoffToDecisionsMs,
+          handoffToStageApplyMs: moved ? (yield* Clock.currentTimeMillis) - receivedAt : null,
+          confirmation,
+        };
+        if (confirmation !== null)
+          yield* saveRow(threadId, call, { messageId, role: "user", text: request });
+        return handoff.routing;
       }),
     );
   });
 
-  const runHandoff = Effect.fn("LiveVoiceService.runHandoff")(function* (
+  const dispatchHandoff = Effect.fn("LiveVoiceService.dispatchHandoff")(function* (
     threadId: ThreadId,
     call: Call,
     binding: Binding,
     handoff: Handoff,
   ) {
-    const { config, messageId } = handoff;
-    const finish = (text: string) => returnResult(threadId, call, binding, handoff, text);
-    const moved = yield* moveStage(threadId, call, handoff);
-    if (moved !== null) return yield* call.giving.withPermits(1)(finish(moved));
+    const { messageId } = handoff;
     // Deterministic, so a replayed or owed request reuses the run it already started.
     const commandId = liveVoiceHandoffMessageId(threadId, handoff.handoffId);
+    let modelSelection: ModelSelection | undefined;
+    const config = call.handoffConfig;
     if (config !== undefined) {
       const { thread } = yield* threads.getThreadRecords(threadId, []);
       // The orchestrator validates these like any client change; the turn clamps them.
@@ -885,19 +910,89 @@ const make = Effect.gen(function* () {
         });
       }
     }
-    yield* threads.sendToThread({
+    // Decisions and permission updates can take time. Resolve the latest pick just before sending.
+    while (call.handoffConfig) {
+      const pick = call.handoffConfig;
+      if (pick.checkedThrough === null) break;
+      const { changed, throughSequence } = yield* selectionChangedSince(
+        threads,
+        threadId,
+        pick.checkedThrough,
+      );
+      if (pick !== call.handoffConfig) continue;
+      pick.checkedThrough = changed ? null : throughSequence;
+      if (!changed) modelSelection = pick.modelSelection;
+      break;
+    }
+    return yield* threads.sendToThread({
       projectId: binding.projectId,
       commandId: CommandId.make(commandId),
       threadId,
       messageId,
       text: handoff.request,
       attachments: [],
-      ...(config === undefined ? {} : { modelSelection: config.modelSelection }),
+      ...(modelSelection === undefined ? {} : { modelSelection }),
       mode: "auto",
       // The user's own words, whether a row of theirs moves into the run or this adds one.
       createdBy: "user",
       creationSource: "web",
     });
+  });
+
+  const runHandoff = Effect.fn("LiveVoiceService.runHandoff")(function* (
+    threadId: ThreadId,
+    call: Call,
+    binding: Binding,
+    handoff: Handoff,
+  ) {
+    const { messageId } = handoff;
+    const routing = yield* moveStage(threadId, call, handoff);
+    const logRoute = Effect.fnUntraced(function* (turnId?: RunId) {
+      if (turnId) routing.turnId = turnId;
+      if (routing.logged) return;
+      routing.logged = true;
+      const { details, handoffToDecisionsMs, handoffToStageApplyMs, confirmation } = routing;
+      yield* Effect.logInfo("live_voice.handoff.routed", {
+        handoffId: scrubModelId(handoff.handoffId) ?? null,
+        threadId,
+        turnId: turnId ?? null,
+        ...details,
+        route:
+          confirmation !== null
+            ? "stage_only"
+            : handoffToStageApplyMs === null
+              ? "agent_only"
+              : "both",
+        ...(handoffToDecisionsMs === null ? {} : { handoffToDecisionsMs }),
+        handoffToStageApplyMs,
+        handoffToAgentDispatchMs: turnId
+          ? (yield* Clock.currentTimeMillis) - handoff.receivedAt
+          : null,
+      });
+    });
+    let completedRun: OrchestrationV2Run | undefined;
+    const finish = (text: string, status?: "timeout" | "cancelled") =>
+      returnResult(
+        threadId,
+        call,
+        binding,
+        handoff,
+        text,
+        status ??
+          (completedRun === undefined || completedRun.status === "completed"
+            ? "ok"
+            : completedRun.status === "failed"
+              ? "failed"
+              : "cancelled"),
+        completedRun,
+      );
+    if (routing.confirmation !== null) {
+      yield* logRoute();
+      return yield* call.giving.withPermits(1)(finish(routing.confirmation));
+    }
+    yield* dispatchHandoff(threadId, call, binding, handoff).pipe(
+      Effect.onExit((exit) => logRoute(Exit.isSuccess(exit) ? exit.value.run.id : undefined)),
+    );
     yield* updateHandoff(threadId, call, {
       handoffId: handoff.handoffId,
       kind: "handoff",
@@ -910,13 +1005,14 @@ const make = Effect.gen(function* () {
     );
     if (Option.isNone(executed) || executed.value === null)
       return yield* call.giving.withPermits(1)(
-        finish("T3 is still working on that. The result will be in the thread."),
+        finish("T3 is still working on that. The result will be in the thread.", "timeout"),
       );
     if (executed.value === "unread")
       return yield* call.giving.withPermits(1)(
-        finish("T3 did not get to that request. Ask again if you still need it."),
+        finish("T3 did not get to that request. Ask again if you still need it.", "cancelled"),
       );
     const run = executed.value;
+    completedRun = run;
     const { messages, turnItems } = yield* threads.getProjectThreadRecords(
       { projectId: binding.projectId, threadId },
       ["messages", "turnItems"],
@@ -976,6 +1072,7 @@ const make = Effect.gen(function* () {
                 binding,
                 handoff,
                 `T3 could not complete that request. ${causeMessage(cause) ?? ""}`.trim(),
+                "error",
               ),
             ),
           ),
@@ -1046,7 +1143,7 @@ const make = Effect.gen(function* () {
               handoffId,
               messageId: requested.messageId ?? liveVoiceHandoffMessageId(threadId, handoffId),
               request: requested.text,
-              config: call.handoffConfig,
+              receivedAt: at,
             };
             return Effect.all(
               [
@@ -1121,10 +1218,24 @@ const make = Effect.gen(function* () {
     function* (input) {
       return yield* locks.withLock(
         input.threadId,
-        Effect.sync(() => {
+        Effect.gen(function* () {
           const call = voices.get(input.threadId)?.call;
           if (call == null) return { configured: false };
-          call.handoffConfig = input.handoffConfig;
+          const previous = call.handoffConfig;
+          const config = input.handoffConfig;
+          if (previous && modelSelectionsEqual(previous.modelSelection, config.modelSelection)) {
+            call.handoffConfig = { ...previous, ...config };
+            return { configured: true };
+          }
+          const checkedThrough = yield* threads
+            .getThreadEventSequence(input.threadId)
+            .pipe(
+              Effect.mapError((cause) =>
+                voiceError(input.threadId, "Could not read the thread.", cause),
+              ),
+            );
+          call.handoffConfig = { ...config, checkedThrough };
+          recordComposerPick(input.threadId);
           return { configured: true };
         }),
       );
@@ -1489,7 +1600,10 @@ const make = Effect.gen(function* () {
             scope,
             followers: yield* Scope.fork(scope),
             answer: yield* Deferred.make<string, LiveVoiceRpcError>(),
-            handoffConfig: input.handoffConfig,
+            handoffConfig: input.handoffConfig && {
+              ...input.handoffConfig,
+              checkedThrough: afterSequence,
+            },
             handoffs: new Map(),
             knownMessages: new Set(),
             requests: new Map(),
@@ -1516,6 +1630,7 @@ const make = Effect.gen(function* () {
             call.transcript.remember(unanswered.id, unanswered.text, now);
           voice.preparedBy = null;
           voice.call = call;
+          if (input.handoffConfig) recordComposerPick(threadId);
           const realtimeEvents = yield* binding.realtime.subscribe.pipe(Scope.provide(call.scope));
           yield* Stream.runForEach(realtimeEvents, (event) =>
             handleRealtimeEvent(threadId, call, binding, event),
@@ -1609,7 +1724,15 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  return LiveVoiceService.of({ prepare, configure, start, stop, sendText, subscribe });
+  return LiveVoiceService.of({
+    prepare,
+    configure,
+    start,
+    stop,
+    sendText,
+    subscribe,
+    composerRevision: (threadId) => composerRevisions.get(threadId),
+  });
 });
 
 export const layer = Layer.effect(LiveVoiceService, make);
