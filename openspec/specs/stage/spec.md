@@ -361,7 +361,8 @@ hide the chat and show it again.
 
 Closing the right panel MUST show the chat. If a Stage had hidden it, reopening the panel with its
 toggle MUST hide it again. A file the user opens from the chat MUST open beside it. Showing the
-chat, an agent's split layout, or closing the last tab MUST end this. A maximized tab that is not on
+chat, an agent's split layout, or closing the Stage's last tab MUST end this, also while a terminal
+stays open. A maximized tab that is not on
 the Stage, such as a terminal, MUST NOT count as a Stage that hides the chat.
 
 #### Scenario: the last tab closes

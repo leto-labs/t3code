@@ -171,6 +171,49 @@ describe("rightPanelStore", () => {
     expect(panel().maximized).toBeUndefined();
   });
 
+  it("shows the chat again once the last Stage tab closes in front of a terminal", () => {
+    const store = useRightPanelStore.getState();
+    const item = { id: "file:a.ts", kind: "file" as const, path: "a.ts" };
+    const panel = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    store.applyStage(
+      refA,
+      {
+        threadId: refA.threadId,
+        revision: 1,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        layout: "stage",
+        activePane: 1,
+        panes: [{ paneIndex: 1, activeItemId: item.id, items: [item] }],
+        selection: null,
+      },
+      true,
+    );
+    store.openTerminal(refA, "term-1");
+    store.activateSurface(refA, item.id);
+    store.setMaximized(refA, true);
+    store.closeSurface(refA, item.id);
+    expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "terminal:term-1" });
+    expect(panel().maximized).toBeUndefined();
+
+    // Closed first, so it is only remembered.
+    store.openFile(refA, "a.ts");
+    store.setMaximized(refA, true);
+    store.close(refA);
+    expect(panel().chatHidden).toBe(true);
+    store.closeSurface(refA, item.id);
+    store.toggleVisibility(refA);
+    expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "terminal:term-1" });
+    expect(panel().maximized).toBeUndefined();
+
+    // A terminal maximized by itself stays so when the file behind it closes.
+    store.openFile(refA, "a.ts");
+    store.activateSurface(refA, "terminal:term-1");
+    store.setMaximized(refA, true);
+    store.closeSurface(refA, item.id);
+    expect(panel().maximized).toBe(true);
+  });
+
   it.each(["while the panel is open", "after the panel was closed"])(
     "opens a file beside the chat when the last tab of a Stage that hid it was closed %s",
     (when) => {

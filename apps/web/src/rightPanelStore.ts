@@ -642,14 +642,12 @@ const hasLocalPanelState = (panel: ThreadRightPanelState): boolean =>
   panel.proactivePullRequestsKey !== undefined ||
   panel.chatHidden === true;
 
+const isOnStage = ({ stage }: ThreadRightPanelState, surfaceId: string | null): boolean =>
+  stage?.panes.some(({ items }) => items.some(({ id }) => id === surfaceId)) === true;
+
 /** Whether the open panel's Stage hides the chat, rather than a maximized terminal or browser. */
-export const stageHidesChat = ({
-  maximized,
-  stage,
-  activeSurfaceId,
-}: ThreadRightPanelState): boolean =>
-  maximized === true &&
-  stage?.panes.some(({ items }) => items.some(({ id }) => id === activeSurfaceId)) === true;
+export const stageHidesChat = (panel: ThreadRightPanelState): boolean =>
+  panel.maximized === true && isOnStage(panel, panel.activeSurfaceId);
 
 const closedPanel = (current: ThreadRightPanelState): ThreadRightPanelState => {
   const { chatHidden: _chatHidden, ...open } = current;
@@ -658,12 +656,28 @@ const closedPanel = (current: ThreadRightPanelState): ThreadRightPanelState => {
   return { ...rest, isOpen: false, chatHidden: true };
 };
 
-/** Once its last tab closes, a panel has nothing left that should hide the chat when it opens. */
-const withoutStaleMaximize = (panel: ThreadRightPanelState): ThreadRightPanelState => {
-  if (panel.isOpen || panel.surfaces.length > 0 || !(panel.maximized || panel.chatHidden))
-    return panel;
-  const { maximized: _maximized, chatHidden: _chatHidden, ...rest } = panel;
-  return rest;
+/** Whether the last Stage tab closed. A new tab may take the place of one, as a file preview does. */
+const closedStage = (previous: ThreadRightPanelState, panel: ThreadRightPanelState): boolean => {
+  const onStage = ({ id }: RightPanelSurface) => isOnStage(previous, id);
+  return (
+    previous.surfaces.some(onStage) &&
+    !panel.surfaces.some(
+      (surface) => onStage(surface) || !previous.surfaces.some(({ id }) => id === surface.id),
+    )
+  );
+};
+
+/** Once its last tab closes, neither a Stage nor a whole panel has anything to hide the chat for. */
+const withoutStaleMaximize = (
+  previous: ThreadRightPanelState,
+  panel: ThreadRightPanelState,
+): ThreadRightPanelState => {
+  if (!panel.maximized && !panel.chatHidden) return panel;
+  const empty = !panel.isOpen && panel.surfaces.length === 0;
+  if (!empty && !closedStage(previous, panel)) return panel;
+  const { maximized, chatHidden: _chatHidden, ...rest } = panel;
+  // A terminal that was maximized in front of the Stage stays so.
+  return maximized && !empty && !stageHidesChat(previous) ? { ...rest, maximized } : rest;
 };
 
 const updateThreadStateMap = (
@@ -672,7 +686,7 @@ const updateThreadStateMap = (
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
 ): Record<string, ThreadRightPanelState> => {
   const current = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
-  const next = withoutStaleMaximize(updater(current));
+  const next = withoutStaleMaximize(current, updater(current));
   if (!next.stage && !hasLocalPanelState(next)) {
     if (!(threadKey in byThreadKey)) return byThreadKey;
     const { [threadKey]: _removed, ...rest } = byThreadKey;

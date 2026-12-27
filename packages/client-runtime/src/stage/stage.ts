@@ -108,6 +108,8 @@ export function settleStagePanes(
   );
   return {
     layout: open.length === 0 ? "chat" : stage.layout,
+    // As on the server, whose answer would otherwise drop what is opened before it arrives.
+    ...(open.length === 0 ? { rows: 1 as const } : {}),
     activePane: (position + 1) as StagePaneIndex,
     panes: open.map((pane, index) => ({ ...pane, paneIndex: (index + 1) as StagePaneIndex })),
   };

@@ -2,6 +2,7 @@ import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { StageSnapshot, StageSyncInput } from "@t3tools/contracts/stage";
 import { expect, it, vi } from "vite-plus/test";
 
+import { settleStagePanes } from "./stage.ts";
 import { createStageSyncManager } from "./sync.ts";
 import { createStageViewportReporter } from "./viewport.ts";
 
@@ -113,6 +114,32 @@ it("flushes the last queued edit when the thread closes during an in-flight sync
     channel.dispose();
     reply.resolve(acknowledged);
     expect(await finalRequest.promise).toEqual({ ...thread, layout: "chat", baseRevision: 9 });
+  } finally {
+    channel.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a file opened before the server confirms that a stacked Stage was closed", async () => {
+  vi.useFakeTimers();
+  const reply = Promise.withResolvers<StageSnapshot>();
+  const sync = vi
+    .fn<(input: StageSyncInput) => Promise<StageSnapshot>>()
+    .mockReturnValueOnce(reply.promise)
+    .mockReturnValueOnce(new Promise(() => {}));
+  const channel = createStageSyncManager(thread, sync, async () => stage);
+  try {
+    channel.receive(thread, { ...stage, rows: 2 });
+    channel.update(settleStagePanes(channel.getSnapshot()!, [], 1));
+    await vi.runOnlyPendingTimersAsync();
+    const reopened = settleStagePanes({ ...stage, layout: "split" }, stage.panes, 1);
+    channel.update(reopened);
+    // The server puts an empty Stage back in one row.
+    reply.resolve({ ...stage, revision: 9, layout: "chat", panes: [], rows: 1 });
+    await reply.promise;
+    await vi.runOnlyPendingTimersAsync();
+    expect(channel.getSnapshot()).toMatchObject({ ...reopened, rows: 1 });
+    expect(sync).toHaveBeenLastCalledWith({ ...thread, ...reopened, baseRevision: 9 });
   } finally {
     channel.dispose();
     vi.useRealTimers();
