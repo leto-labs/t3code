@@ -1,0 +1,159 @@
+import { normalizeSearchText } from "@t3tools/shared/searchRanking";
+
+export interface NamedThread {
+  readonly title: string;
+  readonly project: string | null;
+  readonly settled: boolean;
+}
+
+export type ThreadMatch<Thread> =
+  | { readonly type: "match"; readonly thread: Thread }
+  /** Best first, for the user to choose from. */
+  | { readonly type: "ambiguous"; readonly candidates: ReadonlyArray<Thread> }
+  | { readonly type: "none" };
+
+/** Few enough for a call to read out. */
+const MAX_CANDIDATES = 4;
+
+/** Words around a name in "switch to the Markets RS thread". */
+const FILLER = new Set(
+  "a an the my our this that one to on in of for about with and please switch go move back over thread threads chat conversation project session".split(
+    " ",
+  ),
+);
+
+const wordsOf = (text: string): ReadonlyArray<string> =>
+  normalizeSearchText(text)
+    .split(/[^\p{L}\p{M}\p{N}]+/u)
+    .filter((word) => word !== "");
+
+/** A thread can be named with nothing but such words, like "The project". */
+const namingWords = (text: string): ReadonlyArray<string> => {
+  const words = wordsOf(text);
+  const naming = words.filter((word) => !FILLER.has(word));
+  return naming.length > 0 ? naming : words;
+};
+
+/** Speech says "T3 code" for "t3code", and "markets RS" for "markets-rs". */
+const joined = (words: ReadonlyArray<string>) => words.join("");
+
+/** Whether words of the name that follow each other spell `whole`. */
+const spells = (words: ReadonlyArray<string>, whole: string): boolean =>
+  words.some((_, start) => {
+    let spelled = "";
+    for (let end = start; end < words.length && spelled.length < whole.length; end += 1)
+      spelled += words[end]!;
+    return spelled === whole;
+  });
+
+/** Whether one letter was heard wrong, left out or added. */
+const isMisheard = (heard: string, word: string): boolean => {
+  if (Math.min(heard.length, word.length) < 5 || Math.abs(heard.length - word.length) > 1)
+    return false;
+  let start = 0;
+  while (start < heard.length && heard[start] === word[start]) start += 1;
+  let end = 0;
+  while (
+    end < Math.min(heard.length, word.length) - start &&
+    heard[heard.length - 1 - end] === word[word.length - 1 - end]
+  )
+    end += 1;
+  return Math.max(heard.length, word.length) - start - end <= 1;
+};
+
+const isLike = (heard: string, word: string): boolean =>
+  heard === word ||
+  (heard.length >= 3 && word.startsWith(heard)) ||
+  (word.length >= 4 && heard.startsWith(word)) ||
+  isMisheard(heard, word);
+
+/**
+ * The thread someone names aloud, or the ones they could mean. `threads` come most recent first.
+ * A wrong thread would get the user's next request, so only a single best match is taken. A thread
+ * that was put away counts only when no open one fits.
+ */
+export function matchThread<Thread extends NamedThread>(
+  query: string,
+  threads: ReadonlyArray<Thread>,
+  /** The thread they are on, which they do not mean when another one fits as well. */
+  isCurrent: (thread: Thread) => boolean,
+): ThreadMatch<Thread> {
+  interface Known {
+    readonly thread: Thread;
+    readonly names: ReadonlyArray<ReadonlyArray<string>>;
+    readonly words: ReadonlyArray<string>;
+    readonly isTitle: boolean;
+    readonly isProject: boolean;
+  }
+  const heard = namingWords(query);
+  if (heard.length === 0) return { type: "none" };
+  const whole = joined(heard);
+  const known = threads.map((thread): Known => {
+    const project = thread.project ?? "";
+    const names = [wordsOf(thread.title), wordsOf(project)];
+    return {
+      thread,
+      names,
+      words: names.flat(),
+      isTitle: joined(namingWords(thread.title)) === whole,
+      isProject: joined(namingWords(project)) === whole,
+    };
+  });
+  const choose = (
+    found: ReadonlyArray<{ readonly thread: Thread }>,
+  ): ThreadMatch<Thread> | null => {
+    const all = found.map(({ thread }) => thread);
+    const others = all.filter((thread) => !isCurrent(thread));
+    const matches = others.length > 0 ? others : all;
+    const [first] = matches;
+    if (first === undefined) return null;
+    return matches.length === 1
+      ? { type: "match", thread: first }
+      : { type: "ambiguous", candidates: matches.slice(0, MAX_CANDIDATES) };
+  };
+  const chooseFrom = (known: ReadonlyArray<Known>): ThreadMatch<Thread> | null => {
+    const titled = known.filter(({ isTitle }) => isTitle);
+    const inProject = known.filter(({ isProject }) => isProject);
+    const [only] = titled;
+    // A project's threads often include one with the project's own name.
+    if (
+      only !== undefined &&
+      titled.length === 1 &&
+      inProject.every(({ thread }) => thread.project === only.thread.project)
+    )
+      return { type: "match", thread: only.thread };
+    return (
+      choose(known.filter(({ isTitle, isProject }) => isTitle || isProject)) ??
+      choose(
+        known.filter(
+          ({ words, names }) =>
+            heard.every((word) => words.includes(word)) ||
+            names.some((name) => spells(name, whole)),
+        ),
+      ) ??
+      choose(
+        known.filter(({ words }) =>
+          heard.every((word) => words.some((known) => isLike(word, known))),
+        ),
+      )
+    );
+  };
+  const chosen =
+    chooseFrom(known.filter(({ thread }) => !thread.settled)) ??
+    chooseFrom(known.filter(({ thread }) => thread.settled));
+  if (chosen !== null) return chosen;
+  // Only part of what they said fits, which is worth asking about but not acting on.
+  const partly = known
+    .map(({ thread, words }) => ({
+      thread,
+      count: heard.filter((word) => words.some((known) => isLike(word, known))).length,
+    }))
+    .filter(({ count, thread }) => count >= heard.length / 2 && !isCurrent(thread))
+    .toSorted(
+      (left, right) =>
+        right.count - left.count || Number(left.thread.settled) - Number(right.thread.settled),
+    )
+    .slice(0, MAX_CANDIDATES)
+    .map(({ thread }) => thread);
+  return partly.length === 0 ? { type: "none" } : { type: "ambiguous", candidates: partly };
+}

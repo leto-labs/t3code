@@ -114,12 +114,16 @@ import {
   LiveVoiceConfigureInput,
   LiveVoiceEvent,
   LiveVoicePrepareInput,
+  LiveVoiceRefreshContextInput,
+  LiveVoiceRefreshContextResult,
   LiveVoiceRpcError,
   LiveVoiceSendTextInput,
   LiveVoiceSendTextResult,
   LiveVoiceStartInput,
   LiveVoiceStartResult,
   LiveVoiceStopInput,
+  LiveVoiceSwitchThreadInput,
+  LiveVoiceSwitchThreadResult,
 } from "./liveVoice.ts";
 import {
   FilesystemGetMetadataInput,
@@ -571,6 +575,8 @@ export const WS_METHODS = {
   liveVoiceStart: "liveVoice.start",
   liveVoiceStop: "liveVoice.stop",
   liveVoiceSendText: "liveVoice.sendText",
+  liveVoiceSwitchThread: "liveVoice.switchThread",
+  liveVoiceRefreshContext: "liveVoice.refreshContext",
   liveVoiceAccountVoices: "liveVoice.accountVoices",
   liveVoiceSubscribe: "liveVoice.subscribe",
   stageGet: "stage.get",
@@ -2160,6 +2166,16 @@ const WsLiveVoiceSendTextRpc = Rpc.make(WS_METHODS.liveVoiceSendText, {
   success: LiveVoiceSendTextResult,
   error: LiveVoiceRpcFailure,
 });
+const WsLiveVoiceSwitchThreadRpc = Rpc.make(WS_METHODS.liveVoiceSwitchThread, {
+  payload: LiveVoiceSwitchThreadInput,
+  success: LiveVoiceSwitchThreadResult,
+  error: LiveVoiceRpcFailure,
+});
+const WsLiveVoiceRefreshContextRpc = Rpc.make(WS_METHODS.liveVoiceRefreshContext, {
+  payload: LiveVoiceRefreshContextInput,
+  success: LiveVoiceRefreshContextResult,
+  error: LiveVoiceRpcFailure,
+});
 const WsLiveVoiceAccountVoicesRpc = Rpc.make(WS_METHODS.liveVoiceAccountVoices, {
   payload: LiveVoiceAccountVoicesInput,
   success: LiveVoiceAccountVoicesResult,
@@ -3123,6 +3139,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsLiveVoiceStartRpc,
   WsLiveVoiceStopRpc,
   WsLiveVoiceSendTextRpc,
+  WsLiveVoiceSwitchThreadRpc,
+  WsLiveVoiceRefreshContextRpc,
   WsLiveVoiceAccountVoicesRpc,
   WsLiveVoiceSubscribeRpc,
   WsStageGetRpc,

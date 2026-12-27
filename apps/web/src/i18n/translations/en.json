@@ -347,6 +347,8 @@
   "f200311dec130fc5": [["count", "plural", { "one": ["Tried to change the Stage ", ["count"], " time"], "other": ["Tried to change the Stage ", ["count"], " times"] }]],
   "9878ee867a6031f3": [["count", "plural", { "one": ["Read the Stage ", ["count"], " time"], "other": ["Read the Stage ", ["count"], " times"] }]],
   "a771f0261ca8e7d5": [["count", "plural", { "one": ["Tried to read the Stage ", ["count"], " time"], "other": ["Tried to read the Stage ", ["count"], " times"] }]],
+  "09fa91621038c44e": [["count", "plural", { "one": ["Updated the voice call ", ["count"], " time"], "other": ["Updated the voice call ", ["count"], " times"] }]],
+  "08a0da8e64a3e109": [["count", "plural", { "one": ["Tried to update the voice call ", ["count"], " time"], "other": ["Tried to update the voice call ", ["count"], " times"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": ["Sent ", ["count"], " message"], "other": ["Sent ", ["count"], " messages"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Tried to send ", ["count"], " message"], "other": ["Tried to send ", ["count"], " messages"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Listed threads ", ["count"], " time"], "other": ["Listed threads ", ["count"], " times"] }]],
@@ -1763,6 +1765,34 @@
   "cb197fb6d57b3b22": [["status", "select", { "completed": "Arranged the Stage", "declined": "Declined to arrange the Stage", "failed": "Failed to arrange the Stage", "inProgress": "Arranging the Stage", "other": "Arranging the Stage", "stopped": "Stopped arranging the Stage" }]],
   "0731381700c575e7": [["status", "select", { "completed": "Closed part of the Stage", "declined": "Declined to close part of the Stage", "failed": "Failed to close part of the Stage", "inProgress": "Closing part of the Stage", "other": "Closing part of the Stage", "stopped": "Stopped closing part of the Stage" }]],
   "4a0da3e8c61e3589": [["status", "select", { "completed": "Read the Stage", "declined": "Declined to read the Stage", "failed": "Failed to read the Stage", "inProgress": "Reading the Stage", "other": "Reading the Stage", "stopped": "Stopped reading the Stage" }]],
+  "cbe23271d5b8843d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Switched the voice call's thread",
+        "declined": "Declined to switch the voice call's thread",
+        "failed": "Failed to switch the voice call's thread",
+        "inProgress": "Switching the voice call's thread",
+        "other": "Switching the voice call's thread",
+        "stopped": "Stopped switching the voice call's thread"
+      }
+    ]
+  ],
+  "8ed0c33a1daa968b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Refreshed the voice call's context",
+        "declined": "Declined to refresh the voice call's context",
+        "failed": "Failed to refresh the voice call's context",
+        "inProgress": "Refreshing the voice call's context",
+        "other": "Refreshing the voice call's context",
+        "stopped": "Stopped refreshing the voice call's context"
+      }
+    ]
+  ],
   "2a97245638df3df5": [["status", "select", { "completed": "Rendered an HTML page", "declined": "Declined to render an HTML page", "failed": "Failed to render an HTML page", "inProgress": "Rendering an HTML page", "other": "Rendering an HTML page", "stopped": "Stopped rendering an HTML page" }]],
   "cee760b7b971a842": [["status", "select", { "completed": "Sent a message", "declined": "Declined to send a message", "failed": "Failed to send a message", "inProgress": "Sending a message", "other": "Sending a message", "stopped": "Stopped sending a message" }]],
   "946012c2d263ccd3": "Thinking",
