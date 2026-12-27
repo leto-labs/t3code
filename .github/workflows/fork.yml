@@ -552,6 +552,9 @@ jobs:
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          elif [[ "$GITHUB_REF_NAME" == *-live-voice* ]]; then
+            gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --prerelease \
+              --title "T3 Code $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
           else
             gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --latest \
               --title "T3 Code $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"

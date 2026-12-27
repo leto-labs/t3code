@@ -116,18 +116,13 @@ Most code changes do not need an internal documentation change. Agents can read 
 
 ## Fork: models, delegation, and overrides
 
-This fork runs agents through pooled provider instances (`codex_auto`, `claude_auto`, `antigravity` — never single account instances, so pools can balance quota). Pick by the job using the approved 5-model matrix only:
-
-- **Human-read `main`/`meta` coordinator threads:** Gemini 4 Neon through `antigravity` (reserve Neon for human-read orchestration rather than hard-code implementation lanes).
-- **Implementation lanes, deep debugging, and independent reviews:** GPT Sol through `codex_auto`, or Claude Opus through `claude_auto` at `medium` or `xhigh` effort (never Opus `high`, and never Haiku or other unapproved models).
-- **Deep, open-ended research and design:** Fable.
-- **Service tier and effort selection:** Do not apply blanket Codex `ultrafast`. Defer `serviceTier` and effort tiers to `t3-fleet plan`, defaulting to `standard` when fleet headroom (`f_inf`) is below `0.75`.
+This fork runs agents through pooled provider instances (`codex_auto`, `claude_auto`, `antigravity` — never single account instances, so pools can balance quota). Defer model, effort, and `serviceTier` selection to `~/.local/share/leto-standards/models-and-tiers.md` and `t3-fleet plan` rather than hardcoding model tables here.
 
 The following fork rules override conflicting upstream guidance in this file:
 
 - **Worktrees:** Use T3-managed worktrees (`workspaceStrategy` / `t3_worktree_handoff` / `isolation: "worktree"`) rather than manual `git worktree add` (except where a fork maintenance skill explicitly manages sibling release worktrees).
 - **Verification & CI:** Local-first validation (`vp run check:changed`, targeted tests, `vp run typecheck`, `openspec validate --specs --strict`, and local release smoke tests) is authoritative; do not defer full verification to GitHub Actions CI, which is backup/artifact storage only.
-- **Model selection for verification:** Never use Haiku (or other unapproved budget models); use the free `Replay (dev)` provider or an approved model from the 5-model matrix above.
+- **Model selection for verification:** Use the free `Replay (dev)` provider or an approved model from `~/.local/share/leto-standards/models-and-tiers.md`.
 
 ## Where code lives
 
