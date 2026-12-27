@@ -154,12 +154,6 @@ interface LiveVoiceAttempt extends LiveVoiceTarget {
 
 export interface LiveVoiceCallView {
   readonly state: "starting" | "active" | "held" | "stopping";
-  /** The remote side spoke while held. */
-  readonly responseWaiting: boolean;
-  /** Hold mutes but cannot record, so what is said meanwhile is lost. */
-  readonly replayUnavailable: boolean;
-  /** What was said on hold, which plays only when asked for. */
-  readonly missedAudio: "none" | "ready" | "playing";
   /** The Codex account the call runs on, once the server says. */
   readonly providerInstanceId: ProviderInstanceId | null;
   /** The media path or the T3 connection dropped and may come back. */
@@ -176,8 +170,6 @@ export interface LiveVoicePeerEvents {
   /** The media connection cannot recover. */
   readonly onFailed: () => void;
   readonly onReconnecting: (reconnecting: boolean) => void;
-  /** Remote audio arrived while held. */
-  readonly onResponseWaiting: () => void;
 }
 
 export interface LiveVoicePlatform<Stream> {
@@ -210,12 +202,6 @@ export interface LiveVoicePlatform<Stream> {
   readonly reportDropped: (target: LiveVoiceTarget, error: string | undefined) => void;
 }
 
-/** What to ask for again, and the call that dropped, which may still look live to the server. */
-interface DroppedCall {
-  readonly request: LiveVoiceStartRequest;
-  readonly callId: string;
-}
-
 interface Entry<Stream> extends LiveVoiceTarget {
   readonly key: string;
   readonly call: LiveVoiceCall<Stream>;
@@ -223,10 +209,6 @@ interface Entry<Stream> extends LiveVoiceTarget {
   callId: string | null;
   /** The server state has shown this call, so its absence now means it ended. */
   seen: boolean;
-  responseWaiting: boolean;
-  replayUnavailable: boolean;
-  missedAudio: LiveVoiceCallView["missedAudio"];
-  readonly request: LiveVoiceStartRequest;
   providerInstanceId: ProviderInstanceId | null;
   peerReconnecting: boolean;
   handoffConfig: LiveVoiceHandoffConfig | undefined;
@@ -252,15 +234,16 @@ export const liveVoiceKey = (environmentId: EnvironmentId, threadId: ThreadId): 
  * Calls this client owns, kept outside any view so they survive navigation.
  * In each environment one call has the microphone and speaker; the others are held.
  */
-export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stream>) {
+export function createLiveVoiceRegistry<Stream>(
+  platform: LiveVoicePlatform<Stream>,
+  dropped = new Map<string, string>(),
+) {
   const entries = new Map<string, Entry<Stream>>();
   const followers = new Map<EnvironmentId, () => void>();
   const serverStates = new Map<EnvironmentId, LiveVoiceServerState>();
   const linkDown = new Set<EnvironmentId>();
   const listeners = new Set<() => void>();
   const levelListeners = new Map<string, Set<() => void>>();
-  /** Calls that dropped and were not rejoined or dismissed. */
-  let dropped: ReadonlyMap<string, DroppedCall> = new Map();
   /** Attempt ids of typed messages that failed, by their thread and text. */
   const unconfirmedTexts = new Map<string, string>();
   let snapshot: ReadonlyMap<string, LiveVoiceCallView> = new Map();
@@ -268,9 +251,6 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
   const viewOf = (entry: Entry<Stream>): LiveVoiceCallView => {
     const next: LiveVoiceCallView = {
       state: entry.state,
-      responseWaiting: entry.responseWaiting,
-      replayUnavailable: entry.replayUnavailable,
-      missedAudio: entry.missedAudio,
       providerInstanceId: entry.providerInstanceId,
       reconnecting: entry.peerReconnecting || linkDown.has(entry.environmentId),
     };
@@ -278,9 +258,6 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
     if (
       previous !== null &&
       previous.state === next.state &&
-      previous.responseWaiting === next.responseWaiting &&
-      previous.replayUnavailable === next.replayUnavailable &&
-      previous.missedAudio === next.missedAudio &&
       previous.providerInstanceId === next.providerInstanceId &&
       previous.reconnecting === next.reconnecting
     )
@@ -343,24 +320,9 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
     publish();
   };
 
-  const setDropped = (key: string, call: DroppedCall | null) => {
-    if (call === null && !dropped.has(key)) return;
-    const next = new Map(dropped);
-    if (call === null) next.delete(key);
-    else next.set(key, call);
-    dropped = next;
-  };
-
-  /** Ends a call nobody ended, which its thread then offers to rejoin. */
   const drop = (entry: Entry<Stream>, callId: string, error?: string) => {
     if (entries.get(entry.key) !== entry) return;
-    const { handoffConfig, request } = entry;
-    // The draft became a thread when the call started.
-    const { ensureThread: _, ...again } = request;
-    setDropped(entry.key, {
-      callId,
-      request: { ...again, ...(handoffConfig === undefined ? {} : { handoffConfig }) },
-    });
+    dropped.set(entry.key, callId);
     remove(entry);
     void entry.call.stop(true);
     platform.reportDropped({ environmentId: entry.environmentId, threadId: entry.threadId }, error);
@@ -368,19 +330,14 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
 
   const hold = (entry: Entry<Stream>) => {
     if (entry.state === "held") return;
-    entry.missedAudio = "none";
-    entry.replayUnavailable = !entry.call.hold();
+    entry.call.hold();
     if (entry.state === "active") entry.state = "held";
     syncMeter(entry);
   };
 
   const release = (entry: Entry<Stream>) => {
-    if (entry.state === "held") {
-      entry.state = "active";
-      entry.missedAudio = entry.call.resume() ? "ready" : "none";
-    } else entry.call.resume();
-    entry.responseWaiting = false;
-    entry.replayUnavailable = false;
+    if (entry.state === "held") entry.state = "active";
+    entry.call.resume();
     syncMeter(entry);
   };
 
@@ -399,7 +356,6 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
       if (!handoff.done || handoff.text === "" || handoff.deliveredByServer === true) continue;
       if (entry.delivered.has(handoffId)) continue;
       entry.delivered.add(handoffId);
-      // A held call answers into its hold buffer, so a check-in is not lost.
       for (const frame of encodeHandoffResult(handoffId, handoff.text))
         entry.call.sendRealtimeEvent(frame);
     }
@@ -490,7 +446,7 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
     const entry = entryFor(target);
     if (entry === undefined) return;
     // Someone who ends a call while it reconnects does not want it back.
-    setDropped(entry.key, null);
+    dropped.delete(entry.key);
     entry.state = "stopping";
     syncMeter(entry);
     publish();
@@ -498,7 +454,7 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
     remove(entry);
   };
 
-  const start = async (request: LiveVoiceStartRequest, rejoinOf?: string): Promise<void> => {
+  const start = async (request: LiveVoiceStartRequest): Promise<void> => {
     const target = { environmentId: request.environmentId, threadId: request.threadId };
     const key = liveVoiceKey(request.environmentId, request.threadId);
     const existing = entries.get(key);
@@ -523,20 +479,32 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
             entry.peerReconnecting = reconnecting;
             publish();
           },
-          onResponseWaiting: () => {
-            if (entry.state !== "held" || entry.responseWaiting) return;
-            entry.responseWaiting = true;
-            publish();
-          },
         }),
-      start: (offerSdp) => {
+      start: async (offerSdp) => {
         const handoffConfig = entry.handoffConfig;
         entry.sentConfig = handoffConfig === undefined ? null : JSON.stringify(handoffConfig);
-        return platform.start(attempt, {
+        const input = {
           offerSdp,
-          ...(rejoinOf === undefined ? {} : { rejoinOf }),
           ...(handoffConfig === undefined ? {} : { handoffConfig }),
-        });
+        };
+        const rejoinOf = dropped.get(key);
+        if (rejoinOf === undefined) return platform.start(attempt, input);
+        try {
+          return await platform.start(attempt, { ...input, rejoinOf });
+        } catch (error) {
+          const otherCall = serverStates.get(target.environmentId)?.calls.get(target.threadId);
+          const message =
+            error && typeof error === "object" && "message" in error ? error.message : "";
+          // A recovery refused because someone else is on this thread must never replace their call.
+          if (
+            (otherCall && otherCall.callId !== rejoinOf && otherCall.status !== "closed") ||
+            String(message).includes("on a call on another device") ||
+            entry.state === "stopping" ||
+            entries.get(key) !== entry
+          )
+            throw error;
+          return platform.start(attempt, input);
+        }
       },
       stop: (dropped) => platform.stop(dropped ? { ...attempt, dropped } : attempt),
     });
@@ -547,10 +515,6 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
       state: "starting",
       callId: null,
       seen: false,
-      responseWaiting: false,
-      replayUnavailable: false,
-      missedAudio: "none",
-      request,
       providerInstanceId: null,
       peerReconnecting: false,
       handoffConfig: request.handoffConfig,
@@ -574,8 +538,7 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
       throw error;
     }
     if (entries.get(key) !== entry) return;
-    // Until here, a dropped call could still be rejoined with another try.
-    setDropped(key, null);
+    dropped.delete(key);
     // Another call may have taken focus while this one connected.
     const foreground = !Array.from(entries.values()).some(
       (other) =>
@@ -592,9 +555,9 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
   };
 
   return {
-    start: (request: LiveVoiceStartRequest): Promise<void> => start(request),
+    start,
     stop,
-    /** Holding keeps the call connected and records what the other side says. */
+    /** Holding keeps the call connected while muting both directions. */
     setHeld: (target: LiveVoiceTarget, held: boolean): void => {
       const entry = entryFor(target);
       if (entry === undefined || entry.state === "starting" || entry.state === "stopping") return;
@@ -602,43 +565,9 @@ export function createLiveVoiceRegistry<Stream>(platform: LiveVoicePlatform<Stre
       hold(entry);
       publish();
     },
-    /** Plays what was said on hold beside the live call, whose microphone stays open. */
-    playMissed: async (target: LiveVoiceTarget): Promise<void> => {
-      const entry = entryFor(target);
-      if (entry?.missedAudio !== "ready") return;
-      entry.missedAudio = "playing";
-      publish();
-      await entry.call.playMissed().catch(() => undefined);
-      // A hold ends it early, and the next resume offers what is left.
-      if (entry.missedAudio !== "playing") return;
-      entry.missedAudio = "none";
-      publish();
-    },
-    dismissMissed: (target: LiveVoiceTarget): void => {
-      const entry = entryFor(target);
-      if (entry === undefined || entry.missedAudio === "none") return;
-      entry.missedAudio = "none";
-      entry.call.dismissMissed();
-      publish();
-    },
-    /** Calls that ended without anyone ending them, by thread. */
-    getDropped: (): ReadonlyMap<string, DroppedCall> => dropped,
-    /** Calls again the way a dropped call was started. The offer stays until that works. */
-    rejoin: async (target: LiveVoiceTarget): Promise<void> => {
-      const call = dropped.get(liveVoiceKey(target.environmentId, target.threadId));
-      if (call !== undefined) await start(call.request, call.callId);
-    },
-    dismissDropped: (target: LiveVoiceTarget): void => {
-      setDropped(liveVoiceKey(target.environmentId, target.threadId), null);
-      publish();
-    },
     /** Settings the next handoff snapshots; a running handoff keeps its own. */
     configure: (target: LiveVoiceTarget, config: LiveVoiceHandoffConfig): void => {
       const key = liveVoiceKey(target.environmentId, target.threadId);
-      const left = dropped.get(key);
-      // A rejoined call must not hand over with permissions that were tightened since it dropped.
-      if (left !== undefined)
-        setDropped(key, { ...left, request: { ...left.request, handoffConfig: config } });
       const entry = entries.get(key);
       if (entry === undefined) return;
       entry.handoffConfig = config;

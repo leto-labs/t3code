@@ -1,3 +1,11 @@
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import { getCloudSpeechKeys } from "@t3tools/client-runtime/voice-input";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
+import { useCloudRead } from "./CloudVoiceConfiguration";
+import { ReadAloudKeyDialog } from "./ReadAloudKeyDialog";
 import {
   liveVoiceAccountAudit,
   liveVoiceAccounts,
@@ -62,7 +70,13 @@ function AccountVoiceRow() {
     settings,
   );
   const [first] = accounts;
-  const inUse = new Set(Array.from(calls.values(), ({ providerInstanceId }) => providerInstanceId));
+  const inUse = new Set(
+    Array.from(calls).flatMap(([key, call]) =>
+      key.startsWith(`${environment?.environmentId}:`) && call.state !== "stopping"
+        ? [call.providerInstanceId]
+        : [],
+    ),
+  );
   return (
     <SettingsRow
       {...setting("live-voice-account-voice")}
@@ -122,9 +136,22 @@ function AccountVoiceRow() {
                 key={account.providerInstanceId}
                 className="flex items-baseline justify-between gap-3"
               >
-                <dt className="min-w-0 truncate text-muted-foreground">
-                  {names.get(account.providerInstanceId) ?? account.providerInstanceId}
-                  {inUse.has(account.providerInstanceId) ? ` · ${gt`On a call`}` : null}
+                <dt className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+                  {inUse.has(account.providerInstanceId) ? (
+                    <SharedTooltipTrigger
+                      render={
+                        <span
+                          role="img"
+                          aria-label={gt`Active voice call`}
+                          className="size-1.5 shrink-0 rounded-full bg-success/80 forced-colors:border-2"
+                        />
+                      }
+                      label={gt`Active voice call`}
+                    />
+                  ) : null}
+                  <span className="truncate">
+                    {names.get(account.providerInstanceId) ?? account.providerInstanceId}
+                  </span>
                 </dt>
                 <dd className="shrink-0">{liveVoiceSavedVoiceLabel(account, m)}</dd>
               </div>
@@ -268,6 +295,72 @@ function RequestedModelRow() {
   );
 }
 
+function ViewportRoutingRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const { environment } = useSettingsScope();
+  const enabled = useScopedSettings((settings) => settings.liveVoiceDecisionsEnabled);
+  const updateSettings = useUpdateScopedSettings();
+  const id = environment?.environmentId ?? null;
+  const connection = Option.getOrNull(usePreparedConnection(id));
+  const canSpeak = useEnvironmentScope(id, AuthOrchestrationOperateScope);
+  const canManageKey =
+    useEnvironmentScope(id, AuthSettingsWriteScope) &&
+    !isManagedSettingPath(
+      environment?.serverConfig?.managedPolicy,
+      "cloudSpeechCredentials.openai",
+    );
+  const [presence, refresh] = useCloudRead(canSpeak ? connection : null, getCloudSpeechKeys);
+  const saved = AsyncResult.isSuccess(presence) ? presence.value?.openai : undefined;
+  const [editing, setEditing] = useState(false);
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["liveVoiceDecisionsEnabled"]}
+      {...setting("live-voice-viewport-routing")}
+      description={gt`Send spoken requests and Stage context to OpenAI so simple changes can happen without an agent turn.`}
+      control={
+        <Switch
+          aria-label={gt`Fast viewport routing (gpt-6-luna)`}
+          checked={enabled}
+          onCheckedChange={(checked) => updateSettings({ liveVoiceDecisionsEnabled: checked })}
+        />
+      }
+    >
+      {environment !== null ? (
+        <div className="flex items-center justify-between gap-2 pb-3.5 text-xs text-muted-foreground">
+          <span>
+            {saved === true
+              ? gt`Uses your saved OpenAI API key`
+              : saved === false
+                ? gt`An OpenAI API key is required`
+                : null}
+          </span>
+          {connection && canSpeak && canManageKey ? (
+            <Button type="button" size="xs" variant="outline" onClick={() => setEditing(true)}>
+              {saved === false ? gt`Add OpenAI key` : gt`Manage OpenAI key`}
+            </Button>
+          ) : null}
+          {editing ? (
+            <ReadAloudKeyDialog
+              key={id}
+              environment={environment}
+              provider="openai"
+              active
+              purpose="viewport"
+              onEnable={() => {}}
+              close={() => {
+                setEditing(false);
+                refresh();
+              }}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </SettingsRow>
+  );
+}
+
 /** Realtime calls on a thread, beside the dictation and read aloud settings. */
 export function LiveVoiceSettingsSection() {
   const gt = useGT();
@@ -294,6 +387,7 @@ export function LiveVoiceSettingsSection() {
           <AccountRow />
           <AccountVoiceRow />
           <RequestedModelRow />
+          <ViewportRoutingRow />
         </>
       ) : null}
     </SettingsSection>

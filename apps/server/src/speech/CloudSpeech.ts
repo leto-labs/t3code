@@ -308,6 +308,10 @@ export class CloudSpeech extends Context.Service<
       model?: string | undefined,
       encoding?: SpeechAudioEncoding | "m4a",
     ) => Effect.Effect<string, CloudSpeechError | SpeechInvalidAudioError | ServerSettingsError>;
+    /** The saved key, for requests to the same provider that are not speech. A vault is asked anew. */
+    readonly apiKey: (
+      provider: CloudSpeechProvider,
+    ) => Effect.Effect<Redacted.Redacted<string>, CloudSpeechError | ServerSettingsError>;
   }
 >()("t3/speech/CloudSpeech") {}
 
@@ -326,8 +330,7 @@ export const layer = Layer.effect(
       failure: (reason: "missing-key" | "unreadable-key", cause?: unknown) => E,
     ) {
       if (!source) return yield* Effect.fail(failure("missing-key"));
-      if (isSecretReference(source)) yield* resolver.invalidate([source]);
-      const key = yield* requireSettingsSecret(resolver, source).pipe(
+      const key = yield* requireSettingsSecret(resolver, source, { fresh: true }).pipe(
         Effect.mapError((cause) => failure("unreadable-key", cause)),
       );
       if (!isApiKey(key)) return yield* Effect.fail(failure("unreadable-key"));
@@ -971,6 +974,21 @@ export const layer = Layer.effect(
           ),
         ),
     );
-    return CloudSpeech.of({ configured, models, setKey, transcribe, synthesisModels, stream });
+    const apiKey = Effect.fn("CloudSpeech.apiKey")(function* (provider: CloudSpeechProvider) {
+      const key = yield* resolveKey(
+        (yield* credentials)[provider],
+        (reason, cause) => new CloudSpeechError({ provider, reason, cause }),
+      );
+      return Redacted.make(key);
+    });
+    return CloudSpeech.of({
+      configured,
+      models,
+      setKey,
+      transcribe,
+      apiKey,
+      synthesisModels,
+      stream,
+    });
   }),
 );

@@ -8,21 +8,20 @@ Press the phone button beside the microphone in the composer. It works on any th
 
 What you both say is saved in the thread once. When you ask for work, your words become the message the agent answers, with the model and permissions the composer shows. The call tells you the result, even while your phone is locked. In a phone's browser that works as long as the phone keeps the call itself alive. The Android app keeps it going, see [On Android](#on-android).
 
-**Hold** mutes your microphone and the speaker. **Resume** turns both back on right away. If the call said something meanwhile, **Play missed audio** plays it when you want, and you can keep talking. Starting a second call holds the first one.
+**Hold** mutes your microphone and the call’s audio while keeping it connected. **Resume** restores both and continues from that moment. Starting a second call on the same environment holds the first one.
 
-If a call drops, for example because the phone locked, press **Rejoin** to go on where you left off.
+If a call drops, press **Call** on the same thread. T3 tries to recover the previous call and read any result you missed.
 
 ## On Android
 
 A call goes on when you lock the phone or switch to another app. Its notification has **Hold**, **Resume** and **End call**, also on the lock screen, and a bar at the top of T3 Code shows the call from every screen. Swiping T3 Code away from your recent apps ends the call.
 
-When a phone call or another app takes the audio, the call goes on hold until you press **Resume**. If a call drops, the bar offers **Rejoin**. The call then repeats a result it told you right before the drop.
+When a phone call or another app takes the audio, the call goes on hold until you press **Resume**. If it disconnects, open its thread and press **Call** again.
 
 A few things differ from web and desktop:
 
 - You can be on one call at a time.
 - Send a new thread's first message before you call from it.
-- What is said while the call is on hold can't be played later.
 - What you type goes to the thread's agent, not to the call.
 
 ## Type during a call
@@ -34,10 +33,17 @@ On web and desktop:
 
 While a call is on hold, and after it ends, everything you send goes to the agent.
 
+## Use the Stage during a call
+
+Ask the call to show a file, highlight a range, or open a diff. The Stage beside the chat can hold up to three resizable panes on web and desktop. On narrow windows and on Android, use the Stage tabs to switch items in a single pane. On Android, tap **Stage** to open existing items. Closing the sheet keeps the Stage open on your other devices. On web and desktop, select lines in a file before asking a question about them.
+
+Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls stay at the bottom of the workspace. Press **Show chat** to return to the split view.
+
 ## Settings
 
 Open **Settings → Voice → Live voice** to turn calls off or choose:
 
 - **Account**: **Automatic** prefers a Codex Auto pool and uses the account with the most room left. To see which account it picked, point at the call's status above the composer, or on Android look at the bar at the top.
-- **Account voice**: Shows the voice you hear. Codex takes it from the ChatGPT account the call runs on, so change it in ChatGPT, then start a new call. If the accounts a call can use have different voices, the settings list each one so you can align them.
+- **Account voice**: Shows the voice you hear. Codex takes it from the ChatGPT account the call runs on, so change it in ChatGPT, then start a new call. If the accounts a call can use have different voices, the settings list each one so you can align them. A green dot marks the seat in use.
 - **Requested model**: Leave it on **Codex default** unless you want to try another one. Codex does not say which model it ends up using.
+- **Fast viewport routing (gpt-6-luna)** lets simple spoken Stage changes happen without waiting for an agent turn. It sends the request and Stage context to OpenAI’s Decisions API and uses the environment’s saved OpenAI API key. You can manage that shared key here.

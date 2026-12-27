@@ -8,7 +8,6 @@ import {
   type LiveVoicePlatform,
   type LiveVoiceServerCall,
   type LiveVoiceStartRequest,
-  type LiveVoiceTarget,
 } from "@t3tools/client-runtime/live-voice";
 import { createLiveVoiceEnvironmentAtoms } from "@t3tools/client-runtime/state/live-voice";
 import { READ_ALOUD_LEVEL_INTERVAL_MS, smoothReadAloudLevel } from "@t3tools/shared/read-aloud";
@@ -113,17 +112,12 @@ const platform: LiveVoicePlatform<MediaStream> = {
       stopLink();
     };
   },
-  // The composer offers this too, but the thread may not be open.
-  reportDropped: (target, error) => {
+  reportDropped: (_target, error) => {
     void getMessages().then((m) =>
       toastManager.add({
         type: "error",
         title: m(msg("The voice call dropped")),
         ...(error === undefined ? {} : { description: error }),
-        actionProps: {
-          children: m(msg({ context: "verb, goes back into a dropped voice call" })`Rejoin`),
-          onClick: () => rejoinLiveVoiceCall(target),
-        },
       }),
     );
   },
@@ -144,22 +138,6 @@ const reportStartFailure = async (error: unknown) => {
 
 export function startLiveVoiceCall(request: LiveVoiceStartRequest): void {
   void liveVoiceCalls.start(request).catch(reportStartFailure);
-}
-
-export function rejoinLiveVoiceCall(target: LiveVoiceTarget): void {
-  void liveVoiceCalls.rejoin(target).catch(reportStartFailure);
-}
-
-/** Whether this client's call on the thread dropped and can be rejoined. */
-export function useLiveVoiceDropped(
-  environmentId: EnvironmentId,
-  threadId: ThreadId | null,
-): boolean {
-  return useSyncExternalStore(
-    liveVoiceCalls.subscribe,
-    () =>
-      threadId !== null && liveVoiceCalls.getDropped().has(liveVoiceKey(environmentId, threadId)),
-  );
 }
 
 export function useLiveVoiceCall(

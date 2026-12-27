@@ -23,16 +23,8 @@ export interface LiveVoicePeer<Stream> {
   }) => Promise<void>;
   /** Queued until the provider's data channel opens. */
   readonly sendRealtimeEvent: (message: string) => void;
-  /** Silences the speaker and records remote audio; false when it cannot be played later. */
-  readonly hold: () => boolean;
-  /** Goes live at once and plays nothing else; true when something was said on hold. */
-  readonly resume: () => boolean;
-  /**
-   * Plays what was said on hold, giving way whenever the other side talks. Resolves when it ends;
-   * a hold or a dismissal ends it early, and only the hold keeps the rest.
-   */
-  readonly playMissed: () => Promise<void>;
-  readonly dismissMissed: () => void;
+  readonly hold: () => void;
+  readonly resume: () => void;
   readonly close: () => void;
 }
 
@@ -119,27 +111,17 @@ export class LiveVoiceCall<Stream> {
     for (const track of this.media?.tracks ?? []) track.enabled = !this.held;
   }
 
-  /** Mutes both directions while the transport stays up; returns whether audio is buffered. */
-  hold(): boolean {
+  hold(): void {
     this.held = true;
     this.applyMicrophone();
-    return this.peer?.hold() ?? false;
+    this.peer?.hold();
   }
 
-  /** Opens the microphone and speaker at once; returns whether speech was missed on hold. */
-  resume(): boolean {
-    if (!this.held) return false;
+  resume(): void {
+    if (!this.held) return;
     this.held = false;
     this.applyMicrophone();
-    return this.peer?.resume() ?? false;
-  }
-
-  async playMissed(): Promise<void> {
-    await this.peer?.playMissed();
-  }
-
-  dismissMissed(): void {
-    this.peer?.dismissMissed();
+    this.peer?.resume();
   }
 
   sendRealtimeEvent(message: string): void {

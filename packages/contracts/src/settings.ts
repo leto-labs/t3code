@@ -1732,6 +1732,11 @@ export const ServerSettings = Schema.Struct({
   liveVoiceModel: Schema.NullOr(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /**
+   * Has OpenAI's Decisions API answer requests that only move the Stage, on the OpenAI key saved
+   * for speech. It sends OpenAI the request and the names of what is open.
+   */
+  liveVoiceDecisionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 
   projectSettingsOverrides: Schema.Record(
     ProjectId,
@@ -2537,6 +2542,7 @@ export const ServerSettingsPatch = Schema.Struct({
   liveVoiceEnabled: Schema.optionalKey(Schema.Boolean),
   liveVoiceProviderInstanceId: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
   liveVoiceModel: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  liveVoiceDecisionsEnabled: Schema.optionalKey(Schema.Boolean),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(
