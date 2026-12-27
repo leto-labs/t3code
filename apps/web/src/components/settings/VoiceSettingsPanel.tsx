@@ -1583,6 +1583,7 @@ export function VoiceSettingsPanel() {
               "live-voice-account-voice": "live-voice-enabled",
               "live-voice-account": "live-voice-enabled",
               "live-voice-model": "live-voice-enabled",
+              "live-voice-viewport-routing": "live-voice-enabled",
             }
           : {}),
       }}

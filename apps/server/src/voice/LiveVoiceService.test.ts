@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -41,6 +42,8 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import type * as Types from "effect/Types";
@@ -54,10 +57,15 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SecretResolver from "../secrets/SecretResolver.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as CloudSpeech from "../speech/CloudSpeech.ts";
+import * as StageService from "../stage/StageService.ts";
+import * as HtmlRenderOwners from "../htmlRender/HtmlRenderOwners.ts";
 import * as Calls from "../../testkit/story/Calls.ts";
 import * as StubAdapter from "../../testkit/story/StubAdapter.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
 import * as LiveVoiceService from "./LiveVoiceService.ts";
 
 const threadId = ThreadId.make("thread-voice");
@@ -116,6 +124,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
     steerReads: { failed: 0, until: 0 },
   };
   const steered = yield* Queue.unbounded<string>();
+  const steers: Array<ProviderAdapter.ProviderAdapterSteerInput> = [];
   const lateSteer = yield* Deferred.make<void>();
   const opened: Array<ProviderAdapter.ProviderAdapterOpenSessionInput> = [];
   const starts: Array<Parameters<ProviderAdapter.ProviderAdapterRealtime["start"]>[0]> = [];
@@ -236,6 +245,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
                     }),
                   ).pipe(Effect.asVoid),
                 steerTurn: Effect.fn("LiveVoiceTest.steerTurn")(function* (turn) {
+                  steers.push(turn);
                   yield* Queue.offer(steered, turn.message.text);
                   if (script.steer === "declines late") yield* Deferred.await(lateSteer);
                   if (script.steer.startsWith("declines")) {
@@ -381,6 +391,27 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
         ),
     } satisfies ProviderAdapter.ProviderAdapter["Service"];
   });
+  /** What OpenAI answers a request that was handed over, once a test has turned decisions on. */
+  const openai = {
+    asked: 0,
+    reply: (): Effect.Effect<Response> => Effect.succeed(new Response(null, { status: 500 })),
+  };
+  const layerDecisions = LiveVoiceDecisions.layer.pipe(
+    Layer.provide(CloudSpeech.layer),
+    Layer.provide(SecretResolver.layer),
+    Layer.provide(
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.suspend(() => {
+            openai.asked += 1;
+            return openai.reply();
+          }).pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response))),
+        ),
+      ),
+    ),
+    Layer.provide(NodeServices.layer),
+  );
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerServerSettings = ServerSettings.layerTest({
     promptSuggestionsEnabled: false,
@@ -397,6 +428,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
   }).pipe(Layer.orDie);
   const runtime = yield* Layer.build(
     LiveVoiceService.layer.pipe(
+      Layer.provide(layerDecisions),
       Layer.provide(
         Layer.effect(
           ThreadManagementService.ThreadManagementService,
@@ -472,6 +504,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
           },
         ),
       ),
+      Layer.provideMerge(HtmlRenderOwners.layer),
       Layer.provideMerge(layerServerSettings),
       Layer.provideMerge(layerDatabase),
       Layer.provide(NodeCrypto.layer),
@@ -484,6 +517,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
   const settings = Context.get(runtime, ServerSettings.ServerSettingsService);
   const effectOutbox = Context.get(runtime, EffectOutbox.EffectOutboxV2);
   const sql = Context.get(runtime, SqlClient.SqlClient);
+  yield* Context.get(runtime, HtmlRenderOwners.HtmlRenderOwners).record(threadId, "p1");
   yield* orchestrator.dispatch({
     type: "thread.create",
     commandId: CommandId.make("create-voice-thread"),
@@ -548,6 +582,24 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
     service: Context.get(runtime, LiveVoiceService.LiveVoiceService),
     realtime,
     settings,
+    stage: Context.get(runtime, StageService.StageService),
+    openai,
+    /** Has OpenAI choose this Stage change for every request, and say if the agent is needed. */
+    decide: Effect.fnUntraced(function* (choice: string, agentProbability: number) {
+      yield* settings.updateSettings({
+        liveVoiceDecisionsEnabled: true,
+        cloudSpeechCredentials: { openai: "sk-test" },
+      });
+      openai.reply = () =>
+        Effect.succeed(
+          Response.json({
+            answers: [
+              { type: "choice", name: "viewport_action", choice, confidence: 0.95 },
+              { type: "predicate", name: "needs_coding_agent", probability: agentProbability },
+            ],
+          }),
+        );
+    }),
     opened,
     failingOpens,
     /** Changes which account the pool ranks best. */
@@ -561,6 +613,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
     effectOutbox,
     sql,
     steered,
+    steers,
     /** Waits until a turn has ended, whatever its status. */
     awaitTurnEnd,
     /** Answers a steer that `declines late` or `reads late`. */
@@ -1093,6 +1146,183 @@ it.effect("speaks a handoff's result with no client listening", () =>
       lane: "speech",
       text: "About the user's request “Run the tests”: The tests pass.",
     });
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a request that only moves the Stage does so at once and never becomes a turn", () =>
+  Effect.gen(function* () {
+    const { service, stage, decide, ask, appended, conversation, orchestrator, openai, emit } =
+      yield* makeHarness;
+    yield* stage.show(threadId, { kind: "diff" });
+    yield* decide("layout_stage", 0.1);
+    const { events } = yield* collect(service);
+    yield* service.start({ ...attempt, offerSdp });
+    // Permissions are for turns, and this starts none.
+    yield* service.configure({ threadId, handoffConfig: handoffConfig("codex", "full-access") });
+    yield* ask("handoff-1", "Maximize the code");
+    assert.equal(yield* handoffResult(events), "The Stage fills the screen now.");
+    assert.equal((yield* stage.get(threadId)).layout, "stage");
+    assert.deepEqual(yield* Queue.take(appended), {
+      lane: "speech",
+      text: "About the user's request “Maximize the code”: The Stage fills the screen now.",
+    });
+    assert.deepEqual(yield* conversation, [["user", "Maximize the code", false]]);
+    const { runs, thread } = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual([runs, thread.runtimeMode], [[], "approval-required"]);
+
+    // Codex took the words, but a call that drops now may not have played them. The next one says
+    // them, as it does with any result, and moves nothing.
+    const drop = emit({
+      type: "closed",
+      threadId: nativeThreadId,
+      reason: "transport_closed",
+    }).pipe(
+      Effect.andThen(
+        takeUntil(events, (event) => event.type === "status" && event.status === "closed"),
+      ),
+    );
+    yield* stage.setLayout(threadId, { layout: "split" });
+    yield* drop;
+    yield* service.start({ ...secondAttempt, offerSdp });
+    assert.include(
+      (yield* Queue.take(appended)).text,
+      "“Maximize the code”: The Stage fills the screen now.",
+    );
+    yield* handoffResult(events);
+    assert.equal((yield* stage.get(threadId)).layout, "split");
+    assert.equal(openai.asked, 1);
+
+    // Long since played.
+    yield* TestClock.adjust("2 minutes");
+    yield* drop;
+    yield* service.start({ ...attempt, offerSdp });
+    yield* ask("handoff-2", "Maximize it again");
+    assert.include((yield* Queue.take(appended)).text, "“Maximize it again”");
+    assert.equal(openai.asked, 2);
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "the next call confirms a Stage change that a drop cut off, without making it again",
+  () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const { service, stage, decide, ask, appended, conversation, orchestrator, openai, emit } =
+        harness;
+      const { realtime } = harness;
+      yield* stage.show(threadId, { kind: "diff" });
+      yield* decide("layout_stage", 0.1);
+      const { events } = yield* collect(service);
+      yield* service.start({ ...attempt, offerSdp });
+      // The call drops while Codex is still being given the words to say.
+      const { appendSpeech } = realtime;
+      const saying = yield* Deferred.make<void>();
+      realtime.appendSpeech = () =>
+        Deferred.succeed(saying, undefined).pipe(Effect.andThen(Effect.never));
+      yield* ask("handoff-1", "Maximize the code");
+      yield* Deferred.await(saying);
+      assert.equal((yield* stage.get(threadId)).layout, "stage");
+      yield* emit({ type: "closed", threadId: nativeThreadId, reason: "transport_closed" });
+      yield* takeUntil(events, (event) => event.type === "status" && event.status === "closed");
+
+      yield* stage.setLayout(threadId, { layout: "split" });
+      realtime.appendSpeech = appendSpeech!;
+      yield* service.start({ ...secondAttempt, offerSdp });
+      assert.include(
+        (yield* Queue.take(appended)).text,
+        "“Maximize the code”: The Stage fills the screen now.",
+      );
+      assert.equal((yield* stage.get(threadId)).layout, "split");
+      assert.equal(openai.asked, 1);
+      assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runs, []);
+      assert.deepEqual(yield* conversation, [["user", "Maximize the code", false]]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("a request that also needs the agent moves the Stage once and shows the agent", () =>
+  Effect.gen(function* () {
+    const { service, stage, decide, ask, appended, sent, holdTurns, emit, openai, eventSink } =
+      yield* makeHarness;
+    const { events } = yield* collect(service);
+    yield* stage.show(threadId, { kind: "diff" });
+    yield* stage.show(threadId, { kind: "html", artifactId: "p1", title: "Plan", pane: "new" });
+    yield* decide("focus_pane_1", 0.25);
+    yield* service.start({ ...attempt, offerSdp });
+    const release = yield* holdTurns;
+    yield* ask("handoff-1", "Go to the diff and run the tests");
+    yield* eventSink.stream({ threadId, eventType: "provider-turn.updated" }).pipe(
+      Stream.takeUntil(
+        ({ event }) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      ),
+      Stream.runDrain,
+    );
+    assert.equal((yield* stage.get(threadId)).activePane, 1);
+
+    // The user goes back, then the call drops. The next one owes the result, not the move.
+    yield* stage.setLayout(threadId, { activePane: 2 });
+    yield* emit({ type: "closed", threadId: nativeThreadId, reason: "transport_closed" });
+    yield* takeUntil(events, (event) => event.type === "status" && event.status === "closed");
+    yield* service.start({ ...secondAttempt, offerSdp });
+    yield* release;
+    assert.equal(yield* handoffResult(events), "The tests pass.");
+    assert.include((yield* Queue.take(appended)).text, "The tests pass.");
+    assert.equal((yield* stage.get(threadId)).activePane, 2);
+    assert.equal(openai.asked, 1);
+
+    assert.lengthOf(sent, 1);
+    // The agent reads what is on screen beside the prompt, which stays the user's own words.
+    assert.equal(sent[0]!.message.text, "Go to the diff and run the tests");
+    assert.deepEqual(
+      sent[0]!.appContext?.map(({ key }) => key),
+      ["t3_stage"],
+    );
+    assert.include(sent[0]!.appContext?.[0]?.text, "Pane 1 (focused): the diff");
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["OpenAI fails", "the Stage has changed meanwhile", "decisions are off"] as const)(
+  "the agent gets the whole request when %s",
+  (why) =>
+    Effect.gen(function* () {
+      const { service, stage, settings, decide, ask, appended, sent, openai } = yield* makeHarness;
+      yield* stage.show(threadId, { kind: "diff" });
+      yield* decide("focus_item:diff", 0);
+      if (why === "decisions are off")
+        yield* settings.updateSettings({ liveVoiceDecisionsEnabled: false });
+      if (why === "OpenAI fails")
+        openai.reply = () => Effect.succeed(new Response(null, { status: 500 }));
+      if (why === "the Stage has changed meanwhile") {
+        const { reply } = openai;
+        openai.reply = () =>
+          stage.close(threadId, { all: true }).pipe(Effect.orDie, Effect.andThen(reply()));
+      }
+      yield* service.start({ ...attempt, offerSdp });
+      yield* ask("handoff-1", "Back to the diff");
+      assert.include((yield* Queue.take(appended)).text, "The tests pass.");
+      assert.equal(sent[0]?.message.text, "Back to the diff");
+      assert.equal(openai.asked, why === "decisions are off" ? 0 : 1);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("a turn and a steer say what is on the Stage, and nothing once it is empty", () =>
+  Effect.gen(function* () {
+    const { stage, sent, steers, steered, type, steer, holdTurns } = yield* makeHarness;
+    yield* stage.show(threadId, { kind: "diff" });
+    yield* stage.close(threadId, { all: true });
+    yield* type("Run the tests");
+    assert.notProperty(sent[0], "appContext");
+
+    yield* stage.show(threadId, { kind: "diff" });
+    const release = yield* holdTurns;
+    yield* type("And lint", "running");
+    yield* stage.show(threadId, { kind: "html", artifactId: "p1", title: "Plan" });
+    yield* steer("Only the server");
+    yield* Queue.take(steered);
+    const notes = [sent[1], steers[0]].map((input) => input?.appContext?.map(({ text }) => text));
+    assert.include(notes[0]?.join(), "Pane 1: the diff");
+    assert.include(notes[1]?.join(), 'Pane 1: HTML page "Plan"');
+    assert.equal(steers[0]?.message.text, "Only the server");
+    yield* release;
   }).pipe(Effect.scoped),
 );
 

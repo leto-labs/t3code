@@ -1,3 +1,4 @@
+import { smoothReadAloudLevel } from "@t3tools/shared/read-aloud";
 import {
   createLiveVoiceRegistry,
   liveVoiceKey,
@@ -70,6 +71,7 @@ interface NativeLiveVoice {
   setRemoteDescription(id: string, sdp: string): Promise<void>;
   sendRealtimeEvent(id: string, message: string): Promise<void>;
   setReady(id: string): Promise<void>;
+  getMicrophoneLevel?(id: string): Promise<number>;
   setHeld(id: string, held: boolean): Promise<boolean>;
   stop(id: string): Promise<void>;
 }
@@ -138,7 +140,11 @@ function endNativeCall(call: NativeCall | null) {
   call?.releaseMedia?.();
 }
 
-/** A call on one thread, with the calls that rejoin it. */
+const CALL_METER_INTERVAL_MS = 125;
+
+const droppedCalls = new Map<string, string>();
+
+/** One call controller for the native audio session. */
 function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
   const key = liveVoiceKey(request.environmentId, request.threadId);
   let leg: NativeCall | null = null;
@@ -197,23 +203,42 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
         sendRealtimeEvent: (message) => {
           void module.sendRealtimeEvent(id, message).catch(() => {});
         },
-        // The native peer does not record, so there is nothing to play after a hold.
         hold: () => {
           void module.setHeld(id, true).catch(() => {});
-          return false;
         },
         resume: () => {
           void module.setHeld(id, false).catch(() => {});
-          return false;
         },
-        playMissed: async () => {},
-        dismissMissed: () => {},
         close: () => {
           call.peerEvents = undefined;
         },
       };
     },
-    startMeter: () => () => {},
+    startMeter: (id, onLevel) => {
+      if (!module.getMicrophoneLevel) return () => {};
+      let active = true;
+      let reading = false;
+      let smoothed = 0;
+      const timer = setInterval(() => {
+        if (reading || AppState.currentState !== "active" || !module.getMicrophoneLevel) return;
+        reading = true;
+        void module
+          .getMicrophoneLevel(id)
+          .then((level) => {
+            if (!active) return;
+            smoothed = smoothReadAloudLevel(smoothed, Math.min(1, level * 4));
+            onLevel(smoothed);
+          })
+          .catch(() => {})
+          .finally(() => {
+            reading = false;
+          });
+      }, CALL_METER_INTERVAL_MS);
+      return () => {
+        active = false;
+        clearInterval(timer);
+      };
+    },
     newAttemptId: uuidv4,
     prepare: async ({ environmentId, ...input }) => {
       await run(rpc.prepare, { environmentId, input });
@@ -248,16 +273,13 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
         stopLink();
       };
     },
-    // The bar above every screen offers to rejoin, so only a reason is left to say.
     reportDropped: (_target, error) => {
-      if (error === undefined) return;
       void getMessages().then((m) => Dialog.alert(m(msg("The voice call dropped")), error));
     },
   };
 
-  const registry = createLiveVoiceRegistry(platform);
+  const registry = createLiveVoiceRegistry(platform, droppedCalls);
   const getView = () => registry.getSnapshot().get(key) ?? null;
-  const isDropped = () => registry.getDropped().has(key);
   const subscription = module.addListener("onCallEvent", ({ id, event }) => {
     const call = leg;
     if (call === null || id !== call.id || call.lifecycle.signal.aborted) return;
@@ -306,10 +328,10 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
   return {
     request,
     getView,
-    /** Nobody ended the call, so it can be rejoined. */
-    isDropped,
-    /** Ended for good, for example from another device. */
-    isOver: () => !connecting && getView() === null && !isDropped(),
+    isOver: () => !connecting && getView() === null,
+    getLevels: () => registry.getLevels(request),
+    hasMeter: module.getMicrophoneLevel !== undefined,
+    subscribeLevel: (listener: () => void) => registry.subscribeLevel(request, listener),
     subscribe: registry.subscribe,
     configure: (handoffConfig: LiveVoiceHandoffConfig) => {
       registry.configure(request, handoffConfig);
@@ -321,7 +343,6 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       else if (!call.lifecycle.signal.aborted) await showFocusError();
     },
     start: () => connect(() => registry.start(request)),
-    rejoin: () => connect(() => registry.rejoin(request)),
     stop: () => {
       subscription.remove();
       endNativeCall(leg);
@@ -342,8 +363,7 @@ interface MobileLiveVoiceRequest extends LiveVoiceStartRequest {
 type Call = ReturnType<typeof createCall>;
 let current: Call | null = null;
 let unsubscribe: (() => void) | undefined;
-/** A call without a view dropped, and can be rejoined. */
-let snapshot: { readonly call: Call; readonly view: LiveVoiceCallView | null } | null = null;
+let snapshot: { readonly call: Call; readonly view: LiveVoiceCallView } | null = null;
 const listeners = new Set<() => void>();
 
 function publish() {
@@ -353,7 +373,7 @@ function publish() {
   }
   const view = current?.getView() ?? null;
   if (snapshot?.call === current && snapshot.view === view) return;
-  snapshot = current === null ? null : { call: current, view };
+  snapshot = current === null || view === null ? null : { call: current, view };
   for (const listener of listeners) listener();
 }
 
@@ -416,7 +436,7 @@ export async function startCall(request: MobileLiveVoiceRequest) {
   await connect(call, call.start);
 }
 
-/** Ends the call, or dismisses one that dropped. */
+/** Ends the active call. */
 export async function endCall() {
   const call = current;
   if (!call) return;
@@ -425,10 +445,4 @@ export async function endCall() {
   current = null;
   publish();
   await call.stop();
-}
-
-export async function rejoinCall() {
-  const call = current;
-  if (call === null || !call.isDropped() || call.getView() !== null) return;
-  await connect(call, call.rejoin);
 }

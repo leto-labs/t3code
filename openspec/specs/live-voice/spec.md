@@ -253,48 +253,28 @@ user MAY hold a call. Environments MUST NOT affect each other.
 - **WHEN** the user starts a call while another one in the environment is live
 - **THEN** the first call is held and stays connected
 
-### Requirement: real hold
+### Requirement: Hold and Resume
 
-Hold MUST keep the transport connected, mute both directions, and record what the remote
-side says, without long silences, into a bounded buffer. The limit covers everything recorded
-and not played or dismissed yet. A recording that reaches it MUST end there, since nothing
-after a gap can be played. When recording is unavailable, hold MUST still mute and report that
-nothing can be played later.
+Hold MUST keep the call connected while muting its local microphone and remote audio.
+Other audio on the device MUST keep playing. Resume MUST restore both call audio
+directions immediately. The client MUST NOT record or replay audio heard on hold.
 
 #### Scenario: a held call answers
 
-- **WHEN** a held call's remote side speaks
-- **THEN** the client shows a waiting response
-- **AND** plays nothing
+- **WHEN** the remote side speaks during a hold and the user resumes
+- **THEN** the microphone and the current remote audio are on immediately
 
-### Requirement: resuming goes live at once
+### Requirement: active call controls
 
-Resume MUST open the microphone and the live audio at once and MUST NOT play a recording. When
-something was said on hold, the client MUST offer it as a separate action the user can take or
-dismiss. Playing it MUST NOT close the microphone or silence the live audio, and MUST give way
-while the remote side talks. A hold while it plays MUST end it and keep the rest for later.
+An active call MUST show a waveform without a Live label. The client MUST show
+Connecting during setup or reconnection, and On hold when the call is held. An
+occupied seat in Live Voice settings MUST show an accessible green status dot.
+Web and desktop MUST keep the active call controls visible when the Stage fills the workspace.
 
-#### Scenario: something was said on hold
+#### Scenario: maximizing the Stage during a call
 
-- **WHEN** the user resumes a call whose remote side spoke on hold
-- **THEN** the microphone and the live audio are on right away
-- **AND** the recording plays only if the user asks for it
-
-#### Scenario: the recording cannot be played
-
-- **WHEN** the recorder does not stop, or the recording cannot be played
-- **THEN** the call stays live
-
-#### Scenario: the call answers while a recording plays
-
-- **WHEN** the remote side speaks while the recording plays
-- **THEN** the recording pauses and goes on once the remote side is quiet
-
-#### Scenario: the user holds while a recording plays
-
-- **WHEN** the user holds the call while the recording plays
-- **THEN** the call is muted at once
-- **AND** the next resume offers what was left
+- **WHEN** the user maximizes the Stage during an active call
+- **THEN** the waveform and the Hold and End controls remain reachable
 
 ### Requirement: transcripts
 
@@ -598,6 +578,97 @@ request was never sent. The check-in is then published unmarked.
 - **THEN** the check-in is published as delivered
 - **AND** the owning client does not forward it
 
+### Requirement: asking OpenAI about the Stage is opt-in
+
+With the setting on and an OpenAI key saved for speech, the server MUST ask OpenAI's Decisions API
+whether a spoken request moves the Stage, and whether it asks for anything else. The setting MUST be
+off by default. While it is off, or without that key, the server MUST NOT send OpenAI anything or
+delay the request.
+
+#### Scenario: the setting is off
+
+- **WHEN** the user says "maximize the code" while the setting is off
+- **THEN** the thread's agent gets the request without a delay
+
+### Requirement: configuring fast viewport routing
+
+Voice settings on web, desktop, and Android MUST expose Fast viewport routing
+(gpt-6-luna) and report whether an OpenAI key is configured. Authorized users
+MUST be able to save or clear the same key used by cloud speech.
+
+#### Scenario: a speech key already exists
+
+- **WHEN** an environment already has an OpenAI key for cloud speech
+- **THEN** Live Voice settings report that fast viewport routing uses that key
+
+### Requirement: requests that only move the Stage
+
+When a request asks only for a change to what is open, or for the diff, the server MUST make it, have
+the call confirm it, and save the request as something said. It MUST NOT start a turn. When the
+request also asks for something else, the server MUST move the Stage at once and hand the whole
+request over.
+
+#### Scenario: the user maximizes the code
+
+- **WHEN** the user says "maximize the code" while a file is open
+- **THEN** the Stage fills the screen and the call says so
+- **AND** no agent turn starts
+
+#### Scenario: the user asks for more than the Stage
+
+- **WHEN** the user says "close the diff and run the tests"
+- **THEN** the diff closes at once
+- **AND** the thread's agent gets the whole request
+
+### Requirement: a decision never loses a request
+
+When OpenAI is unsure, refuses, fails, sends something unexpected or takes longer than 1.5
+seconds, the thread's agent MUST get the request as if nothing had been asked. The same MUST happen
+when the Stage has changed since OpenAI was asked, or when an empty Stage would cover the chat. The
+request MUST also go to the agent when it may ask for more than the Stage, even if that is unlikely.
+
+#### Scenario: OpenAI does not answer in time
+
+- **WHEN** OpenAI takes longer than 1.5 seconds
+- **THEN** the thread's agent gets the request
+
+#### Scenario: nothing is open
+
+- **WHEN** the user says "maximize the code" while the Stage is empty
+- **THEN** the thread's agent gets the request, and the chat stays in view
+
+#### Scenario: the Stage changes meanwhile
+
+- **WHEN** the agent opens a file while OpenAI decides on "close that"
+- **THEN** nothing closes and the thread's agent gets the request
+
+### Requirement: the key for decisions
+
+A key kept in a vault MUST be read again for each request, so a rotated key works at once. The key
+and the request MUST NOT be logged.
+
+#### Scenario: the key is rotated during a call
+
+- **WHEN** the vault holds another key than for the last request
+- **THEN** the next request uses the new one
+
+### Requirement: a request moves the Stage once
+
+A request MUST move the Stage at most once, also when a later call repeats its result. The call MUST
+confirm the change, and the next call MUST confirm it again under the same rules as any other
+result: when this one drops before it was said or shortly after.
+
+#### Scenario: the call drops as it confirms
+
+- **WHEN** the Stage has moved and the call drops while it is being told so, or right after
+- **THEN** the next call confirms the change without making it again or starting a turn
+
+#### Scenario: the call drops after the Stage moved
+
+- **WHEN** a call drops while the agent works on a request that also moved the Stage
+- **THEN** the next call says the result
+- **AND** the Stage stays as the user has left it since
+
 ### Requirement: text while live
 
 Sending a message MUST NOT hold a live call. Plain text typed while a call is live MUST be
@@ -679,39 +750,34 @@ another check-in or typed turn for it.
 ### Requirement: recovery
 
 WebSocket or media loss MUST surface a recoverable state. A media connection that does not
-recover within a short window MUST end the call. A call that ended without anyone ending it MUST
-be offered again in one step, with the settings it had, on its thread and wherever the user is. The
-offer MUST last until a call connects or the user dismisses it. A call that someone ended, here or
-on another device, MUST NOT be offered.
+recover within a short window MUST end the call. After an unexpected drop, the next press
+of the thread’s Call button MUST try the previous call ID with the composer’s current
+settings. If recovery is unavailable, the client MUST try a fresh call while respecting an
+active call on another device. A call ended by the user MUST clear its recovery ID.
 
 #### Scenario: a locked phone drops the call
 
-- **WHEN** the media connection drops while the phone is locked and does not come back
-- **THEN** the thread offers to rejoin the call in one tap
+- **WHEN** the media connection drops while the phone is locked and the user later presses Call on the same thread
+- **THEN** the client tries to recover the previous call and its unspoken results
 
-#### Scenario: rejoining fails
+#### Scenario: recovery fails
 
-- **WHEN** the user rejoins and the call does not connect
-- **THEN** the offer stays for another try
-
-#### Scenario: another device ends the call
-
-- **WHEN** the call is ended or replaced from another device
-- **THEN** this device ends it without offering to rejoin
+- **WHEN** the server cannot recover the previous call and no other device owns it
+- **THEN** the Call action tries a fresh connection
 
 #### Scenario: another device took over while this one was offline
 
-- **WHEN** the user rejoins a dropped call and another device is on a call on the thread
-- **THEN** the server refuses, and the other call goes on
+- **WHEN** the user calls again after a drop and another device is on a call on the thread
+- **THEN** the server refuses recovery and the other call goes on
 
 #### Scenario: the network is gone when the call drops
 
-- **WHEN** a client loses the network, so it cannot report the drop, and rejoins once it is back
+- **WHEN** a client loses the network, so it cannot report the drop, and calls again once it is back
 - **THEN** the new call speaks a result the last one had just spoken
 
 #### Scenario: permissions are tightened before rejoining
 
-- **WHEN** the user picks stricter permissions in the composer after a call dropped, and rejoins
+- **WHEN** the user picks stricter permissions in the composer after a call dropped, and calls again
 - **THEN** the new call hands over with the stricter permissions
 
 ### Requirement: calls on Android outlive the screen
@@ -742,19 +808,19 @@ another app takes the audio of a live call, the call MUST go on hold and stay co
 
 - **WHEN** the media connection does not come back within the short window
 - **THEN** the server learns that the call dropped
-- **AND** the app offers to rejoin it from every screen
+- **AND** the thread’s Call button can recover it
 
 #### Scenario: a phone call comes in
 
 - **WHEN** another app takes the audio during a live call
 - **THEN** the call is held until the user resumes it
 
-### Requirement: what Android leaves out
+### Requirement: Android call entry point
 
-The Android app cannot record a held call, so it MUST say that nothing can be replayed. It MUST
-NOT offer a call on a draft. Everything typed during a call MUST go to the thread's agent there.
+The Android app MUST offer Call on an existing thread. Everything typed during
+a call MUST go to the thread’s agent.
 
-#### Scenario: a held call answers on Android
+#### Scenario: a user types during a call on Android
 
-- **WHEN** the remote side speaks while the call is on hold
-- **THEN** nothing is played, and resuming offers no missed audio
+- **WHEN** the user sends a typed prompt with a call active
+- **THEN** the thread’s agent receives the prompt

@@ -178,6 +178,23 @@ internal class LiveVoicePeer(
     }
   }
 
+  fun getMicrophoneLevel(promise: Promise) {
+    val connection = peer
+    if (connection == null) {
+      promise.resolve(0)
+      return
+    }
+    connection.getStats { report ->
+      val level = report.statsMap.values.firstNotNullOfOrNull { stat ->
+        if (stat.type == "media-source" && stat.members["kind"] == "audio")
+          stat.members["audioLevel"] as? Number
+        else
+          null
+      }
+      promise.resolve(level?.toDouble() ?: 0.0)
+    }
+  }
+
   fun setHeld(held: Boolean) {
     track?.setEnabled(!held)
     peer?.setAudioRecording(!held)

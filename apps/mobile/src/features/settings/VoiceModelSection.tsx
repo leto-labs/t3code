@@ -395,9 +395,14 @@ export const deviceSpeechLanguage = () =>
   new Intl.DateTimeFormat().resolvedOptions().locale.split("-")[0]!.toLowerCase();
 
 /** A row that only reports, styled like the pressable rows around it. */
-export function VoiceStatusRow(props: Parameters<typeof ListRowLayout>[0]) {
+export function VoiceStatusRow({
+  accessibilityLabel,
+  ...props
+}: Parameters<typeof ListRowLayout>[0] & {
+  readonly accessibilityLabel?: string | undefined;
+}) {
   return (
-    <View accessible className="bg-grouped-card">
+    <View accessible accessibilityLabel={accessibilityLabel} className="bg-grouped-card">
       <ListRowLayout {...props} />
     </View>
   );
