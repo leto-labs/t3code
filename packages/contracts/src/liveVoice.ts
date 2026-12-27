@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { MessageId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { MessageId, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
@@ -143,6 +143,31 @@ export type LiveVoiceStartResult = typeof LiveVoiceStartResult.Type;
 export const LiveVoiceCallStatus = Schema.Literals(["starting", "active", "stopping", "closed"]);
 export type LiveVoiceCallStatus = typeof LiveVoiceCallStatus.Type;
 
+const LiveVoiceTimingId = Schema.String.check(Schema.isUUID());
+const LiveVoiceTimingMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3_600_000 }));
+
+export const LiveVoiceReportTimingInput = Schema.Struct({
+  handoffId: LiveVoiceTimingId,
+  attemptId: LiveVoiceTimingId,
+  speechEndToHandoffMs: Schema.optional(LiveVoiceTimingMs),
+  stagePaintMs: Schema.optional(LiveVoiceTimingMs),
+  firstAudioPlaybackMs: Schema.optional(LiveVoiceTimingMs),
+  micReadyWhileWorking: Schema.optional(Schema.Boolean),
+  threadSwitchUiReadyMs: Schema.optional(LiveVoiceTimingMs),
+});
+export type LiveVoiceReportTimingInput = typeof LiveVoiceReportTimingInput.Type;
+
+const LiveVoiceHandoffTiming = Schema.Struct({
+  handoffId: LiveVoiceTimingId,
+  receivedAtMs: Schema.optional(NonNegativeInt),
+  stageRevision: Schema.optional(NonNegativeInt),
+  /** Whose Stage that is. The call can be on another thread by now, and each counts its own. */
+  stageThreadId: Schema.optional(ThreadId),
+  speechAcknowledged: Schema.optional(Schema.Literal(true)),
+  replayed: Schema.optional(Schema.Literal(true)),
+});
+export type LiveVoiceHandoffTiming = typeof LiveVoiceHandoffTiming.Type;
+
 export const LiveVoiceHandoffPhase = Schema.Literals(["queued", "working", "done"]);
 export type LiveVoiceHandoffPhase = typeof LiveVoiceHandoffPhase.Type;
 
@@ -158,6 +183,7 @@ const LiveVoiceHandoffFields = {
   done: Schema.Boolean,
   /** Absent from older servers and on check-ins, which arrive finished. */
   phase: Schema.optional(LiveVoiceHandoffPhase),
+  timing: Schema.optional(LiveVoiceHandoffTiming),
   /** The server gave all of this to the call, so a client that sends it too makes it speak twice. */
   deliveredByServer: Schema.optional(Schema.Boolean),
 };

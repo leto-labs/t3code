@@ -34,6 +34,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.liveVoiceSendText]: AuthOrchestrationOperateScope,
   [WS_METHODS.liveVoiceSwitchThread]: AuthOrchestrationOperateScope,
   [WS_METHODS.liveVoiceRefreshContext]: AuthOrchestrationOperateScope,
+  [WS_METHODS.liveVoiceReportTiming]: AuthOrchestrationOperateScope,
   [WS_METHODS.stageSync]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
   // Stopping a server signals its processes, as closing a terminal does.
