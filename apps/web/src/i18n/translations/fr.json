@@ -4533,6 +4533,8 @@
   "95021203628e2378": "Annuler aussi les fichiers",
   "c1c9ebabaa960f8c": "Revenir en arrière en gardant les modifications",
   "d60365a18b455a3f": "Déplacer l’onglet vers un nouveau volet de la scène",
+  "f9c058fa303edd0e": "Disposer les volets du Stage sur une rangée",
+  "3966525f57b7149c": "Disposer les volets du Stage sur deux rangées",
   "a1aa5adb2216d8b8": ["Approbation de ", ["title"]],
   "a78c8455ab1af621": "Échec de l’envoi de la décision d’approbation.",
   "3c3c80c2618f768d": ["Approbation requise par ", { "i": 1, "v": "v" }],

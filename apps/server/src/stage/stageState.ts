@@ -1,4 +1,5 @@
 import {
+  STAGE_MAX_COLUMNS,
   STAGE_MAX_PANE_ITEMS,
   STAGE_MAX_PANES,
   type StageItem,
@@ -6,13 +7,14 @@ import {
   type StageLineRange,
   type StagePane,
   type StagePaneIndex,
+  type StageRows,
   type StageSnapshot,
   type StageSyncInput,
 } from "@t3tools/contracts/stage";
 
 export type StageState = Pick<
   StageSnapshot,
-  "layout" | "activePane" | "panes" | "selection" | "chatWidthPct"
+  "layout" | "activePane" | "panes" | "selection" | "chatWidthPct" | "rows" | "sidebarVisible"
 >;
 
 export const EMPTY_STAGE: StageState = {
@@ -21,6 +23,8 @@ export const EMPTY_STAGE: StageState = {
   panes: [],
   selection: null,
   chatWidthPct: null,
+  rows: 1,
+  sidebarVisible: null,
 };
 
 interface DraftPane {
@@ -55,7 +59,7 @@ const withoutItems = (draft: DraftPane, remove: (item: StageItem) => boolean) =>
 
 /** Closes empty panes, numbers the rest from 1, and drops what no longer fits them. */
 const settle = (
-  state: Pick<StageState, "layout" | "selection" | "chatWidthPct">,
+  state: Omit<StageState, "activePane" | "panes">,
   drafts: ReadonlyArray<DraftPane>,
   focused: DraftPane | undefined,
 ): StageState => {
@@ -79,6 +83,8 @@ const settle = (
     selection:
       state.selection !== null && isFileOpen(panes, state.selection.path) ? state.selection : null,
     chatWidthPct: state.chatWidthPct,
+    rows: panes.length > STAGE_MAX_COLUMNS ? 2 : state.rows,
+    sidebarVisible: state.sidebarVisible,
   };
 };
 
@@ -110,6 +116,7 @@ export const showItem = (
   options: {
     readonly pane?: StagePaneTarget | undefined;
     readonly layout?: StageLayout | undefined;
+    readonly rows?: StageRows | undefined;
   },
 ): StageState => {
   const drafts = draftsOf(state.panes);
@@ -132,7 +139,11 @@ export const showItem = (
   }
   target.activeItemId = item.id;
   return settle(
-    { ...state, layout: options.layout ?? (state.layout === "chat" ? "split" : state.layout) },
+    {
+      ...state,
+      layout: options.layout ?? (state.layout === "chat" ? "split" : state.layout),
+      rows: options.rows ?? state.rows,
+    },
     drafts,
     target,
   );
@@ -145,12 +156,14 @@ export interface StageArrangement {
   readonly itemId?: string | undefined;
   readonly swapPanes?: readonly [StagePaneIndex, StagePaneIndex] | undefined;
   readonly chatWidthPct?: number | undefined;
+  readonly rows?: StageRows | undefined;
+  readonly sidebarVisible?: boolean | undefined;
 }
 
 /** Focus stays on what was focused when panes swap. Focusing something shows a hidden Stage. */
 export const arrange = (
   state: StageState,
-  { layout, activePane, itemId, swapPanes, chatWidthPct }: StageArrangement,
+  { layout, activePane, itemId, swapPanes, chatWidthPct, rows, sidebarVisible }: StageArrangement,
 ): StageState => {
   const drafts = draftsOf(state.panes);
   let focused = drafts[state.activePane - 1];
@@ -173,16 +186,19 @@ export const arrange = (
       ...state,
       layout: layout ?? (focuses && state.layout === "chat" ? "split" : state.layout),
       chatWidthPct: chatWidthPct ?? state.chatWidthPct,
+      rows: rows ?? state.rows,
+      sidebarVisible: sidebarVisible ?? state.sidebarVisible,
     },
     drafts,
     focused,
   );
 };
 
-/** The width the user or agent chose outlives what was open. */
-export const closeAll = ({ chatWidthPct }: StageState): StageState => ({
+/** What is beside the Stage outlives what was open on it. */
+export const closeAll = ({ chatWidthPct, sidebarVisible }: StageState): StageState => ({
   ...EMPTY_STAGE,
   chatWidthPct,
+  sidebarVisible,
 });
 
 const afterClosing = (state: StageState): StageState =>
@@ -205,13 +221,15 @@ export const closePath = (state: StageState, path: string): StageState => {
   return afterClosing(settle(state, drafts, focused));
 };
 
+type StageClientChange = Omit<StageSyncInput, "threadId" | "baseRevision" | "viewport">;
+
 /**
  * Applies what a client changed. One that did not make its change on the current revision keeps only
  * its selection, and only while that file is open, so it never undoes what the agent has shown.
  */
 export const syncState = (
   state: StageState,
-  input: Pick<StageSyncInput, "layout" | "activePane" | "panes" | "selection" | "chatWidthPct">,
+  input: StageClientChange,
   behind: boolean,
 ): StageState => {
   const next = behind ? state : withClientPanes(state, input);
@@ -221,10 +239,7 @@ export const syncState = (
     : { ...next, selection: input.selection };
 };
 
-const withClientPanes = (
-  state: StageState,
-  input: Pick<StageSyncInput, "layout" | "activePane" | "panes" | "chatWidthPct">,
-): StageState => {
+const withClientPanes = (state: StageState, input: StageClientChange): StageState => {
   const wanted = input.activePane ?? state.activePane;
   const panes = (input.panes ?? state.panes).toSorted(
     (left, right) => left.paneIndex - right.paneIndex,
@@ -255,6 +270,9 @@ const withClientPanes = (
       ...state,
       layout: input.layout ?? state.layout,
       chatWidthPct: input.chatWidthPct === undefined ? state.chatWidthPct : input.chatWidthPct,
+      rows: input.rows ?? state.rows,
+      sidebarVisible:
+        input.sidebarVisible === undefined ? state.sidebarVisible : input.sidebarVisible,
     },
     drafts,
     focused,

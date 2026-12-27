@@ -4992,6 +4992,8 @@
   "95021203628e2378": "Przywróć też pliki",
   "c1c9ebabaa960f8c": "Przywróć i zachowaj zmiany",
   "d60365a18b455a3f": "Przenieś kartę do nowego panelu sceny",
+  "f9c058fa303edd0e": "Ułóż panele Stage w jednym wierszu",
+  "3966525f57b7149c": "Ułóż panele Stage w dwóch wierszach",
   "a1aa5adb2216d8b8": ["Zatwierdzenie od ", ["title"]],
   "a78c8455ab1af621": "Nie udało się przesłać decyzji zatwierdzenia.",
   "3c3c80c2618f768d": ["Wymagane zatwierdzenie od ", { "i": 1, "v": "v" }],

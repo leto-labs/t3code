@@ -115,16 +115,17 @@ it.effect("shows a client each change before the call that made it returns", () 
       Stream.runForEach((snapshot) => Queue.offer(seen, snapshot)),
       Effect.forkScoped,
     );
-    const shown = Effect.map(Queue.take(seen), ({ layout, activePane, panes }) => ({
+    const shown = Effect.map(Queue.take(seen), ({ layout, activePane, rows, panes }) => ({
       layout,
       activePane,
+      rows,
       panes: panes.map(({ paneIndex, activeItemId, items }) => ({
         pane: paneIndex,
         active: activeItemId,
         items: items.map(({ id }) => id),
       })),
     }));
-    expect(yield* shown).toEqual({ layout: "chat", activePane: 1, panes: [] });
+    expect(yield* shown).toEqual({ layout: "chat", activePane: 1, rows: 1, panes: [] });
 
     // Clients have the change by the time the call returns, not only once the turn ends.
     const renders = Effect.fnUntraced(function* (name: string, args: Record<string, unknown>) {
@@ -152,6 +153,7 @@ it.effect("shows a client each change before the call that made it returns", () 
     ).toEqual({
       layout: "stage",
       activePane: 2,
+      rows: 1,
       panes: [
         { pane: 1, active: "file:src/a.ts", items: ["file:src/a.ts"] },
         { pane: 2, active: "html:page-1", items: ["diff", "html:page-1"] },
@@ -162,8 +164,10 @@ it.effect("shows a client each change before the call that made it returns", () 
       swapPanes: [1, 2],
       pane: 2,
       chatWidthPct: 33,
+      rows: 2,
+      sidebarVisible: false,
     });
-    const viewport = { viewportWidth: 1700, chatWidthPct: 33, panes: [] };
+    const viewport = { viewportWidth: 1700, chatWidthPct: 33, sidebarVisible: true, panes: [] };
     yield* stage.syncFromClient(threadId, {
       selection: { path: "src/a.ts", startLine: 4, endLine: 5 },
       viewport,
@@ -173,6 +177,9 @@ it.effect("shows a client each change before the call that made it returns", () 
     expect(yield* call("t3_stage_read")).toEqual({
       layout: "split",
       activePane: 2,
+      rows: 2,
+      // As the user's screen shows it, whatever was asked for last.
+      sidebarVisible: true,
       panes: [
         {
           paneIndex: 1,
@@ -203,6 +210,7 @@ it.effect("shows a client each change before the call that made it returns", () 
     expect(yield* renders("t3_stage_close", { path: "src/a.ts", all: false })).toEqual({
       layout: "chat",
       activePane: 1,
+      rows: 1,
       panes: [],
     });
     yield* renders("t3_stage_close", { all: true });
@@ -217,7 +225,7 @@ it.effect("tells the agent what each part of t3_stage_show is for", () =>
       readonly properties: Record<string, { readonly description?: string }>;
     };
     expect(properties["artifactId"]?.description).toContain("attachmentId from html_render");
-    for (const name of ["path", "startLine", "label", "turnId", "pane", "layout"])
+    for (const name of ["path", "startLine", "label", "turnId", "pane", "rows", "layout"])
       expect(properties[name]?.description, name).toBeDefined();
   }).pipe(Effect.provide(layer)),
 );

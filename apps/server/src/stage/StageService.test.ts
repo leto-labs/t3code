@@ -87,7 +87,7 @@ const isSelection = Schema.is(StageUserSelection);
 const isDiff = Schema.is(StageDiffItem);
 const isViewport = Schema.is(StageViewport);
 
-it.effect("opens beside the chat, splits up to three panes and never opens a thing twice", () =>
+it.effect("opens beside the chat, splits up to eight panes and never opens a thing twice", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
     expect(yield* stage.get(threadId)).toMatchObject({ revision: 0, layout: "chat", panes: [] });
@@ -98,8 +98,8 @@ it.effect("opens beside the chat, splits up to three panes and never opens a thi
     });
     yield* stage.show(threadId, { ...file("src/b.ts"), pane: "new" });
     yield* stage.show(threadId, { kind: "diff", pane: "new", layout: "stage" });
-    // All three are open, so "new" is the last one. A maximized Stage stays that way.
-    expect(outline(yield* stage.show(threadId, { ...file("src/c.ts"), pane: "new" }))).toEqual({
+    // A maximized Stage stays that way.
+    expect(outline(yield* stage.show(threadId, { ...file("src/c.ts"), pane: 3 }))).toEqual({
       layout: "stage",
       activePane: 3,
       panes: ["*file:src/a.ts", "*file:src/b.ts", "diff *file:src/c.ts"],
@@ -126,6 +126,18 @@ it.effect("opens beside the chat, splits up to three panes and never opens a thi
       activePane: 2,
       panes: ["*file:src/b.ts", "diff file:src/c.ts *file:src/a.ts"],
     });
+    // Four fit side by side, and more need a second row. Once all are open, "new" is the last one.
+    const rows: Array<number | undefined> = [];
+    for (const index of [3, 4, 5, 6, 7, 8, 9]) {
+      const shown = yield* stage.show(threadId, { ...file(`src/${index}.ts`), pane: "new" });
+      rows.push(shown.rows);
+    }
+    expect(rows).toEqual([1, 1, 2, 2, 2, 2, 2]);
+    expect(outline(yield* stage.get(threadId))).toMatchObject({
+      activePane: 8,
+      panes: { length: 8, 7: "file:src/8.ts *file:src/9.ts" },
+    });
+    expect(yield* stage.setLayout(threadId, { rows: 1 })).toMatchObject({ rows: 2 });
     // Another thread has a Stage of its own.
     expect((yield* stage.get(otherThreadId)).panes).toEqual([]);
   }).pipe(Effect.provide(layer)),
@@ -471,6 +483,36 @@ it.effect("keeps the chat's width as the user and the agent last set it", () =>
       yield* stage.syncFromClient(threadId, { baseRevision: shown.revision, chatWidthPct: 60 }),
     ).toEqual(dragged);
     expect(yield* stage.close(threadId, { all: true })).toMatchObject({ chatWidthPct: 41.5 });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("keeps the sidebar and the rows as the user and the agent last set them", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const hidden = yield* stage.setLayout(threadId, { sidebarVisible: false });
+    // The sidebar is no part of the Stage's own panes, so an empty one stays closed.
+    expect(hidden).toMatchObject({ sidebarVisible: false, layout: "chat", panes: [] });
+    expect(yield* stage.setLayout(threadId, { sidebarVisible: false })).toEqual(hidden);
+    const sync = (baseRevision: number, sidebarVisible: boolean | null) =>
+      stage.syncFromClient(threadId, { baseRevision, sidebarVisible });
+    const reopened = yield* sync(hidden.revision, true);
+    expect(reopened).toMatchObject({ sidebarVisible: true, revision: hidden.revision + 1 });
+    expect(yield* sync(hidden.revision, false)).toEqual(reopened);
+    expect(yield* sync(reopened.revision, null)).toMatchObject({ sidebarVisible: null });
+
+    yield* stage.setLayout(threadId, { sidebarVisible: false });
+    yield* stage.show(threadId, file("a.ts"));
+    const stacked = yield* stage.show(threadId, { ...file("b.ts"), pane: "new", rows: 2 });
+    expect(stacked).toMatchObject({ rows: 2, sidebarVisible: false });
+    expect(yield* stage.formatPromptContext(threadId)).toContain("its panes in two rows");
+    expect(
+      yield* stage.syncFromClient(threadId, { baseRevision: stacked.revision, rows: 1 }),
+    ).toMatchObject({ rows: 1, sidebarVisible: false });
+    yield* stage.setLayout(threadId, { rows: 2 });
+    expect(yield* stage.close(threadId, { all: true })).toMatchObject({
+      rows: 1,
+      sidebarVisible: false,
+    });
   }).pipe(Effect.provide(layer)),
 );
 

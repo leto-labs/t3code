@@ -7,9 +7,10 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { StageToolkit } from "./tools.ts";
 
-const summarize = ({ layout, activePane, panes }: StageSnapshot) => ({
+const summarize = ({ layout, activePane, rows, panes }: StageSnapshot) => ({
   layout,
   activePane,
+  rows,
   panes: panes.map(({ paneIndex, activeItemId, items }) => ({
     pane: paneIndex,
     active: activeItemId,
@@ -51,9 +52,9 @@ const change = Effect.fn("StageToolkit.change")(
 
 export const layer = McpToolAccess.toLayer(StageToolkit, {
   t3_stage_show: McpToolAccess.actsAsCaller(
-    ({ kind, path, turnId, artifactId, title, pane, layout, ...lines }) =>
+    ({ kind, path, turnId, artifactId, title, pane, layout, rows, ...lines }) =>
       change("t3_stage_show", (stage, threadId) => {
-        const where = { pane, layout };
+        const where = { pane, layout, rows };
         switch (kind) {
           case "file":
             return path === undefined
@@ -68,18 +69,20 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
         }
       }),
   ),
-  t3_stage_layout: McpToolAccess.actsAsCaller(({ layout, pane, swapPanes, chatWidthPct }) =>
+  t3_stage_layout: McpToolAccess.actsAsCaller(({ pane, swapPanes, ...arrangement }) =>
     change("t3_stage_layout", (stage, threadId) => {
       const [first, second] = swapPanes ?? [];
-      return layout === undefined &&
-        pane === undefined &&
+      return pane === undefined &&
         first === undefined &&
-        chatWidthPct === undefined
-        ? Effect.fail(invalid("Give `layout`, `pane`, `swapPanes`, or `chatWidthPct`."))
+        Object.values(arrangement).every((value) => value === undefined)
+        ? Effect.fail(
+            invalid(
+              "Give `layout`, `pane`, `swapPanes`, `chatWidthPct`, `rows`, or `sidebarVisible`.",
+            ),
+          )
         : stage.setLayout(threadId, {
-            layout,
+            ...arrangement,
             activePane: pane,
-            chatWidthPct,
             ...(first === undefined || second === undefined ? {} : { swapPanes: [first, second] }),
           });
     }),
@@ -103,16 +106,18 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_stage_read");
       const stage = yield* StageService.StageService;
-      const { layout, activePane, panes, selection, chatWidthPct } = yield* stage.get(
-        thread.threadId,
-      );
+      const { layout, activePane, panes, selection, chatWidthPct, rows, ...snapshot } =
+        yield* stage.get(thread.threadId);
       const viewport = yield* stage.viewport(thread.threadId);
+      const sidebarVisible = viewport?.sidebarVisible ?? snapshot.sidebarVisible;
       return {
         layout,
         activePane,
         panes,
         selection,
+        rows,
         ...(chatWidthPct == null ? {} : { chatWidthPct }),
+        ...(sidebarVisible == null ? {} : { sidebarVisible }),
         ...(viewport === null ? {} : { viewport }),
       };
     }),

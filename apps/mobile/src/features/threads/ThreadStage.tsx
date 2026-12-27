@@ -155,7 +155,7 @@ export function ThreadStage({
         open:
           initial || !previous || snapshot.panes.length === 0
             ? false
-            : // Lines selected or a split resized on a desktop are nothing new to look at here.
+            : // Lines selected or panes resized on a desktop are nothing new to look at here.
               matchesStageArrangement(previous.snapshot, {
                   layout: snapshot.layout,
                   activePane: snapshot.activePane,

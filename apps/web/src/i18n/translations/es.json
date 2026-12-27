@@ -4485,6 +4485,8 @@
   "95021203628e2378": "Revertir también los archivos",
   "c1c9ebabaa960f8c": "Revertir y conservar los cambios",
   "d60365a18b455a3f": "Mover la pestaña a un nuevo panel del escenario",
+  "f9c058fa303edd0e": "Colocar los paneles del Stage en una fila",
+  "3966525f57b7149c": "Colocar los paneles del Stage en dos filas",
   "a1aa5adb2216d8b8": ["Aprobación de ", ["title"]],
   "a78c8455ab1af621": "No se pudo enviar la decisión de aprobación.",
   "3c3c80c2618f768d": ["Se necesita la aprobación de ", { "i": 1, "v": "v" }],

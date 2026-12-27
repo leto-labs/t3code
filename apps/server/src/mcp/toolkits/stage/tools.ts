@@ -7,6 +7,7 @@ import {
   StageLayout,
   StagePaneIndex,
   StagePath,
+  StageRows,
   StageSnapshot,
   StageText,
   StageTurnId,
@@ -41,6 +42,7 @@ const described =
 const StageSummary = Schema.Struct({
   layout: StageLayout,
   activePane: StagePaneIndex,
+  rows: Schema.optional(StageRows),
   panes: Schema.Array(
     Schema.Struct({
       pane: StagePaneIndex,
@@ -89,10 +91,11 @@ const StageShowTool = Tool.make("t3_stage_show", {
     ),
     title: Schema.optional(StageText),
     pane: Schema.optional(
-      Schema.Literals(["active", "new", 1, 2, 3]).annotate({
-        description: '"active", "new", or 1 to 3. "new" splits, up to 3.',
+      Schema.Literals(["active", "new", ...StagePaneIndex.literals]).annotate({
+        description: '"active", "new", or a number. "new" splits, up to 8.',
       }),
     ),
+    rows: Schema.optional(StageRows.annotate({ description: "As in t3_stage_layout." })),
     layout: Schema.optional(
       Schema.Literals(["split", "stage"]).annotate({ description: "stage hides the chat." }),
     ),
@@ -109,10 +112,10 @@ const StageShowTool = Tool.make("t3_stage_show", {
 const StageLayoutTool = Tool.make("t3_stage_layout", {
   ...shared,
   description:
-    "Arrange the Stage: show only the chat, both, or only the Stage; set the chat's width; focus a pane; swap two panes.",
+    "Arrange the Stage: show only the chat, both, or only the Stage; hide the thread sidebar; set the chat's width; put panes in one row or two; focus a pane; swap two panes.",
   parameters: Schema.Struct({
     layout: Schema.optional(StageLayout),
-    pane: Schema.optional(StagePaneIndex.annotate({ description: "Pane to focus, 1 to 3." })),
+    pane: Schema.optional(StagePaneIndex.annotate({ description: "Pane to focus." })),
     swapPanes: Schema.optional(
       Schema.Array(StagePaneIndex)
         .check(Schema.isMinLength(2), Schema.isMaxLength(2))
@@ -122,6 +125,15 @@ const StageLayoutTool = Tool.make("t3_stage_layout", {
       Schema.Finite.annotate({
         description: "Chat's share of the width in split, 20 to 80. A third is 33.",
       }),
+    ),
+    rows: Schema.optional(
+      StageRows.annotate({
+        description:
+          "1: side by side, up to 4 panes. 2: a grid, filled row by row. 2 panes stack, 4 make 2x2, 8 make 4x2.",
+      }),
+    ),
+    sidebarVisible: Schema.optional(
+      Schema.Boolean.annotate({ description: "The app's thread list, left of the chat." }),
     ),
   }),
   success: StageSummary,
@@ -137,7 +149,7 @@ const StageCloseTool = Tool.make("t3_stage_close", {
   ...shared,
   description: "Close one Stage pane, one path, or all. Give exactly one.",
   parameters: Schema.Struct({
-    pane: Schema.optional(StagePaneIndex.annotate({ description: "1 to 3." })),
+    pane: Schema.optional(StagePaneIndex),
     path: Schema.optional(StagePath),
     all: Schema.optional(Schema.Boolean),
   }),
@@ -153,13 +165,15 @@ const StageCloseTool = Tool.make("t3_stage_close", {
 const StageReadTool = Tool.make("t3_stage_read", {
   ...shared,
   description:
-    "Read what the user has on the Stage: panes, tabs, highlighted lines, and the lines they selected. `viewport` is what their screen shows, missing for a second after a change: pane widths, visible lines, the chat's width. Use it to check that nothing is squeezed.",
+    "Read what the user has on the Stage: panes, tabs, highlighted lines, and the lines they selected. `viewport` is what their screen shows, missing for a second after a change: pane widths, visible lines, the chat's width, the thread sidebar. Use it to check that nothing is squeezed.",
   success: Schema.Struct({
     layout: StageSnapshot.fields.layout,
     activePane: StageSnapshot.fields.activePane,
     panes: StageSnapshot.fields.panes,
     selection: StageSnapshot.fields.selection,
     chatWidthPct: StageSnapshot.fields.chatWidthPct,
+    rows: StageSnapshot.fields.rows,
+    sidebarVisible: Schema.optional(Schema.Boolean),
     viewport: Schema.optional(StageViewport),
   }),
 })

@@ -60,6 +60,8 @@ export function createStageViewportReporter(
           activePane: next.activePane,
           panes: next.panes,
           chatWidthPct: next.chatWidthPct ?? null,
+          rows: next.rows ?? 1,
+          sidebarVisible: next.sidebarVisible ?? null,
         })
       )
         return;

@@ -1,18 +1,23 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  resolveMaxVisibleStagePanes,
+  resolveMaxStageColumns,
   resolveStageChatWidthPct,
+  resolveStageGrid,
 } from "@t3tools/client-runtime/stage";
-import type { StageSnapshot } from "@t3tools/contracts/stage";
-import { Columns2 } from "lucide-react";
+import {
+  STAGE_MAX_COLUMNS,
+  type StageSnapshot,
+  type StageViewport,
+} from "@t3tools/contracts/stage";
+import { Columns2, Columns3, Rows2 } from "lucide-react";
 import { useGT } from "gt-react";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import {
+  arrangeStage,
   followStageViewport,
   moveFileIntoStagePane,
   noteStageViewChange,
-  resizeStageChat,
   rightPanelStagePanes,
   stageEnvironment,
 } from "../../state/stage";
@@ -52,6 +57,13 @@ type ChatRightPanelProps = Omit<
   readonly onCloseSheet: () => void;
 };
 
+/** Adds whether the window the Stage is in shows the thread list. A thread's own window has none. */
+function withSidebar(row: HTMLElement, viewport: StageViewport | null): StageViewport | null {
+  const state = row.ownerDocument.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')
+    ?.dataset.sidebarState;
+  return viewport && state ? { ...viewport, sidebarVisible: state === "expanded" } : viewport;
+}
+
 /**
  * The right panel, inline beside the chat column or as a sheet on narrow
  * layouts. Resize drag width and browser preview session state live here rather
@@ -88,7 +100,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
               : resolveStageChatWidthPct(stage),
           multiplePanes: stage.panes.length > 1,
           onChange: (chatWidthPct: number) => {
-            if (canEdit) resizeStageChat(threadRef, chatWidthPct);
+            if (canEdit) arrangeStage(threadRef, { chatWidthPct });
             else setOwnSplit({ threadId: threadRef.threadId, over, chatWidthPct });
           },
         }
@@ -103,15 +115,17 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     previewRuntimeTabId(threadRef, previewState.serverEpoch, tabId);
   const gt = useGT();
   const view = useOwnerWindow();
-  const count = useSyncExternalStore(
+  const maxColumns = useSyncExternalStore(
     (onChange) => {
       view.addEventListener("resize", onChange);
       return () => view.removeEventListener("resize", onChange);
     },
-    () => resolveMaxVisibleStagePanes(view.innerWidth),
+    () => resolveMaxStageColumns(view.innerWidth, maximized),
     () => 1,
   );
-  const visiblePanes = stage ? rightPanelStagePanes(stage, sheet ? 1 : count) : [];
+  const grid = stage ? resolveStageGrid(stage, sheet ? 1 : maxColumns) : undefined;
+  const columns = grid?.columns ?? 1;
+  const visiblePanes = stage && grid ? rightPanelStagePanes(stage, grid.visible) : [];
   const secondary = visiblePanes.slice(1);
   const compact = secondary.length > 0;
   const primary = visiblePanes[0];
@@ -131,7 +145,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     row.addEventListener("load", noteChange, true);
     const unfollow = open
       ? followStageViewport(threadRef, () =>
-          measureStageViewport(row, sheet ? null : workspaceLayoutElement),
+          withSidebar(row, measureStageViewport(row, sheet ? null : workspaceLayoutElement)),
         )
       : undefined;
     return () => {
@@ -143,7 +157,8 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
   const splitControl = (pane: typeof primary, id: string | null) =>
     canEdit &&
     stage &&
-    stage.panes.length < count &&
+    maxColumns > 1 &&
+    stage.panes.length < 2 * maxColumns &&
     (pane?.items.length ?? 0) > 1 &&
     id &&
     pane?.items.some((item) => item.id === id) ? (
@@ -151,10 +166,25 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
         size="icon-xs"
         variant="ghost-muted"
         aria-label={gt`Move tab to a new Stage pane`}
-        onClick={() => moveFileIntoStagePane(threadRef, id)}
+        onClick={() => moveFileIntoStagePane(threadRef, id, maxColumns)}
         className="shrink-0 [-webkit-app-region:no-drag]"
       >
         <Columns2 />
+      </Button>
+    ) : null;
+  /** More panes than fit in one row are always in two. */
+  const rowsControl =
+    canEdit && stage && grid && !sheet && compact && stage.panes.length <= STAGE_MAX_COLUMNS ? (
+      <Button
+        size="icon-xs"
+        variant="ghost-muted"
+        aria-label={
+          grid.rows === 2 ? gt`Put Stage panes in one row` : gt`Put Stage panes in two rows`
+        }
+        onClick={() => arrangeStage(threadRef, { rows: grid.rows === 2 ? 1 : 2 })}
+        className="shrink-0 [-webkit-app-region:no-drag]"
+      >
+        {grid.rows === 2 ? <Columns3 /> : <Rows2 />}
       </Button>
     ) : null;
   const sharedTabs = {
@@ -183,10 +213,16 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
         activePrimary?.id === primary?.activeItemId
       }
       layoutControls={sheet ? layoutControls : undefined}
-      stageAction={splitControl(primary, activePrimary?.id ?? null)}
-      lastStagePane={!compact}
+      stageAction={
+        <>
+          {splitControl(primary, activePrimary?.id ?? null)}
+          {columns === 1 ? rowsControl : null}
+        </>
+      }
+      lastStagePane={columns === 1}
       renderPanes={(contents) => (
         <StagePaneSplit
+          columns={columns}
           attachRow={attachRow}
           onPaneResize={() => noteStageViewChange(threadRef)}
           panes={[
@@ -214,7 +250,8 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
                     ref={surface?.id === tabs.activeSurfaceId ? tabs.ref : undefined}
                     mode="embedded"
                     secondaryStagePane
-                    lastStagePane={index === secondary.length - 1}
+                    lastStagePane={index + 2 === columns}
+                    lowerStagePane={index + 1 >= columns}
                     stageFocused={stage?.activePane === pane.paneIndex}
                     surfaces={surfaces}
                     activeSurfaceId={surface?.id ?? null}
@@ -223,7 +260,12 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
                         ? () => tabs.onActivate(surface)
                         : undefined
                     }
-                    layoutControls={splitControl(pane, surface?.id ?? null)}
+                    layoutControls={
+                      <>
+                        {splitControl(pane, surface?.id ?? null)}
+                        {index + 2 === columns ? rowsControl : null}
+                      </>
+                    }
                   >
                     {renderSurface(surface, surfaces, compact)}
                   </RightPanelTabs>

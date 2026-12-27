@@ -574,93 +574,121 @@ it.each(["new", "existing"] as const)(
   },
 );
 
-it("shows an agent's Stage panes, folding the overflow into tabs on a phone", async () => {
-  const thread = threadWithHistory("thread-shared-stage", 1);
-  using _environment = installFakeEnvironment([thread]);
-  const stage: StageSnapshot = {
-    threadId: thread.id,
-    revision: 4,
+const stagePane = (paneIndex: StageSnapshot["activePane"]): StageSnapshot["panes"][number] => {
+  const artifactId = `page-${paneIndex}`;
+  const id = `html:${artifactId}`;
+  const item = { id, kind: "html", artifactId, title: `Stage page ${paneIndex}` } as const;
+  return { paneIndex, activeItemId: id, items: [item] };
+};
+
+/** A thread's Stage on the server, which the app changes by syncing and `agent` changes directly. */
+function serveStage(initial: Pick<StageSnapshot, "threadId" | "activePane" | "panes">) {
+  let stage: StageSnapshot = {
+    ...initial,
+    revision: 1,
     updatedAt: "2026-01-01T00:00:00.000Z",
     layout: "split",
-    activePane: 3,
-    panes: ([1, 2, 3] as const).map((paneIndex) => {
-      const artifactId = `page-${paneIndex}`;
-      const id = `html:${artifactId}`;
-      return {
-        paneIndex,
-        activeItemId: id,
-        items: [{ id, kind: "html", artifactId, title: `Stage page ${paneIndex}` }],
-      };
-    }),
     selection: null,
+    chatWidthPct: null,
   };
-  using _stage = answerRpc(WS_METHODS.subscribeStage, () => Stream.succeed(stage));
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  let subscriber: ReadableStreamDefaultController<StageSnapshot> | undefined;
+  const viewports: Array<NonNullable<StageSyncInput["viewport"]>> = [];
+  const change = (next: Partial<StageSyncInput>) => {
+    stage = { ...stage, ...next, revision: stage.revision + 1 } as StageSnapshot;
+    return stage;
   };
+  const rpcs = new DisposableStack();
+  rpcs.use(
+    answerRpc(WS_METHODS.subscribeStage, () =>
+      Stream.fromReadableStream({
+        evaluate: () =>
+          new ReadableStream<StageSnapshot>({
+            start: (controller) => {
+              subscriber = controller;
+              controller.enqueue(stage);
+            },
+          }),
+        onError: (cause) => cause,
+      }),
+    ),
+  );
+  rpcs.use(
+    answerRpc(WS_METHODS.stageSync, ({ viewport, baseRevision: _, ...input }: StageSyncInput) => {
+      if (viewport) viewports.push(viewport);
+      return Effect.succeed(viewport ? stage : change(input));
+    }),
+  );
+  return {
+    viewports,
+    current: () => stage,
+    agent: (next: Partial<StageSyncInput>) => subscriber?.enqueue(change(next)),
+    [Symbol.dispose]: () => rpcs.dispose(),
+  };
+}
+
+const restoredViewport = () => {
+  const { innerWidth, innerHeight } = window;
+  return { [Symbol.asyncDispose]: () => page.viewport(innerWidth, innerHeight) };
+};
+
+it("shows an agent's Stage panes in a grid, folding the overflow into tabs on a phone", async () => {
+  const thread = threadWithHistory("thread-shared-stage", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using server = serveStage({
+    threadId: thread.id,
+    activePane: 3,
+    panes: ([1, 2, 3] as const).map(stagePane),
+  });
+  await using _viewport = restoredViewport();
   await page.viewport(1650, 900);
   await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await expect
     .element(screen.getByRole("button", { name: "Stage page 3", exact: true }))
     .toBeVisible();
-  expect(document.querySelectorAll("[data-stage-pane-split] > section")).toHaveLength(3);
+  const panes = () => [
+    ...document.querySelectorAll<HTMLElement>("[data-stage-pane-split] > section"),
+  ];
+  const grid = () => ({
+    panes: panes().length,
+    columns: new Set(panes().map(({ style }) => style.gridColumnStart)).size,
+    rows: new Set(panes().map(({ style }) => style.gridRowStart)).size,
+  });
+  expect(grid()).toEqual({ panes: 3, columns: 3, rows: 1 });
+
+  await screen.getByRole("button", { name: "Put Stage panes in two rows" }).click();
+  await vi.waitFor(() => expect(server.current().rows).toBe(2));
+  expect(grid()).toEqual({ panes: 3, columns: 2, rows: 2 });
+  await screen.getByRole("button", { name: "Put Stage panes in one row" }).click();
+  await vi.waitFor(() => expect(server.current().rows).toBe(1));
+
+  server.agent({ layout: "stage", panes: ([1, 2, 3, 4] as const).map(stagePane) });
+  await vi.waitFor(() => expect(grid()).toEqual({ panes: 4, columns: 4, rows: 1 }));
+  server.agent({ rows: 2, panes: ([1, 2, 3, 4, 5, 6, 7, 8] as const).map(stagePane) });
+  await vi.waitFor(() => expect(grid()).toEqual({ panes: 8, columns: 4, rows: 2 }));
+
+  server.agent({ layout: "split", rows: 1, panes: ([1, 2, 3] as const).map(stagePane) });
   await page.viewport(1280, 900);
-  await vi.waitFor(() =>
-    expect(document.querySelectorAll("[data-stage-pane-split] > section")).toHaveLength(2),
-  );
+  await vi.waitFor(() => expect(grid()).toEqual({ panes: 2, columns: 2, rows: 1 }));
   await page.viewport(650, 860);
-  await expect.element(screen.getByRole("dialog", { name: "Workspace panel" })).toBeVisible();
-  expect(document.querySelectorAll("[data-stage-pane-split] > section")).toHaveLength(1);
+  await expect.element(page.getByRole("dialog", { name: "Workspace panel" })).toBeVisible();
+  expect(panes()).toHaveLength(1);
   await expect
-    .element(screen.getByRole("button", { name: "Stage page 1", exact: true }))
+    .element(page.getByRole("button", { name: "Stage page 1", exact: true }))
     .toBeVisible();
   await expect
-    .element(screen.getByRole("button", { name: "Stage page 3", exact: true }))
+    .element(page.getByRole("button", { name: "Stage page 3", exact: true }))
     .toBeVisible();
 });
 
 it("sizes the chat beside a Stage by its share, and hides and shows it with one button", async () => {
   const thread = threadWithHistory("thread-stage-split", 1);
   using _environment = installFakeEnvironment([thread]);
-  let stage: StageSnapshot = {
+  using server = serveStage({
     threadId: thread.id,
-    revision: 1,
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    layout: "split",
     activePane: 1,
-    panes: ([1, 2] as const).map((paneIndex) => {
-      const id = `html:page-${paneIndex}`;
-      return {
-        paneIndex,
-        activeItemId: id,
-        items: [{ id, kind: "html", artifactId: `page-${paneIndex}`, title: `Page ${paneIndex}` }],
-      };
-    }),
-    selection: null,
-    chatWidthPct: null,
-  };
-  const agentChange = Promise.withResolvers<StageSnapshot>();
-  const change = (next: Partial<StageSyncInput>) => {
-    stage = { ...stage, ...next, revision: stage.revision + 1 } as StageSnapshot;
-    return stage;
-  };
-  using _stage = answerRpc(WS_METHODS.subscribeStage, () =>
-    Stream.succeed(stage).pipe(
-      Stream.concat(Stream.fromEffect(Effect.promise(() => agentChange.promise))),
-      Stream.concat(Stream.never),
-    ),
-  );
-  const viewports: Array<StageSyncInput["viewport"]> = [];
-  using _sync = answerRpc(
-    WS_METHODS.stageSync,
-    ({ viewport, baseRevision: _, ...input }: StageSyncInput) => {
-      if (viewport) viewports.push(viewport);
-      return Effect.succeed(viewport ? stage : change(input));
-    },
-  );
-  const size = { width: window.innerWidth, height: window.innerHeight };
-  await using _viewport = { [Symbol.asyncDispose]: () => page.viewport(size.width, size.height) };
+    panes: ([1, 2] as const).map(stagePane),
+  });
+  await using _viewport = restoredViewport();
   await page.viewport(1500, 900);
   await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   const panel = () => document.querySelector<HTMLElement>("[data-preview-panel-mode='inline']")!;
@@ -668,11 +696,13 @@ it("sizes the chat beside a Stage by its share, and hides and shows it with one 
     const width = Number.parseFloat(panel().style.getPropertyValue("--resizable-width"));
     return 100 * (1 - width / panel().parentElement!.clientWidth);
   };
-  await expect.element(screen.getByRole("button", { name: "Page 2", exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Stage page 2", exact: true }))
+    .toBeVisible();
   // Nobody has chosen a width, and two panes need more than one does.
   await vi.waitFor(() => expect(chatShare()).toBeCloseTo(35, 0));
 
-  agentChange.resolve(change({ chatWidthPct: 50 }));
+  server.agent({ chatWidthPct: 50 });
   await vi.waitFor(() => expect(chatShare()).toBeCloseTo(50, 0));
 
   // The user's drag replaces it, for the agent too.
@@ -685,22 +715,84 @@ it("sizes the chat beside a Stage by its share, and hides and shows it with one 
     handle.dispatchEvent(new PointerEvent("pointermove", { ...pointer, clientX: 700 + row / 10 }));
     handle.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: 700 + row / 10 }));
   });
-  await vi.waitFor(() => expect(stage.chatWidthPct).toBeCloseTo(60, 0));
+  await vi.waitFor(() => expect(server.current().chatWidthPct).toBeCloseTo(60, 0));
   expect(chatShare()).toBeCloseTo(60, 0);
 
   await screen.getByRole("button", { name: "Hide chat" }).click();
-  await vi.waitFor(() => expect(stage.layout).toBe("stage"));
+  await vi.waitFor(() => expect(server.current().layout).toBe("stage"));
+
+  // Without the panel there is only the chat to show, until the panel is back.
+  const toggle = screen.getByRole("button", { name: "Toggle right panel" });
+  await toggle.click();
+  await vi.waitFor(() => expect(server.current().layout).toBe("chat"));
+  await toggle.click();
+  await vi.waitFor(() => expect(server.current().layout).toBe("stage"));
+
   await screen.getByRole("button", { name: "Show chat" }).click();
-  await vi.waitFor(() => expect(stage).toMatchObject({ layout: "split", panes: { length: 2 } }));
+  await vi.waitFor(() =>
+    expect(server.current()).toMatchObject({ layout: "split", panes: { length: 2 } }),
+  );
   await expect.element(screen.getByRole("button", { name: "Hide chat" })).toBeVisible();
   expect(chatShare()).toBeCloseTo(60, 0);
+  await toggle.click();
+  await vi.waitFor(() => expect(server.current().layout).toBe("chat"));
+  await toggle.click();
+  await vi.waitFor(() => expect(server.current().layout).toBe("split"));
 
   await vi.waitFor(() =>
-    expect(viewports.at(-1)?.panes).toEqual([
+    expect(server.viewports.at(-1)?.panes).toEqual([
       expect.objectContaining({ paneIndex: 1, itemId: "html:page-1", loaded: false }),
       expect.objectContaining({ paneIndex: 2, itemId: "html:page-2", loaded: false }),
     ]),
   );
+});
+
+it("lets a Stage hide the sidebar, and never undoes what the user did with it since", async () => {
+  const thread = threadWithHistory("thread-stage-sidebar", 1);
+  const other = threadWithHistory("thread-stage-sidebar-other", 1);
+  using _environment = installFakeEnvironment([thread, other]);
+  using server = serveStage({ threadId: thread.id, activePane: 1, panes: [stagePane(1)] });
+  using _sidebar = {
+    [Symbol.dispose]: () => localStorage.removeItem("chat_thread_sidebar_open"),
+  };
+  await using _viewport = restoredViewport();
+  await page.viewport(1500, 900);
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect
+    .element(app.getByRole("button", { name: "Stage page 1", exact: true }))
+    .toBeVisible();
+  const sidebar = () =>
+    document.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')!.dataset.sidebarState;
+  const toggleSidebar = () =>
+    act(() => document.querySelector<HTMLElement>("[data-sidebar-control] button")!.click());
+  expect(sidebar()).toBe("expanded");
+
+  server.agent({ sidebarVisible: false });
+  await vi.waitFor(() => expect(sidebar()).toBe("collapsed"));
+  await vi.waitFor(() => expect(server.viewports.at(-1)?.sidebarVisible).toBe(false));
+
+  await toggleSidebar();
+  await vi.waitFor(() => expect(server.current().sidebarVisible).toBe(true));
+  server.agent({ panes: ([1, 2] as const).map(stagePane) });
+  await expect
+    .element(app.getByRole("button", { name: "Stage page 2", exact: true }))
+    .toBeVisible();
+  expect(sidebar()).toBe("expanded");
+
+  // Reopened from another thread, it stays open here, and the agent can still hide it again.
+  server.agent({ sidebarVisible: false });
+  await vi.waitFor(() => expect(sidebar()).toBe("collapsed"));
+  using _otherStage = answerRpc(WS_METHODS.subscribeStage, () => Stream.never);
+  await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+  await expect.element(app.getByText("Answer 0 for thread-stage-sidebar-other.")).toBeVisible();
+  await toggleSidebar();
+  await vi.waitFor(() => expect(sidebar()).toBe("expanded"));
+  _otherStage[Symbol.dispose]();
+  await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${thread.id}` });
+  await vi.waitFor(() => expect(server.current().sidebarVisible).toBeNull());
+  expect(sidebar()).toBe("expanded");
+  server.agent({ sidebarVisible: false });
+  await vi.waitFor(() => expect(sidebar()).toBe("collapsed"));
 });
 
 it("keeps a plain Stage diff unscoped when switching back to its tab", async () => {
@@ -733,11 +825,11 @@ it("keeps a plain Stage diff unscoped when switching back to its tab", async () 
     }),
   );
   using _sync = answerRpc(WS_METHODS.stageSync, sync);
-  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
-  await expect.element(screen.getByRole("button", { name: "Diagram", exact: true })).toBeVisible();
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByRole("button", { name: "Diagram", exact: true })).toBeVisible();
   const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
   act(() => useDiffPanelStore.getState().selectTurn(ref, RunId.make("local-turn")));
-  await screen.getByRole("button", { name: "Diff", exact: true }).click();
+  await page.getByRole("button", { name: "Diff", exact: true }).click();
 
   await vi.waitFor(() => {
     const pane = sync.mock.lastCall?.[0].panes?.[0];

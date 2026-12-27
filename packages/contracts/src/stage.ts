@@ -10,10 +10,12 @@ import {
 } from "./baseSchemas.ts";
 
 /**
- * The Stage is the view beside a thread's chat that the user and the agent share: up to three
- * panes, each with tabs. The server holds it in memory, so a restart empties it.
+ * The Stage is the view beside a thread's chat that the user and the agent share: up to eight
+ * panes, each with tabs, in one row or two. The server holds it in memory, so a restart empties it.
  */
-export const STAGE_MAX_PANES = 3;
+export const STAGE_MAX_PANES = 8;
+/** More panes than this need the second row. */
+export const STAGE_MAX_COLUMNS = 4;
 export const STAGE_MAX_PANE_ITEMS = 12;
 /** Ranges one file can have marked. */
 export const STAGE_MAX_HIGHLIGHTS = 20;
@@ -27,8 +29,15 @@ const STAGE_TURN_ID_MAX_LENGTH = 4_096;
 export const StageLayout = Schema.Literals(["chat", "split", "stage"]);
 export type StageLayout = typeof StageLayout.Type;
 
-export const StagePaneIndex = Schema.Literals([1, 2, 3]);
+export const StagePaneIndex = Schema.Literals([1, 2, 3, 4, 5, 6, 7, 8]);
 export type StagePaneIndex = typeof StagePaneIndex.Type;
+
+/**
+ * How many rows the panes fill, from the top left. The number of panes does the rest: two rows
+ * stack 2 panes, and make 4 a 2x2 grid and 8 a 4x2 one.
+ */
+export const StageRows = Schema.Literals([1, 2]);
+export type StageRows = typeof StageRows.Type;
 
 /** Relative to the thread's workspace, with `/` between folders. */
 export const StagePath = Schema.NonEmptyString.check(Schema.isMaxLength(STAGE_PATH_MAX_LENGTH));
@@ -161,6 +170,13 @@ export const StageSnapshot = Schema.Struct({
   selection: Schema.NullOr(StageUserSelection),
   /** Set by the agent or by the user's drag. Without it, each client picks a width that fits. */
   chatWidthPct: Schema.optional(Schema.NullOr(StageChatWidthPct)),
+  /** 1 without it. Always 2 with more than `STAGE_MAX_COLUMNS` panes. */
+  rows: Schema.optional(StageRows),
+  /**
+   * Whether the thread list at the window's left edge was last shown or hidden here, by the agent
+   * or by hand. Null once that is out of date: other threads share the list.
+   */
+  sidebarVisible: Schema.optional(Schema.NullOr(Schema.Boolean)),
 });
 export type StageSnapshot = typeof StageSnapshot.Type;
 
@@ -189,6 +205,8 @@ export const StageViewport = Schema.Struct({
   viewportWidth: StagePixels,
   /** 0 while the chat is hidden or covered. */
   chatWidthPct: NonNegativeInt.check(Schema.isLessThanOrEqualTo(100)),
+  /** Missing where there is no thread list, as in a thread's own window. */
+  sidebarVisible: Schema.optional(Schema.Boolean),
   panes: Schema.Array(StagePaneViewport).check(
     Schema.isMaxLength(STAGE_MAX_PANES),
     Schema.makeFilter(
@@ -204,9 +222,9 @@ export type StageViewport = typeof StageViewport.Type;
 export const StageSyncInput = Schema.Struct({
   threadId: ThreadId,
   /**
-   * The revision the change was made on. The server takes `layout`, `activePane`, `panes` and
-   * `chatWidthPct` only when it is the current one. Without it, or with any other, it takes only `selection` and
-   * answers with its own snapshot, which the client then shows.
+   * The revision the change was made on. The server takes everything but `selection` only when it
+   * is the current one. Without it, or with any other, it takes only `selection` and answers with
+   * its own snapshot, which the client then shows.
    */
   baseRevision: Schema.optional(NonNegativeInt),
   layout: Schema.optional(StageLayout),
@@ -215,6 +233,8 @@ export const StageSyncInput = Schema.Struct({
   panes: Schema.optional(StagePanes),
   selection: Schema.optional(Schema.NullOr(StageUserSelection)),
   chatWidthPct: Schema.optional(Schema.NullOr(StageChatWidthPct)),
+  rows: Schema.optional(StageRows),
+  sidebarVisible: Schema.optional(Schema.NullOr(Schema.Boolean)),
   /**
    * Kept for the agent to read. It is no change to the Stage, so it reaches no subscriber. The
    * server ignores one measured before the last change on screen, or without `baseRevision`.

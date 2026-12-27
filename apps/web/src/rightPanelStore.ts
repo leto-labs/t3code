@@ -185,6 +185,11 @@ export interface ThreadRightPanelState {
   surfaces: RightPanelSurface[];
   dismissedDeviceSurfaceIds?: string[];
   maximized?: true;
+  /**
+   * The closed panel's Stage had hidden the chat. Apart from `maximized`, so that reopening the
+   * panel hides it again and a file opened from the chat does not.
+   */
+  chatHidden?: true;
   proactiveDiffTurnId?: RunId;
   proactiveSubagentsKey?: string;
   proactivePullRequestsKey?: string;
@@ -634,7 +639,15 @@ const hasLocalPanelState = (panel: ThreadRightPanelState): boolean =>
   Boolean(panel.dismissedDeviceSurfaceIds?.length) ||
   panel.proactiveDiffTurnId !== undefined ||
   panel.proactiveSubagentsKey !== undefined ||
-  panel.proactivePullRequestsKey !== undefined;
+  panel.proactivePullRequestsKey !== undefined ||
+  panel.chatHidden === true;
+
+const closedPanel = (current: ThreadRightPanelState): ThreadRightPanelState => {
+  const { chatHidden: _chatHidden, ...open } = current;
+  if (!current.maximized || !current.stage?.panes.length) return { ...open, isOpen: false };
+  const { maximized: _maximized, ...rest } = open;
+  return { ...rest, isOpen: false, chatHidden: true };
+};
 
 const updateThreadStateMap = (
   byThreadKey: Record<string, ThreadRightPanelState>,
@@ -1898,7 +1911,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       close: (ref) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) =>
-            current.isOpen ? { ...current, isOpen: false } : current,
+            current.isOpen ? closedPanel(current) : current,
           ),
         ),
       applyStage: (ref, stage, followFocus) =>
@@ -1906,11 +1919,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           automaticUpdate(state, scopedThreadKey(ref), (current) => {
             const previous = current.stage;
             if (previous && matchesStageArrangement(previous, stage)) return current;
-            // A new width alone says nothing about which tab the user should look at.
-            if (
-              previous &&
-              matchesStageArrangement(previous, { ...stage, chatWidthPct: undefined })
-            )
+            // A new size alone says nothing about which tab the user should look at.
+            const { layout, activePane, panes } = stage;
+            if (previous && matchesStageArrangement(previous, { layout, activePane, panes }))
               return { ...current, stage };
             const oldItems = previous?.panes.flatMap(({ items }) => items) ?? [];
             const items = stage.panes.flatMap((pane) => pane.items);
@@ -1939,13 +1950,16 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 items.length > 0 ||
                 oldItems.length > 0 ||
                 (previous !== undefined && previous.layout !== "chat"));
-            const { maximized: _maximized, ...rest } = current;
+            const { maximized: _maximized, chatHidden, ...rest } = current;
+            const isOpen = followsLayout ? stage.layout !== "chat" : current.isOpen;
+            const hadHiddenChat = current.isOpen ? current.maximized : chatHidden;
             return {
               ...rest,
               stage,
               surfaces,
               activeSurfaceId,
-              isOpen: followsLayout ? stage.layout !== "chat" : current.isOpen,
+              isOpen,
+              ...(!isOpen && items.length > 0 && hadHiddenChat ? { chatHidden: true } : {}),
               ...((followsLayout ? stage.layout === "stage" : current.maximized)
                 ? { maximized: true }
                 : {}),
@@ -1972,7 +1986,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               const { maximized: _maximized, ...rest } = current;
               return { ...rest, isOpen: true, activeSurfaceId: null };
             }
-            return { ...current, isOpen: !current.isOpen };
+            if (current.isOpen) return closedPanel(current);
+            const { chatHidden, ...rest } = current;
+            return {
+              ...rest,
+              isOpen: true,
+              ...(chatHidden && current.stage?.panes.length ? { maximized: true } : {}),
+            };
           }),
         ),
       setThreadPanelOpen: (ref, presentation, open) =>

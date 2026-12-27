@@ -4447,6 +4447,8 @@
   "95021203628e2378": "Reverter arquivos também",
   "c1c9ebabaa960f8c": "Reverter e manter as alterações",
   "d60365a18b455a3f": "Mover aba para um novo painel do palco",
+  "f9c058fa303edd0e": "Organizar os painéis do Stage em uma linha",
+  "3966525f57b7149c": "Organizar os painéis do Stage em duas linhas",
   "a1aa5adb2216d8b8": ["Aprovação de ", ["title"]],
   "a78c8455ab1af621": "Falha ao enviar a decisão de aprovação.",
   "3c3c80c2618f768d": ["Aprovação necessária de ", { "i": 1, "v": "v" }],

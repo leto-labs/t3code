@@ -148,8 +148,10 @@ export interface RightPanelTabsProps {
   renderPanes?: ((primary: ReactNode) => ReactNode) | undefined;
   stageFocused?: boolean;
   stageAction?: ReactNode;
-  /** Set on each pane of a Stage: only the last one is under the window's controls. */
+  /** Set on each pane of a Stage: only the top right one is under the window's controls. */
   lastStagePane?: boolean;
+  /** In the second row, away from the window's title bar. */
+  lowerStagePane?: boolean;
   onFocusStagePane?: (() => void) | undefined;
   secondaryStagePane?: boolean;
   selectionScope?: string | null;
@@ -1310,8 +1312,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const messages = useMessages();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
   const inline = props.mode === "inline" || props.secondaryStagePane === true;
-  const ownsDesktopTitleBar = isElectron && inline;
-  // The window's own controls float over the top right, which only the last pane reaches.
+  const ownsDesktopTitleBar = isElectron && inline && !props.lowerStagePane;
+  // The window's own controls float over the top right, which only one pane reaches.
   const { lastStagePane = true } = props;
   const coversPanelControls =
     lastStagePane && inline && (props.secondaryStagePane === true || !props.layoutControls);

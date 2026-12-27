@@ -7,7 +7,11 @@ import {
 } from "../components/preview/agentOpenedPreviews";
 import { getClientSettings } from "../hooks/useSettings";
 import { readThreadPreviewState } from "../previewStateStore";
-import { type RightPanelSurface, useRightPanelStore } from "../rightPanelStore";
+import {
+  type RightPanelSurface,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { readLoadedDeviceState } from "../state/device";
 
 /**
@@ -28,6 +32,8 @@ export function closeRightPanel(
   }
   closeThreadDevTools(threadRef);
   const panels = useRightPanelStore.getState();
-  panels.setMaximized(threadRef, false);
+  const { stage } = selectThreadRightPanelState(panels.byThreadKey, threadRef);
+  // A Stage that hides the chat does so again once the panel is reopened.
+  if (!stage?.panes.length) panels.setMaximized(threadRef, false);
   panels.close(threadRef);
 }

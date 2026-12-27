@@ -6,13 +6,17 @@ import {
   type StageLineRange,
   type StagePane,
   type StagePaneIndex,
+  type StageRows,
   type StageSnapshot,
 } from "@t3tools/contracts/stage";
 
 import { sameData } from "../state/sameData.ts";
 
 export type StageChange = Partial<
-  Pick<StageSnapshot, "layout" | "activePane" | "panes" | "selection" | "chatWidthPct">
+  Pick<
+    StageSnapshot,
+    "layout" | "activePane" | "panes" | "selection" | "chatWidthPct" | "rows" | "sidebarVisible"
+  >
 >;
 
 export function matchesStageArrangement(snapshot: StageSnapshot, change: StageChange): boolean {
@@ -21,6 +25,9 @@ export function matchesStageArrangement(snapshot: StageSnapshot, change: StageCh
     (change.activePane === undefined || snapshot.activePane === change.activePane) &&
     (change.chatWidthPct === undefined ||
       (snapshot.chatWidthPct ?? null) === change.chatWidthPct) &&
+    (change.rows === undefined || (snapshot.rows ?? 1) === change.rows) &&
+    (change.sidebarVisible === undefined ||
+      (snapshot.sidebarVisible ?? null) === change.sidebarVisible) &&
     (change.panes === undefined || sameData(snapshot.panes, change.panes))
   );
 }
@@ -34,8 +41,21 @@ export function isStageWorkspacePath(path: string): boolean {
   );
 }
 
-export function resolveMaxVisibleStagePanes(viewportWidth: number): number {
-  return viewportWidth >= 1600 ? 3 : viewportWidth >= 980 ? 2 : 1;
+/** How many panes fit side by side. */
+export function resolveMaxStageColumns(viewportWidth: number, chatHidden: boolean): number {
+  if (viewportWidth < 980) return 1;
+  if (chatHidden) return viewportWidth >= 1440 ? 4 : viewportWidth >= 1280 ? 3 : 2;
+  return viewportWidth >= 2200 ? 4 : viewportWidth >= 1600 ? 3 : 2;
+}
+
+/** How many panes are in view, and how they are arranged. A single column never has two rows. */
+export function resolveStageGrid(
+  { panes, rows }: Pick<StageSnapshot, "panes" | "rows">,
+  maxColumns: number,
+): { readonly visible: number; readonly columns: number; readonly rows: StageRows } {
+  const shownRows = maxColumns === 1 || panes.length < 2 ? 1 : (rows ?? 1);
+  const visible = Math.min(panes.length, maxColumns * shownRows);
+  return { visible, columns: Math.max(1, Math.ceil(visible / shownRows)), rows: shownRows };
 }
 
 /** The chat's share while two or more panes sit beside it and nobody has chosen one. */
@@ -98,7 +118,12 @@ export function settleStagePanes(
   };
 }
 
-export function splitStageItem(stage: StageSnapshot, itemId: string): StageChange {
+/** Moves a tab into a pane of its own, in a second row once the first has no room for it. */
+export function splitStageItem(
+  stage: StageSnapshot,
+  itemId: string,
+  maxColumns: number,
+): StageChange {
   if (stage.panes.length >= STAGE_MAX_PANES) return {};
   const source = stage.panes.find(({ items }) => items.some(({ id }) => id === itemId));
   const item = source?.items.find(({ id }) => id === itemId);
@@ -106,6 +131,7 @@ export function splitStageItem(stage: StageSnapshot, itemId: string): StageChang
   const paneIndex = (stage.panes.length + 1) as StagePaneIndex;
   return {
     activePane: paneIndex,
+    ...(paneIndex > maxColumns ? { rows: 2 as const } : {}),
     panes: [
       ...stage.panes.map((pane) =>
         pane === source

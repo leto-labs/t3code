@@ -4241,6 +4241,8 @@
   "95021203628e2378": "Återställ även filer",
   "c1c9ebabaa960f8c": "Återställ och behåll ändringar",
   "d60365a18b455a3f": "Flytta fliken till en ny scenpanel",
+  "f9c058fa303edd0e": "Placera Stage-rutorna på en rad",
+  "3966525f57b7149c": "Placera Stage-rutorna på två rader",
   "a1aa5adb2216d8b8": ["Godkännande från ", ["title"]],
   "a78c8455ab1af621": "Det gick inte att skicka godkännandebeslutet.",
   "3c3c80c2618f768d": ["Godkännande behövs från ", { "i": 1, "v": "v" }],

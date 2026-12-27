@@ -127,6 +127,41 @@ describe("rightPanelStore", () => {
     expect(panel.activeSurfaceId).toBe("terminal:term-1");
   });
 
+  it("hides the chat again when a Stage's panel is reopened, but not for a file opened from the chat", () => {
+    const store = useRightPanelStore.getState();
+    const item = { id: "file:a.ts", kind: "file" as const, path: "a.ts" };
+    const show = (layout: "chat" | "stage") =>
+      store.applyStage(
+        refA,
+        {
+          threadId: refA.threadId,
+          revision: 1,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          layout,
+          activePane: 1,
+          panes: [{ paneIndex: 1, activeItemId: item.id, items: [item] }],
+          selection: null,
+        },
+        true,
+      );
+    const panel = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    show("stage");
+    store.close(refA);
+    expect(panel().maximized).toBeUndefined();
+    store.toggleVisibility(refA);
+    expect(panel()).toMatchObject({ isOpen: true, maximized: true });
+    // Closed by the agent or on another client this time.
+    show("chat");
+    expect(panel().isOpen).toBe(false);
+    store.openFile(refA, "b.ts");
+    expect(panel()).toMatchObject({ isOpen: true });
+    expect(panel().maximized).toBeUndefined();
+    store.toggleVisibility(refA);
+    store.toggleVisibility(refA);
+    expect(panel().maximized).toBeUndefined();
+  });
+
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();
     const unhost = hostRightPanel(refB, refA);

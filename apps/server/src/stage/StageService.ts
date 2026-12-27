@@ -9,6 +9,7 @@ import {
   type StageLayout,
   type StagePane,
   type StagePaneIndex,
+  type StageRows,
   type StageSyncInput,
   type StageViewport,
 } from "@t3tools/contracts/stage";
@@ -145,6 +146,7 @@ interface ShowOptions extends ChangeOptions {
   readonly pane?: StagePaneTarget | undefined;
   /** Without it, a hidden Stage opens beside the chat and a visible one stays as it is. */
   readonly layout?: Exclude<StageLayout, "chat"> | undefined;
+  readonly rows?: StageRows | undefined;
 }
 
 export type StageShowInput = ShowOptions &
@@ -546,10 +548,7 @@ const make = Effect.gen(function* () {
 
   const syncFromClient: StageService["Service"]["syncFromClient"] = Effect.fn(
     "StageService.syncFromClient",
-  )(function* (
-    threadId,
-    { baseRevision, layout, activePane, panes, selection, chatWidthPct, viewport },
-  ) {
+  )(function* (threadId, { baseRevision, panes, selection, viewport, ...arranged }) {
     const fromRoot = yield* openThread(threadId);
     const { panes: open, revision: latest } = current(threadId);
     if (
@@ -569,9 +568,7 @@ const make = Effect.gen(function* () {
     const arrangement =
       baseRevision === current(threadId).revision
         ? {
-            layout,
-            activePane,
-            chatWidthPct,
+            ...arranged,
             panes:
               panes === undefined
                 ? undefined
@@ -611,7 +608,7 @@ const make = Effect.gen(function* () {
       const stage = current(threadId);
       if (stage.panes.length === 0 || stage.layout === "chat") return null;
       return [
-        `The Stage is open ${stage.layout === "split" ? "beside the chat" : "over the chat"}. t3_stage_read has its latest state.`,
+        `The Stage is open ${stage.layout === "split" ? "beside the chat" : "over the chat"}${stage.rows === 2 && stage.panes.length > 1 ? ", its panes in two rows" : ""}. t3_stage_read has its latest state.`,
         ...describeStage(stage),
       ].join("\n");
     });

@@ -3,14 +3,14 @@
 ## Purpose
 
 The Stage is the view beside a thread's chat that the user and the thread's agent share: up
-to three panes with files, diffs and HTML pages. The server owns what it shows, so an agent, a
+to eight panes, in one row or two, with files, diffs and HTML pages. The server owns what it shows, so an agent, a
 voice call and every client change one Stage and see the same one.
 
 ## Requirements
 
 ### Requirement: one Stage per thread
 
-Each thread MUST have one Stage: a layout, up to three panes, a focused pane and the user's
+Each thread MUST have one Stage: a layout, up to eight panes, a focused pane and the user's
 selected lines. Panes MUST be numbered from 1 without gaps, and each MUST hold 1 to 12 items.
 The layout is the chat alone, both side by side, or the Stage alone. The chat's share of the width MAY be set too. The server MUST hold the
 Stage in memory only, so a restart empties it. Only a thread that exists MAY hold one. A change of
@@ -26,7 +26,7 @@ layout MUST NOT hide the chat while no pane is open.
 Showing a file, a diff or an HTML page MUST focus it, and MUST open a hidden Stage beside the
 chat. A Stage that fills the screen MUST stay that way. An item MUST be open at most once: one that
 is open already is replaced in place, or moves to the pane that was asked for. "New" MUST
-open the next free pane, or use the third when all are open. A pane that is full MUST drop its
+open the next free pane, or use the eighth when all are open. A pane that is full MUST drop its
 oldest item.
 
 #### Scenario: a file is shown again with other lines
@@ -34,10 +34,55 @@ oldest item.
 - **WHEN** an agent shows an open file with a new highlight and names no pane
 - **THEN** the file stays in its pane, is focused, and has the new highlight
 
-#### Scenario: a fourth pane is asked for
+#### Scenario: a ninth pane is asked for
 
-- **WHEN** three panes are open and an item is shown in a new pane
-- **THEN** it opens in the third
+- **WHEN** eight panes are open and an item is shown in a new pane
+- **THEN** it opens in the eighth
+
+### Requirement: panes in one row or two
+
+The agent and the user MUST both be able to put the panes in one row or in two. Panes MUST fill the
+rows from the top left, as evenly as they can, and the last pane MUST take what is left of its row.
+One row MUST hold up to four panes, and more MUST always be in two rows. Without a choice, panes
+share one row, and so do the panes of a Stage that was closed and opened again. The user MUST be able to
+resize columns and rows. A new arrangement of rows MUST NOT change the tab a client shows.
+
+#### Scenario: a grid for a review
+
+- **WHEN** four panes are open and the agent asks for two rows
+- **THEN** they are shown two over two, and with four more, four over four
+
+#### Scenario: a fifth pane
+
+- **WHEN** four panes share one row and a fifth opens
+- **THEN** there are two rows, and the agent is told so
+
+#### Scenario: two files above each other
+
+- **WHEN** two panes are open and the user puts them in two rows
+- **THEN** each takes the whole width
+
+### Requirement: the thread sidebar
+
+The agent MUST be able to show and hide the app's thread sidebar from the Stage of its thread, whether
+or not anything is open on it. The last change MUST win, whether the agent or the user made it.
+`t3_stage_read` MUST say whether the sidebar is open: as the screen shows it, or else as it was last set.
+
+#### Scenario: the user opens it again
+
+- **WHEN** the agent hid the sidebar, the user opens it, and the agent shows another file
+- **THEN** the sidebar stays open
+
+### Requirement: the sidebar belongs to all threads
+
+Web and desktop MUST change the sidebar only when a Stage they are showing newly asks, never because a
+thread was opened, and MUST drop a request that the user has overruled since. A window too narrow for a
+sidebar beside the chat MUST leave it alone, and so MUST the Android app.
+
+#### Scenario: the user opens it in another thread
+
+- **WHEN** the agent hid the sidebar in one thread, and the user opens it in another and comes back
+- **THEN** it stays open, and the agent can hide it again
 
 ### Requirement: highlights and scrolling
 
@@ -195,7 +240,7 @@ only when it is the last one the conversation was given. Without anything in vie
 
 A client that may change the Stage MUST report what it shows once the view has been still for a
 moment, and only when that differs from its last report. A report has the window's width, the chat's
-share, and each visible pane's width, open file tree, lines in view, and HTML page height and load
+share, whether the thread sidebar is open, and each visible pane's width, open file tree, lines in view, and HTML page height and load
 state. The Android app MUST NOT report, because its sheet has no panes to squeeze.
 
 #### Scenario: panes are too narrow
@@ -232,17 +277,26 @@ the result is the same. One measured before that change MUST be ignored. A repor
 
 ### Requirement: the Stage fits the client
 
-Web and desktop MUST show up to three panes at 1600 pixels and wider, up to two
-from 980 to 1599 pixels, and one in a sheet below 980 pixels. The focused pane MUST
-stay visible and tabs from other panes MUST remain accessible. The Android app MUST
-display one item at a time in a sheet. The sheet MUST stay closed when a thread first
-opens, until the user taps Stage or a new visible Stage revision arrives. Dismissing it
-MUST leave the shared layout unchanged.
+Beside the chat, web and desktop MUST show up to two columns of panes from 980 pixels, three from 1600
+and four from 2200. With the chat hidden, they MUST show up to two from 980 pixels, three from 1280
+and four from 1440. Below 980 pixels they MUST show one pane in a sheet. The focused pane MUST stay
+visible and tabs from other panes MUST remain accessible.
 
 #### Scenario: a narrower window
 
 - **WHEN** a three-pane Stage is resized to a window narrower than 980 pixels
 - **THEN** the focused item is still visible and the other items can be selected in the sheet
+
+#### Scenario: four columns
+
+- **WHEN** four panes share one row in a window of 1500 pixels and the user hides the chat
+- **THEN** all four are shown side by side
+
+### Requirement: the Stage on Android
+
+The Android app MUST display one item at a time in a sheet, with the items of every pane. The sheet
+MUST stay closed when a thread first opens, until the user taps Stage or a new visible Stage revision
+arrives. Dismissing it MUST leave the shared layout unchanged.
 
 #### Scenario: a desktop already has a Stage open
 
@@ -252,8 +306,8 @@ MUST leave the shared layout unchanged.
 
 ### Requirement: a dismissed sheet stays closed
 
-A sheet the user dismissed on Android MUST stay closed when only the user's selected lines or the
-chat's width change on another client.
+A sheet the user dismissed on Android MUST stay closed when only the user's selected lines, the
+chat's width, the rows or the sidebar change on another client.
 
 #### Scenario: the user selects lines on their desktop
 
@@ -262,8 +316,8 @@ chat's width change on another client.
 
 ### Requirement: panes leave room for what they show
 
-A pane MUST start with its file tree closed when the agent opened the file, when it shares the row
-with another pane, or when it is narrower than 560 pixels. The user MUST be able to open the tree
+A pane MUST start with its file tree closed when the agent opened the file, when it shares the Stage
+with another pane, in one row or two, or when it is narrower than 560 pixels. The user MUST be able to open the tree
 there, and one they opened MUST stay when they pick another file. An HTML page MUST fill at least the height of its
 pane, and the pane MUST scroll a taller one. While a Stage is open, one button on web and desktop MUST
 hide the chat and show it again.
@@ -277,6 +331,22 @@ hide the chat and show it again.
 
 - **WHEN** the user presses Hide chat beside a Stage, and then Show chat
 - **THEN** the Stage fills the width, and then the chat is back at the width it had
+
+### Requirement: a closed panel remembers a hidden chat
+
+Closing the right panel MUST show the chat. If a Stage had hidden it, reopening the panel with its
+toggle MUST hide it again. A file the user opens from the chat MUST open beside it. Showing the
+chat, or an agent's split layout, MUST end this.
+
+#### Scenario: the panel is toggled twice
+
+- **WHEN** the Stage hides the chat and the user closes and reopens the right panel
+- **THEN** the Stage fills the width again
+
+#### Scenario: the user had shown the chat
+
+- **WHEN** the user presses Show chat, then closes and reopens the right panel
+- **THEN** the chat stays beside the Stage
 
 ### Requirement: source highlights and selections
 

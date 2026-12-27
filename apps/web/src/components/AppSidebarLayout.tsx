@@ -18,6 +18,7 @@ import {
   threadUndoClaimsShortcut,
   undoLatestThreadAction,
 } from "../hooks/showThreadUndoNotice";
+import { useThreadRouteRef } from "../hooks/useThreadRouteTarget";
 import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
 import {
   isRichTextBoldShortcut,
@@ -33,6 +34,7 @@ import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "..
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { cn, isMacPlatform } from "../lib/utils";
 import { readPagePanelRef } from "../state/pagePanel";
+import { createStageSidebar } from "../state/stage";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { useClientSettings, useEnvironmentIdentificationMode } from "../hooks/useSettings";
 import {
@@ -426,6 +428,21 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   );
 }
 
+/** Keeps the thread list and the open thread's Stage in step. A phone's sheet stays the user's. */
+function StageSidebarSync() {
+  const { isMobile, open, setOpen } = useSidebar();
+  const [sidebar] = useState(() => createStageSidebar(setOpen));
+  const { environmentId, threadId } = useThreadRouteRef() ?? {};
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the shared Stage, on the server, about the user's change
+  useEffect(() => sidebar.changed(open), [sidebar, open]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the open thread's Stage subscription
+  useEffect(() => {
+    if (isMobile || !environmentId || !threadId) return;
+    return sidebar.follow({ environmentId, threadId });
+  }, [sidebar, isMobile, environmentId, threadId]);
+  return null;
+}
+
 export function AppSidebarLayout({
   children,
   showSidebar = true,
@@ -491,6 +508,7 @@ export function AppSidebarLayout({
       >
         {showSidebar ? (
           <>
+            <StageSidebarSync />
             <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
             <Sidebar
               side="left"
