@@ -1196,9 +1196,8 @@ it("speaks plain text to a live call and gives other work to the thread", async 
   await expect.element(screen.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
   await call.show({});
   const sentToThread = () =>
-    dispatchedCommands().flatMap((command) =>
-      command.type === "message.dispatch" ? [command.text] : [],
-    );
+    dispatchedCommands().filter((command) => command.type === "message.dispatch");
+  const submitToThread = screen.getByRole("button", { name: "Submit message" });
 
   await userEvent.click(editor);
   await insertText("Use port 4000");
@@ -1223,14 +1222,33 @@ it("speaks plain text to a live call and gives other work to the thread", async 
   call.sendText.mockRejectedValueOnce(new Error("The call did not take that message."));
   await insertText("And port 5000");
   await userEvent.keyboard("{Enter}");
-  await expect.element(screen.getByText("The call did not get your message")).toBeVisible();
+  await expect.element(page.getByText("The call did not get your message")).toBeVisible();
   await expect.element(editor).toHaveTextContent("And port 5000");
 
   // On hold, the composer writes to the thread again.
   await call.show({ state: "held" });
+  await expect.element(submitToThread).toBeEnabled();
   await userEvent.click(editor);
   await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() => expect(sentToThread()).toEqual(["And port 5000"]));
+  const [heldCallMessage] = await vi.waitFor(() => {
+    const messages = sentToThread();
+    expect(messages.map((message) => message.text)).toEqual(["And port 5000"]);
+    return messages;
+  });
+  // The fake server accepts dispatches without streaming the run that frees the composer.
+  const previousRun = thread.runs[0]!;
+  pushThreadEvent({
+    id: EventId.make("held-call-run-completed"),
+    type: "run.created",
+    threadId: thread.id,
+    occurredAt: previousRun.requestedAt,
+    payload: {
+      ...previousRun,
+      id: RunId.make("held-call-run"),
+      ordinal: previousRun.ordinal + 1,
+      userMessageId: heldCallMessage!.messageId,
+    },
+  });
   await expect.element(editor).toHaveTextContent("");
   await call.show({});
 
@@ -1242,12 +1260,19 @@ it("speaks plain text to a live call and gives other work to the thread", async 
   )!;
   input.files = files.files;
   input.dispatchEvent(new Event("change", { bubbles: true }));
-  await expect.element(screen.getByRole("img", { name: "screen.png" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Preview screen.png" })).toBeEnabled();
   await userEvent.click(editor);
   await insertText("What is wrong here?");
+  await expect.element(submitToThread).toBeEnabled();
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() =>
-    expect(sentToThread()).toEqual(["And port 5000", expect.stringContaining("What is wrong")]),
+    expect(sentToThread()).toEqual([
+      heldCallMessage,
+      expect.objectContaining({
+        text: expect.stringContaining("What is wrong"),
+        attachments: [expect.objectContaining({ type: "image", id: "upload-1" })],
+      }),
+    ]),
   );
   expect(call.sendText).toHaveBeenCalledTimes(3);
   expect(call.setHeld).not.toHaveBeenCalled();
@@ -1346,18 +1371,18 @@ it("keeps live voice settings together in Voice settings", async () => {
   );
   using _styles = clickThroughDialogBackdrop();
   await page.viewport(1280, 900);
-  await using screen = await openApp("/settings/voice");
+  await using _app = await openApp("/settings/voice");
   const choose = async (picker: string, option: string) => {
-    await userEvent.click(screen.getByRole("combobox", { name: picker }));
-    await userEvent.click(screen.getByRole("option", { name: option, exact: true }));
+    await userEvent.click(page.getByRole("combobox", { name: picker }));
+    await userEvent.click(page.getByRole("option", { name: option, exact: true }));
   };
-  await expect.element(screen.getByRole("switch", { name: "Enable live voice" })).toBeChecked();
+  await expect.element(page.getByRole("switch", { name: "Enable live voice" })).toBeChecked();
   await expect
-    .element(screen.getByRole("combobox", { name: "Call account" }))
+    .element(page.getByRole("combobox", { name: "Call account" }))
     .toHaveTextContent("Automatic (Codex Auto)");
   await choose("Call account", "Codex Auto");
-  await userEvent.click(screen.getByRole("combobox", { name: "Requested model" }));
-  const models = screen.getByRole("option");
+  await userEvent.click(page.getByRole("combobox", { name: "Requested model" }));
+  const models = page.getByRole("option");
   await expect.element(models.first()).toBeVisible();
   expect(models.elements().map((option) => option.textContent)).toEqual([
     "Codex default",
@@ -1366,7 +1391,7 @@ it("keeps live voice settings together in Voice settings", async () => {
   ]);
   await userEvent.click(models.nth(2));
   await userEvent.fill(
-    screen.getByRole("textbox", { name: "Custom requested model" }),
+    page.getByRole("textbox", { name: "Custom requested model" }),
     " gpt-live-test ",
   );
   await userEvent.keyboard("{Enter}");
@@ -1377,13 +1402,13 @@ it("keeps live voice settings together in Voice settings", async () => {
     ]),
   );
   await choose("Requested model", "Codex default");
-  (screen.getByRole("switch", { name: "Enable live voice" }).element() as HTMLElement).focus();
+  (page.getByRole("switch", { name: "Enable live voice" }).element() as HTMLElement).focus();
   await userEvent.keyboard(" ");
   await vi.waitFor(() =>
     expect(patches.slice(2)).toEqual([{ liveVoiceModel: null }, { liveVoiceEnabled: false }]),
   );
   await expect
-    .element(screen.getByRole("combobox", { name: "Call account" }))
+    .element(page.getByRole("combobox", { name: "Call account" }))
     .not.toBeInTheDocument();
 });
 
@@ -1430,15 +1455,15 @@ it("shows the voice each account a call can use has saved in ChatGPT, and that t
   using _voices = answerRpc(WS_METHODS.liveVoiceAccountVoices, read);
   using _styles = clickThroughDialogBackdrop();
   await page.viewport(1280, 900);
-  await using screen = await openApp("/settings/voice");
-  await expect.element(screen.getByText("Accounts differ")).toBeVisible();
-  const list = screen.getByLabelText("Voice by account");
+  await using _app = await openApp("/settings/voice");
+  await expect.element(page.getByText("Accounts differ")).toBeVisible();
+  const list = page.getByLabelText("Voice by account");
   await expect.element(list).toHaveTextContent("HomeMapleWorkBreezeSpareMapleAloneSol");
 
   // Aligned in ChatGPT, then checked again.
   work = alone = maple;
-  await userEvent.click(screen.getByRole("button", { name: "Check voices again" }));
-  await expect.element(screen.getByText("Maple on all 4 accounts")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Check voices again" }));
+  await expect.element(page.getByText("Maple on all 4 accounts")).toBeVisible();
   await expect.element(list).not.toBeInTheDocument();
   expect(read.mock.calls.map(([input]) => input.fresh === true)).toEqual([false, true]);
 });
