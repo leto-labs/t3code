@@ -5,6 +5,8 @@ import { useEffect, type RefObject } from "react";
 import { stageEnvironment } from "../../state/stage";
 import type { TimelineTurnNavigation } from "./MessagesTimeline";
 
+const loadStageScreenshot = () => import("./stageScreenshot");
+
 export function useStageActions({
   active,
   threadRef: { environmentId, threadId },
@@ -28,7 +30,7 @@ export function useStageActions({
       if (view.document.hidden) return;
       stop = stageEnvironment.followActions({ environmentId, threadId }, async (action, signal) => {
         if (action.kind === "screenshot") {
-          const { captureStage } = await import("./stageScreenshot");
+          const { captureStage } = await loadStageScreenshot();
           return captureStage(view, action.target, signal);
         }
         const { target } = action;
