@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import expo.modules.kotlin.Promise
 import java.nio.ByteBuffer
+import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -150,7 +151,20 @@ internal class LiveVoicePeer(
     next.registerObserver(object : DataChannel.Observer {
       override fun onStateChange() { main.post(::flush) }
       override fun onBufferedAmountChange(amount: Long) { main.post(::flush) }
-      override fun onMessage(buffer: DataChannel.Buffer) = Unit
+      override fun onMessage(buffer: DataChannel.Buffer) {
+        if (buffer.binary || buffer.data.remaining() > 1024) return
+        val bytes = ByteArray(buffer.data.remaining())
+        buffer.data.get(bytes)
+        val json = bytes.toString(Charsets.UTF_8)
+        if (!json.contains("input_audio_buffer.speech_")) return
+        val type = runCatching { JSONObject(json).optString("type") }.getOrNull()
+        val event = when (type) {
+          "input_audio_buffer.speech_started" -> "speech-started"
+          "input_audio_buffer.speech_stopped" -> "speech-stopped"
+          else -> return
+        }
+        main.post { if (!closed && channel === next) emit(event) }
+      }
     })
     flush()
   }
@@ -192,6 +206,22 @@ internal class LiveVoicePeer(
           null
       }
       promise.resolve(level?.toDouble() ?: 0.0)
+    }
+  }
+
+  fun getPlaybackLevel(promise: Promise) {
+    val connection = peer
+    if (connection == null) {
+      promise.resolve(null)
+      return
+    }
+    connection.getStats { report ->
+      val level = report.statsMap.values.mapNotNull { stat ->
+        if (stat.type == "inbound-rtp" && stat.members["kind"] == "audio")
+          (stat.members["audioLevel"] as? Number)?.toDouble()
+        else null
+      }.maxOrNull()
+      promise.resolve(level)
     }
   }
 

@@ -305,6 +305,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.liveVoiceSendText]: "voice",
   [WS_METHODS.liveVoiceSwitchThread]: "voice",
   [WS_METHODS.liveVoiceRefreshContext]: "voice",
+  [WS_METHODS.liveVoiceReportTiming]: "voice",
   [WS_METHODS.liveVoiceAccountVoices]: "voice",
   [WS_METHODS.liveVoiceSubscribe]: "voice",
   [WS_METHODS.stageGet]: "stage",

@@ -17,10 +17,12 @@ import {
   type LiveVoiceConfigureInput,
   type LiveVoiceHandoffConfig,
   type LiveVoiceHandoffPhase,
+  type LiveVoiceHandoffTiming,
   type LiveVoiceEvent,
   type LiveVoicePrepareInput,
   type LiveVoiceRefreshContextInput,
   type LiveVoiceRefreshContextResult,
+  type LiveVoiceReportTimingInput,
   type LiveVoiceSendTextInput,
   type LiveVoiceSendTextResult,
   type LiveVoiceStartInput,
@@ -89,6 +91,7 @@ import {
 import { selectionChangedSince } from "./liveVoiceSelection.ts";
 import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
 import { matchThread } from "./liveVoiceThreadMatch.ts";
+import { makeLiveVoiceTelemetry, settleLiveVoiceHandoff } from "./liveVoiceTelemetry.ts";
 import { LiveVoiceTranscript, type LiveVoiceRow } from "./liveVoiceTranscript.ts";
 
 /** Names a call: a client by its id, and an agent by the turn that the call asked for. */
@@ -127,6 +130,7 @@ export interface LiveVoiceServiceShape {
   readonly refreshContext: (
     input: Omit<LiveVoiceRefreshContextInput, "callId"> & LiveVoiceCaller,
   ) => Effect.Effect<LiveVoiceRefreshContextResult, LiveVoiceRpcError>;
+  readonly reportTiming: (input: LiveVoiceReportTimingInput) => Effect.Effect<void>;
   /** Starts with a snapshot of every call, so a reconnecting client can catch up. */
   readonly subscribe: Stream.Stream<LiveVoiceEvent>;
 }
@@ -142,6 +146,7 @@ type HandoffUpdate = {
   readonly done: boolean;
   readonly phase?: LiveVoiceHandoffPhase;
   readonly deliveredByServer?: true;
+  readonly timing?: LiveVoiceHandoffTiming;
 };
 
 /** Whether Codex has something it was given: certainly, certainly not, or it cannot be known. */
@@ -229,6 +234,9 @@ interface Handoff {
   readonly handoffId: string;
   /** The thread that was asked, wherever the call is by now. */
   readonly destination: Destination;
+  readonly telemetryId: string;
+  dispatchedAt?: number;
+  requestedSelection?: ModelSelection;
   /** The message that starts the work, which may already be a row of the conversation. */
   readonly messageId: MessageId;
   readonly request: string;
@@ -345,6 +353,7 @@ const make = Effect.gen(function* () {
   const locks = yield* KeyedLock.make<ThreadId>();
   const events = yield* PubSub.unbounded<LiveVoiceEvent>();
   const voices = new Map<ThreadId, ThreadVoice>();
+  const telemetry = yield* makeLiveVoiceTelemetry;
   // A deferred provider switch can outlive the call that superseded it.
   const composerRevisions = new Map<ThreadId, symbol>();
   const recordComposerPick = (threadId: ThreadId) => {
@@ -683,9 +692,12 @@ const make = Effect.gen(function* () {
     Effect.suspend(() => {
       if (!isCurrent(call) || call.handoffs.get(update.handoffId)?.done === true)
         return Effect.void;
-      call.handoffs.set(update.handoffId, update);
+      const priorTiming = call.handoffs.get(update.handoffId)?.timing;
+      const timing = update.timing ? { ...priorTiming, ...update.timing } : priorTiming;
+      const next = timing === undefined ? update : { ...update, timing };
+      call.handoffs.set(update.handoffId, next);
       const { threadId } = call.destination;
-      return publish({ type: "handoff", threadId, callId: call.callId, ...update });
+      return publish({ type: "handoff", threadId, callId: call.callId, ...next });
     });
 
   /**
@@ -756,6 +768,7 @@ const make = Effect.gen(function* () {
     run?: OrchestrationV2Run,
   ) {
     const { handoffId, request, routing, receivedAt } = handoff;
+    telemetry.finishWork(handoff.telemetryId);
     const { threadId } = handoff.destination;
     const otherThread =
       result === "" || threadId === call.destination.threadId
@@ -765,9 +778,23 @@ const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => ""),
           );
     const text = result === "" ? "" : describeResult(request, result, otherThread);
+    const speechStartedAt = yield* Clock.currentTimeMillis;
     const { rest } = text === "" ? { rest: "" } : yield* speak(call, binding, text);
     const now = yield* Clock.currentTimeMillis;
     call.returnedAt.set(handoffId, now);
+    const speechAcknowledgedAt = rest === "" && text !== "" ? now : undefined;
+    yield* settleLiveVoiceHandoff(telemetry, threads, adapters, {
+      handoffId: handoff.telemetryId,
+      threadId,
+      messageId: handoff.messageId,
+      outcome: status,
+      speechStartedAt,
+      speechAcknowledgedAt,
+      at: now,
+      run,
+      dispatchedAt: handoff.dispatchedAt,
+      requestedSelection: handoff.requestedSelection,
+    }).pipe(Effect.forkIn(serviceScope));
     if (routing && !routing.completed) {
       routing.completed = true;
       const selection = run?.modelSelection;
@@ -775,7 +802,7 @@ const make = Effect.gen(function* () {
         ["reasoningEffort", "effort", "effortLevel", "reasoning_effort", "variant"].includes(id),
       )?.value;
       yield* Effect.logInfo("live_voice.handoff.completed", {
-        handoffId: scrubModelId(handoffId) ?? null,
+        handoffId: handoff.telemetryId,
         threadId,
         turnId: run?.id ?? routing.turnId ?? null,
         status,
@@ -804,7 +831,16 @@ const make = Effect.gen(function* () {
       text: rest === "" ? result : undelivered,
       done: true,
       phase: "done",
-      ...(rest === "" && text !== "" ? { deliveredByServer: true } : {}),
+      ...(speechAcknowledgedAt === undefined
+        ? {}
+        : {
+            deliveredByServer: true,
+            timing: {
+              ...call.handoffs.get(handoffId)?.timing,
+              handoffId: handoff.telemetryId,
+              speechAcknowledged: true,
+            },
+          }),
     });
   });
 
@@ -920,15 +956,21 @@ const make = Effect.gen(function* () {
     if (handoff.routing) return handoff.routing;
     const { messageId, request, receivedAt } = handoff;
     const { threadId } = handoff.destination;
+    const decisionsStartedAt = yield* Clock.currentTimeMillis;
     const { decision, details } = yield* decisions.decide(threadId, request);
-    const handoffToDecisionsMs = details.decisionsEnabled
-      ? (yield* Clock.currentTimeMillis) - receivedAt
-      : null;
+    const decisionsEndedAt = yield* Clock.currentTimeMillis;
+    const handoffToDecisionsMs = details.decisionsEnabled ? decisionsEndedAt - receivedAt : null;
     // Finish recording the move before a dropped call can pass this request to a new call.
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
         const applied = decision && (yield* Effect.result(decision.apply));
         const moved = applied?._tag === "Success";
+        const stageEndedAt = yield* Clock.currentTimeMillis;
+        telemetry.route(
+          handoff.telemetryId,
+          details.decisionsEnabled ? decisionsEndedAt - decisionsStartedAt : undefined,
+          decision ? stageEndedAt - decisionsEndedAt : undefined,
+        );
         const skipReason =
           applied?._tag === "Failure"
             ? applied.failure._tag === "StageChangedError"
@@ -940,9 +982,22 @@ const make = Effect.gen(function* () {
         handoff.routing = {
           details: { ...details, skipReason },
           handoffToDecisionsMs,
-          handoffToStageApplyMs: moved ? (yield* Clock.currentTimeMillis) - receivedAt : null,
+          handoffToStageApplyMs: moved ? stageEndedAt - receivedAt : null,
           confirmation,
         };
+        if (moved && applied.success !== undefined)
+          yield* updateHandoff(call, {
+            handoffId: handoff.handoffId,
+            kind: "handoff",
+            text: "",
+            done: false,
+            phase: "queued",
+            timing: {
+              handoffId: handoff.telemetryId,
+              stageRevision: applied.success,
+              stageThreadId: threadId,
+            },
+          });
         if (confirmation !== null)
           yield* saveRow(threadId, call, { messageId, role: "user", text: request });
         return handoff.routing;
@@ -993,6 +1048,8 @@ const make = Effect.gen(function* () {
       if (!changed) modelSelection = pick.modelSelection;
       break;
     }
+    handoff.dispatchedAt ??= yield* Clock.currentTimeMillis;
+    if (modelSelection !== undefined) handoff.requestedSelection ??= modelSelection;
     return yield* threads.sendToThread({
       projectId: destination.projectId,
       commandId: CommandId.make(commandId),
@@ -1022,7 +1079,7 @@ const make = Effect.gen(function* () {
       routing.logged = true;
       const { details, handoffToDecisionsMs, handoffToStageApplyMs, confirmation } = routing;
       yield* Effect.logInfo("live_voice.handoff.routed", {
-        handoffId: scrubModelId(handoff.handoffId) ?? null,
+        handoffId: handoff.telemetryId,
         threadId,
         turnId: turnId ?? null,
         ...details,
@@ -1080,6 +1137,7 @@ const make = Effect.gen(function* () {
         finish("T3 did not get to that request. Ask again if you still need it.", "cancelled"),
       );
     const run = executed.value;
+    telemetry.finishWork(handoff.telemetryId);
     completedRun = run;
     const { messages, turnItems } = yield* threads.getProjectThreadRecords(
       { projectId, threadId },
@@ -1123,6 +1181,7 @@ const make = Effect.gen(function* () {
   /** Has the thread do the work and the call say the result, whatever comes of it. */
   const followHandoff = (call: Call, binding: Binding, handoff: Handoff) =>
     Effect.suspend(() => {
+      if (handoff.owed) telemetry.rejoin(handoff.telemetryId, call.attemptId);
       call.requests.set(handoff.messageId, handoff);
       call.knownMessages.add(handoff.messageId);
       return updateHandoff(call, {
@@ -1131,6 +1190,11 @@ const make = Effect.gen(function* () {
         text: "",
         done: false,
         phase: "queued",
+        timing: {
+          handoffId: handoff.telemetryId,
+          receivedAtMs: handoff.receivedAt,
+          ...(handoff.owed ? { replayed: true } : {}),
+        },
       });
     }).pipe(
       Effect.andThen(
@@ -1195,8 +1259,8 @@ const make = Effect.gen(function* () {
         const handoff = readRealtimeHandoff(event.item);
         if (handoff === null || call.handoffs.has(handoff.handoffId)) return Effect.void;
         const { handoffId } = handoff;
-        return Clock.currentTimeMillis.pipe(
-          Effect.flatMap((at) => {
+        return Effect.all([Clock.currentTimeMillis, random.uuidV4()]).pipe(
+          Effect.flatMap(([at, telemetryId]) => {
             const { destination } = call;
             const { threadId } = destination;
             const requested = destination.transcript.request(handoff.request, at);
@@ -1209,9 +1273,11 @@ const make = Effect.gen(function* () {
                 done: true,
                 phase: "done",
               });
+            telemetry.begin(telemetryId, call.attemptId, at);
             const request = {
               handoffId,
               destination,
+              telemetryId,
               messageId: requested.messageId ?? liveVoiceHandoffMessageId(threadId, handoffId),
               request: requested.text,
               receivedAt: at,
@@ -2149,6 +2215,9 @@ const make = Effect.gen(function* () {
     sendText,
     switchThread,
     refreshContext,
+    reportTiming: Effect.fn("LiveVoiceService.reportTiming")(function* (input) {
+      telemetry.report(input, yield* Clock.currentTimeMillis);
+    }),
     subscribe,
     composerRevision: (threadId) => composerRevisions.get(threadId),
   });

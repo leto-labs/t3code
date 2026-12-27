@@ -1091,6 +1091,8 @@ it.effect("runs a repeated handoff request once and publishes its result once", 
       ],
     );
     assert.equal(sent.length, 1);
+    const queuedTiming = handoffs[0]?.timing;
+    assert(queuedTiming !== undefined);
     const reconnected = yield* collect(service);
     assert.deepEqual(
       reconnected.snapshot.type === "snapshot" ? reconnected.snapshot.calls[0]?.handoffs : null,
@@ -1102,6 +1104,7 @@ it.effect("runs a repeated handoff request once and publishes its result once", 
           done: true,
           phase: "done",
           deliveredByServer: true,
+          timing: { ...queuedTiming, speechAcknowledged: true },
         },
       ],
     );
@@ -1317,12 +1320,60 @@ const handoffLogger = () => {
   const logged: Array<unknown> = [];
   const logging = Logger.layer([
     Logger.make(({ message }) => {
-      if (Array.isArray(message) && String(message[0]).startsWith("live_voice.handoff."))
+      if (
+        Array.isArray(message) &&
+        (message[0] === "live_voice.handoff.routed" ||
+          message[0] === "live_voice.handoff.completed")
+      )
         logged.push(message);
     }),
   ]);
   return { logged, logging };
 };
+
+it.effect.each([
+  { call: "stays on its thread", moves: false },
+  { call: "moves meanwhile", moves: true },
+])("correlates a client timing report to the completed handoff log of a call that $call", (on) =>
+  Effect.gen(function* () {
+    const { service, stage, decide, ask, openai, addThread } = yield* makeHarness;
+    const { events } = yield* collect(service);
+    const logs = yield* Queue.unbounded<unknown>();
+    const logging = Logger.layer([
+      Logger.make(({ message }) => {
+        if (Array.isArray(message) && message[0] === "live_voice.handoff.telemetry")
+          Queue.offerUnsafe(logs, message[1]);
+      }),
+    ]);
+    yield* stage.show(threadId, { kind: "diff" });
+    yield* decide("layout_stage", 0.1);
+    const resumeDecision = yield* Deferred.make<void>();
+    const { reply } = openai;
+    openai.reply = () => Deferred.await(resumeDecision).pipe(Effect.andThen(reply()));
+    const { callId } = yield* service.start({ ...attempt, offerSdp }).pipe(Effect.provide(logging));
+    yield* ask("handoff-telemetry", "Maximize the private Stage");
+    const handoff = (yield* takeUntil(events, (event) => event.type === "handoff")).at(-1);
+    assert(handoff?.type === "handoff" && handoff.timing !== undefined);
+    const { handoffId } = handoff.timing;
+    if (on.moves) {
+      const toThreadId = yield* addThread("Markets RS", "markets-rs");
+      yield* service.switchThread({ threadId, callId, toThreadId });
+    }
+    yield* service.reportTiming({ handoffId, attemptId, speechEndToHandoffMs: 52 });
+    yield* Deferred.succeed(resumeDecision, undefined);
+    const revisions = yield* takeUntil(events, (event) => event.type === "handoff" && event.done);
+    const done = revisions.at(-1);
+    assert(done?.type === "handoff");
+    assert.equal(done.timing?.handoffId, handoffId);
+    assert.equal(done.timing?.stageRevision, (yield* stage.get(threadId)).revision);
+    assert.equal(done.timing?.stageThreadId, threadId);
+    assert.isTrue(done.timing?.speechAcknowledged);
+    const payload = JSON.stringify(yield* Queue.take(logs));
+    assert.include(payload, handoffId);
+    assert.include(payload, '"speechEndToHandoffMs":52');
+    assert.notInclude(payload, "Maximize the private Stage");
+  }).pipe(Effect.scoped),
+);
 
 it.effect.each(["timeout", "error", "closed", "failed"] as const)(
   "logs handoff routing when dispatch or delivery ends with %s",
@@ -1377,6 +1428,9 @@ it.effect("a request that also needs the agent moves the Stage once and shows th
     yield* service.start({ ...attempt, offerSdp }).pipe(Effect.provide(logging));
     const release = yield* holdTurns;
     yield* ask("handoff-1", "Go to the diff and run the tests");
+    const firstHandoff = (yield* takeUntil(events, (event) => event.type === "handoff")).at(-1);
+    assert(firstHandoff?.type === "handoff" && firstHandoff.timing !== undefined);
+    const telemetryHandoffId = firstHandoff.timing.handoffId;
     yield* eventSink.stream({ threadId, eventType: "provider-turn.updated" }).pipe(
       Stream.takeUntil(
         ({ event }) => event.type === "provider-turn.updated" && event.payload.status === "running",
@@ -1402,7 +1456,7 @@ it.effect("a request that also needs the agent moves the Stage once and shows th
         "live_voice.handoff.routed",
         {
           threadId,
-          handoffId: "handoff-1",
+          handoffId: telemetryHandoffId,
           turnId: sent[0]!.runId,
           route: "both",
           decisionsEnabled: true,
@@ -1421,7 +1475,7 @@ it.effect("a request that also needs the agent moves the Stage once and shows th
         "live_voice.handoff.completed",
         {
           threadId,
-          handoffId: "handoff-1",
+          handoffId: telemetryHandoffId,
           turnId: sent[0]!.runId,
           status: "ok",
           provider: "codex",

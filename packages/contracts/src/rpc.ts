@@ -116,6 +116,7 @@ import {
   LiveVoicePrepareInput,
   LiveVoiceRefreshContextInput,
   LiveVoiceRefreshContextResult,
+  LiveVoiceReportTimingInput,
   LiveVoiceRpcError,
   LiveVoiceSendTextInput,
   LiveVoiceSendTextResult,
@@ -577,6 +578,7 @@ export const WS_METHODS = {
   liveVoiceSendText: "liveVoice.sendText",
   liveVoiceSwitchThread: "liveVoice.switchThread",
   liveVoiceRefreshContext: "liveVoice.refreshContext",
+  liveVoiceReportTiming: "liveVoice.reportTiming",
   liveVoiceAccountVoices: "liveVoice.accountVoices",
   liveVoiceSubscribe: "liveVoice.subscribe",
   stageGet: "stage.get",
@@ -2176,6 +2178,11 @@ const WsLiveVoiceRefreshContextRpc = Rpc.make(WS_METHODS.liveVoiceRefreshContext
   success: LiveVoiceRefreshContextResult,
   error: LiveVoiceRpcFailure,
 });
+const WsLiveVoiceReportTimingRpc = Rpc.make(WS_METHODS.liveVoiceReportTiming, {
+  payload: LiveVoiceReportTimingInput,
+  success: Schema.Void,
+  error: EnvironmentAuthorizationError,
+});
 const WsLiveVoiceAccountVoicesRpc = Rpc.make(WS_METHODS.liveVoiceAccountVoices, {
   payload: LiveVoiceAccountVoicesInput,
   success: LiveVoiceAccountVoicesResult,
@@ -3141,6 +3148,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsLiveVoiceSendTextRpc,
   WsLiveVoiceSwitchThreadRpc,
   WsLiveVoiceRefreshContextRpc,
+  WsLiveVoiceReportTimingRpc,
   WsLiveVoiceAccountVoicesRpc,
   WsLiveVoiceSubscribeRpc,
   WsStageGetRpc,

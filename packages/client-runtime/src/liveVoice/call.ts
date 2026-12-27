@@ -1,5 +1,7 @@
 export interface LiveVoiceTrack {
   enabled: boolean;
+  readonly muted?: boolean;
+  readonly readyState?: string;
   readonly stop: () => void;
 }
 
@@ -26,6 +28,7 @@ export interface LiveVoicePeer<Stream> {
   readonly hold: () => void;
   readonly resume: () => void;
   readonly close: () => void;
+  readonly readPlaybackLevel?: () => Promise<number | null>;
 }
 
 export interface LiveVoiceCallDependencies<Stream> {
@@ -56,6 +59,21 @@ export class LiveVoiceCall<Stream> {
 
   get mediaStream(): Stream | undefined {
     return this.media?.stream;
+  }
+
+  get microphoneReady(): boolean {
+    return (
+      this.media?.tracks.some(
+        (track) =>
+          track.enabled &&
+          track.muted !== true &&
+          (track.readyState === undefined || track.readyState === "live"),
+      ) === true
+    );
+  }
+
+  get readPlaybackLevel(): (() => Promise<number | null>) | undefined {
+    return this.peer?.readPlaybackLevel;
   }
 
   /** Resolves with the server's call id once the answer is applied. */
