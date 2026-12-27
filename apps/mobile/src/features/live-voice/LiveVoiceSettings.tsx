@@ -1,3 +1,7 @@
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { CloudVoiceSheet } from "../settings/CloudVoiceSection";
+import { ProviderStatusDot } from "../settings/components/ProviderStatusDot";
+import { cloudVoiceKeysAtom } from "../voice-input/voiceDestination";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isCustomLiveVoiceModel,
@@ -84,11 +88,20 @@ function AccountVoiceRows(props: {
         ? accounts.map((account) => {
             const id = account.providerInstanceId;
             const spoken = liveVoiceSavedVoiceLabel(account, m);
+            const label =
+              props.options.find(({ instanceId }) => instanceId === id)?.displayName ?? id;
+            const occupied = id === inUse;
             return (
               <VoiceStatusRow
                 key={id}
-                label={props.options.find(({ instanceId }) => instanceId === id)?.displayName ?? id}
-                description={id === inUse ? `${spoken} · ${gt`On a call`}` : spoken}
+                label={label}
+                description={spoken}
+                mark={occupied ? <ProviderStatusDot tone="success" /> : null}
+                accessibilityLabel={
+                  occupied
+                    ? gt`${{ account: label }}, ${{ voice: spoken }}, active voice call`
+                    : undefined
+                }
               />
             );
           })
@@ -100,6 +113,57 @@ function AccountVoiceRows(props: {
         onPress={() => (fresh ? saved.refresh() : setFresh(true))}
       />
     </View>
+  );
+}
+
+function ViewportRoutingRows(props: {
+  readonly environment: EnvironmentPresentation;
+  readonly enabled: boolean;
+  readonly canToggle: boolean;
+  readonly canManageKey: boolean;
+  readonly onToggle: (enabled: boolean) => void;
+}) {
+  const gt = useGT();
+  const [editing, setEditing] = useState(false);
+  const keys = useAtomValue(cloudVoiceKeysAtom(props.environment.environmentId));
+  const saved = AsyncResult.isSuccess(keys) ? keys.value?.openai : undefined;
+  return (
+    <>
+      <SettingsSwitchRow
+        label={gt`Fast viewport routing (gpt-6-luna)`}
+        subtitle={gt`Send spoken requests and Stage context to OpenAI so simple changes can happen without an agent turn.`}
+        value={props.enabled}
+        disabled={!props.canToggle}
+        onValueChange={props.onToggle}
+      />
+      <View className="border-t border-border-subtle">
+        {props.canManageKey ? (
+          <ListActionRow
+            label={saved === false ? gt`Add OpenAI key` : gt`Manage OpenAI key`}
+            {...(saved !== undefined
+              ? {
+                  description: saved
+                    ? gt`Uses your saved OpenAI API key`
+                    : gt`An OpenAI API key is required`,
+                }
+              : {})}
+            onPress={() => setEditing(true)}
+          />
+        ) : saved !== undefined ? (
+          <VoiceStatusRow
+            label={saved ? gt`Uses your saved OpenAI API key` : gt`An OpenAI API key is required`}
+          />
+        ) : null}
+      </View>
+      {editing ? (
+        <CloudVoiceSheet
+          environment={props.environment}
+          active={null}
+          manageOpenAIKey
+          onClose={() => setEditing(false)}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -118,7 +182,7 @@ function EnvironmentLiveVoiceSettings(props: {
   const write = (patch: ServerSettingsPatch) => {
     void update({ environmentId, input: { patch } });
   };
-  const enabled = (key: keyof ServerSettingsPatch) =>
+  const enabled = (key: keyof ServerSettingsPatch | "cloudSpeechCredentials.openai") =>
     canWrite &&
     props.environment.connection.phase === "connected" &&
     !isManagedSettingPath(managedPolicy, key);
@@ -182,6 +246,13 @@ function EnvironmentLiveVoiceSettings(props: {
             environment={props.environment}
             settings={settings}
             options={accounts}
+          />
+          <ViewportRoutingRows
+            environment={props.environment}
+            enabled={settings.liveVoiceDecisionsEnabled}
+            canToggle={enabled("liveVoiceDecisionsEnabled")}
+            canManageKey={enabled("cloudSpeechCredentials.openai")}
+            onToggle={(value) => write({ liveVoiceDecisionsEnabled: value })}
           />
           <SettingsSelectRow
             borderTop

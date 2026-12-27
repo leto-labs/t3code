@@ -21,7 +21,7 @@ const threadA = ThreadId.make("thread-a");
 const threadB = ThreadId.make("thread-b");
 const threadC = ThreadId.make("thread-c");
 
-function fakePeer(canRecord = true) {
+function fakePeer() {
   return {
     addMedia: vi.fn(),
     createOffer: vi.fn(async () => ({ sdp: "offer" })),
@@ -30,10 +30,8 @@ function fakePeer(canRecord = true) {
     localDescriptionSdp: vi.fn((): string | undefined => "gathered-offer"),
     setRemoteDescription: vi.fn(async () => undefined),
     sendRealtimeEvent: vi.fn((_message: string) => undefined),
-    hold: vi.fn(() => canRecord),
-    resume: vi.fn(() => false),
-    playMissed: vi.fn(async () => undefined),
-    dismissMissed: vi.fn(),
+    hold: vi.fn(),
+    resume: vi.fn(),
     close: vi.fn(),
   };
 }
@@ -49,7 +47,7 @@ interface Leg {
   readonly events: LiveVoicePeerEvents;
 }
 
-function setup(options: { readonly canRecord?: boolean } = {}) {
+function setup() {
   const legs: Leg[] = [];
   const serverState = new Map<EnvironmentId, (state: LiveVoiceServerState) => void>();
   const links = new Map<EnvironmentId, (connected: boolean) => void>();
@@ -65,7 +63,7 @@ function setup(options: { readonly canRecord?: boolean } = {}) {
       return pendingMedia;
     }),
     createPeer: vi.fn((events: LiveVoicePeerEvents) => {
-      const peer = fakePeer(options.canRecord ?? true);
+      const peer = fakePeer();
       legs.push({ target: lastTarget!, peer, media: pendingMedia!, events });
       return peer;
     }),
@@ -101,7 +99,8 @@ function setup(options: { readonly canRecord?: boolean } = {}) {
     reportDropped: vi.fn((_target: LiveVoiceTarget, _error: string | undefined) => undefined),
   } satisfies LiveVoicePlatform<string>;
   let lastTarget: LiveVoiceTarget | null = null;
-  const registry = createLiveVoiceRegistry(platform);
+  const dropped = new Map<string, string>();
+  const registry = createLiveVoiceRegistry(platform, dropped);
   const emit = (environmentId: EnvironmentId, ...events: ReadonlyArray<LiveVoiceEvent>) =>
     serverState.get(environmentId)?.(
       events.reduce(reduceLiveVoiceEvent, EMPTY_LIVE_VOICE_SERVER_STATE),
@@ -115,7 +114,7 @@ function setup(options: { readonly canRecord?: boolean } = {}) {
     registry.getSnapshot().get(liveVoiceKey(environmentId, threadId));
   const setLink = (environmentId: EnvironmentId, connected: boolean) =>
     links.get(environmentId)?.(connected);
-  return { registry, platform, legs, leg, view, unfollow, emit, order, setLink };
+  return { registry, dropped, platform, legs, leg, view, unfollow, emit, order, setLink };
 }
 
 const request = (environmentId: EnvironmentId, threadId: ThreadId) => ({
@@ -285,55 +284,20 @@ describe("createLiveVoiceRegistry", () => {
     expect(view(environmentB, threadC)?.state).toBe("active");
   });
 
-  it("opens the microphone at once on resume and plays what was missed only when asked", async () => {
+  it("mutes both directions on hold and resumes them immediately", async () => {
     const { registry, leg, view } = setup();
-    const target = { environmentId: environmentA, threadId: threadA };
-    await registry.start(request(environmentA, threadA));
-    const { peer, media, events } = leg(environmentA, threadA);
+    const target = request(environmentA, threadA);
+    await registry.start(target);
+    const { peer, media } = leg(environmentA, threadA);
     registry.setHeld(target, true);
     expect(peer.hold).toHaveBeenCalledOnce();
     expect(media.tracks[0]?.enabled).toBe(false);
-    expect(view(environmentA, threadA)).toMatchObject({ state: "held", responseWaiting: false });
-    events.onResponseWaiting();
-    expect(view(environmentA, threadA)?.responseWaiting).toBe(true);
+    expect(view(environmentA, threadA)?.state).toBe("held");
 
-    peer.resume.mockReturnValue(true);
     registry.setHeld(target, false);
+    expect(peer.resume).toHaveBeenCalledOnce();
     expect(media.tracks[0]?.enabled).toBe(true);
-    expect(view(environmentA, threadA)).toMatchObject({
-      state: "active",
-      responseWaiting: false,
-      missedAudio: "ready",
-    });
-    expect(peer.playMissed).not.toHaveBeenCalled();
-
-    // A second hold cuts the playback short, and the next resume offers what is left.
-    const played = Promise.withResolvers<undefined>();
-    peer.playMissed.mockImplementationOnce(() => played.promise);
-    const playing = registry.playMissed(target);
-    expect(view(environmentA, threadA)?.missedAudio).toBe("playing");
-    expect(media.tracks[0]?.enabled).toBe(true);
-    registry.setHeld(target, true);
-    registry.setHeld(target, false);
-    played.resolve(undefined);
-    await playing;
-    expect(view(environmentA, threadA)?.missedAudio).toBe("ready");
-
-    await registry.playMissed(target);
-    expect(view(environmentA, threadA)?.missedAudio).toBe("none");
-    registry.setHeld(target, true);
-    registry.setHeld(target, false);
-    registry.dismissMissed(target);
-    expect(peer.dismissMissed).toHaveBeenCalledOnce();
-    expect(view(environmentA, threadA)?.missedAudio).toBe("none");
-  });
-
-  it("still mutes on hold when the platform cannot record, and says so", async () => {
-    const { registry, view, leg } = setup({ canRecord: false });
-    await registry.start(request(environmentA, threadA));
-    registry.setHeld({ environmentId: environmentA, threadId: threadA }, true);
-    expect(leg(environmentA, threadA).media.tracks[0]?.enabled).toBe(false);
-    expect(view(environmentA, threadA)).toMatchObject({ state: "held", replayUnavailable: true });
+    expect(view(environmentA, threadA)?.state).toBe("active");
   });
 
   it("creates a draft's thread before preparing the call", async () => {
@@ -651,14 +615,11 @@ describe("createLiveVoiceRegistry", () => {
       ({ emit }) => emit(environmentA, empty, { ...live, status: "closed" }),
       { offered: false },
     ],
-  ])("ends a call and offers to rejoin unless someone ended it: %s", async (_, end, expected) => {
+  ])("remembers a dropped call for the next Call press: %s", async (_, end, expected) => {
     const call = setup();
-    const { registry, platform, leg } = call;
-    const target = { environmentId: environmentA, threadId: threadA };
-    const ensureThread = vi.fn(async () => undefined);
-    await registry.start({ ...request(environmentA, threadA), ensureThread });
-    registry.configure(target, config("claude", "full-access"));
-    // The server may list a call a moment after it has started.
+    const { registry, dropped, platform, leg } = call;
+    const target = request(environmentA, threadA);
+    await registry.start(target);
     call.emit(environmentA, empty);
     expect(registry.getSnapshot().size).toBe(1);
 
@@ -668,88 +629,90 @@ describe("createLiveVoiceRegistry", () => {
     expect(platform.reportDropped.mock.calls).toEqual(
       expected.offered ? [[target, expected.error]] : [],
     );
-    expect(registry.getDropped().size).toBe(expected.offered ? 1 : 0);
+    expect(dropped.size).toBe(expected.offered ? 1 : 0);
 
-    await registry.rejoin(target);
-    expect(registry.getSnapshot().size).toBe(expected.offered ? 1 : 0);
-    expect(registry.getDropped().size).toBe(0);
-    if (!expected.offered) return;
-    // The next handoff goes on with the settings the call had, on the thread it already made.
-    expect(platform.start.mock.lastCall?.[1].handoffConfig).toEqual(
-      config("claude", "full-access"),
-    );
-    expect(ensureThread).toHaveBeenCalledOnce();
+    const handoffConfig = config("codex", "approval-required");
+    await registry.start({ ...target, handoffConfig });
+    expect(registry.getSnapshot().size).toBe(1);
+    expect(dropped.size).toBe(0);
+    expect(platform.start.mock.lastCall?.[1]).toMatchObject({ handoffConfig });
+    if (expected.offered)
+      expect(platform.start.mock.lastCall?.[1]).toHaveProperty("rejoinOf", "call-1");
+    else expect(platform.start.mock.lastCall?.[1]).not.toHaveProperty("rejoinOf");
   });
 
   it("leaves alone a call that another device made meanwhile", async () => {
-    const { registry, platform, emit } = setup();
-    const target = { environmentId: environmentA, threadId: threadA };
-    await registry.start(request(environmentA, threadA));
+    const { registry, dropped, platform, emit } = setup();
+    const target = request(environmentA, threadA);
+    await registry.start(target);
     emit(environmentA, empty, live);
-    // The phone was asleep while a desktop took over, so all it sees is the other call.
     emit(environmentA, {
       type: "snapshot",
       calls: [{ threadId: threadA, callId: "desktop-call", status: "active", handoffs: [] }],
     });
     expect(registry.getSnapshot().size).toBe(0);
-    expect(registry.getDropped().size).toBe(0);
+    expect(dropped.size).toBe(0);
     expect(platform.reportDropped).not.toHaveBeenCalled();
-    await registry.rejoin(target);
-    expect(platform.start).toHaveBeenCalledOnce();
   });
 
-  it("offers to rejoin until a call connects, and says which call it goes on with", async () => {
-    const { registry, platform, legs } = setup();
-    const target = { environmentId: environmentA, threadId: threadA };
-    await registry.start(request(environmentA, threadA));
-    expect(platform.start.mock.lastCall?.[1]).not.toHaveProperty("rejoinOf");
+  it("does not fall back to a fresh call that would replace another device's call", async () => {
+    const { registry, dropped, platform, legs } = setup();
+    const target = request(environmentA, threadA);
+    await registry.start(target);
     legs[0]!.events.onFailed();
 
     platform.start.mockRejectedValueOnce(new Error("This thread is on a call on another device."));
-    await expect(registry.rejoin(target)).rejects.toThrow("another device");
-    expect(registry.getDropped().size).toBe(1);
+    await expect(registry.start(target)).rejects.toThrow("another device");
+    expect(platform.start).toHaveBeenCalledTimes(2);
+    expect(platform.start.mock.lastCall?.[1]).toMatchObject({ rejoinOf: "call-1" });
+    expect(dropped.size).toBe(1);
+  });
 
-    // Media that fails while the call connects is a failure too, not someone ending it.
+  it("starts a fresh call when recovery fails and no other device owns the call", async () => {
+    const { registry, dropped, platform, legs } = setup();
+    const target = request(environmentA, threadA);
+    await registry.start(target);
+    legs[0]!.events.onFailed();
+    platform.start.mockRejectedValueOnce(new Error("The previous call has expired."));
+    const handoffConfig = config("codex", "approval-required");
+    await registry.start({ ...target, handoffConfig });
+    expect(platform.start.mock.calls[1]?.[1]).toMatchObject({ rejoinOf: "call-1", handoffConfig });
+    expect(platform.start.mock.lastCall?.[1]).not.toHaveProperty("rejoinOf");
+    expect(platform.start.mock.lastCall?.[1]).toMatchObject({ handoffConfig });
+    expect(dropped.size).toBe(0);
+  });
+
+  it("keeps the previous call ID when the media path fails during recovery", async () => {
+    const { registry, dropped, platform, legs } = setup();
+    const target = request(environmentA, threadA);
+    await registry.start(target);
+    legs[0]!.events.onFailed();
     platform.start.mockImplementationOnce(() => {
       legs.at(-1)!.events.onFailed();
       return Promise.resolve({ callId: "call-late", answerSdp: "late" });
     });
-    await expect(registry.rejoin(target)).rejects.toThrow("Live voice was ended.");
-    expect(registry.getDropped().size).toBe(1);
+    await expect(registry.start(target)).rejects.toThrow("Live voice was ended.");
+    expect(dropped.get(liveVoiceKey(environmentA, threadA))).toBe("call-1");
     expect(platform.stop.mock.lastCall?.[0].dropped).toBe(true);
-
-    // Permissions tightened since the drop must hold for the rejoined call's first request.
-    const handoffConfig = config("codex", "approval-required");
-    registry.configure(target, handoffConfig);
-    await registry.rejoin(target);
-    expect(platform.start.mock.lastCall?.[1]).toMatchObject({ rejoinOf: "call-1", handoffConfig });
-    expect(registry.getSnapshot().size).toBe(1);
-    expect(registry.getDropped().size).toBe(0);
   });
 
-  it("lets go of a dropped call that was dismissed or ended by hand", async () => {
-    const { registry, leg, platform } = setup();
-    const target = { environmentId: environmentA, threadId: threadA };
-    await registry.start(request(environmentA, threadA));
+  it("clears recovery when the user ends a call during startup", async () => {
+    const { registry, dropped, leg, platform } = setup();
+    const target = request(environmentA, threadA);
+    await registry.start(target);
     await registry.stop(target);
-    expect(registry.getDropped().size).toBe(0);
-    await registry.start(request(environmentA, threadB));
+    const other = request(environmentA, threadB);
+    await registry.start(other);
     leg(environmentA, threadB).events.onFailed();
-    // The server repeats what it just said only after a call that nobody ended.
     await vi.waitFor(() => expect(platform.stop).toHaveBeenCalledTimes(2));
     expect(platform.stop.mock.calls).toEqual([
       [{ ...target, attemptId: "attempt-1" }],
-      [{ ...target, threadId: threadB, attemptId: "attempt-2", dropped: true }],
+      [{ ...other, attemptId: "attempt-2", dropped: true }],
     ]);
-    registry.dismissDropped({ environmentId: environmentA, threadId: threadB });
-    expect(registry.getDropped().size).toBe(0);
-
-    await registry.start(request(environmentA, threadC));
-    leg(environmentA, threadC).events.onFailed();
-    const rejoining = registry.rejoin({ environmentId: environmentA, threadId: threadC });
-    await registry.stop({ environmentId: environmentA, threadId: threadC });
-    await rejoining;
-    expect(registry.getDropped().size).toBe(0);
+    const starting = registry.start(other);
+    await registry.stop(other);
+    await starting;
+    expect(dropped.size).toBe(0);
   });
 
   it("says which account the server chose", async () => {

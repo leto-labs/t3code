@@ -148,7 +148,15 @@ function Separated({ children }: { children: ReactNode }) {
 }
 
 /** The provider sheet: pick a provider, add or replace its key, and choose an OpenRouter model. */
-export function CloudVoiceSheet({ environment, active, onClose }: Props & { onClose: () => void }) {
+export function CloudVoiceSheet({
+  environment,
+  active,
+  onClose,
+  manageOpenAIKey,
+}: Props & {
+  onClose: () => void;
+  manageOpenAIKey?: boolean;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const id = environment.environmentId;
@@ -160,7 +168,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
   const [editing, setEditing] = useState<{
     provider: CloudSpeechProvider;
     enable: boolean;
-  } | null>(null);
+  } | null>(manageOpenAIKey ? { provider: "openai", enable: false } : null);
   const catalogAtom = cloudVoiceModelsAtom(active?.provider === "openrouter" ? id : null);
   const models = useAtomValue(catalogAtom);
   const reloadModels = useAtomRefresh(catalogAtom);
@@ -336,7 +344,9 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
     const label = CLOUD_SPEECH_LABELS[provider];
     const company = CLOUD_SPEECH_PROVIDER_NAMES[provider];
     const routed = provider === "openrouter";
-    const disclosure = cloudSpeechDisclosure(provider, environment.label, messages);
+    const disclosure = manageOpenAIKey
+      ? gt`Fast viewport routing shares this key with OpenAI dictation and read aloud.`
+      : cloudSpeechDisclosure(provider, environment.label, messages);
     const key = saved[provider];
     const isActive = active?.provider === provider;
     const original = environment.serverConfig?.settings.cloudSpeechCredentials?.[provider];
@@ -368,7 +378,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
           ? key && !credential
             ? gt`Uses the API key saved on this environment. The model choice applies only to this device.`
             : undefined
-          : editing.enable
+          : editing.enable || manageOpenAIKey
             ? undefined
             : gt`Updates the ${{ company }} key on ${{ environment: environment.label }}. Your dictation destination stays the same.`;
     return (
@@ -476,7 +486,9 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
                   onPress={() =>
                     Dialog.confirm({
                       title: gt`Remove the ${{ provider: label }} key from ${{ environment: environment.label }}?`,
-                      message: gt`Everyone using it for dictation will lose access.`,
+                      message: manageOpenAIKey
+                        ? gt`Removing this key disables fast viewport routing and any dictation or read aloud using it.`
+                        : gt`Everyone using it for dictation will lose access.`,
                       confirmText: gt`Remove key`,
                       destructive: true,
                       onConfirm: () => void changeKey(provider, null),
@@ -487,15 +499,23 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
             ) : null}
           </ListSection>
         ) : null}
-        <ListSection>
-          <ListActionRow label={gt`Back to providers`} disabled={saving} onPress={reset} />
-        </ListSection>
+        {manageOpenAIKey ? null : (
+          <ListSection>
+            <ListActionRow label={gt`Back to providers`} disabled={saving} onPress={reset} />
+          </ListSection>
+        )}
       </>
     );
   })();
   return (
     <Sheet
-      title={editing ? CLOUD_SPEECH_LABELS[editing.provider] : gt`Cloud providers`}
+      title={
+        manageOpenAIKey
+          ? gt`Manage OpenAI key`
+          : editing
+            ? CLOUD_SPEECH_LABELS[editing.provider]
+            : gt`Cloud providers`
+      }
       onClose={onClose}
       dismissDisabled={saving}
     >

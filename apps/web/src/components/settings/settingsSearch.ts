@@ -748,6 +748,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("live voice call codex realtime model gpt-live")],
   },
   {
+    id: "live-voice-viewport-routing",
+    title: msg("Fast viewport routing (gpt-6-luna)"),
+    to: "/settings/voice",
+    scope: "environment",
+    searchTerms: [msg("Live voice Stage OpenAI Decisions API key")],
+  },
+  {
     id: "voice-microphone",
     title: msg("Microphone"),
     to: "/settings/voice",

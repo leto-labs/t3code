@@ -245,7 +245,7 @@ const describeLines = ({
 }) => (startLine === endLine ? `L${startLine}` : `L${startLine}-${endLine}`);
 
 /** One item in a few words, for a model. */
-const describeStageItem = (item: StageItem): string => {
+export const describeStageItem = (item: StageItem): string => {
   switch (item.kind) {
     case "file": {
       const { highlight } = item;

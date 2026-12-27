@@ -1,5 +1,6 @@
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
   DEFAULT_READ_ALOUD_SETTINGS,
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
@@ -10,7 +11,11 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import "~/index.css";
 import { chooseAudioDestination } from "../../speech/voiceConsent";
-import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
+import {
+  useEnvironmentScope,
+  useEnvironmentsWithScope,
+  usePreparedConnection,
+} from "../../state/session";
 import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
@@ -26,11 +31,14 @@ vi.mock("../../state/environments", async (importOriginal) => {
         {
           environmentId: "voice-host",
           label: "Laptop",
-          connection: { phase: "available" },
+          connection: { phase: "connected" },
           serverConfig: {
             featureFlags: { secretProviders: true },
             secretReferences: true,
             settings: {
+              ...DEFAULT_SERVER_SETTINGS,
+              liveVoiceEnabled: true,
+              liveVoiceDecisionsEnabled: false,
               secretProviders: {
                 work: { kind: "one_password", label: "Work vault", config: { account: "work" } },
               },
@@ -72,23 +80,57 @@ async function withVoicePanel(
     const url = new URL(request instanceof Request ? request.url : request, window.location.href);
     return route(url, request, init) ?? fetch(request, init);
   });
-  await vi.mocked(useEnvironmentScope).withImplementation(
-    () => true,
-    async () => {
-      await vi.mocked(usePreparedConnection).withImplementation(
-        () => prepared,
+  await vi.mocked(useEnvironmentsWithScope).withImplementation(
+    () => new Set([id]),
+    () =>
+      vi.mocked(useEnvironmentScope).withImplementation(
+        () => true,
         async () => {
-          await using screen = await render(
-            <SettingsScopeProvider search={{}} onChange={() => {}}>
-              <VoiceSettingsPanel />
-            </SettingsScopeProvider>,
+          await vi.mocked(usePreparedConnection).withImplementation(
+            () => prepared,
+            async () => {
+              await using screen = await render(
+                <SettingsScopeProvider search={{}} onChange={() => {}}>
+                  <VoiceSettingsPanel />
+                </SettingsScopeProvider>,
+              );
+              await body(screen);
+            },
           );
-          await body(screen);
         },
-      );
-    },
+      ),
   );
 }
+
+it("manages the shared OpenAI key from fast viewport routing", async () => {
+  let saved = true;
+  const writes: unknown[] = [];
+  await withVoicePanel(
+    (url, request, init) => {
+      if (url.pathname === "/api/voice/cloud/keys")
+        return Promise.resolve(Response.json({ openai: saved, xai: false }));
+      if (url.pathname !== "/api/voice/cloud/openai/key") return null;
+      return new Request(request, init).json().then((body) => {
+        writes.push(body);
+        saved = false;
+        return new Response(null, { status: 204 });
+      });
+    },
+    async (screen) => {
+      const toggle = screen.getByRole("switch", { name: "Fast viewport routing (gpt-6-luna)" });
+      await expect.element(toggle).toBeVisible();
+      await expect.element(toggle).not.toBeChecked();
+      await expect.element(screen.getByText("Uses your saved OpenAI API key")).toBeVisible();
+      await screen.getByRole("button", { name: "Manage OpenAI key" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "Remove key…" }).click();
+      await dialog.getByRole("button", { name: "Remove key", exact: true }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
+      await expect.element(screen.getByRole("button", { name: "Add OpenAI key" })).toBeVisible();
+      expect(writes).toEqual([{ key: null }]);
+    },
+  );
+});
 
 it("cancelling a provider's setup keeps the current destination and writes nothing", async () => {
   chooseAudioDestination({ kind: "environment", environmentId: id });

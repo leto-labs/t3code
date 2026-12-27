@@ -582,7 +582,6 @@ function fakeLiveVoiceCall(threadId: ThreadId) {
   const snapshot = stack.use(
     vi.spyOn(liveVoiceCalls, "getSnapshot").mockReturnValue(new Map<string, LiveVoiceCallView>()),
   );
-  const dropped = stack.use(vi.spyOn(liveVoiceCalls, "getDropped").mockReturnValue(new Map()));
   const key = liveVoiceKey(ENVIRONMENT_ID, threadId);
   const notify = () => {
     for (const listener of listeners) listener();
@@ -597,12 +596,6 @@ function fakeLiveVoiceCall(threadId: ThreadId) {
     target,
     sendText: stack.use(vi.spyOn(liveVoiceCalls, "sendText").mockResolvedValue(undefined)),
     setHeld: stack.use(vi.spyOn(liveVoiceCalls, "setHeld").mockReturnValue(undefined)),
-    drop: () =>
-      act(() => {
-        snapshot.mockReturnValue(new Map());
-        dropped.mockReturnValue(new Map([[key, { request: target, callId: "call-1" }]]));
-        notify();
-      }),
     show: (view: Partial<LiveVoiceCallView> | null) =>
       act(() => {
         snapshot.mockReturnValue(
@@ -613,9 +606,6 @@ function fakeLiveVoiceCall(threadId: ThreadId) {
                   key,
                   {
                     state: "active",
-                    responseWaiting: false,
-                    replayUnavailable: false,
-                    missedAudio: "none",
                     providerInstanceId: null,
                     reconnecting: false,
                     ...view,
@@ -623,7 +613,6 @@ function fakeLiveVoiceCall(threadId: ThreadId) {
                 ],
               ]),
         );
-        dropped.mockReturnValue(new Map());
         notify();
       }),
     [Symbol.dispose]: () => stack.dispose(),
@@ -669,6 +658,7 @@ it("keeps live calls and composer recordings from starting over each other", asy
   await expect.element(call).toBeEnabled();
   // One quiet pair: the call right before the mic, right before Send.
   const send = screen.getByRole("button", { name: "Submit message" });
+  await expect.element(send).toBeVisible();
   const footer = send.element().closest('[data-chat-composer-actions="right"]')!;
   expect(Array.from(footer.querySelectorAll("button")).slice(-3)).toEqual([
     call.element(),
@@ -812,8 +802,6 @@ it("shows a call's state above the composer and its controls in it", async () =>
   using _environment = installFakeEnvironment([thread]);
   using call = fakeLiveVoiceCall(thread.id);
   using end = vi.spyOn(liveVoiceCalls, "stop").mockResolvedValue(undefined);
-  using play = vi.spyOn(liveVoiceCalls, "playMissed").mockResolvedValue(undefined);
-  using dismiss = vi.spyOn(liveVoiceCalls, "dismissMissed").mockReturnValue(undefined);
   await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await expect.element(screen.getByRole("button", { name: "Start call" })).toBeVisible();
 
@@ -830,49 +818,92 @@ it("shows a call's state above the composer and its controls in it", async () =>
   expect(call.setHeld).toHaveBeenLastCalledWith(call.target, true);
 
   for (const [view, status] of [
-    [{}, "Live"],
+    [{}, ""],
     [{ state: "starting" }, "Connecting"],
     [{ reconnecting: true }, "Connecting"],
-    [{ state: "held", responseWaiting: true }, "On hold"],
+    [{ state: "held" }, "On hold"],
   ] as const) {
     await call.show(view);
     await vi.waitFor(() => expect(pill.element().textContent).toBe(status));
     expect(pill.element().querySelector("button")).toBeNull();
     await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();
   }
-  const resume = screen.getByRole("button", { name: "Resume call, response waiting" });
+  const resume = screen.getByRole("button", { name: "Resume call" });
   await expect.element(resume).toHaveTextContent("Resume");
   await userEvent.click(resume);
   expect(call.setHeld).toHaveBeenLastCalledWith(call.target, false);
-
-  // Resuming plays nothing by itself.
-  await call.show({ missedAudio: "ready" });
-  expect(play).not.toHaveBeenCalled();
-  await userEvent.click(screen.getByRole("button", { name: "Play missed audio" }));
-  expect(play).toHaveBeenCalledExactlyOnceWith(call.target);
-  await userEvent.click(screen.getByRole("button", { name: "Dismiss missed audio" }));
-  await call.show({ missedAudio: "playing" });
-  await userEvent.click(screen.getByRole("button", { name: "Stop missed audio" }));
-  expect(dismiss).toHaveBeenCalledTimes(2);
 
   await userEvent.click(screen.getByRole("button", { name: "End call" }));
   expect(end).toHaveBeenCalledExactlyOnceWith(call.target);
 });
 
-it("rejoins a dropped call in one tap", async () => {
+it("keeps live call controls in reach while the Stage fills the workspace", async () => {
+  const thread = threadWithHistory("thread-voice-stage", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  const stage: StageSnapshot = {
+    threadId: thread.id,
+    revision: 3,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    layout: "split",
+    activePane: 1,
+    panes: [
+      {
+        paneIndex: 1,
+        activeItemId: "html:diagram",
+        items: [{ id: "html:diagram", kind: "html", artifactId: "diagram", title: "Diagram" }],
+      },
+    ],
+    selection: null,
+  };
+  using _stage = answerRpc(WS_METHODS.subscribeStage, () => Stream.succeed(stage));
+  const sync = vi.fn((input: StageSyncInput) =>
+    Effect.succeed({
+      ...stage,
+      layout: input.layout ?? stage.layout,
+      revision: (input.baseRevision ?? 0) + 1,
+    }),
+  );
+  using _sync = answerRpc(WS_METHODS.stageSync, sync);
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1400, 900);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await call.show({});
+  await screen.getByRole("button", { name: "Maximize panel", exact: true }).click();
+  const pill = screen.getByRole("group", { name: "Voice call" });
+  await expect.element(pill).toBeVisible();
+  expect(pill.element().closest("[data-chat-column]")).toBeNull();
+  await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();
+  await vi.waitFor(() =>
+    expect(sync).toHaveBeenLastCalledWith(
+      expect.objectContaining({ baseRevision: 3, layout: "stage" }),
+      ENVIRONMENT_ID,
+    ),
+  );
+  await screen.getByRole("button", { name: "Show chat" }).click();
+  await vi.waitFor(() =>
+    expect(sync).toHaveBeenLastCalledWith(
+      expect.objectContaining({ baseRevision: 4, layout: "split" }),
+      ENVIRONMENT_ID,
+    ),
+  );
+});
+
+it("returns to the same Call button when the call ends", async () => {
   const thread = threadWithHistory("thread-voice-dropped", 1);
   using _environment = installFakeEnvironment([thread]);
   using call = fakeLiveVoiceCall(thread.id);
-  using rejoin = vi.spyOn(liveVoiceCalls, "rejoin").mockResolvedValue(undefined);
-  using dismiss = vi.spyOn(liveVoiceCalls, "dismissDropped").mockReturnValue(undefined);
+  using start = vi.spyOn(liveVoiceCalls, "start").mockResolvedValue(undefined);
   await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await call.show({});
-  await call.drop();
-  await expect.element(screen.getByRole("button", { name: "End call" })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Rejoin call" }));
-  expect(rejoin).toHaveBeenCalledExactlyOnceWith(call.target);
-  await userEvent.click(screen.getByRole("button", { name: "Dismiss dropped call" }));
-  expect(dismiss).toHaveBeenCalledExactlyOnceWith(call.target);
+  await expect.element(screen.getByRole("button", { name: "End call" })).toBeVisible();
+  await call.show(null);
+  await userEvent.click(screen.getByRole("button", { name: "Start call" }));
+  expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(call.target));
 });
 
 it("speaks plain text to a live call and gives other work to the thread", async () => {

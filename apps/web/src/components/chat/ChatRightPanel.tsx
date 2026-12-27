@@ -28,6 +28,7 @@ type ChatRightPanelProps = Omit<
 > & {
   readonly threadRef: ScopedThreadRef;
   readonly sheet: boolean;
+  readonly onSheetVoiceHost: (host: HTMLElement | null) => void;
   readonly stage?: StageSnapshot | undefined;
   readonly renderSurface: (
     surface: RightPanelTabsProps["surfaces"][number] | null,
@@ -49,6 +50,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
   const {
     threadRef,
     sheet,
+    onSheetVoiceHost,
     workspaceLayoutElement,
     widthStorageKey,
     sheetAnimationDurationMs,
@@ -182,6 +184,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
       onClose={onCloseSheet}
     >
       {panel}
+      {maximized ? <div ref={onSheetVoiceHost} className="contents" /> : null}
     </RightPanelSheet>
   );
 }
