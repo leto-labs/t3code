@@ -3504,6 +3504,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__t3_stage_layout",
   "mcp__t3-code__t3_stage_close",
   "mcp__t3-code__t3_stage_read",
+  "mcp__t3-code__t3_chat_navigate",
   "mcp__t3-code__send_to_user",
   "mcp__t3-code__t3_submit_output",
 ];

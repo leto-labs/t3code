@@ -1,3 +1,5 @@
+import { captureStage } from "../chat/stageScreenshot";
+import { measureStageViewport } from "../chat/stageViewport";
 import * as stageState from "../../state/stage";
 import type { StageFileItem } from "@t3tools/contracts/stage";
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
@@ -293,6 +295,7 @@ function filePreview(
       reportStageSelection={reportStageSelection}
       highlight={stage.highlight}
       highlights={stage.highlights}
+      foldedRanges={stage.foldedRanges}
       reveal={stage.reveal}
       compact={stage.compact ?? false}
       treeCollapsed={stage.treeCollapsed ?? false}
@@ -660,6 +663,105 @@ describe("source file scroll", () => {
 
     await vi.waitFor(() => expect(scroller()?.scrollTop).toBeGreaterThan(0));
     expect(scroller()?.scrollTop).toBe(9000);
+  });
+
+  it("compares distant Stage highlights at their real line numbers and expands the gap", async () => {
+    using _settings = setup();
+    const relativePath = "/outside/notes.txt";
+    const contents = Array.from({ length: 483 }, (_, i) =>
+      i === 1 ? "\x1b[31mred" : `line ${i + 1}`,
+    ).join("\n");
+    state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+    const highlights = [
+      { startLine: 10, endLine: 20 },
+      { startLine: 409, endLine: 417 },
+    ];
+    const foldedRanges = [{ startLine: 24, endLine: 405 }];
+    await using screen = await render(
+      <div data-stage-pane="1" data-stage-item="file:notes.txt">
+        <style>{appCss}</style>
+        <div
+          data-right-panel-kept-surface
+          style={{ height: 800, display: "flex", flexDirection: "column" }}
+        >
+          {filePreview(relativePath, null, null, threadRef, false, {
+            highlight: highlights[0]!,
+            highlights,
+            foldedRanges,
+          })}
+        </div>
+      </div>,
+    );
+    await vi.waitFor(() =>
+      expect(measureStageViewport(screen.container, null)?.panes[0]).toMatchObject({
+        visibleHighlights: highlights,
+        foldedRanges,
+      }),
+    );
+    expect(screen.container.querySelector('[data-source-line="25"]')).toBeNull();
+    const signal = new AbortController().signal;
+    expect(await captureStage(window, { scope: "pane", pane: 2 }, signal)).toEqual({
+      kind: "error",
+      reason: "missing-pane",
+    });
+    const capture = await captureStage(window, { scope: "pane", pane: 1 }, signal);
+    expect(capture).toMatchObject({ kind: "screenshot", itemId: "file:notes.txt" });
+    if (capture.kind !== "screenshot") throw new Error("Missing pane capture");
+    const image = new Image();
+    image.src = "data:image/jpeg;base64," + capture.screenshot.data;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    expect(new Set(pixels).size).toBeGreaterThan(20);
+    await screen.getByRole("button", { name: "Expand folded lines (382)" }).click();
+    await vi.waitFor(() =>
+      expect(measureStageViewport(screen.container, null)?.panes[0]?.foldedRanges).toEqual([]),
+    );
+  });
+
+  it("keeps the top source line when the second of two Stage folds expands and the first is cleared", async () => {
+    using _settings = setup();
+    const relativePath = "/outside/compare.txt";
+    const contents = Array.from({ length: 1100 }, (_, i) => `row ${i + 1}`).join("\n");
+    state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+    const folds = [
+      { startLine: 24, endLine: 405 },
+      { startLine: 650, endLine: 850 },
+    ];
+    const preview = (foldedRanges: typeof folds) => (
+      <div data-stage-pane="1" data-stage-item="file:compare.txt">
+        <style>{appCss}</style>
+        <div
+          data-right-panel-kept-surface
+          style={{ height: 500, display: "flex", flexDirection: "column" }}
+        >
+          {filePreview(relativePath, null, { line: 10, requestId: 1 }, threadRef, false, {
+            highlight: { startLine: 10, endLine: 20 },
+            foldedRanges,
+          })}
+        </div>
+      </div>
+    );
+    await using screen = await render(preview(folds));
+    const visible = () => measureStageViewport(screen.container, null)?.panes[0];
+    await vi.waitFor(() => expect(visible()?.foldedRanges).toEqual(folds));
+    const scroller = screen.container
+      .querySelector<HTMLElement>("[data-preview-row]")!
+      .closest<HTMLElement>("[tabindex]")!;
+    scroller.scrollTop = 260 * 18;
+    const second = screen.getByRole("button", { name: "Expand folded lines (201)" });
+    await expect.element(second).toBeVisible();
+    const top = visible()!.visibleLines!.startLine;
+    expect(top).toBeGreaterThan(630);
+    await second.click();
+    await vi.waitFor(() => {
+      expect(visible()?.foldedRanges).toEqual(folds.slice(0, 1));
+      expect(visible()?.visibleLines?.startLine).toBe(top);
+    });
+    await screen.rerender(preview([]));
+    await vi.waitFor(() => expect(visible()?.visibleLines?.startLine).toBe(top));
   });
 
   it("marks every line of a Stage highlight and shows its label", async () => {

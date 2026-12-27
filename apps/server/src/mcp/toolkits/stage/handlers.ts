@@ -5,7 +5,8 @@ import * as Effect from "effect/Effect";
 import * as StageService from "../../../stage/StageService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { StageToolkit } from "./tools.ts";
+import { assertFullAccess, loadCaller } from "../../threadAccess.ts";
+import { StageScreenshotToolkit, StageToolkit } from "./tools.ts";
 
 const summarize = ({ layout, activePane, rows, panes }: StageSnapshot) => ({
   layout,
@@ -50,7 +51,56 @@ const change = Effect.fn("StageToolkit.change")(
   ),
 );
 
+export const layerScreenshot = McpToolAccess.toLayer(StageScreenshotToolkit, {
+  t3_stage_screenshot: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { thread } = yield* McpInvocationContext.requireThreadScope(
+        scope,
+        "t3_stage_screenshot",
+      );
+      // A window can include unrelated workspaces, and even a pane can show a local file.
+      yield* assertFullAccess(
+        yield* loadCaller(),
+        "Capturing the user's screen requires full access.",
+      );
+      if ((input.scope === "pane") !== (input.pane !== undefined))
+        return yield* invalid("Give a pane number only for pane scope.");
+      const stage = yield* StageService.StageService;
+      return yield* stage.actions
+        .screenshot(thread.threadId, input)
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
+});
+
 export const layer = McpToolAccess.toLayer(StageToolkit, {
+  t3_chat_navigate: McpToolAccess.actsAsCaller(({ direction, messageId, query, match, pages }) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_chat_navigate");
+      if (
+        [direction, messageId, query].filter((value) => value !== undefined).length !== 1 ||
+        query?.trim() === "" ||
+        (match && !query) ||
+        (pages !== undefined && direction !== "up" && direction !== "down")
+      )
+        return yield* invalid(
+          "Give exactly one of direction, messageId or query. Use pages with up/down and match with query.",
+        );
+      const stage = yield* StageService.StageService;
+      return yield* stage.actions
+        .navigate(
+          thread.threadId,
+          direction
+            ? { direction, pages: pages ?? 1 }
+            : messageId
+              ? { messageId }
+              : { query: query!, match },
+        )
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+    }),
+  ),
   t3_stage_show: McpToolAccess.actsAsCaller(
     ({ kind, path, turnId, artifactId, title, pane, layout, rows, ...lines }) =>
       change("t3_stage_show", (stage, threadId) => {

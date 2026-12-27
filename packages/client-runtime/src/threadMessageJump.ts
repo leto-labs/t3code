@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/global-date -- Clients call this from React handlers and store snapshots, outside an Effect runtime.
-import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { StageAction, StageActionResult } from "@t3tools/contracts/stage";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
 
 import {
   messageFoldRunId,
@@ -17,7 +18,15 @@ let pending: {
   readonly threadKey: string;
   readonly messageId: MessageId;
   readonly at: number;
+  readonly finish?: (entry?: ThreadFeedEntry) => void;
 } | null = null;
+let highlight:
+  | { threadKey: string; rowId: string; timer: ReturnType<typeof setTimeout> }
+  | undefined;
+export function isThreadJumpHighlighted(threadKey: string, rowId: string) {
+  return highlight?.threadKey === threadKey && highlight.rowId === rowId;
+}
+
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -25,6 +34,7 @@ function notify() {
 }
 
 export function requestThreadMessageJump(threadKey: string, messageId: MessageId): void {
+  pending?.finish?.();
   pending = { threadKey, messageId, at: Date.now() };
   notify();
 }
@@ -36,10 +46,56 @@ export function pendingThreadMessageJump(threadKey: string): MessageId | null {
     : null;
 }
 
-export function finishThreadMessageJump(threadKey: string): void {
+export function finishThreadMessageJump(threadKey: string, entry?: ThreadFeedEntry): void {
   if (pending?.threadKey !== threadKey) return;
+  if (entry) {
+    clearTimeout(highlight?.timer);
+    // oxlint-disable-next-line effecttsgo/global-timers -- one shared deadline survives native row recycling and resets on the next jump
+    const timer = setTimeout(() => {
+      highlight = undefined;
+      notify();
+    }, 1600);
+    highlight = { threadKey, rowId: entry.id, timer };
+  }
+  pending.finish?.(entry);
   pending = null;
   notify();
+}
+
+/** Mobile uses the same history loading and run unfolding as a palette result. */
+export async function navigateThreadMessage(
+  threadKey: string,
+  action: StageAction,
+  signal: AbortSignal,
+): Promise<StageActionResult> {
+  if (
+    signal.aborted ||
+    action.kind !== "navigate" ||
+    !("messageId" in action.target) ||
+    (pending && pendingThreadMessageJump(pending.threadKey))
+  )
+    return { kind: "error", reason: "unavailable" };
+  const messageId = MessageId.make(action.target.messageId);
+  return new Promise((resolve) => {
+    const cancel = () => finishThreadMessageJump(threadKey);
+    const finish = (entry?: ThreadFeedEntry) => {
+      signal.removeEventListener("abort", cancel);
+      resolve(
+        entry
+          ? {
+              kind: "jump",
+              messageId,
+              snippet: (entry.type === "message" ? entry.message.text : entry.id)
+                .trim()
+                .slice(0, 240),
+            }
+          : { kind: "error", reason: "missing-message" },
+      );
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    pending = { threadKey, messageId, at: Date.now(), finish };
+    notify();
+  });
 }
 
 export function subscribeThreadMessageJump(listener: () => void): () => void {

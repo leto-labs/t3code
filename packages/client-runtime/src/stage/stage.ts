@@ -142,3 +142,44 @@ export function splitStageItem(
     ],
   };
 }
+
+export function expandStageFold(stage: StageSnapshot, path: string, line: number): StageChange {
+  return {
+    panes: stage.panes.map((pane) => ({
+      ...pane,
+      items: pane.items.map((item) => {
+        if (item.kind !== "file" || item.path !== path || !item.foldedRanges) return item;
+        const { foldedRanges, ...file } = item;
+        const remaining = foldedRanges.filter((range) => range.startLine !== line);
+        return remaining.length ? { ...file, foldedRanges: remaining } : file;
+      }),
+    })),
+  };
+}
+
+/** One virtual row for each folded interval. No index proportional to file length. */
+export function foldedStageLines(count: number, ranges: readonly StageLineRange[]) {
+  const folds = ranges
+    .filter((range) => range.startLine <= count)
+    .map((range) => ({ startLine: range.startLine, endLine: Math.min(count, range.endLine) }));
+  const hidden = folds.reduce((n, range) => n + range.endLine - range.startLine, 0);
+  return {
+    folds,
+    count: count - hidden,
+    lineAt(row: number) {
+      let line = row + 1;
+      for (const fold of folds) {
+        if (line <= fold.startLine) break;
+        line += fold.endLine - fold.startLine;
+      }
+      return line;
+    },
+    rowAt(line: number) {
+      return (
+        line -
+        1 -
+        folds.reduce((n, fold) => n + Math.max(0, Math.min(line, fold.endLine) - fold.startLine), 0)
+      );
+    },
+  };
+}

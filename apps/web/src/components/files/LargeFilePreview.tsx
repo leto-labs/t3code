@@ -46,12 +46,17 @@ export default function LargeFilePreview(props: {
   readonly revealLine: number | null;
   readonly revealRequestId: number;
   readonly revealAlignment?: StageAlignment | undefined;
+  readonly foldedRanges?: readonly StageLineRange[] | undefined;
+  readonly onExpandFold?: ((startLine: number) => void) | undefined;
   readonly markedRanges?: readonly StageLineRange[] | null | undefined;
   readonly wordWrap: boolean;
   readonly onRangeChange?: ComponentProps<typeof SourceFilePreview>["onRangeChange"];
   readonly onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
 }) {
-  const plain = props.delimiter !== null || props.sizeBytes > FULL_TEXT_MAX_BYTES;
+  const plain =
+    !!props.foldedRanges?.length ||
+    props.delimiter !== null ||
+    props.sizeBytes > FULL_TEXT_MAX_BYTES;
   return plain ? <PlainViewer {...props} /> : <FullTextPreview {...props} />;
 }
 
@@ -147,6 +152,8 @@ function PlainViewer(props: Parameters<typeof LargeFilePreview>[0]) {
         revealRequestId={props.revealRequestId}
         revealAlignment={props.revealAlignment}
         markedRanges={props.markedRanges}
+        foldedRanges={props.foldedRanges}
+        onExpandFold={props.onExpandFold}
         wordWrap={props.wordWrap}
       />
     </Suspense>

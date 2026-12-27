@@ -1450,6 +1450,8 @@ const STAGE_WS_RPC_TAGS = [
   WS_METHODS.stageGet,
   WS_METHODS.stageSync,
   WS_METHODS.subscribeStage,
+  WS_METHODS.subscribeStageActions,
+  WS_METHODS.stageReply,
 ] as const;
 const StageWsRpcGroup = pickServerWsRpcGroup(STAGE_WS_RPC_TAGS);
 
@@ -3618,6 +3620,9 @@ const layerStageWsRpc = StageWsRpcGroup.toLayer(
         stage
           .syncFromClient(threadId, input)
           .pipe(Effect.mapError(({ message }) => new StageRpcError({ threadId, message }))),
+      [WS_METHODS.subscribeStageActions]: ({ threadId, capabilities }) =>
+        stage.actions.subscribe(threadId, capabilities),
+      [WS_METHODS.stageReply]: (reply) => stage.actions.reply(reply),
       [WS_METHODS.subscribeStage]: ({ threadId }) => stage.subscribe(threadId),
     });
   }),

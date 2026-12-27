@@ -6147,6 +6147,7 @@
   "a8241e5e113bd569": "Seleccionar línea",
   "3febc68d653d9a80": "Seleccionar rango de líneas",
   "57b9b005b24f55c5": "Texto sin formato",
+  "5323cc8376a33ae4": ["Mostrar líneas plegadas (", ["count"], ")"],
   "9e0d01a5e08c6f0a": "Esta línea es demasiado larga para los lectores de pantalla. Desactiva el ajuste de línea para leerla.",
   "bbb646ab4aec078f": "Seleccionar texto",
   "f6709876b351298a": "Cerrar búsqueda de archivos",

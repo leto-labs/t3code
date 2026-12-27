@@ -1,6 +1,7 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
 import {
+  expandStageFold,
   focusedStagePane,
   isStageWorkspacePath,
   matchesStageArrangement,
@@ -48,6 +49,7 @@ function toStageItem(surface: RightPanelSurface): StageItem | undefined {
         path: surface.relativePath,
         ...(highlight ? { highlight } : {}),
         ...(surface.highlights ? { highlights: surface.highlights } : {}),
+        ...(surface.foldedRanges ? { foldedRanges: surface.foldedRanges } : {}),
         ...(surface.reveal ? { reveal: surface.reveal } : {}),
         ...(surface.title ? { title: surface.title } : {}),
       };
@@ -273,6 +275,13 @@ export function followStageViewport(ref: ScopedThreadRef, measure: () => StageVi
 
 export function noteStageViewChange(ref: ScopedThreadRef) {
   panels.get(scopedThreadKey(ref))?.channel.viewport.changed();
+}
+
+export function expandFileFold(ref: ScopedThreadRef, path: string, line: number) {
+  const channel = panels.get(scopedThreadKey(ref))?.channel;
+  const stage = channel?.getSnapshot();
+  if (stage && appAtomRegistry.get(stageEnvironment.permissionAtom(ref.environmentId)))
+    channel?.update(expandStageFold(stage, path, line));
 }
 
 export function selectStageLines(

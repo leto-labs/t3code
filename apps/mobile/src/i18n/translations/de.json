@@ -6299,6 +6299,7 @@
   "a8241e5e113bd569": "Zeile auswählen",
   "3febc68d653d9a80": "Zeilenbereich auswählen",
   "57b9b005b24f55c5": "Nur Text",
+  "5323cc8376a33ae4": ["Eingeklappte Zeilen einblenden (", ["count"], ")"],
   "9e0d01a5e08c6f0a": "Diese Zeile ist zu lang für Screenreader. Deaktiviere den Zeilenumbruch, um sie zu lesen.",
   "bbb646ab4aec078f": "Text auswählen",
   "f6709876b351298a": "Dateisuche schließen",

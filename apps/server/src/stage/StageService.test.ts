@@ -1,15 +1,26 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EventId, ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  EventId,
+  MessageId,
+  PlanId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   StageDiffItem,
   StageHighlight,
   StageUserSelection,
   StageViewport,
   type StageSnapshot,
+  type StageActionRequest,
 } from "@t3tools/contracts/stage";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -17,7 +28,10 @@ import * as Stream from "effect/Stream";
 
 import {
   makeDynamicToolItem,
+  makeRun,
+  runEvent,
   makeThread,
+  makeTurnItem,
   threadCreatedEvent,
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
@@ -38,7 +52,10 @@ const layerSeed = Layer.effectDiscard(
     const projects = yield* ProjectStore.ProjectStoreV2;
     yield* eventSink.write({
       events: [
-        threadCreatedEvent("stage-1", makeThread(threadId, now, { worktreePath: "/work/tree" })),
+        threadCreatedEvent(
+          "stage-1",
+          makeThread(threadId, now, { projectId, worktreePath: "/work/tree" }),
+        ),
         threadCreatedEvent("stage-2", makeThread(otherThreadId, now, { projectId })),
       ],
     });
@@ -650,6 +667,201 @@ it.effect("shows only pages that html_render made in the thread", () =>
     yield* stage.show(own, { ...html(page(3)), pane: "new" });
     expect((yield* stage.get(own)).panes).toHaveLength(2);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect("folds only distant gaps and keeps the marks through a scroll or expansion", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const highlights = [
+      { startLine: 10, endLine: 20 },
+      { startLine: 409, endLine: 417 },
+    ];
+    const show = (input: Partial<Extract<StageService.StageShowInput, { kind: "file" }>>) =>
+      stage
+        .show(threadId, { ...file("compare.ts"), ...input })
+        .pipe(Effect.map((s) => s.panes[0]?.items[0]));
+    const foldedRanges = [{ startLine: 24, endLine: 405 }];
+    expect(yield* show({ highlights, foldUnfocused: true })).toMatchObject({
+      highlights,
+      foldedRanges,
+    });
+    expect(yield* show({ scrollToLine: 410 })).toMatchObject({ highlights, foldedRanges });
+    expect(yield* show({ scrollToLine: 120 })).not.toHaveProperty("foldedRanges");
+    expect(yield* show({ foldedRanges })).toMatchObject({ highlights, foldedRanges });
+    expect(
+      yield* show({
+        foldedRanges: [
+          { startLine: 15, endLine: 21 },
+          ...foldedRanges,
+          { startLine: 408, endLine: 409 },
+          { startLine: 414, endLine: 420 },
+        ],
+        scrollToLine: 440,
+      }),
+    ).toMatchObject({ highlights, foldedRanges });
+    const cleared = yield* show({ foldedRanges: [] });
+    expect(cleared).toMatchObject({ highlights, reveal: { line: 440 } });
+    expect(cleared).not.toHaveProperty("foldedRanges");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "routes visible fork messages, plans and supported scrolls to an anchor-only viewer",
+  () =>
+    Effect.gen(function* () {
+      const { actions } = yield* StageService.StageService;
+      const sink = yield* EventSink.EventSinkV2;
+      const forkId = ThreadId.make("stage-fork");
+      const parent = makeRun(threadId, RunId.make("parent"), now);
+      const later = makeRun(threadId, RunId.make("later"), now, { ordinal: 2 });
+      const prompt = (run: typeof parent) =>
+        turnItemUpdatedEvent(
+          "prompt-" + run.id,
+          makeTurnItem(threadId, TurnItemId.make("item-" + run.id), now, {
+            type: "user_message",
+            runId: run.id,
+            ordinal: run.ordinal,
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "turn_start",
+            messageId: run.userMessageId,
+            text: run.id,
+            attachments: [],
+          }),
+        );
+      yield* sink.write({
+        events: [
+          runEvent("parent-run", "run.created", parent),
+          prompt(parent),
+          runEvent("later-run", "run.created", later),
+          prompt(later),
+          threadCreatedEvent(
+            "fork",
+            makeThread(forkId, now, {
+              projectId,
+              forkedFrom: { type: "run", threadId, runId: parent.id },
+            }),
+          ),
+          turnItemUpdatedEvent(
+            "plan-event",
+            makeTurnItem(forkId, TurnItemId.make("plan-item"), now, {
+              type: "proposed_plan",
+              planId: PlanId.make("plan"),
+              markdown: "Original checklist",
+              streaming: false,
+            }),
+          ),
+        ],
+      });
+      const received: StageActionRequest[] = [];
+      yield* actions.subscribe(forkId, "anchors").pipe(
+        Stream.runForEach((request) => {
+          received.push(request);
+          const { action, requestId } = request;
+          if (action.kind !== "navigate") return Effect.die("unexpected screenshot");
+          return actions.reply({
+            threadId: forkId,
+            requestId,
+            result:
+              "messageId" in action.target
+                ? { kind: "jump", messageId: action.target.messageId, snippet: "original" }
+                : { kind: "scroll", direction: action.target.direction },
+          });
+        }),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      for (const [id, message] of [
+        [forkId, "unknown"],
+        [forkId, "   "],
+        [forkId, later.userMessageId],
+        [otherThreadId, parent.userMessageId],
+      ] as const) {
+        expect(yield* Effect.flip(actions.navigate(id, { messageId: message }))).toMatchObject({
+          reason: "missing-message",
+        });
+      }
+      for (const direction of ["up", "down"] as const)
+        expect(yield* Effect.flip(actions.navigate(forkId, { direction, pages: 1 }))).toMatchObject(
+          { reason: "unsupported" },
+        );
+      expect(received).toHaveLength(0);
+      for (const direction of ["top", "bottom"] as const)
+        expect(yield* actions.navigate(forkId, { direction, pages: 1 })).toEqual({
+          kind: "scroll",
+          direction,
+        });
+      for (const messageId of [parent.userMessageId, "plan-item"])
+        expect(yield* actions.navigate(forkId, { messageId })).toMatchObject({
+          kind: "jump",
+          messageId,
+        });
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("routes a query and a bounded screenshot only to a live viewer of this thread", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const { actions } = stage;
+    const capture = actions.screenshot(threadId, { scope: "window" });
+    expect(yield* Effect.flip(capture)).toMatchObject({ reason: "unavailable" });
+    const seen = yield* Queue.unbounded<StageActionRequest>();
+    yield* actions.subscribe(threadId).pipe(
+      Stream.runForEach((request) => Queue.offer(seen, request)),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const eventSink = yield* EventSink.EventSinkV2;
+    yield* eventSink.write({
+      events: [1, 2].map((ordinal) =>
+        turnItemUpdatedEvent(
+          "item-" + ordinal,
+          makeTurnItem(threadId, TurnItemId.make("t-" + ordinal), now, {
+            ordinal,
+            type: "user_message",
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "turn_start",
+            messageId: MessageId.make("message-" + ordinal),
+            text: "Original Checklist " + ordinal,
+            attachments: [],
+          }),
+        ),
+      ),
+    });
+    for (const [match, messageId] of [
+      ["first", "message-1"],
+      ["latest", "message-2"],
+    ] as const) {
+      const jump = yield* actions
+        .navigate(threadId, { query: "checkLIST", match })
+        .pipe(Effect.forkScoped);
+      const request = yield* Effect.raceFirst(
+        Queue.take(seen),
+        Fiber.join(jump).pipe(Effect.andThen(Effect.never)),
+      );
+      expect(request.action).toEqual({ kind: "navigate", target: { messageId } });
+      const result = { kind: "jump", messageId, snippet: "Original Checklist" } as const;
+      yield* actions.reply({ threadId, requestId: request.requestId, result });
+      expect(yield* Fiber.join(jump)).toEqual(result);
+    }
+    const stalled = yield* capture.pipe(Effect.flip, Effect.forkScoped);
+    const stale = yield* Queue.take(seen);
+    yield* TestClock.adjust("8 seconds");
+    expect(yield* Fiber.join(stalled)).toMatchObject({ reason: "timeout" });
+    const pending = yield* capture.pipe(Effect.forkScoped);
+    const { requestId } = yield* Queue.take(seen);
+    const error = { kind: "error", reason: "capture-failed" } as const;
+    yield* actions.reply({ threadId: otherThreadId, requestId, result: error });
+    yield* actions.reply({ threadId, requestId: stale.requestId, result: error });
+    const screenshot = {
+      mimeType: "image/jpeg",
+      width: 2,
+      height: 1,
+      data: Buffer.from([255, 216, 255, 192, 0, 9, 8, 0, 1, 0, 2, 255, 217]).toString("base64"),
+    } as const;
+    yield* actions.reply({ threadId, requestId, result: { kind: "screenshot", screenshot } });
+    expect(yield* Fiber.join(pending)).toMatchObject({ scope: "window", screenshot });
+    expect((yield* stage.get(threadId)).revision).toBe(0);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.effect("sends subscribers the current Stage, then each change to that thread at once", () =>

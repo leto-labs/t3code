@@ -41,7 +41,7 @@ import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
 import { findAssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
-import { MessagesTimeline } from "./MessagesTimeline";
+import { MessagesTimeline, type TimelineTurnNavigation } from "./MessagesTimeline";
 import { SecretRequestCard, fillPendingSecretRequest } from "./SecretRequestCard";
 import { TimelineMinimap } from "./TimelineMinimap";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
@@ -1846,6 +1846,45 @@ describe("MessagesTimeline agent messages", () => {
     const [summary] = screen.button("הסקירה הסתיימה").querySelectorAll("span");
     expect(summary?.getAttribute("dir")).toBe("rtl");
     expect(screen.button("Agent").hasAttribute("dir")).toBe(false);
+  });
+
+  it("keeps a jumped-to intermediate answer visible in Zen mode until the next navigation", async () => {
+    setup();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, toolCallVisibility: "zen" });
+    onTestFinished(() => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS));
+    const turnNavigationRef = createRef<TimelineTurnNavigation>();
+    const runId = RunId.make("zen-run");
+    const step = "zen-step";
+    await using screen = await renderTimeline(
+      [
+        message("Check the plan", {}, "question"),
+        {
+          ...message("Here is the original checklist.", { role: "assistant", runId }, step),
+          id: step,
+        },
+        work("command", {
+          runId,
+          label: "Ran command",
+          tone: "tool",
+          itemType: "command_execution",
+          toolLifecycleStatus: "completed",
+        }),
+        { ...message("All done.", { role: "assistant", runId }, "end"), id: "end" },
+      ],
+      { turnNavigationRef, anchorMessageId: MessageId.make("question"), liveFollowEnabled: false },
+    );
+    await expect.element(screen.getByText("All done.")).toBeVisible();
+    const destination = screen.getByText("Here is the original checklist.");
+    expect(destination.query()).toBeNull();
+    expect(await turnNavigationRef.current!.jump(step, new AbortController().signal)).toContain(
+      "checklist",
+    );
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector("[data-thread-find-highlights]")).toBeNull(),
+    );
+    await expect.element(destination).toBeVisible();
+    await turnNavigationRef.current!.jump("end", new AbortController().signal);
+    await vi.waitFor(() => expect(destination.query()).toBeNull());
   });
 
   it("reveals a find match inside a folded agent message", async () => {

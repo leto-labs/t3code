@@ -3,6 +3,11 @@ import { createContext } from "react";
 /** Names the open workspace file per environment and thread, so viewers outlive remounts. */
 export const PreviewPositionKey = createContext<string | null>(null);
 
+/** The last fold can hand a plain source viewer back to the editor, whose row heights differ. */
+export const foldedSourcePositions = createPositionMemory<
+  { line: number; requestId: number } | undefined
+>();
+
 export function previewPositionKey(
   ...parts: readonly [environmentId: string, threadId: string, cwd: string, path: string]
 ): string {

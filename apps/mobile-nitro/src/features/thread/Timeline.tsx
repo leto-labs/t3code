@@ -1,4 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  isThreadJumpHighlighted,
+  subscribeThreadMessageJump,
+} from "@t3tools/client-runtime/thread-message-jump";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -68,7 +73,16 @@ import { hostedThreadLink } from "@t3tools/shared/threadLinks";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, plural, part } from "gt-i18n";
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
@@ -2111,9 +2125,17 @@ const UNDIMMED_STYLE = { opacity: 1 } as const;
 
 /** One timeline cell, as apps/mobile's renderFeedEntry draws each entry kind. */
 export const TimelineEntry = memo(function TimelineEntry(props: { readonly row: TimelineRow }) {
+  const theme = useTheme();
+  const threadKey = scopedThreadKey(useActions().threadRef);
+  const highlighted = useSyncExternalStore(subscribeThreadMessageJump, () =>
+    isThreadJumpHighlighted(threadKey, props.row.entry.id),
+  );
   // Always wrapped, so a sync that starts or ends does not rebuild the cell.
   return (
-    <View style={props.row.dimmed ? SYNC_DIMMED_STYLE : UNDIMMED_STYLE}>
+    <View
+      {...(highlighted ? { background: colorWithAlpha(theme.primary, 0.2) } : {})}
+      style={props.row.dimmed ? SYNC_DIMMED_STYLE : UNDIMMED_STYLE}
+    >
       <TimelineEntryContent row={props.row} />
     </View>
   );

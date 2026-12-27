@@ -15,6 +15,7 @@ import {
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
+  navigateThreadMessage,
   finishThreadMessageJump,
   pendingThreadMessageJump,
   subscribeThreadMessageJump,
@@ -101,7 +102,9 @@ import {
 } from "nitro-ui-renderer";
 
 import { type MessageResolver, m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
-import { useIsFocused } from "../../lib/screenState.ts";
+import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
+import { connectionAtomRuntime } from "../../connection/runtime.ts";
+import { useAppForeground, useIsFocused } from "../../lib/screenState.ts";
 import { reviewPrompt } from "../appStore/reviewPrompt.ts";
 import {
   SplitInspector,
@@ -244,11 +247,13 @@ const ENTRY_CELL_TYPES = [
 ] as const;
 type EntryCellType = (typeof ENTRY_CELL_TYPES)[number];
 
+const stageEnvironment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
+
 interface JumpAnchor {
-  readonly type: EntryCellType;
+  readonly type: keyof Rows;
   readonly key: string;
   readonly alignment: number;
-  readonly sourceId: MessageId;
+  readonly sourceId: MessageId | null;
   readonly lastUserMessageKey: string | undefined;
 }
 
@@ -1645,6 +1650,9 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   }, [foldExpansion]);
   const { expandedRuns, failedAnchorsByRun } = foldExpansionState;
   const threadKey = scopedThreadKey(threadRef);
+  const active = useIsFocused();
+  const foreground = useAppForeground();
+  const canNavigate = useAtomValue(stageEnvironment.permissionAtom(environmentId));
   const jumpId = useSyncExternalStore(subscribeThreadMessageJump, () =>
     pendingThreadMessageJump(threadKey),
   );
@@ -1672,6 +1680,45 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       }),
   );
 
+  // Nitro List exposes item anchors but no relative scroll API.
+  useEffect(() => {
+    if (!active || !foreground || !canNavigate || guestShare) return;
+    return stageEnvironment.followActions(
+      { environmentId, threadId },
+      async (action, signal) => {
+        if (action.kind !== "navigate" || !("direction" in action.target))
+          return navigateThreadMessage(threadKey, action, signal);
+        const { direction } = action.target;
+        if (!rows.itemCount || (direction !== "top" && direction !== "bottom"))
+          return { kind: "error", reason: "unavailable" };
+        const { type, key } = rows.getItem(direction === "top" ? 0 : rows.itemCount - 1);
+        let lastUserMessageKey: string | undefined;
+        for (let index = rows.itemCount - 1; index >= 0; index--) {
+          const item = rows.getItem(index);
+          if (item.type === "user-message") {
+            lastUserMessageKey = item.key;
+            break;
+          }
+        }
+        const alignment = direction === "top" ? 0 : 1;
+        setOpenAnchorKey(null);
+        setJumpAnchor((previous) => ({
+          type,
+          key,
+          sourceId: null,
+          lastUserMessageKey,
+          alignment:
+            previous?.key === key && previous.alignment === alignment
+              ? direction === "top"
+                ? 0.001
+                : 0.999
+              : alignment,
+        }));
+        return { kind: "scroll", direction };
+      },
+      "anchors",
+    );
+  }, [active, foreground, canNavigate, guestShare, environmentId, threadId, threadKey, rows]);
   const pendingMessage = useAtomValue(threadPendingMessageAtom(scopedThreadKey(threadRef)));
   const outboxEntry = useMemo(
     () => (pendingMessage === null ? null : pendingMessageEntry(pendingMessage)),
@@ -1934,7 +1981,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           sourceId: jumpId,
           lastUserMessageKey: lastUserMessage?.key,
         }));
-        finishThreadMessageJump(threadKey);
+        finishThreadMessageJump(threadKey, step.entry);
       } else if (step._tag === "unfold") {
         foldExpansion.toggle(step.fold.runId, step.fold.deferredWorkItemIds);
       } else if (step._tag === "load" && (projection === null || historyLoading)) {

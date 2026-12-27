@@ -52,40 +52,101 @@ const client = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
-const layerSeed = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const eventSink = yield* EventSink.EventSinkV2;
-    const shell = McpToolAccessTestkit.liveThreadShell(threadId, {
-      runtimeMode: "approval-required",
-      interactionMode: "plan",
-    });
-    yield* eventSink.write({
-      events: [
-        threadCreatedEvent("seed:stage:thread", {
-          ...McpToolAccessTestkit.idleThreadProjection(shell).thread,
-          worktreePath: "/work/tree",
-        }),
-        runEvent(
-          "seed:stage:run",
-          "run.created",
-          makeRun(threadId, shell.activeRunId!, shell.createdAt, {
-            status: "running",
-            startedAt: null,
+const layerSeed = (runtimeMode: "full-access" | "approval-required") =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const shell = McpToolAccessTestkit.liveThreadShell(threadId, {
+        runtimeMode,
+        interactionMode: runtimeMode === "full-access" ? "default" : "plan",
+      });
+      yield* eventSink.write({
+        events: [
+          threadCreatedEvent("seed:stage:thread", {
+            ...McpToolAccessTestkit.idleThreadProjection(shell).thread,
+            worktreePath: "/work/tree",
           }),
-        ),
-      ],
-    });
-  }),
-);
+          runEvent(
+            "seed:stage:run",
+            "run.created",
+            makeRun(threadId, shell.activeRunId!, shell.createdAt, {
+              status: "running",
+              startedAt: null,
+            }),
+          ),
+        ],
+      });
+    }),
+  );
 
-const layer = McpHttpServer.layerStageToolkit.pipe(
-  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-  Layer.provideMerge(Layer.merge(StageService.layer, HtmlRenderOwners.layer)),
-  Layer.provide(
-    layerSeed.pipe(
-      Layer.provideMerge(McpToolkitSupport.makeMcpTestBaseLayer({ name: "mcp-stage" })),
+const makeLayer = (runtimeMode: "full-access" | "approval-required") =>
+  McpHttpServer.layerStageToolkit.pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provideMerge(Layer.merge(StageService.layer, HtmlRenderOwners.layer)),
+    Layer.provide(
+      layerSeed(runtimeMode).pipe(
+        Layer.provideMerge(McpToolkitSupport.makeMcpTestBaseLayer({ name: "mcp-stage" })),
+      ),
     ),
-  ),
+  );
+
+const layer = makeLayer("approval-required");
+const capture = Effect.fnUntraced(function* () {
+  const server = yield* McpServer.McpServer;
+  return yield* server
+    .callTool({ name: "t3_stage_screenshot", arguments: { scope: "pane", pane: 8 } })
+    .pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, agent),
+      Effect.provideService(McpSchema.McpServerClient, client),
+    );
+});
+
+it.effect("restricts screenshots to full-access threads", () =>
+  Effect.gen(function* () {
+    const result = yield* capture();
+    expect(result.isError).toBe(true);
+    expect(result.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("full access"),
+    });
+  }).pipe(Effect.provide(layer)),
+);
+it.effect("delivers the pane image once, outside the JSON metadata", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const jpeg = Buffer.from([255, 216, 255, 192, 0, 9, 8, 0, 1, 0, 2, 255, 217]);
+    yield* stage.actions.subscribe(threadId).pipe(
+      Stream.runForEach(({ requestId }) =>
+        stage.actions.reply({
+          threadId,
+          requestId,
+          result: {
+            kind: "screenshot",
+            itemId: "file:a.ts",
+            screenshot: {
+              width: 2,
+              height: 1,
+              mimeType: "image/jpeg",
+              data: jpeg.toString("base64"),
+            },
+          },
+        }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const result = yield* capture();
+    expect(result.structuredContent).toEqual({
+      scope: "pane",
+      pane: 8,
+      itemId: "file:a.ts",
+      screenshot: { mimeType: "image/jpeg", width: 2, height: 1 },
+    });
+    expect(result.content[1]).toMatchObject({
+      type: "image",
+      mimeType: "image/jpeg",
+      data: new Uint8Array(jpeg),
+    });
+  }).pipe(Effect.scoped, Effect.provide(makeLayer("full-access"))),
 );
 
 const call = Effect.fnUntraced(function* (
@@ -237,6 +298,8 @@ it.effect("says what was wrong with a call and leaves the Stage alone", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
     for (const [name, args, message] of [
+      ["t3_chat_navigate", { query: "checklist", direction: "up" }, "exactly one"],
+      ["t3_chat_navigate", { direction: "up" }, "No active client"],
       ["t3_stage_show", { kind: "file" }, "needs a `path`"],
       ["t3_stage_show", { kind: "html" }, "needs the `artifactId`"],
       ["t3_stage_show", { kind: "html", artifactId: "another-page" }, "made in this thread"],

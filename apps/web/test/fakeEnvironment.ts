@@ -545,6 +545,7 @@ const handlers: Record<string, RpcHandler> = {
         : [],
     });
   },
+  [WS_METHODS.subscribeStageActions]: () => Stream.never,
   [WS_METHODS.subscribeVcsStatus]: () =>
     subscribe<VcsStatusStreamEvent>([], (queue) => {
       vcsStatusSubscriber = queue;

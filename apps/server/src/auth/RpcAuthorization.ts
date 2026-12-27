@@ -277,6 +277,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.subscribeServerLifecycle]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeAuthAccess]: AuthAccessReadScope,
   [WS_METHODS.stageGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.subscribeStageActions]: AuthOrchestrationOperateScope,
   [WS_METHODS.subscribeStage]: AuthOrchestrationReadScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
 

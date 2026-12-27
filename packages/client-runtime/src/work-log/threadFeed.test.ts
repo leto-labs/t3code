@@ -21,7 +21,12 @@ import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/provi
 import { v2Projection } from "../state/orchestrationV2TestFixtures.ts";
 import { mergeOlderHistoryIntoProjection } from "../state/threadHistoryMerge.ts";
 import { summarizeToolGroup } from "./presentation.ts";
-import { threadMessageJumpStep } from "../threadMessageJump.ts";
+import {
+  finishThreadMessageJump,
+  isThreadJumpHighlighted,
+  requestThreadMessageJump,
+  threadMessageJumpStep,
+} from "../threadMessageJump.ts";
 import { getQuestionAnswerHistory } from "./userInput.ts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -163,6 +168,32 @@ it("finds text an agent sent with send_to_user by its item id", () => {
   const feed = buildThreadFeed([projected(item, 0)]);
   expect(feed).toMatchObject([{ type: "sent-message", itemId: item.id, text: "Draft plan" }]);
   expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(true);
+});
+
+it("marks a mobile jump only in the destination thread and only until the next jump or expiry", () => {
+  vi.useFakeTimers();
+  try {
+    const [first, last] = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(assistantMessage(), 1),
+    ]);
+    const land = (entry: ThreadFeedEntry) => {
+      requestThreadMessageJump("thread", MessageId.make(entry.id));
+      finishThreadMessageJump("thread", entry);
+    };
+    land(first!);
+    expect(isThreadJumpHighlighted("thread", first!.id)).toBe(true);
+    expect(isThreadJumpHighlighted("other", first!.id)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    land(last!);
+    expect(isThreadJumpHighlighted("thread", first!.id)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    expect(isThreadJumpHighlighted("thread", last!.id)).toBe(true);
+    vi.runOnlyPendingTimers();
+    expect(isThreadJumpHighlighted("thread", last!.id)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("finds a cited HTML preview by its tool item id", () => {

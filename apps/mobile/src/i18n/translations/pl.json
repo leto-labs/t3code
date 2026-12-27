@@ -6575,6 +6575,7 @@
   "a8241e5e113bd569": "Zaznacz wiersz",
   "3febc68d653d9a80": "Zaznacz zakres wierszy",
   "57b9b005b24f55c5": "Zwykły tekst",
+  "5323cc8376a33ae4": ["Rozwiń zwinięte wiersze (", ["count"], ")"],
   "9e0d01a5e08c6f0a": "Ten wiersz jest zbyt długi dla czytników ekranu. Wyłącz zawijanie wierszy, aby go przeczytać.",
   "bbb646ab4aec078f": "Zaznacz tekst",
   "f6709876b351298a": "Zamknij wyszukiwanie plików",

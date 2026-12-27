@@ -516,6 +516,8 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_stage_show: tool(["Show", "Showing", "Showed", "something on the Stage"], "stage-change"),
   t3_stage_layout: tool(["Arrange", "Arranging", "Arranged", "the Stage"], "stage-change"),
   t3_stage_close: tool(["Close", "Closing", "Closed", "part of the Stage"], "stage-change"),
+  t3_chat_navigate: tool(["Navigate", "Navigating", "Navigated", "the chat"], "stage-change"),
+  t3_stage_screenshot: tool(["Capture", "Capturing", "Captured", "the Stage"], "stage-read"),
   t3_stage_read: tool(["Read", "Reading", "Read", "the Stage"], "stage-read"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),

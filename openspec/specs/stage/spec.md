@@ -396,3 +396,61 @@ is provided. Web and desktop MUST send the user's selected lines back to the sha
 
 - **WHEN** the user selects lines in a file and clicks into the composer
 - **THEN** the selected lines stay on the shared Stage until another selection, Escape, or the file closes
+
+### Requirement: compare distant lines
+
+A file MAY have up to 20 inclusive folds. Explicit ranges MUST override `foldUnfocused`, which
+folds gaps longer than ten lines with three lines of context per side. Each fold MUST show a count
+and expand on activation. Folds MUST exclude all highlights. Scrolling to a hidden line MUST
+reveal it. `foldedRanges: []` MUST expand all folds without clearing highlights. Reports MUST give
+active folds and the visible parts of highlights in original line numbers.
+
+#### Scenario: comparing two parts of one file
+
+- **WHEN** an agent highlights 10–20 and 409–417 with automatic folding
+- **THEN** a single expandable row replaces 24–405
+- **AND** if both marks fit, the screen report lists both visible ranges
+
+#### Scenario: opening the second of two folds
+
+- **WHEN** a reader scrolls away from the first highlight and expands a later fold
+- **THEN** the top visible source line stays in place when possible
+
+### Requirement: navigate the active chat
+
+A thread's agent MUST be able to scroll its visible chat up or down by a fraction or multiple
+of a page, move to either end, or reveal a message by id or case-insensitive search.
+A search MUST choose the first match unless the agent asks for the latest. A jump MUST briefly
+mark the destination and return its id and a short excerpt. Navigation MUST NOT change the Stage
+revision or replay when another viewer opens the thread.
+
+#### Scenario: returning to a checklist
+
+- **WHEN** the agent asks for the first message containing "checklist"
+- **THEN** a viewer of that thread loads the matching history and reveals the message
+- **AND** the agent receives confirmation from that viewer
+- **AND** Zen mode keeps the destination visible until the next navigation
+
+#### Scenario: jumping to a missing message
+
+- **WHEN** the requested message id is absent from this thread
+- **THEN** the server returns `missing-message` without dispatching a jump
+
+#### Scenario: navigating a list with only item anchors
+
+- **WHEN** only a viewer with list anchors is active
+- **THEN** it supports the top, bottom and message jumps
+- **AND** a relative scroll returns `unsupported`
+
+### Requirement: capture a visible workspace on demand
+
+Only an explicit screenshot request by a full-access agent in the thread MAY return an image of
+a visible Stage pane or the T3 window. The client MUST bound the JPEG to 1600 pixels per edge and
+384 KiB before sending it. The reply MUST identify the requested scope and the item for a pane.
+Unavailable viewers, hidden panes, failed captures and unanswered requests MUST fail within eight
+seconds of dispatch. Images MUST NOT enter Stage snapshots, viewport reports or automatic turn context.
+
+#### Scenario: a viewer leaves during a capture
+
+- **WHEN** a capture is pending and that viewer leaves the thread
+- **THEN** the request fails and a late reply cannot satisfy a later request

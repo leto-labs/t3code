@@ -1,4 +1,5 @@
 import { useStableCallback } from "../../hooks/useStableCallback";
+import type { StageNavigation } from "@t3tools/contracts/stage";
 import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import { CHAT_LIST_ANCHOR_OFFSET } from "@t3tools/shared/chatList";
 import { Debouncer } from "@tanstack/react-pacer";
@@ -408,12 +409,35 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     else followEnd();
     const scroll = new AbortController();
     boundaryScrollRef.current = { key, visit, controller: scroll };
-    void scrollToTimelineBoundary(viewport, list, key, scroll.signal, loadOldestHistory).finally(
+    return scrollToTimelineBoundary(viewport, list, key, scroll.signal, loadOldestHistory).finally(
       () => {
         if (boundaryScrollRef.current?.controller === scroll) boundaryScrollRef.current = null;
       },
     );
   };
+  const scrollChat = useStableCallback(
+    async (target: Extract<StageNavigation, { direction: string }>) => {
+      const viewport = viewportRef.current;
+      const list = legendListRef.current;
+      if (!viewport || !list || !viewport.scrollNode.clientHeight) return false;
+      cancelBoundaryScroll();
+      if (target.direction === "top" || target.direction === "bottom") {
+        await scrollToBoundary(target.direction === "top" ? "Home" : "End");
+      } else {
+        viewport.navigate({ releasesFollow: true });
+        const { scrollNode } = viewport;
+        const page = Math.max(1, scrollNode.clientHeight - composerTimelineInset);
+        await list.scrollToOffset({
+          offset: Math.max(
+            0,
+            scrollNode.scrollTop + page * target.pages * (target.direction === "up" ? -1 : 1),
+          ),
+          animated: false,
+        });
+      }
+      return viewportRef.current === viewport;
+    },
+  );
   const onComposerPageScrollKeyDown = (key: TimelineScrollKey, repeat: boolean) => {
     if (key === "Home" || key === "End") {
       if (
@@ -425,7 +449,7 @@ export function useTimelineFollow(input: TimelineFollowInput) {
       }
       if (repeat) return true;
       pageScrollControllerRef.current?.dispose();
-      scrollToBoundary(key);
+      void scrollToBoundary(key);
       return true;
     }
     cancelBoundaryScroll();
@@ -640,6 +664,7 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     onComposerPageScrollKeyUpStable,
     onComposerPageScrollReleaseStable,
     scrollToEnd: scrollToEndStable,
+    scrollChat,
     onTimelineAnchorReadyStable,
     onTimelineAnchorSizeChangedStable,
     onTimelineFooterGrowStable,

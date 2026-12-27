@@ -300,6 +300,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeAuthAccess]: "auth",
   [WS_METHODS.stageGet]: "stage",
   [WS_METHODS.stageSync]: "stage",
+  [WS_METHODS.subscribeStageActions]: "stage",
+  [WS_METHODS.stageReply]: "stage",
   [WS_METHODS.subscribeStage]: "stage",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 

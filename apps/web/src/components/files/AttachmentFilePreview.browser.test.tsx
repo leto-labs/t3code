@@ -1101,6 +1101,44 @@ it("marks a Stage's ranges in the plain viewer, and aligns the line it scrolls t
   expect(3_000 - lines!.startLine).toBeLessThan(25);
 });
 
+it("loads distant Stage rows from separate worker pages with their original numbers", async () => {
+  const highlights = [
+    { startLine: 10, endLine: 12 },
+    { startLine: 4900, endLine: 4901 },
+  ];
+  const folds = [{ startLine: 16, endLine: 4896 }];
+  await using screen = await render(
+    <div data-stage-pane="1" data-stage-item="file:huge.log">
+      <div
+        data-right-panel-kept-surface
+        style={{ display: "flex", flexDirection: "column", height: 700, width: 600 }}
+      >
+        <LargeTextViewer
+          name="huge.log"
+          text={Array.from({ length: 5_000 }, (_, i) => `row-${i + 1}`).join("\n")}
+          delimiter={null}
+          revealLine={10}
+          revealRequestId={1}
+          markedRanges={highlights}
+          foldedRanges={folds}
+        />
+      </div>
+    </div>,
+  );
+  await vi.waitFor(
+    () => {
+      expect(screen.container.querySelector('[data-source-line="4900"]')?.textContent).toContain(
+        "row-4900",
+      );
+      expect(measureStageViewport(screen.container, null)?.panes[0]).toMatchObject({
+        visibleHighlights: highlights,
+        foldedRanges: folds,
+      });
+    },
+    { timeout: 10_000 },
+  );
+});
+
 it("copies every indexed line rather than the mounted preview rows", async () => {
   const text = Array.from({ length: 10_000 }, (_, i) => `line-${i}`).join("\n");
   const copyContents = { current: null as (() => Promise<string>) | null };

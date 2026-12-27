@@ -1,10 +1,12 @@
+import { foldedStageLines } from "@t3tools/client-runtime/stage";
+import type { StageLineRange } from "@t3tools/contracts/stage";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useGT } from "gt-react-native";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { ComponentType } from "react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -50,6 +52,8 @@ interface SourceFileSurfaceProps {
   readonly contents: string;
   readonly path: string;
   readonly embedded?: boolean;
+  readonly onExpandFold?: ((line: number) => void) | undefined;
+  readonly foldedRanges?: readonly StageLineRange[] | undefined;
   readonly initialLine?: number | null;
   readonly headerInsetTop?: number;
   readonly selectable?: boolean;
@@ -285,7 +289,27 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
   const appTheme = useUniwindTheme();
   const foreground = appTheme["--color-foreground"];
   const { codeSurface, codeWordBreak, monoFontFamily } = useAppearanceCodeSurface();
-  const { normalizedContents, lines, status, targetIndex, tokens } = useSourceFileModel(props);
+  const {
+    normalizedContents,
+    lines,
+    status,
+    targetIndex: sourceTarget,
+    tokens,
+  } = useSourceFileModel(props);
+  const [expanded, setExpanded] = useState<readonly number[]>([]);
+  const [previousFolds, setPreviousFolds] = useState(props.foldedRanges);
+  if (previousFolds !== props.foldedRanges) {
+    setPreviousFolds(props.foldedRanges);
+    setExpanded([]);
+  }
+  const folded = props.foldedRanges?.length
+    ? foldedStageLines(
+        lines.length,
+        props.foldedRanges.filter((range) => !expanded.includes(range.startLine)),
+      )
+    : null;
+  const targetIndex =
+    sourceTarget === null ? null : folded ? folded.rowAt(sourceTarget + 1) : sourceTarget;
   const selectableTokens = props.selectable ? boundedSelectableSourceTokens(tokens) : null;
   const listRef = useRef<LegendListRef>(null);
   const { isPullRefreshing, handlePullToRefresh } = useSourceFileRefresh(props.onRefresh);
@@ -298,27 +322,41 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
   const usesWebSelection = props.selectable === true && Platform.OS === "android";
   const usesTextSelection = props.selectable === true && !usesWebSelection;
 
+  const scrollToTarget = useEffectEvent(() => {
+    if (targetIndex === null) return;
+    void listRef.current?.scrollToIndex({ index: targetIndex, animated: false, viewPosition: 0.3 });
+  });
   // Layout effect so a pending jump is cancelled in the commit that swaps the file.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the list to the target line and cancels a pending jump when the file changes
   useLayoutEffect(() => {
-    if (targetIndex === null || !usesLineList) {
-      return;
-    }
-    const frame = requestAnimationFrame(() => {
-      void listRef.current?.scrollToIndex({
-        index: targetIndex,
-        animated: false,
-        viewPosition: 0.3,
-      });
-    });
+    if (sourceTarget === null || !usesLineList) return;
+    const frame = requestAnimationFrame(() => scrollToTarget());
     return () => cancelAnimationFrame(frame);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Opening another file at the same line index, or leaving selection mode, scrolls the remounted list to it.
-  }, [props.path, targetIndex, usesLineList]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Opening another file at the same line index scrolls the remounted list to it.
+  }, [props.path, sourceTarget, usesLineList]);
 
   const { onPressLine, selectedRowIds } = props;
   const selectedRowIdSet = new Set(selectedRowIds ?? []);
   const hasSelection = selectedRowIdSet.size > 0;
-  const renderLine = ({ item, index }: { item: string; index: number }) => {
+  const renderLine = ({ item, index: row }: { item: string; index: number }) => {
+    const index = folded ? folded.lineAt(row) - 1 : row;
+    const fold = folded?.folds.find((range) => range.startLine === index + 1);
+    if (fold) {
+      const count = fold.endLine - fold.startLine + 1;
+      return (
+        <Pressable
+          accessibilityRole="button"
+          className="bg-muted px-3"
+          style={{ height: codeSurface.rowHeight }}
+          onPress={() => {
+            setExpanded((current) => [...current, fold.startLine]);
+            props.onExpandFold?.(fold.startLine);
+          }}
+        >
+          <Text className="text-center text-xs text-foreground-muted">{gt`Expand folded lines (${{ count }})`}</Text>
+        </Pressable>
+      );
+    }
     const rowId = nativeSourceRowId(index);
     return (
       <HighlightedSourceLine
@@ -326,7 +364,7 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
         index={index}
         line={item}
         tokens={tokens?.[index] ?? null}
-        highlighted={selectedRowIds ? selectedRowIdSet.has(rowId) : index === targetIndex}
+        highlighted={selectedRowIds ? selectedRowIdSet.has(rowId) : index === sourceTarget}
         wordBreak={codeWordBreak}
         onPress={onPressLine ? () => onPressLine({ rowId, gesture: "tap" }) : undefined}
         onLongPress={onPressLine ? () => onPressLine({ rowId, gesture: "longPress" }) : undefined}
@@ -421,8 +459,13 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
       contentInsetAdjustmentBehavior={usesAutomaticInsets ? "automatic" : "never"}
       automaticallyAdjustsScrollIndicatorInsets={usesAutomaticInsets}
       refreshControl={refreshControl}
-      data={lines}
-      keyExtractor={(_line, index) => String(index)}
+      data={
+        folded
+          ? Array.from({ length: folded.count }, (_, row) => lines[folded.lineAt(row) - 1]!)
+          : lines
+      }
+      maintainVisibleContentPosition
+      keyExtractor={(_line, index) => String(folded?.lineAt(index) ?? index + 1)}
       extraData={{ tokens, targetIndex, codeSurface, codeWordBreak, selectedRowIds, onPressLine }}
       estimatedItemSize={codeSurface.rowHeight}
       getFixedItemSize={codeWordBreak ? undefined : () => codeSurface.rowHeight}
@@ -482,8 +525,11 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
 export function SourceFileSurface(props: SourceFileSurfaceProps) {
   const NativeView = resolveNativeReviewDiffView();
   const { codeWordBreak } = useAppearanceCodeSurface();
+  // Keep the list and its visible row anchor when the last fold opens.
+  const [usedFolds, setUsedFolds] = useState(false);
+  if (props.foldedRanges?.length && !usedFolds) setUsedFolds(true);
   const surface =
-    NativeView && !codeWordBreak && !props.selectable ? (
+    NativeView && !codeWordBreak && !props.selectable && !usedFolds ? (
       <NativeSourceFileSurface {...props} NativeView={NativeView} />
     ) : (
       <JavaScriptSourceFileSurface {...props} />

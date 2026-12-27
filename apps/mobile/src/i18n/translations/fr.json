@@ -6192,6 +6192,7 @@
   "a8241e5e113bd569": "Sélectionner la ligne",
   "3febc68d653d9a80": "Sélectionner une plage de lignes",
   "57b9b005b24f55c5": "Texte brut",
+  "5323cc8376a33ae4": ["Déplier les lignes (", ["count"], ")"],
   "9e0d01a5e08c6f0a": "Cette ligne est trop longue pour les lecteurs d’écran. Désactivez le retour à la ligne pour la lire.",
   "bbb646ab4aec078f": "Sélectionner du texte",
   "f6709876b351298a": "Fermer la recherche de fichiers",

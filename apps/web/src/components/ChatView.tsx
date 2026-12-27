@@ -1,3 +1,4 @@
+import { useStageActions } from "./chat/useStageActions";
 import { followRightPanelStage } from "../state/stage";
 import {
   composerRequiresModifier,
@@ -2601,6 +2602,7 @@ export default function ChatView(props: ChatViewProps) {
     onComposerPageScrollKeyUpStable,
     onComposerPageScrollReleaseStable,
     scrollToEnd,
+    scrollChat,
     onTimelineAnchorReadyStable,
     onTimelineAnchorSizeChangedStable,
     onTimelineFooterGrowStable,
@@ -3374,6 +3376,17 @@ export default function ChatView(props: ChatViewProps) {
 
   const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null);
   const turnNavigationRef = useRef<TimelineTurnNavigation>(null);
+  useStageActions({
+    active:
+      !embedded &&
+      !backgroundThread &&
+      routeKind === "server" &&
+      activeThreadKey === routeThreadKey,
+    threadRef: routeThreadRef,
+    view,
+    scrollChat,
+    turnNavigationRef,
+  });
   const closeActiveRightPanelSurfaceStable = useStableCallback(() => {
     if (rightPanelTabsRef.current?.closeSelectedTabs()) return;
     if (activeRightPanelSurface) closeRightPanelSurface(activeRightPanelSurface);

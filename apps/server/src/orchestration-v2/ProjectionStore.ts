@@ -923,6 +923,10 @@ export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
+  readonly hasVisibleTimelineEntry: (
+    threadId: ThreadId,
+    entryId: string,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
@@ -11573,9 +11577,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ),
       );
 
-    const { searchThread, searchThreadStream } = yield* makeThreadFind((threadId) =>
-      readSnapshotTimelineIndex(threadId, false).pipe(Effect.map((index) => index.visible)),
-    );
+    const readVisibleTimeline = (threadId: ThreadId) =>
+      readSnapshotTimelineIndex(threadId, false).pipe(Effect.map((index) => index.visible));
+    const { searchThread, searchThreadStream } = yield* makeThreadFind(readVisibleTimeline);
+    const hasVisibleTimelineEntry = Effect.fn("ProjectionStore.hasVisibleTimelineEntry")(function* (
+      threadId: ThreadId,
+      entryId: string,
+    ) {
+      const rows = yield* sql
+        .withTransaction(readVisibleTimeline(threadId))
+        .pipe(Effect.mapError(controlReadError(threadId)));
+      return rows.some(({ item }) => (item.messageId ?? item.id) === entryId);
+    });
 
     /**
      * Loads bounded turn-fold reply classification metadata for only the completed runs selected
@@ -15717,6 +15730,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadSnapshotWindow: readOnReader(getThreadSnapshotWindow),
       getTimelinePage: readOnReader(getTimelinePage),
       getThreadHistoryPage: readOnReader(getThreadHistoryPage),
+      hasVisibleTimelineEntry: readOnReader(hasVisibleTimelineEntry),
       searchThread: readOnReader(searchThread),
       searchThreadStream,
       getThreadAttachmentIds: readOnReader(getThreadAttachmentIds),

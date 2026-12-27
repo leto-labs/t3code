@@ -231,6 +231,10 @@ import { PresentationSource } from "../../components/ui/NativePresentation";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import Animated, { FadeIn, FadeInDown, type SharedValue } from "react-native-reanimated";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
+import {
+  isThreadJumpHighlighted,
+  subscribeThreadMessageJump,
+} from "@t3tools/client-runtime/thread-message-jump";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
   notifyClipboardWriteStart,
@@ -536,7 +540,7 @@ export interface ThreadFeedProps {
   readonly anchorMessageId: MessageId | null;
   /** A message to scroll to once it is in the feed; see `onJumpedToMessage`. */
   readonly jumpToMessageId?: MessageId | null;
-  readonly onJumpedToMessage?: () => void;
+  readonly onJumpedToMessage?: (entry?: ThreadFeedEntry) => void;
   /** Open at the last user message instead of the end. */
   readonly openAtLastUserMessage?: boolean;
   readonly contentInsetEndAdjustment: SharedValue<number>;
@@ -3623,6 +3627,7 @@ function feedContentEnd(state: ReturnType<LegendListRef["getState"]>): number | 
 const SYNC_DIMMED_STYLE = { opacity: 0.76 } as const;
 
 function DisclosureRow(props: {
+  threadKey: string;
   itemKey: string;
   index: number;
   layout: DisclosureLayout | null;
@@ -3630,6 +3635,9 @@ function DisclosureRow(props: {
   children: ReactNode;
 }) {
   const { itemKey, layout } = props;
+  const highlighted = useSyncExternalStore(subscribeThreadMessageJump, () =>
+    isThreadJumpHighlighted(props.threadKey, itemKey),
+  );
   const previous = layout?.positions.get(itemKey);
   const subscribe = useCallback(
     (notify: () => void) => {
@@ -3668,6 +3676,7 @@ function DisclosureRow(props: {
   return (
     <Animated.View
       collapsable={false}
+      className={highlighted ? "bg-primary/20" : undefined}
       style={
         layout
           ? {
@@ -4823,7 +4832,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       if (jumpsToOpenAnchor) {
         setOpenAnchorMessageId(null);
         setLandedListKey(feedThreadKey);
-      } else props.onJumpedToMessage?.();
+      } else {
+        const entry = presentedFeed[index];
+        props.onJumpedToMessage?.(
+          entry?.type === "guest-pending" || entry?.type === "pending-fold" ? undefined : entry,
+        );
+      }
     });
     return () => {
       cancelled = true;
@@ -5429,6 +5443,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
 
   const renderItem = (info: { item: GroupedThreadFeedRow; index: number }) => (
     <DisclosureRow
+      threadKey={feedThreadKey}
       key={info.item.id}
       itemKey={info.item.id}
       index={info.index}

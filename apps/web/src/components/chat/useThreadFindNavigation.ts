@@ -11,6 +11,7 @@ type FindEntries = readonly { readonly id: string }[];
 
 interface RevealInputs {
   readonly matchKey: string | null;
+  readonly onPositioned?: (() => void) | undefined;
   readonly rowIndex: number;
   readonly entries: FindEntries;
   readonly listReady: boolean;
@@ -116,6 +117,7 @@ function revealThreadFindMatch(
       .then(() => {
         if (state.positioning !== request || !stillCurrent()) return;
 
+        readInputs().onPositioned?.();
         state.positionedEntries = entries;
         state.settledMatch = matchKey;
         revealAgain();
@@ -199,6 +201,7 @@ export function useThreadFindNavigation({
   listReady,
   historyControls,
   deferredTurnKey = null,
+  onPositioned,
 }: {
   container: HTMLElement | null;
   query: string;
@@ -219,6 +222,7 @@ export function useThreadFindNavigation({
       }
     | undefined;
   deferredTurnKey?: string | null;
+  onPositioned?: (() => void) | undefined;
 }) {
   const matchKey = match ? `${navigationId}:${query}:${match.entryId}:${match.occurrence}` : null;
   const historyLoading = historyControls?.loading ?? false;
@@ -232,6 +236,7 @@ export function useThreadFindNavigation({
     positionedEntries: null,
   });
   const readInputs = useEffectEvent((): RevealInputs => ({
+    onPositioned,
     matchKey,
     rowIndex,
     entries,

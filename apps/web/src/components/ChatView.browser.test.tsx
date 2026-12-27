@@ -1,5 +1,12 @@
+import appCss from "~/index.css?inline";
 import { useDiffPanelStore } from "~/diffPanelStore";
-import type { StageSnapshot, StageSyncInput } from "@t3tools/contracts/stage";
+import * as Queue from "effect/Queue";
+import type {
+  StageActionRequest,
+  StageActionReply,
+  StageSnapshot,
+  StageSyncInput,
+} from "@t3tools/contracts/stage";
 import {
   scopeProjectRef,
   scopeThreadRef,
@@ -573,6 +580,78 @@ it.each(["new", "existing"] as const)(
     launch.release();
   },
 );
+
+it("jumps to a virtual chat message and returns a screenshot only when requested", async () => {
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const thread = threadWithHistory("chat-navigation", 36);
+  using _environment = installFakeEnvironment([thread]);
+  let actions: Queue.Enqueue<StageActionRequest> | undefined;
+  const replies: StageActionReply[] = [];
+  using _actions = answerRpc(WS_METHODS.subscribeStageActions, () =>
+    Stream.callback<StageActionRequest>((queue) =>
+      Effect.sync(() => {
+        actions = queue;
+      }),
+    ),
+  );
+  using _reply = answerRpc(WS_METHODS.stageReply, (input: StageActionReply) => {
+    replies.push(input);
+    return Effect.void;
+  });
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(screen.getByText("chat-navigation: question 35")).toBeVisible();
+  await vi.waitFor(() => expect(actions).toBeDefined());
+  expect(replies).toEqual([]);
+  const messageId = "chat-navigation-user-5";
+  Queue.offerUnsafe(actions!, {
+    requestId: "jump",
+    action: { kind: "navigate", target: { messageId } },
+  });
+  await vi.waitFor(() =>
+    expect(replies[0]).toMatchObject({
+      threadId: thread.id,
+      requestId: "jump",
+      result: { kind: "jump", messageId, snippet: expect.stringContaining("question 5") },
+    }),
+  );
+  const row = document.querySelector(`[data-message-id="${messageId}"]`)!.getBoundingClientRect();
+  expect(row.top).toBeGreaterThanOrEqual(0);
+  expect(row.bottom).toBeLessThan(window.innerHeight);
+  Queue.offerUnsafe(actions!, {
+    requestId: "capture",
+    action: { kind: "screenshot", target: { scope: "window" } },
+  });
+  await vi.waitFor(() => expect(replies[1]?.result.kind).toBe("screenshot"), { timeout: 8000 });
+  const result = replies[1]!.result;
+  if (result.kind !== "screenshot") throw new Error("Missing capture");
+  const image = new Image();
+  image.src = "data:image/jpeg;base64," + result.screenshot.data;
+  await image.decode();
+  expect(image.naturalWidth).toBe(result.screenshot.width);
+  expect(image.naturalHeight).toBe(result.screenshot.height);
+  expect(result.screenshot.data.length).toBeLessThanOrEqual(524288);
+  Queue.offerUnsafe(actions!, {
+    requestId: "scroll",
+    action: { kind: "navigate", target: { direction: "bottom", pages: 1 } },
+  });
+  await vi.waitFor(() =>
+    expect(replies[2]?.result).toEqual({ kind: "scroll", direction: "bottom" }),
+  );
+  await expect.element(screen.getByText("chat-navigation: question 35")).toBeVisible();
+  const viewport = document.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+  const end = viewport.scrollTop;
+  Queue.offerUnsafe(actions!, {
+    requestId: "up",
+    action: { kind: "navigate", target: { direction: "up", pages: 0.5 } },
+  });
+  await vi.waitFor(() => {
+    expect(replies[3]?.result).toEqual({ kind: "scroll", direction: "up" });
+    expect(viewport.scrollTop).toBeLessThan(end);
+  });
+});
 
 const stagePane = (paneIndex: StageSnapshot["activePane"]): StageSnapshot["panes"][number] => {
   const artifactId = `page-${paneIndex}`;

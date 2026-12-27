@@ -239,6 +239,7 @@ function FilePanel(
         ? {
             highlight: surface.highlight,
             highlights: surface.highlights,
+            foldedRanges: surface.foldedRanges,
             reveal: surface.reveal,
             treeCollapsed: surface.openedByStage === true,
           }

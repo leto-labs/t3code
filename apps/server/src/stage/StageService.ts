@@ -7,6 +7,7 @@ import {
   type StageAlignment,
   type StageItem,
   type StageLayout,
+  type StageLineRange,
   type StagePane,
   type StagePaneIndex,
   type StageRows,
@@ -25,6 +26,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as StageActions from "./StageActions.ts";
 import * as HtmlRenderOwners from "../htmlRender/HtmlRenderOwners.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -165,6 +167,8 @@ export type StageShowInput = ShowOptions &
               readonly endLine?: number | undefined;
             }>
           | undefined;
+        readonly foldedRanges?: readonly StageLineRange[] | undefined;
+        readonly foldUnfocused?: boolean | undefined;
         /** Scrolls here. Without lines to mark, the file keeps the ones it has. */
         readonly scrollToLine?: number | undefined;
         /** Where the line it scrolls to lands. "upper" without it. */
@@ -195,6 +199,7 @@ type Mutation = Effect.Effect<StageSnapshot, StageError>;
 export class StageService extends Context.Service<
   StageService,
   {
+    readonly actions: Effect.Success<typeof StageActions.make>;
     readonly get: (threadId: ThreadId) => Effect.Effect<StageSnapshot>;
     /** The current snapshot, then every change. */
     readonly subscribe: (threadId: ThreadId) => Stream.Stream<StageSnapshot>;
@@ -408,10 +413,32 @@ const make = Effect.gen(function* () {
     if (ranges.length > STAGE_MAX_HIGHLIGHTS)
       return Result.fail(new StageLinesError({ threadId, reason: "too-many" }));
     const [first] = ranges;
-    // Only a scroll leaves the lines that are marked already as they are.
+    const foldChange = input.foldedRanges !== undefined || input.foldUnfocused !== undefined;
     const open =
-      first === undefined && scrollToLine !== undefined ? findItem(stage, id) : undefined;
-    const { highlight, highlights, title } = open?.kind === "file" ? open : {};
+      first === undefined && (scrollToLine !== undefined || foldChange)
+        ? findItem(stage, id)
+        : undefined;
+    const { highlight, highlights, title, foldedRanges, reveal } =
+      open?.kind === "file" ? open : {};
+    const marks = first ? ranges : (highlights ?? (highlight ? [highlight] : []));
+    const folds =
+      input.foldedRanges !== undefined
+        ? mergeRanges(input.foldedRanges)
+        : input.foldUnfocused
+          ? marks.flatMap(({ startLine }, index) => {
+              const previous = marks[index - 1];
+              return previous && startLine - previous.endLine > 11
+                ? [{ startLine: previous.endLine + 4, endLine: startLine - 4 }]
+                : [];
+            })
+          : input.foldUnfocused === false
+            ? []
+            : (foldedRanges ?? []);
+    const activeFolds = folds.filter(
+      ({ startLine, endLine }) =>
+        (scrollToLine === undefined || scrollToLine < startLine || scrollToLine > endLine) &&
+        !marks.some((mark) => mark.startLine <= endLine && mark.endLine >= startLine),
+    );
     const revealLine =
       scrollToLine ?? (input.revealAlignment === undefined ? undefined : first?.startLine);
     const shownTitle = input.title ?? title;
@@ -419,6 +446,7 @@ const make = Effect.gen(function* () {
       id,
       kind,
       path: shown,
+      ...(activeFolds.length ? { foldedRanges: activeFolds } : {}),
       ...(first === undefined
         ? {
             ...(highlight === undefined ? {} : { highlight }),
@@ -429,7 +457,9 @@ const make = Effect.gen(function* () {
             ...(ranges.length === 1 ? {} : { highlights: ranges }),
           }),
       ...(revealLine === undefined
-        ? {}
+        ? reveal
+          ? { reveal }
+          : {}
         : {
             reveal: {
               line: revealLine,
@@ -554,7 +584,9 @@ const make = Effect.gen(function* () {
             : { ...item, path: yield* fromRoot(item.path) };
         const id = stageItemId(named);
         ids.set(item.id, id);
-        return { ...named, id };
+        return named.kind === "file" && named.foldedRanges
+          ? { ...named, id, foldedRanges: mergeRanges(named.foldedRanges) }
+          : { ...named, id };
       }),
     );
     const activeItemId = pane.activeItemId === null ? null : (ids.get(pane.activeItemId) ?? null);
@@ -652,6 +684,7 @@ const make = Effect.gen(function* () {
   });
 
   return StageService.of({
+    actions: yield* StageActions.make,
     get,
     subscribe,
     show,

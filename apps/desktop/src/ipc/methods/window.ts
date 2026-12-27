@@ -1,3 +1,8 @@
+import {
+  STAGE_CAPTURE_MAX_BASE64,
+  STAGE_CAPTURE_MAX_EDGE,
+  StageScreenshot,
+} from "@t3tools/contracts/stage";
 import { EDITORS, EditorId, REMOTE_CAPABLE_EDITOR_IDS } from "@t3tools/contracts/editor";
 import {
   ContextMenuItemSchema,
@@ -79,6 +84,45 @@ function toWebSocketBaseUrl(httpBaseUrl: URL): string {
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.href;
 }
+
+export const captureStage = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.CAPTURE_STAGE_CHANNEL,
+  payload: Schema.Struct({ x: Schema.Int, y: Schema.Int, width: Schema.Int, height: Schema.Int }),
+  result: Schema.NullOr(StageScreenshot),
+  handler: Effect.fn("desktop.ipc.window.captureStage")(function* (rect, event) {
+    const main = yield* (yield* ElectronWindow.ElectronWindow).main;
+    if (
+      Option.isNone(main) ||
+      main.value.webContents.id !== event?.sender.id ||
+      !main.value.isVisible()
+    )
+      return null;
+    const contents = main.value.webContents;
+    const zoom = contents.getZoomFactor();
+    const bounds = main.value.getContentBounds();
+    const x = Math.max(0, Math.round(rect.x * zoom));
+    const y = Math.max(0, Math.round(rect.y * zoom));
+    const width = Math.min(bounds.width - x, Math.round(rect.width * zoom));
+    const height = Math.min(bounds.height - y, Math.round(rect.height * zoom));
+    if (width <= 0 || height <= 0) return null;
+    const image = yield* Effect.promise(() =>
+      contents.capturePage({ x, y, width, height }).catch(() => null),
+    );
+    if (!image || image.isEmpty()) return null;
+    const size = image.getSize();
+    const ratio = Math.min(1, STAGE_CAPTURE_MAX_EDGE / Math.max(size.width, size.height));
+    for (const factor of [1, 0.75, 0.5]) {
+      const resized = image.resize({
+        width: Math.max(1, Math.round(size.width * ratio * factor)),
+        height: Math.max(1, Math.round(size.height * ratio * factor)),
+      });
+      const data = resized.toJPEG(80).toString("base64");
+      if (data.length <= STAGE_CAPTURE_MAX_BASE64)
+        return { mimeType: "image/jpeg" as const, data, ...resized.getSize() };
+    }
+    return null;
+  }),
+});
 
 export const getDatabaseMigrationProgress = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.GET_DATABASE_MIGRATION_PROGRESS_CHANNEL,

@@ -29,7 +29,7 @@ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import {
   type EnvironmentId,
-  type MessageId,
+  MessageId,
   type RunAttemptId,
   type RunId,
   ThreadId,
@@ -396,6 +396,8 @@ interface MessagesTimelineProps {
 export interface TimelineTurnNavigation {
   /** Jumps like the minimap arrows; false when there is no turn that way. */
   step(direction: "previous" | "next"): boolean;
+  clearJump(): void;
+  jump(messageId: string, signal: AbortSignal): Promise<string | null>;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -455,7 +457,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   findOpen = false,
   findExpanded = false,
   findQuery = "",
-  activeFindMatch = null,
+  activeFindMatch: userFindMatch = null,
   findNavigationId = 0,
   turnNavigationRef,
   latestRun,
@@ -588,8 +590,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
   const visibleMinimapStrips = useRef(new Set<HTMLSpanElement>());
-  const normalizedFindQuery = findQuery.trim();
-  const findActive = findExpanded;
+  const [jump, setJump] = useState<{
+    match: ThreadFindMatch;
+    finish: (snippet: string | null) => void;
+  } | null>(null);
+  const [landedJump, setLandedJump] = useState<{
+    messageId: MessageId;
+    anchorMessageId: MessageId | null;
+  } | null>(null);
+  if (
+    landedJump &&
+    (identityChanged ||
+      (anchorMessageId !== null && anchorMessageId !== landedJump.anchorMessageId) ||
+      userFindMatch)
+  )
+    setLandedJump(null);
+  const activeFindMatch = jump?.match ?? userFindMatch;
+  const normalizedFindQuery = jump ? "" : findQuery.trim();
+  const findActive = findExpanded || !!jump;
 
   const preserveDisclosurePosition = (anchorKey: string, pauseLiveFollow = false) => {
     const list = listRef.current;
@@ -654,8 +672,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     (settings) => settings.screenReaderAnnouncements,
   );
   const toolCallVisibility =
-    findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
-  const revealedMessageId = citationRequest?.citation.messageId ?? null;
+    findExpanded && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
+  const revealedMessageId = jump
+    ? MessageId.make(jump.match.entryId)
+    : (landedJump?.messageId ?? citationRequest?.citation.messageId ?? null);
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId(
@@ -888,7 +908,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // The list can attach twice on a cold open; a restore holding the first viewport would
   // release follow where nothing listens.
   const [attachedViewport, setAttachedViewport] = useState<TimelineViewport | null>(null);
-  const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
+  const navigateTimeline = () => {
+    setLandedJump(null);
+    viewportRef.current?.navigate({ releasesFollow: true });
+  };
   const restoreReady = restoringThreadPosition && rows.length > 0;
   const reportLeftEnd = useStableCallback(() => onIsAtEndChange(false));
   const [heldOpeningTarget, setHeldOpeningTarget] = useState<{
@@ -1016,6 +1039,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const minimapRef = useRef<ComponentRef<typeof TimelineMinimap>>(null);
   useImperativeHandle(turnNavigationRef, () => ({
     step: (direction) => minimapRef.current?.step(direction) ?? false,
+    clearJump: () => setLandedJump(null),
+    jump: async (messageId, signal) => {
+      if (!timelineViewportElement?.clientHeight || signal.aborted) return null;
+      if (!historyControls && !timelineEntries.some((entry) => entry.id === messageId)) return null;
+      navigateTimeline();
+      return new Promise<string | null>((resolve) => {
+        const cancel = () => finish(null);
+        const finish = (snippet: string | null) => {
+          signal.removeEventListener("abort", cancel);
+          if (snippet !== null)
+            setLandedJump({ messageId: MessageId.make(messageId), anchorMessageId });
+          setJump((current) => (current?.finish === finish ? null : current));
+          resolve(snippet);
+        };
+        signal.addEventListener("abort", cancel, { once: true });
+        setJump({ match: { entryId: messageId, runId: null, occurrence: 0 }, finish });
+      });
+    },
   }));
   const handleAnchorReady = (info: { anchorIndex: number | undefined }) => {
     if (anchorMessageId !== null && info.anchorIndex !== undefined) {
@@ -1759,6 +1800,31 @@ const ConversationTimeline = memo(function ConversationTimeline({
     query: normalizedFindQuery,
     match: activeFindMatch,
     navigationId: findNavigationId,
+    onPositioned: jump
+      ? () => {
+          const node = timelineViewportElement?.querySelector<HTMLElement>(
+            `[data-timeline-row-id="${CSS.escape(jump.match.entryId)}"]`,
+          );
+          const viewport = timelineViewportElement?.getBoundingClientRect();
+          const rect = node?.getBoundingClientRect();
+          if (
+            !node ||
+            !rect?.height ||
+            !viewport ||
+            rect.bottom <= viewport.top ||
+            rect.top >= viewport.bottom - contentInsetEndAdjustment
+          )
+            return jump.finish(null);
+          node.animate(
+            [
+              { backgroundColor: "color-mix(in srgb, var(--primary) 25%, transparent)" },
+              { backgroundColor: "transparent" },
+            ],
+            { duration: 1600 },
+          );
+          jump.finish(node.innerText.trim().slice(0, 240));
+        }
+      : undefined,
     rowIndex: activeFindMatch ? rows.findIndex((row) => row.id === activeFindMatch.entryId) : -1,
     listRef,
     contentInsetEndAdjustment,

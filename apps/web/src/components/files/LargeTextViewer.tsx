@@ -96,6 +96,8 @@ export default function LargeTextViewer(props: {
   readonly revealLine?: number | null;
   readonly revealRequestId?: number;
   readonly revealAlignment?: StageAlignment | undefined;
+  readonly foldedRanges?: readonly StageLineRange[] | undefined;
+  readonly onExpandFold?: ((startLine: number) => void) | undefined;
   /** The lines to mark. Without it, the revealed one. */
   readonly markedRanges?: readonly StageLineRange[] | null | undefined;
   /** A preview's own wrap toggle; omitted follows the word wrap setting. */
@@ -106,6 +108,7 @@ export default function LargeTextViewer(props: {
   const locale = useFormattingLocale();
   const countFormat = new Intl.NumberFormat(locale);
   const messages = useMessages();
+  const pageLimit = useEffectEvent(() => 12 + (props.foldedRanges?.length ?? 0) * 2);
   const readMessages = useEffectEvent(() => messages);
   const handleLoad = useEffectEvent(() => props.onLoad?.());
   const handleDownloadError = useEffectEvent(() => props.onDownloadError?.());
@@ -204,6 +207,7 @@ export default function LargeTextViewer(props: {
           setMeta(result);
         } else if (result.type === "page") {
           pending.current.delete(result.index);
+          const limit = pageLimit();
           setPages((old) => {
             const previous = old.get(result.index);
             if (
@@ -218,7 +222,7 @@ export default function LargeTextViewer(props: {
             const next = new Map(old);
             next.delete(result.index);
             next.set(result.index, result.rows);
-            if (next.size > 12) next.delete([...next.keys()].find((key) => key !== 0)!);
+            while (next.size > limit) next.delete([...next.keys()].find((key) => key !== 0)!);
             return next;
           });
         }
@@ -448,6 +452,8 @@ export default function LargeTextViewer(props: {
           revealRequestId={props.revealRequestId ?? 0}
           revealAlignment={props.revealAlignment}
           markedRanges={props.markedRanges}
+          foldedRanges={props.foldedRanges}
+          onExpandFold={props.onExpandFold}
           getRows={(page) => pages.get(page)}
           loadPage={(page) => {
             if (pending.current.has(page)) return;

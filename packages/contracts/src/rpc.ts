@@ -540,12 +540,22 @@ import {
   SourceControlSignInPrompt,
   SourceControlSignInResult,
 } from "./sourceControl.ts";
-import { StageRpcError, StageSnapshot, StageSyncInput, StageThreadInput } from "./stage.ts";
+import {
+  StageViewer,
+  StageActionReply,
+  StageActionRequest,
+  StageRpcError,
+  StageSnapshot,
+  StageSyncInput,
+  StageThreadInput,
+} from "./stage.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
   stageGet: "stage.get",
+  stageReply: "stage.reply",
+  subscribeStageActions: "subscribeStageActions",
   stageSync: "stage.sync",
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
@@ -2117,6 +2127,17 @@ const WsSubscribeStageRpc = Rpc.make(WS_METHODS.subscribeStage, {
   stream: true,
   error: EnvironmentAuthorizationError,
 });
+const WsSubscribeStageActionsRpc = Rpc.make(WS_METHODS.subscribeStageActions, {
+  payload: StageViewer,
+  success: StageActionRequest,
+  stream: true,
+  error: EnvironmentAuthorizationError,
+});
+const WsStageReplyRpc = Rpc.make(WS_METHODS.stageReply, {
+  payload: StageActionReply,
+  success: Schema.Void,
+  error: EnvironmentAuthorizationError,
+});
 const WsStageSyncRpc = Rpc.make(WS_METHODS.stageSync, {
   payload: StageSyncInput,
   success: StageSnapshot,
@@ -3040,6 +3061,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpGatewaySignInCompleteRpc,
   WsMcpGatewaySignOutRpc,
   WsStageGetRpc,
+  WsSubscribeStageActionsRpc,
+  WsStageReplyRpc,
   WsStageSyncRpc,
   WsSubscribeStageRpc,
   WsSubscribeVcsStatusRpc,

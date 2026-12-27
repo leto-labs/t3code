@@ -3,7 +3,14 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   STAGE_MAX_HIGHLIGHTS,
   StageAlignment,
+  StageActionResult,
+  StageCaptureTarget,
+  StageDirection,
+  StageMessageId,
+  StageScrollPages,
+  StageScreenshot,
   StageArtifactId,
+  StageFoldedRanges,
   StageLayout,
   StagePaneIndex,
   StagePath,
@@ -71,6 +78,16 @@ const StageShowTool = Tool.make("t3_stage_show", {
       Schema.Array(Schema.Struct({ startLine: PositiveInt, endLine: Schema.optional(PositiveInt) }))
         .check(Schema.isMaxLength(STAGE_MAX_HIGHLIGHTS))
         .annotate({ description: "file: several separate ranges to highlight." }),
+    ),
+    foldedRanges: Schema.optional(
+      StageFoldedRanges.annotate({
+        description: "file: collapse inclusive line ranges, [] to expand all.",
+      }),
+    ),
+    foldUnfocused: Schema.optional(
+      Schema.Boolean.annotate({
+        description: "file: fold gaps between highlights with three lines of context.",
+      }),
     ),
     label: Schema.optional(StageText.pipe(described("Short note on the lines."))),
     scrollToLine: Schema.optional(
@@ -165,7 +182,7 @@ const StageCloseTool = Tool.make("t3_stage_close", {
 const StageReadTool = Tool.make("t3_stage_read", {
   ...shared,
   description:
-    "Read what the user has on the Stage: panes, tabs, highlighted lines, and the lines they selected. `viewport` is what their screen shows, missing for a second after a change: pane widths, visible lines, the chat's width. Use it to check that nothing is squeezed. `sidebarVisible`: whether the thread sidebar is open.",
+    "Read what the user has on the Stage: panes, tabs, highlighted lines, and the lines they selected. `viewport` is what their screen shows, missing for a second after a change: pane widths, visible lines and highlights, folds, chat width. Use it to check that nothing is squeezed. `sidebarVisible`: whether the thread sidebar is open.",
   success: Schema.Struct({
     layout: StageSnapshot.fields.layout,
     activePane: StageSnapshot.fields.activePane,
@@ -184,7 +201,52 @@ const StageReadTool = Tool.make("t3_stage_read", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ChatNavigateTool = Tool.make("t3_chat_navigate", {
+  ...shared,
+  description:
+    "Scroll this chat or jump to a message. Give one direction, messageId or case-insensitive query (first match by default).",
+  parameters: Schema.Struct({
+    direction: Schema.optional(StageDirection),
+    pages: Schema.optional(
+      StageScrollPages.annotate({ description: "Up/down distance in pages. Default 1." }),
+    ),
+    messageId: Schema.optional(StageMessageId),
+    query: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(512))),
+    match: Schema.optional(Schema.Literals(["first", "latest"])),
+  }),
+  success: Schema.Union([StageActionResult.members[0], StageActionResult.members[1]]),
+})
+  .annotate(Tool.Title, "Navigate chat")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const StageScreenshotTool = Tool.make("t3_stage_screenshot", {
+  dependencies: shared.dependencies,
+  failure: OrchestratorMcpFailure,
+  description:
+    "Inspect this thread’s visible Stage pane (give pane number) or full T3 window. Full access only. Use t3_stage_read for routine checks.",
+  parameters: StageCaptureTarget,
+  success: Schema.Struct({
+    ...StageCaptureTarget.fields,
+    itemId: Schema.optional(Schema.String),
+    omittedFrames: Schema.optional(Schema.Int),
+    screenshot: StageScreenshot,
+  }),
+})
+  .annotate(Tool.Title, "Capture the Stage")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const StageScreenshotToolkit = Toolkit.make(StageScreenshotTool);
+
 export const StageToolkit = Toolkit.make(
+  ChatNavigateTool,
   StageShowTool,
   StageLayoutTool,
   StageCloseTool,

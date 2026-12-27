@@ -1,9 +1,15 @@
-import type { StageLineRange, StagePaneViewport, StageViewport } from "@t3tools/contracts/stage";
+import * as Schema from "effect/Schema";
+import {
+  StageFoldedRanges,
+  type StagePaneViewport,
+  type StageViewport,
+} from "@t3tools/contracts/stage";
 
+const decodeFolds = Schema.decodeSync(Schema.fromJsonString(StageFoldedRanges));
 const SHOWN_FILE = "[data-right-panel-kept-surface]:not([inert])";
 
 /** The lines a pane shows of a source file. Rows outside the pane are mounted too. */
-function visibleLines(pane: HTMLElement): StageLineRange | undefined {
+function visibleLines(pane: HTMLElement) {
   // Very large files have a viewer of their own. Its rows count from 0, and a table's are no lines.
   const plainRows = pane.querySelectorAll<HTMLElement>(
     `${SHOWN_FILE} [data-preview-row]:not([role="row"])`,
@@ -16,19 +22,35 @@ function visibleLines(pane: HTMLElement): StageLineRange | undefined {
     : scroller
         ?.querySelector("diffs-container")
         ?.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]");
-  if (!scroller || !rows) return undefined;
+  if (!scroller || !rows) return {};
+  const raw = pane.querySelector<HTMLElement>(`${SHOWN_FILE} [data-stage-folds]`)?.dataset
+    .stageFolds;
+  const foldedRanges = raw ? decodeFolds(raw) : [];
+  const visibleHighlights: Array<{ startLine: number; endLine: number }> = [];
   const { top, bottom } = scroller.getBoundingClientRect();
   let startLine = Infinity;
   let endLine = 0;
   for (const row of rows) {
+    if (row.tagName === "BUTTON") continue;
     const box = row.getBoundingClientRect();
     const middle = (box.top + box.bottom) / 2;
     if (box.height === 0 || middle < top || middle > bottom) continue;
-    const line = Number(row.dataset.line ?? Number(row.dataset.previewRow) + 1);
+    const line = Number(
+      row.dataset.line ?? row.dataset.sourceLine ?? Number(row.dataset.previewRow) + 1,
+    );
+    if (row.hasAttribute("data-file-link-reveal") || row.dataset.previewReveal === "true") {
+      const last = visibleHighlights.at(-1);
+      if (last && last.endLine + 1 === line) last.endLine = line;
+      else visibleHighlights.push({ startLine: line, endLine: line });
+    }
     startLine = Math.min(startLine, line);
     endLine = Math.max(endLine, line);
   }
-  return endLine >= startLine && startLine >= 1 ? { startLine, endLine } : undefined;
+  return {
+    visibleHighlights,
+    foldedRanges,
+    ...(endLine >= startLine && startLine >= 1 ? { visibleLines: { startLine, endLine } } : {}),
+  };
 }
 
 function measurePane(pane: HTMLElement): StagePaneViewport[] {
@@ -46,7 +68,7 @@ function measurePane(pane: HTMLElement): StagePaneViewport[] {
             fileTreeVisible: pane.querySelector(`${SHOWN_FILE} [data-file-explorer]`) !== null,
           }
         : {}),
-      ...(lines ? { visibleLines: lines } : {}),
+      ...lines,
       ...(frame
         ? {
             frameHeightPx: frame.clientHeight,

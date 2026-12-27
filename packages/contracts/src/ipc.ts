@@ -1159,6 +1159,12 @@ export interface DesktopBridge {
     readonly relayUrl: string;
   } | null;
   getAppBranding: () => DesktopAppBranding | null;
+  captureStage?: (rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => Promise<import("./stage.ts").StageScreenshot | null>;
   getDatabaseMigrationProgress?: () => Promise<DatabaseMigrationProgress | null>;
   /** `null` until the desktop host has read the login shell's environment; ask again later. */
   getRelayTelemetryEnabled: () => boolean | null;

@@ -1,6 +1,7 @@
 import { useIsFocused } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  expandStageFold,
   focusedStagePane,
   focusStageItem,
   matchesStageArrangement,
@@ -28,13 +29,15 @@ import { prepareSourceFileDocument } from "../files/source-file-document";
 import { StageReview } from "../review/ReviewSheet";
 import { HtmlRenderWebView } from "./HtmlRenderWebView";
 
-const environment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
+export const environment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
 
 function StageFile({
   threadRef,
   cwd,
   item,
+  onExpandFold,
 }: {
+  readonly onExpandFold: (line: number) => void;
   readonly threadRef: ScopedThreadRef;
   readonly cwd: string | null;
   readonly item: Extract<StageItem, { kind: "file" }>;
@@ -73,6 +76,8 @@ function StageFile({
       ) : null}
       <SourceFileSurface
         key={`${item.path}:${initialLine ?? 0}:${reveal?.requestId ?? 0}`}
+        foldedRanges={item.foldedRanges}
+        onExpandFold={onExpandFold}
         path={item.path}
         contents={file.data.contents}
         initialLine={initialLine}
@@ -239,7 +244,15 @@ export function ThreadStage({
               </ScrollView>
             </View>
             {item.kind === "file" ? (
-              <StageFile key={item.id} threadRef={threadRef} cwd={cwd} item={item} />
+              <StageFile
+                key={item.id}
+                threadRef={threadRef}
+                cwd={cwd}
+                item={item}
+                onExpandFold={(line) => {
+                  if (canEdit) channel.current?.update(expandStageFold(snapshot, item.path, line));
+                }}
+              />
             ) : item.kind === "html" ? (
               <StageHtml key={item.id} threadRef={threadRef} item={item} />
             ) : (

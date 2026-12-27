@@ -132,7 +132,12 @@ import {
 } from "./toolkits/device/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import * as StageHandlers from "./toolkits/stage/handlers.ts";
-import { StageToolkit } from "./toolkits/stage/tools.ts";
+import * as StageService from "../stage/StageService.ts";
+import {
+  StageScreenshotTool,
+  StageScreenshotToolkit,
+  StageToolkit,
+} from "./toolkits/stage/tools.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
@@ -960,7 +965,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
 
 interface ImageToolResult {
   readonly screenshot: {
-    readonly mimeType: "image/png";
+    readonly mimeType: "image/png" | "image/jpeg";
     readonly data: string;
     readonly width: number;
     readonly height: number;
@@ -1670,7 +1675,33 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
-export const layerStageToolkit = servedToolkitRegistration(StageToolkit, StageHandlers.layer);
+const registerStageScreenshot = Effect.fn("McpHttpServer.registerStageScreenshot")(function* () {
+  const stage = yield* StageService.StageService;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const built = yield* decodeAsAdvertised(StageScreenshotToolkit);
+  yield* registerImageTool(
+    StageScreenshotTool,
+    (payload) =>
+      built
+        .handle("t3_stage_screenshot", payload)
+        .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
+    (effect) =>
+      effect.pipe(
+        Effect.provideService(StageService.StageService, stage),
+        Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+      ),
+    "screenshot",
+    (error) =>
+      isOrchestratorMcpFailure(error)
+        ? error.message
+        : (parameterValidationMessage(error) ?? "Stage screenshot failed."),
+  );
+});
+
+export const layerStageToolkit = Layer.merge(
+  servedToolkitRegistration(StageToolkit, StageHandlers.layer),
+  imageToolRegistration(registerStageScreenshot(), StageHandlers.layerScreenshot),
+);
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,

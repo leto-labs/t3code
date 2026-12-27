@@ -76,7 +76,7 @@ export type RightPanelSurface =
       /** Set when breadcrumbs moved a folder browser up to the workspace root. */
       folderTrail?: string;
     }
-  | (Pick<StageFileItem, "highlight" | "highlights" | "reveal"> & {
+  | (Pick<StageFileItem, "highlight" | "highlights" | "foldedRanges" | "reveal"> & {
       id: `file:${string}` | `attachment:${string}`;
       kind: "file";
       relativePath: string;
@@ -447,6 +447,7 @@ function stageSurface(item: StageItem, existing: RightPanelSurface | undefined):
       const {
         highlight: _highlight,
         highlights: _highlights,
+        foldedRanges: _foldedRanges,
         reveal: _reveal,
         title: _title,
         ...surface
@@ -460,6 +461,7 @@ function stageSurface(item: StageItem, existing: RightPanelSurface | undefined):
         revealRequestId,
         ...(item.highlight ? { highlight: item.highlight } : {}),
         ...(item.highlights ? { highlights: item.highlights } : {}),
+        ...(item.foldedRanges ? { foldedRanges: item.foldedRanges } : {}),
         ...(item.reveal ? { reveal: item.reveal } : {}),
         ...(item.title ? { title: item.title } : {}),
       };

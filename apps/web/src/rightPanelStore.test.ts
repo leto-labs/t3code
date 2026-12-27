@@ -78,7 +78,11 @@ describe("rightPanelStore", () => {
 
   it("knows which Stage files the agent opened, and reveals again only when it asks", () => {
     const store = useRightPanelStore.getState();
-    const show = (reveal?: StageFileItem["reveal"], chatWidthPct: number | null = null) => {
+    const show = (
+      reveal?: StageFileItem["reveal"],
+      chatWidthPct: number | null = null,
+      foldedRanges?: StageFileItem["foldedRanges"],
+    ) => {
       const file = (path: string) => ({ id: `file:${path}`, kind: "file" as const, path });
       const highlight = { startLine: 3, endLine: 8 };
       store.applyStage(
@@ -95,7 +99,7 @@ describe("rightPanelStore", () => {
               activeItemId: "file:agent.ts",
               items: [
                 file("user.ts"),
-                { ...file("agent.ts"), highlight, ...(reveal ? { reveal } : {}) },
+                { ...file("agent.ts"), highlight, foldedRanges, ...(reveal ? { reveal } : {}) },
               ],
             },
           ],
@@ -115,6 +119,16 @@ describe("rightPanelStore", () => {
     const reveal = { line: 200, alignment: "upper", requestId: 4 } as const;
     const scrolled = show(reveal)[1];
     expect(scrolled).toMatchObject({ reveal, highlight: { startLine: 3, endLine: 8 } });
+    const folds = [
+      { startLine: 10, endLine: 40 },
+      { startLine: 80, endLine: 140 },
+    ];
+    for (const ranges of [folds, folds.slice(0, 1), []]) {
+      expect(show(reveal, null, ranges)[1]).toMatchObject({
+        foldedRanges: ranges,
+        revealRequestId: scrolled?.revealRequestId,
+      });
+    }
     const again = show({ ...reveal, requestId: 5 })[1];
     expect(new Set([agent, scrolled, again].map((surface) => surface?.revealRequestId)).size).toBe(
       3,

@@ -33,6 +33,7 @@ import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerL
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
 import { useStableCallback } from "../../lib/useStableCallback";
+import { environment as stageEnvironment } from "./ThreadStage";
 import { useAppActive } from "../../lib/appState";
 import {
   effectiveSnoozed,
@@ -187,6 +188,7 @@ import { useHtmlRenderTheme } from "./HtmlRenderWebView";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
+  navigateThreadMessage,
   finishThreadMessageJump,
   pendingThreadMessageJump,
   subscribeThreadMessageJump,
@@ -401,10 +403,49 @@ const ComposerPanels = Platform.OS === "android" ? Animated.ScrollView : Animate
 
 // A child, so focus and app state changes do not re-render the thread body.
 // The native stack keeps covered screens mounted, so gate on focus too.
-function ThreadViewEffects(props: { readonly threadRef: ScopedThreadRef | null }) {
+function ThreadViewEffects(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadRef: ScopedThreadRef | null;
+  readonly listRef: React.RefObject<LegendListRef | null>;
+}) {
   const screenIsFocused = useIsFocused();
   const appIsActive = useAppActive();
   const threadRef = screenIsFocused && appIsActive ? props.threadRef : null;
+  const { listRef } = props;
+  const canNavigate = useAtomValue(stageEnvironment.permissionAtom(props.environmentId));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- route live navigation requests only to the focused native list
+  useEffect(() => {
+    if (!threadRef || !canNavigate) return;
+    return stageEnvironment.followActions(
+      threadRef,
+      async (action, signal) => {
+        if (action.kind === "navigate" && "direction" in action.target) {
+          const list = listRef.current;
+          if (!list) return { kind: "error", reason: "unavailable" };
+          const { direction, pages } = action.target;
+          const { scroll, scrollLength } = list.getState();
+          if (direction === "bottom") await list.scrollToEnd({ animated: false });
+          else {
+            list.cancelScroll();
+            await list.scrollToOffset({
+              animated: false,
+              offset:
+                direction === "top"
+                  ? 0
+                  : Math.max(0, scroll + scrollLength * pages * (direction === "up" ? -1 : 1)),
+            });
+          }
+          return { kind: "scroll", direction };
+        }
+        return navigateThreadMessage(
+          scopedThreadKey(threadRef.environmentId, threadRef.threadId),
+          action,
+          signal,
+        );
+      },
+      "navigation",
+    );
+  }, [threadRef, listRef, canNavigate]);
   const config = useEnvironmentServerConfig(threadRef?.environmentId ?? null);
   const theme = useHtmlRenderTheme();
   useAtomMount(threadStreamHaptics(threadRef));
@@ -1873,7 +1914,7 @@ function ThreadDetailBody(
     anchorMessageId,
     openAtLastUserMessage,
     jumpToMessageId: jumpMessageLoaded ? jumpMessageId : null,
-    onJumpedToMessage: () => finishThreadMessageJump(selectedThreadKey),
+    onJumpedToMessage: (entry) => finishThreadMessageJump(selectedThreadKey, entry),
     contentInsetEndAdjustment: combinedContentInsetEndAdjustment,
     keyboardOffset: composerKeyboardOffset,
     sendingWithKeyboard,
@@ -1905,7 +1946,11 @@ function ThreadDetailBody(
 
   return (
     <View className="flex-1" onLayout={handleScreenLayout}>
-      <ThreadViewEffects threadRef={props.selectedThreadDetailRef} />
+      <ThreadViewEffects
+        environmentId={props.environmentId}
+        listRef={listRef}
+        threadRef={props.selectedThreadDetailRef}
+      />
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {props.draftMode ? (
         props.draftMode.content(

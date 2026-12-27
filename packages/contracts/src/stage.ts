@@ -59,6 +59,10 @@ export const StageLineRange = Schema.Struct({
 }).check(isLineRange);
 export type StageLineRange = typeof StageLineRange.Type;
 
+export const StageFoldedRanges = Schema.Array(StageLineRange).check(
+  Schema.isMaxLength(STAGE_MAX_HIGHLIGHTS),
+);
+
 export const StageHighlight = Schema.Struct({
   startLine: PositiveInt,
   endLine: PositiveInt,
@@ -91,6 +95,7 @@ export const StageFileItem = Schema.Struct({
   highlights: Schema.optional(
     Schema.Array(StageLineRange).check(Schema.isMaxLength(STAGE_MAX_HIGHLIGHTS)),
   ),
+  foldedRanges: Schema.optional(StageFoldedRanges),
   /** Without it, a highlight scrolls to its first line. */
   reveal: Schema.optional(StageReveal),
   title: Schema.optional(StageText),
@@ -197,6 +202,10 @@ export const StagePaneViewport = Schema.Struct({
   widthPx: StagePixels,
   fileTreeVisible: Schema.optional(Schema.Boolean),
   visibleLines: Schema.optional(StageLineRange),
+  visibleHighlights: Schema.optional(
+    Schema.Array(StageLineRange).check(Schema.isMaxLength(2 * STAGE_MAX_HIGHLIGHTS)),
+  ),
+  foldedRanges: Schema.optional(StageFoldedRanges),
   frameHeightPx: Schema.optional(StagePixels),
   /** Whether an HTML page has finished loading. */
   loaded: Schema.optional(Schema.Boolean),
@@ -252,3 +261,70 @@ export class StageRpcError extends Schema.TaggedError<StageRpcError>()("StageRpc
   threadId: ThreadId,
   message: Schema.String,
 }) {}
+
+export const STAGE_CAPTURE_MAX_EDGE = 1600;
+export const STAGE_CAPTURE_MAX_BASE64 = 512 * 1024;
+const CaptureDimension = PositiveInt.check(Schema.isLessThanOrEqualTo(STAGE_CAPTURE_MAX_EDGE));
+export const StageScreenshot = Schema.Struct({
+  mimeType: Schema.Literal("image/jpeg"),
+  width: CaptureDimension,
+  height: CaptureDimension,
+  data: Schema.NonEmptyString.check(Schema.isMaxLength(STAGE_CAPTURE_MAX_BASE64)),
+});
+export type StageScreenshot = typeof StageScreenshot.Type;
+
+export const StageDirection = Schema.Literals(["top", "bottom", "up", "down"]);
+export const StageScrollPages = Schema.Finite.check(
+  Schema.isBetween({ minimum: 0.1, maximum: 10 }),
+);
+export const StageMessageId = Schema.NonEmptyString.check(Schema.isMaxLength(4096));
+export const StageNavigation = Schema.Union([
+  Schema.Struct({ direction: StageDirection, pages: StageScrollPages }),
+  Schema.Struct({ messageId: StageMessageId }),
+]);
+export type StageNavigation = typeof StageNavigation.Type;
+export const StageCaptureTarget = Schema.Struct({
+  scope: Schema.Literals(["pane", "window"]),
+  pane: Schema.optional(StagePaneIndex),
+});
+export type StageCaptureTarget = typeof StageCaptureTarget.Type;
+
+export const StageViewer = Schema.Struct({
+  threadId: ThreadId,
+  capabilities: Schema.Literals(["workspace", "navigation", "anchors"]),
+});
+export type StageViewer = typeof StageViewer.Type;
+
+export const StageAction = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("navigate"), target: StageNavigation }),
+  Schema.Struct({ kind: Schema.Literal("screenshot"), target: StageCaptureTarget }),
+]);
+export type StageAction = typeof StageAction.Type;
+const RequestId = Schema.NonEmptyString.check(Schema.isMaxLength(64));
+export const StageActionRequest = Schema.Struct({ requestId: RequestId, action: StageAction });
+export type StageActionRequest = typeof StageActionRequest.Type;
+export const StageActionResult = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("scroll"), direction: StageDirection }),
+  Schema.Struct({
+    kind: Schema.Literal("jump"),
+    messageId: StageMessageId,
+    snippet: Schema.String.check(Schema.isMaxLength(240)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("screenshot"),
+    screenshot: StageScreenshot,
+    omittedFrames: Schema.optional(NonNegativeInt),
+    itemId: Schema.optional(StageItemId),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("error"),
+    reason: Schema.Literals(["unavailable", "missing-message", "missing-pane", "capture-failed"]),
+  }),
+]);
+export type StageActionResult = typeof StageActionResult.Type;
+export const StageActionReply = Schema.Struct({
+  threadId: ThreadId,
+  requestId: RequestId,
+  result: StageActionResult,
+});
+export type StageActionReply = typeof StageActionReply.Type;
