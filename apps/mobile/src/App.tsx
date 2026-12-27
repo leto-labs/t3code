@@ -31,6 +31,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { subscribeMovedThreadDrafts } from "@t3tools/client-runtime/state/peerLinks";
 import { environmentCatalog } from "./connection/catalog";
 import { AccountSheetHost } from "./features/layout/account-presentation";
+import { installLiveVoiceNavigation } from "./features/live-voice/liveVoice";
 import { LiveVoiceNavigation } from "./features/live-voice/LiveVoiceNavigation";
 import { CloudAuthProvider } from "./features/cloud/CloudAuthProvider";
 import { prepareNativeShowcaseCapture } from "./features/showcase/nativeShowcaseScene";
@@ -296,6 +297,7 @@ const appServiceDisposers = [
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
   installAppShortcuts(linkToAppPath),
+  installLiveVoiceNavigation(linkToAppPath),
   installAppUpdateChecks(),
   installStoreUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),

@@ -97,6 +97,7 @@ export type T3McpToolSummaryAction =
   | "html-render"
   | "stage-change"
   | "stage-read"
+  | "voice-call"
   | "send-to-user"
   | "feedback"
   | "tool-search";
@@ -519,6 +520,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_chat_navigate: tool(["Navigate", "Navigating", "Navigated", "the chat"], "stage-change"),
   t3_stage_screenshot: tool(["Capture", "Capturing", "Captured", "the Stage"], "stage-read"),
   t3_stage_read: tool(["Read", "Reading", "Read", "the Stage"], "stage-read"),
+  t3_live_voice_switch_thread: tool(
+    ["Switch", "Switching", "Switched", "the voice call's thread"],
+    "voice-call",
+  ),
+  t3_live_voice_refresh_context: tool(
+    ["Refresh", "Refreshing", "Refreshed", "the voice call's context"],
+    "voice-call",
+  ),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),

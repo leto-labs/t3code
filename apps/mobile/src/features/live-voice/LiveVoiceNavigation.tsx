@@ -8,6 +8,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-cont
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { useQuietThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "../voice-input/voiceInputMetering";
 import { CompactVoiceWaveform } from "../voice-input/ComposerDictationControl";
@@ -38,18 +39,17 @@ function CallAction(props: {
 
 function CallWaveform({
   call,
-}: {
-  readonly call: NonNullable<ReturnType<typeof useMobileLiveVoice>>["call"];
-}) {
+  target,
+}: Pick<NonNullable<ReturnType<typeof useMobileLiveVoice>>, "call" | "target">) {
   const gt = useGT();
   const levels = useSharedValue<readonly number[]>([]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- draws the call's microphone samples outside React
   useEffect(
     () =>
-      call.subscribeLevel(() =>
-        levels.set(Array.from(call.getLevels()).slice(-VOICE_WAVEFORM_SAMPLE_COUNT)),
+      call.subscribeLevel(target, () =>
+        levels.set(Array.from(call.getLevels(target)).slice(-VOICE_WAVEFORM_SAMPLE_COUNT)),
       ),
-    [call, levels],
+    [call, levels, target],
   );
   return (
     <View accessible accessibilityLabel={gt`Voice call`}>
@@ -63,14 +63,15 @@ function CallWaveform({
 }
 
 function LiveVoicePill({
-  active: { call, view },
+  active: { call, target, view },
 }: {
   readonly active: NonNullable<ReturnType<typeof useMobileLiveVoice>>;
 }) {
   const gt = useGT();
   const { top } = useSafeAreaInsets();
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(call.request.environmentId));
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(target.environmentId));
   const account = providers?.find(({ instanceId }) => instanceId === view?.providerInstanceId);
+  const title = useQuietThreadShell(target)?.title ?? call.request.title;
   const status =
     view.state === "stopping"
       ? gt`Ending call`
@@ -97,7 +98,7 @@ function LiveVoicePill({
             <AppText className="text-sm font-t3-medium text-foreground">{gt`On hold`}</AppText>
           </Pressable>
         ) : status === null ? (
-          <CallWaveform call={call} />
+          <CallWaveform call={call} target={target} />
         ) : (
           <SymbolView name="phone" size={18} tintColorClassName="accent-icon" type="monochrome" />
         )}
@@ -108,7 +109,7 @@ function LiveVoicePill({
             </AppText>
           ) : null}
           <AppText className="text-xs text-foreground-muted" numberOfLines={1}>
-            {call.request.title || gt`Untitled thread`}
+            {title || gt`Untitled thread`}
             {account === undefined ? null : ` · ${resolveProviderInstanceDisplayName(account)}`}
           </AppText>
         </View>

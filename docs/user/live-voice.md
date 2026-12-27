@@ -12,7 +12,19 @@ What you both say is saved in the thread once. When you ask for work, your words
 
 You can ask the thread’s agent to change its model, provider, reasoning effort or speed during a call. For example, say “Switch the text agent to low reasoning.” The agent can confirm the selection and when it takes effect. The call stays connected.
 
-If a call drops, press **Call** on the same thread. T3 tries to recover the previous call and read any result you missed.
+## Switch threads during a call
+
+One call can take you through all your work. Say “Switch to the Markets RS thread” and the call goes on there, in any project of the same environment. T3 Code opens that thread with its Stage, and what you ask for next runs there.
+
+Name a thread by its title or its project. If several fit, the call stays where it is and asks which one you mean. You can't switch to a thread that is on another call.
+
+Work you started before the switch goes on in its own thread. When it finishes, the call tells you the result and which thread it is from.
+
+During a long call, say “Refresh context from this thread” to have the call catch up on the thread and what is on its Stage.
+
+## If a call drops
+
+Press **Call** on the same thread. T3 tries to recover the previous call and read any result you missed.
 
 ## On Android
 
@@ -39,7 +51,7 @@ While a call is on hold, and after it ends, everything you send goes to the agen
 
 Ask the call to show a file, highlight a range, or open a diff. The Stage beside the chat can hold up to three resizable panes on web and desktop. On narrow windows and on Android, use the Stage tabs to switch items in a single pane. On Android, tap **Stage** to open existing items. Closing the sheet keeps the Stage open on your other devices. On web and desktop, select lines in a file before asking a question about them.
 
-Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls stay at the bottom of the workspace. Press **Show chat** to return to the split view.
+Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls float in a small pill at the bottom of the workspace. Press **Show chat** to return to the split view.
 
 ## Settings
 

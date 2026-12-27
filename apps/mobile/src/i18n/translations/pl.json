@@ -3504,6 +3504,14 @@
   "f200311dec130fc5": [["count", "plural", { "few": ["Próbowano zmienić Stage ", ["count"], " razy"], "many": ["Próbowano zmienić Stage ", ["count"], " razy"], "one": ["Próbowano zmienić Stage ", ["count"], " raz"], "other": ["Próbowano zmienić Stage ", ["count"], " razy"] }]],
   "9878ee867a6031f3": [["count", "plural", { "few": ["Odczytano Stage ", ["count"], " razy"], "many": ["Odczytano Stage ", ["count"], " razy"], "one": ["Odczytano Stage ", ["count"], " raz"], "other": ["Odczytano Stage ", ["count"], " razy"] }]],
   "a771f0261ca8e7d5": [["count", "plural", { "few": ["Próbowano odczytać Stage ", ["count"], " razy"], "many": ["Próbowano odczytać Stage ", ["count"], " razy"], "one": ["Próbowano odczytać Stage ", ["count"], " raz"], "other": ["Próbowano odczytać Stage ", ["count"], " razy"] }]],
+  "09fa91621038c44e": [["count", "plural", { "few": ["Zaktualizowano rozmowę głosową ", ["count"], " razy"], "many": ["Zaktualizowano rozmowę głosową ", ["count"], " razy"], "one": ["Zaktualizowano rozmowę głosową ", ["count"], " raz"], "other": ["Zaktualizowano rozmowę głosową ", ["count"], " razy"] }]],
+  "08a0da8e64a3e109": [
+    [
+      "count",
+      "plural",
+      { "few": ["Próbowano zaktualizować rozmowę głosową ", ["count"], " razy"], "many": ["Próbowano zaktualizować rozmowę głosową ", ["count"], " razy"], "one": ["Próbowano zaktualizować rozmowę głosową ", ["count"], " raz"], "other": ["Próbowano zaktualizować rozmowę głosową ", ["count"], " razy"] }
+    ]
+  ],
   "2fdb19ea67ff5c1b": [["count", "plural", { "few": ["Wysłano ", ["count"], " wiadomości"], "many": ["Wysłano ", ["count"], " wiadomości"], "one": ["Wysłano ", ["count"], " wiadomość"], "other": ["Wysłano ", ["count"], " wiadomości"] }]],
   "d614e1263207ab30": [["count", "plural", { "few": ["Próbowano wysłać ", ["count"], " wiadomości"], "many": ["Próbowano wysłać ", ["count"], " wiadomości"], "one": ["Próbowano wysłać ", ["count"], " wiadomość"], "other": ["Próbowano wysłać ", ["count"], " wiadomości"] }]],
   "8c1d2bab52241228": [["count", "plural", { "few": ["Wypisano wątki ", ["count"], " razy"], "many": ["Wypisano wątki ", ["count"], " razy"], "one": ["Wypisano wątki ", ["count"], " raz"], "other": ["Wypisano wątki ", ["count"], " razy"] }]],
@@ -5668,6 +5676,34 @@
   "cb197fb6d57b3b22": [["status", "select", { "completed": "Ułożono Stage", "declined": "Odrzucono układanie Stage", "failed": "Nie udało się ułożyć Stage", "inProgress": "Układanie Stage", "other": "Układanie Stage", "stopped": "Zatrzymano układanie Stage" }]],
   "0731381700c575e7": [["status", "select", { "completed": "Zamknięto część Stage", "declined": "Odrzucono zamykanie części Stage", "failed": "Nie udało się zamknąć części Stage", "inProgress": "Zamykanie części Stage", "other": "Zamykanie części Stage", "stopped": "Zatrzymano zamykanie części Stage" }]],
   "4a0da3e8c61e3589": [["status", "select", { "completed": "Przeczytano Stage", "declined": "Odrzucono czytanie Stage", "failed": "Nie udało się przeczytać Stage", "inProgress": "Czytanie Stage", "other": "Czytanie Stage", "stopped": "Zatrzymano czytanie Stage" }]],
+  "cbe23271d5b8843d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Przełączono wątek rozmowy głosowej",
+        "declined": "Odrzucono przełączenie wątku rozmowy głosowej",
+        "failed": "Nie udało się przełączyć wątku rozmowy głosowej",
+        "inProgress": "Przełączanie wątku rozmowy głosowej",
+        "other": "Przełączanie wątku rozmowy głosowej",
+        "stopped": "Zatrzymano przełączanie wątku rozmowy głosowej"
+      }
+    ]
+  ],
+  "8ed0c33a1daa968b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Odświeżono kontekst rozmowy głosowej",
+        "declined": "Odrzucono odświeżenie kontekstu rozmowy głosowej",
+        "failed": "Nie udało się odświeżyć kontekstu rozmowy głosowej",
+        "inProgress": "Odświeżanie kontekstu rozmowy głosowej",
+        "other": "Odświeżanie kontekstu rozmowy głosowej",
+        "stopped": "Zatrzymano odświeżanie kontekstu rozmowy głosowej"
+      }
+    ]
+  ],
   "2a97245638df3df5": [
     ["status", "select", { "completed": "Wyrenderowano stronę HTML", "declined": "Odmówiono renderowania strony HTML", "failed": "Nie udało się wyrenderować strony HTML", "inProgress": "Renderowanie strony HTML", "other": "Renderowanie strony HTML", "stopped": "Zatrzymano renderowanie strony HTML" }]
   ],

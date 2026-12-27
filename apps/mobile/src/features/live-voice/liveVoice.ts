@@ -146,7 +146,11 @@ const droppedCalls = new Map<string, string>();
 
 /** One call controller for the native audio session. */
 function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
-  const key = liveVoiceKey(request.environmentId, request.threadId);
+  /** Where the server has moved the call since. */
+  let target: LiveVoiceTarget = {
+    environmentId: request.environmentId,
+    threadId: request.threadId,
+  };
   let leg: NativeCall | null = null;
   let connecting = false;
 
@@ -279,14 +283,19 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
   };
 
   const registry = createLiveVoiceRegistry(platform, droppedCalls);
-  const getView = () => registry.getSnapshot().get(key) ?? null;
+  const getView = () =>
+    registry.getSnapshot().get(liveVoiceKey(target.environmentId, target.threadId)) ?? null;
+  registry.subscribeMoves(({ show, ...moved }) => {
+    target = moved;
+    if (show) showThread(moved);
+  });
   const subscription = module.addListener("onCallEvent", ({ id, event }) => {
     const call = leg;
     if (call === null || id !== call.id || call.lifecycle.signal.aborted) return;
     switch (event) {
       case "hold":
       case "resume":
-        registry.setHeld(request, event === "hold");
+        registry.setHeld(target, event === "hold");
         break;
       case "connected":
       case "reconnecting":
@@ -327,26 +336,29 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
 
   return {
     request,
+    getTarget: () => target,
     getView,
     isOver: () => !connecting && getView() === null,
-    getLevels: () => registry.getLevels(request),
+    getLevels: (on: LiveVoiceTarget) => registry.getLevels(on),
     hasMeter: module.getMicrophoneLevel !== undefined,
-    subscribeLevel: (listener: () => void) => registry.subscribeLevel(request, listener),
+    /** Levels belong to a thread, so a view follows `getTarget` with a new subscription. */
+    subscribeLevel: (on: LiveVoiceTarget, listener: () => void) =>
+      registry.subscribeLevel(on, listener),
     subscribe: registry.subscribe,
     configure: (handoffConfig: LiveVoiceHandoffConfig) => {
-      registry.configure(request, handoffConfig);
+      registry.configure(target, handoffConfig);
     },
     setHeld: async (held: boolean) => {
       const call = leg;
       if (call === null) return;
-      if (await module.setHeld(call.id, held)) registry.setHeld(request, held);
+      if (await module.setHeld(call.id, held)) registry.setHeld(target, held);
       else if (!call.lifecycle.signal.aborted) await showFocusError();
     },
     start: () => connect(() => registry.start(request)),
     stop: () => {
       subscription.remove();
       endNativeCall(leg);
-      return registry.stop(request);
+      return registry.stop(target);
     },
   };
 }
@@ -363,7 +375,12 @@ interface MobileLiveVoiceRequest extends LiveVoiceStartRequest {
 type Call = ReturnType<typeof createCall>;
 let current: Call | null = null;
 let unsubscribe: (() => void) | undefined;
-let snapshot: { readonly call: Call; readonly view: LiveVoiceCallView } | null = null;
+let snapshot: {
+  readonly call: Call;
+  /** The thread the call is on, which the server can change. */
+  readonly target: LiveVoiceTarget;
+  readonly view: LiveVoiceCallView;
+} | null = null;
 const listeners = new Set<() => void>();
 
 function publish() {
@@ -372,8 +389,12 @@ function publish() {
     return;
   }
   const view = current?.getView() ?? null;
-  if (snapshot?.call === current && snapshot.view === view) return;
-  snapshot = current === null || view === null ? null : { call: current, view };
+  const target = current?.getTarget();
+  if (snapshot?.call === current && snapshot.view === view && snapshot.target === target) return;
+  snapshot =
+    current === null || target === undefined || view === null
+      ? null
+      : { call: current, target, view };
   for (const listener of listeners) listener();
 }
 
@@ -396,13 +417,24 @@ export function useLiveVoiceBlocksDictation(): boolean {
   return useSyncExternalStore(subscribe, liveVoiceBlocksDictation);
 }
 
+let showThread: (target: LiveVoiceTarget) => void = () => {};
+
+/** Sets how the app shows the thread a call has moved to. */
+export function installLiveVoiceNavigation(navigate: (path: string) => void): () => void {
+  showThread = ({ environmentId, threadId }) =>
+    navigate(`/threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`);
+  return () => {
+    showThread = () => {};
+  };
+}
+
 export function useMobileLiveVoiceHandoffConfig(
   target: LiveVoiceTarget,
   { modelSelection, runtimeMode, interactionMode }: LiveVoiceHandoffConfig,
 ) {
   const call = useSyncExternalStore(subscribe, () =>
-    current?.request.environmentId === target.environmentId &&
-    current.request.threadId === target.threadId
+    current?.getTarget().environmentId === target.environmentId &&
+    current.getTarget().threadId === target.threadId
       ? current
       : null,
   );

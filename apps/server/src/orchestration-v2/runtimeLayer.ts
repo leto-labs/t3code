@@ -484,6 +484,7 @@ export const layerProduction = Layer.mergeAll(
       Layer.mergeAll(
         layerThreadManagementProvided,
         layerProviderSessionManagerProvided,
+        StageService.layer,
         LiveVoiceDecisions.layer.pipe(
           Layer.provide(Layer.merge(CloudSpeech.layer, StageService.layer)),
         ),

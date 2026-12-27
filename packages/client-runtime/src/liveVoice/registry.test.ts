@@ -461,6 +461,97 @@ describe("createLiveVoiceRegistry", () => {
     expect(redraw).toHaveBeenCalledTimes(levels.length + 2);
   });
 
+  it.each(["tells it", "only shows where it is after a reconnect"])(
+    "follows a call that the server moved when it %s, without touching its audio",
+    async (how) => {
+      const { registry, platform, leg, emit, view } = setup();
+      const moves = vi.fn();
+      registry.subscribeMoves(moves);
+      const config = {
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      } satisfies LiveVoiceHandoffConfig;
+      await registry.start({ ...request(environmentA, threadA), handoffConfig: config });
+      const { media, peer } = leg(environmentA, threadA);
+      const callOn = (threadId: ThreadId) =>
+        ({
+          type: "snapshot",
+          calls: [{ threadId, callId: "call-1", status: "active", handoffs: [] }],
+        }) satisfies LiveVoiceEvent;
+      const switched: LiveVoiceEvent = {
+        type: "switched",
+        threadId: threadB,
+        callId: "call-1",
+        fromThreadId: threadA,
+      };
+      emit(environmentA, callOn(threadA));
+      if (how === "tells it") emit(environmentA, callOn(threadA), switched);
+      else emit(environmentA, callOn(threadB));
+
+      const target = { environmentId: environmentA, threadId: threadB };
+      expect(moves.mock.calls).toEqual([[{ ...target, show: true }]]);
+      expect(view(environmentA, threadA)).toBeUndefined();
+      expect(view(environmentA, threadB)?.state).toBe("active");
+      expect(registry.serverCall(target)?.callId).toBe("call-1");
+      expect(media.tracks[0]!.enabled).toBe(true);
+      expect(platform.acquireMedia).toHaveBeenCalledOnce();
+      expect(peer.close).not.toHaveBeenCalled();
+      expect(platform.reportDropped).not.toHaveBeenCalled();
+
+      // The server knows no settings for this thread, so the same ones are sent again.
+      registry.configure({ environmentId: environmentA, threadId: threadA }, config);
+      expect(platform.configure).not.toHaveBeenCalled();
+      registry.configure(target, config);
+      expect(platform.configure).toHaveBeenCalledExactlyOnceWith(target, config);
+
+      registry.setHeld(target, true);
+      emit(environmentA, callOn(threadC));
+      expect(moves).toHaveBeenLastCalledWith({ ...target, threadId: threadC, show: false });
+      registry.setHeld({ ...target, threadId: threadC }, false);
+      const ending = registry.stop({ ...target, threadId: threadC });
+      emit(environmentA, callOn(threadA));
+      // Someone who has just ended the call is not taken anywhere.
+      expect(moves).toHaveBeenLastCalledWith({ ...target, threadId: threadA, show: false });
+      await ending;
+      expect(platform.stop).toHaveBeenCalledOnce();
+      expect(registry.getSnapshot().size).toBe(0);
+    },
+  );
+
+  it("keeps every call that moved while it was away, one to where another one was", async () => {
+    const { registry, platform, leg, emit, view } = setup();
+    await registry.start(request(environmentA, threadA));
+    await registry.start(request(environmentA, threadB));
+    const on = (threadId: ThreadId, callId: string) =>
+      ({ threadId, callId, status: "active", handoffs: [] }) as const;
+    emit(environmentA, {
+      type: "snapshot",
+      calls: [on(threadA, "call-1"), on(threadB, "call-2")],
+    });
+    const peers = [threadA, threadB].map((threadId) => leg(environmentA, threadId).peer);
+    const moves = vi.fn();
+    registry.subscribeMoves(moves);
+    emit(environmentA, {
+      type: "snapshot",
+      calls: [on(threadB, "call-1"), on(threadC, "call-2")],
+    });
+    const callOn = (threadId: ThreadId) =>
+      registry.serverCall({ environmentId: environmentA, threadId })?.callId;
+    expect([threadA, threadB, threadC].map(callOn)).toEqual([undefined, "call-1", "call-2"]);
+    // The newer call has the microphone, so only that one is shown.
+    expect([threadB, threadC].map((id) => view(environmentA, id)?.state)).toEqual([
+      "held",
+      "active",
+    ]);
+    expect(moves.mock.calls.filter(([move]) => move.show).map(([move]) => move.threadId)).toEqual([
+      threadC,
+    ]);
+    for (const peer of peers) expect(peer.close).not.toHaveBeenCalled();
+    expect(platform.stop).not.toHaveBeenCalled();
+    expect(platform.reportDropped).not.toHaveBeenCalled();
+  });
+
   it("speaks a handoff's result once across a reconnect, and never its progress", async () => {
     const { registry, leg, emit } = setup();
     await registry.start(request(environmentA, threadA));

@@ -275,6 +275,27 @@ export class LiveVoiceTranscript {
     });
   }
 
+  /**
+   * The call goes on in another thread, whose transcript this returns. Each thread keeps what was
+   * said while the call was on it: here, what is still being said ends now, and there it goes on
+   * after these words. A request made here is still known there, so it is not made or shown twice.
+   */
+  leave(at: number): {
+    readonly rows: ReadonlyArray<LiveVoiceRow>;
+    readonly next: LiveVoiceTranscript;
+  } {
+    const next = new LiveVoiceTranscript(this.nextMessageId);
+    for (const role of ["user", "assistant"] as const) {
+      const turn = this.open[role];
+      if (turn !== null) next.open[role] = { ...turn, taken: turn.text.length };
+      next.lastSpokeAt[role] = this.lastSpokeAt[role];
+    }
+    const rows = this.end(at);
+    next.lastRequest = this.lastRequest;
+    next.untranscribed = this.untranscribed;
+    return { rows, next };
+  }
+
   /** Speech or typing with a row of its own that a request may turn out to be about. */
   remember(messageId: MessageId, text: string, at: number, handedOff = false): void {
     this.add({ messageId, role: "user", text, endedAt: at, closed: true, handedOff });

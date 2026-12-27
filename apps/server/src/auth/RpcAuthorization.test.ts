@@ -128,6 +128,8 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.liveVoiceStart,
       WS_METHODS.liveVoiceStop,
       WS_METHODS.liveVoiceSendText,
+      WS_METHODS.liveVoiceSwitchThread,
+      WS_METHODS.liveVoiceRefreshContext,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }

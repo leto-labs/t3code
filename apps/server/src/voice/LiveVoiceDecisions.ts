@@ -197,7 +197,7 @@ const decisionRequest = (
       type: "choice",
       name: "viewport_action",
       instructions:
-        "The user talks to a coding agent. The stage is the part of their screen that shows code, diffs and pages beside the chat. Which one change to the stage does the user ask for? Choose none if they ask for no such change, or for a file that is not open yet.",
+        "The user talks to a coding agent. The stage is the part of their screen that shows code, diffs and pages beside the chat. Which one change to the stage does the user ask for? Choose none if they ask for no such change, for another thread or project, or for a file that is not open yet.",
       choices: [
         { value: "none", description: "No change to the stage, or one that is not listed" },
         ...choices.map(({ value, description }) => ({ value, description })),
