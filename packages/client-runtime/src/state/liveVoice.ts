@@ -34,6 +34,14 @@ export function createLiveVoiceEnvironmentAtoms<R, E>(
       label: "environment-command:live-voice:send-text",
       tag: WS_METHODS.liveVoiceSendText,
     }),
+    switchThread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:live-voice:switch-thread",
+      tag: WS_METHODS.liveVoiceSwitchThread,
+    }),
+    refreshContext: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:live-voice:refresh-context",
+      tag: WS_METHODS.liveVoiceRefreshContext,
+    }),
     /** The voice each Codex account has saved in ChatGPT. */
     accountVoices: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:live-voice:account-voices",

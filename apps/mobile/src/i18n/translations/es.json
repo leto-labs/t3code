@@ -3392,6 +3392,8 @@
   "f200311dec130fc5": [["count", "plural", { "one": ["Intentó cambiar el Stage ", ["count"], " vez"], "other": ["Intentó cambiar el Stage ", ["count"], " veces"] }]],
   "9878ee867a6031f3": [["count", "plural", { "one": ["Leyó el Stage ", ["count"], " vez"], "other": ["Leyó el Stage ", ["count"], " veces"] }]],
   "a771f0261ca8e7d5": [["count", "plural", { "one": ["Intentó leer el Stage ", ["count"], " vez"], "other": ["Intentó leer el Stage ", ["count"], " veces"] }]],
+  "09fa91621038c44e": [["count", "plural", { "one": ["Actualizó la llamada de voz ", ["count"], " vez"], "other": ["Actualizó la llamada de voz ", ["count"], " veces"] }]],
+  "08a0da8e64a3e109": [["count", "plural", { "one": ["Intentó actualizar la llamada de voz ", ["count"], " vez"], "other": ["Intentó actualizar la llamada de voz ", ["count"], " veces"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": ["Envió ", ["count"], " mensaje"], "other": ["Envió ", ["count"], " mensajes"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Intentó enviar ", ["count"], " mensaje"], "other": ["Intentó enviar ", ["count"], " mensajes"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Listó hilos ", ["count"], " vez"], "other": ["Listó hilos ", ["count"], " veces"] }]],
@@ -5291,6 +5293,34 @@
   "cb197fb6d57b3b22": [["status", "select", { "completed": "Organizó el Stage", "declined": "Se rechazó organizar el Stage", "failed": "No se pudo organizar el Stage", "inProgress": "Organizando el Stage", "other": "Organizando el Stage", "stopped": "Se dejó de organizar el Stage" }]],
   "0731381700c575e7": [["status", "select", { "completed": "Cerró parte del Stage", "declined": "Se rechazó cerrar parte del Stage", "failed": "No se pudo cerrar parte del Stage", "inProgress": "Cerrando parte del Stage", "other": "Cerrando parte del Stage", "stopped": "Se dejó de cerrar parte del Stage" }]],
   "4a0da3e8c61e3589": [["status", "select", { "completed": "Leyó el Stage", "declined": "Se rechazó leer el Stage", "failed": "No se pudo leer el Stage", "inProgress": "Leyendo el Stage", "other": "Leyendo el Stage", "stopped": "Se dejó de leer el Stage" }]],
+  "cbe23271d5b8843d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Cambió el hilo de la llamada de voz",
+        "declined": "Se rechazó cambiar el hilo de la llamada de voz",
+        "failed": "No se pudo cambiar el hilo de la llamada de voz",
+        "inProgress": "Cambiando el hilo de la llamada de voz",
+        "other": "Cambiando el hilo de la llamada de voz",
+        "stopped": "Se dejó de cambiar el hilo de la llamada de voz"
+      }
+    ]
+  ],
+  "8ed0c33a1daa968b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Actualizó el contexto de la llamada de voz",
+        "declined": "Se rechazó actualizar el contexto de la llamada de voz",
+        "failed": "No se pudo actualizar el contexto de la llamada de voz",
+        "inProgress": "Actualizando el contexto de la llamada de voz",
+        "other": "Actualizando el contexto de la llamada de voz",
+        "stopped": "Se dejó de actualizar el contexto de la llamada de voz"
+      }
+    ]
+  ],
   "2a97245638df3df5": [
     ["status", "select", { "completed": "Renderizó una página HTML", "declined": "Se rechazó renderizar una página HTML", "failed": "No se pudo renderizar una página HTML", "inProgress": "Renderizando una página HTML", "other": "Renderizando una página HTML", "stopped": "Se dejó de renderizar una página HTML" }]
   ],

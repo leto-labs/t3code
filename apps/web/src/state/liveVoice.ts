@@ -16,6 +16,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
+import type { AnyRouter } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useSyncExternalStore } from "react";
@@ -25,6 +26,7 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { createLiveVoicePeer, sampleLevel } from "../speech/liveVoicePeer";
+import { buildThreadRouteParams } from "../threadRoutes";
 import type { ChatMessage } from "../types";
 import { environmentPresentations } from "./presentation";
 
@@ -125,6 +127,17 @@ const platform: LiveVoicePlatform<MediaStream> = {
 
 /** Calls live here, not in a view, so they continue across navigation. */
 export const liveVoiceCalls = createLiveVoiceRegistry(platform);
+
+/** Shows the thread a call has moved to, wherever this client is by then. */
+export function startLiveVoiceNavigation(router: AnyRouter): void {
+  liveVoiceCalls.subscribeMoves(({ show, ...target }) => {
+    if (!show) return;
+    void router.navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(target),
+    });
+  });
+}
 
 const reportStartFailure = async (error: unknown) => {
   if (error instanceof DOMException && error.name === "AbortError") return;

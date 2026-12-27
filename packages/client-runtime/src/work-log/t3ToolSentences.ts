@@ -2026,6 +2026,40 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Switch\nSwitching\nSwitched\nthe voice call's thread",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Switching the voice call's thread",
+            completed: "Switched the voice call's thread",
+            failed: "Failed to switch the voice call's thread",
+            declined: "Declined to switch the voice call's thread",
+            stopped: "Stopped switching the voice call's thread",
+            other: "Switching the voice call's thread",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Refresh\nRefreshing\nRefreshed\nthe voice call's context",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Refreshing the voice call's context",
+            completed: "Refreshed the voice call's context",
+            failed: "Failed to refresh the voice call's context",
+            declined: "Declined to refresh the voice call's context",
+            stopped: "Stopped refreshing the voice call's context",
+            other: "Refreshing the voice call's context",
+          },
+        )}`,
+    },
+  ],
+  [
     "Render\nRendering\nRendered\nan HTML page",
     {
       detail: ({ status }: { status: string }) =>

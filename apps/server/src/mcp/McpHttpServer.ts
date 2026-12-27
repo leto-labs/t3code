@@ -131,6 +131,8 @@ import {
   DeviceStandardToolkit,
 } from "./toolkits/device/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
+import * as LiveVoiceHandlers from "./toolkits/liveVoice/handlers.ts";
+import { LiveVoiceToolkit } from "./toolkits/liveVoice/tools.ts";
 import * as StageHandlers from "./toolkits/stage/handlers.ts";
 import * as StageService from "../stage/StageService.ts";
 import {
@@ -1703,6 +1705,8 @@ export const layerStageToolkit = Layer.merge(
   imageToolRegistration(registerStageScreenshot(), StageHandlers.layerScreenshot),
 );
 
+const layerLiveVoiceToolkit = servedToolkitRegistration(LiveVoiceToolkit, LiveVoiceHandlers.layer);
+
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -1862,6 +1866,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerStageToolkit,
+  layerLiveVoiceToolkit,
   layerMessageToolkit,
 );
 

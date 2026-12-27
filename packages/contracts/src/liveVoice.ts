@@ -55,7 +55,10 @@ export const LiveVoiceStartInput = Schema.Struct({
   /** Overrides the environment's realtime model for this call. */
   model: Schema.optional(TrimmedNonEmptyString),
   handoffConfig: Schema.optional(LiveVoiceHandoffConfig),
-  /** The dropped call this one goes on with. The server then replaces no other client's call. */
+  /**
+   * The dropped call this one goes on with, on the thread that call had moved to if the client
+   * missed it. The server then replaces no other client's call.
+   */
   rejoinOf: Schema.optional(TrimmedNonEmptyString),
 });
 export type LiveVoiceStartInput = typeof LiveVoiceStartInput.Type;
@@ -85,6 +88,51 @@ export type LiveVoiceSendTextInput = typeof LiveVoiceSendTextInput.Type;
 
 export const LiveVoiceSendTextResult = Schema.Struct({ messageId: MessageId });
 export type LiveVoiceSendTextResult = typeof LiveVoiceSendTextResult.Type;
+
+/** A thread a call is about, or could be, as the call names it aloud. */
+export const LiveVoiceThread = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  /** Null when the project was removed. */
+  project: Schema.NullOr(Schema.String),
+});
+export type LiveVoiceThread = typeof LiveVoiceThread.Type;
+
+/** Moves a live call to another thread of the environment. Takes exactly one way to name it. */
+export const LiveVoiceSwitchThreadInput = Schema.Struct({
+  /** The thread the client knows the call on. The id finds the call wherever it is by now. */
+  threadId: ThreadId,
+  callId: TrimmedNonEmptyString,
+  toThreadId: Schema.optional(ThreadId),
+  /** Words from the thread's title or its project's name, as someone would say them. */
+  query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+});
+export type LiveVoiceSwitchThreadInput = typeof LiveVoiceSwitchThreadInput.Type;
+
+export const LiveVoiceSwitchThreadResult = Schema.Struct({
+  /** Only "switched" moved the call. */
+  status: Schema.Literals(["switched", "already-there", "ambiguous", "not-found"]),
+  /** The thread the call is on now. Absent when nothing was chosen. */
+  thread: Schema.optional(LiveVoiceThread),
+  /** With "ambiguous": the best matches, for the user to choose from. */
+  candidates: Schema.optional(Schema.Array(LiveVoiceThread)),
+  /** With "switched": whether Codex confirmed that the call knows the new thread's context. */
+  contextUpdated: Schema.optional(Schema.Boolean),
+});
+export type LiveVoiceSwitchThreadResult = typeof LiveVoiceSwitchThreadResult.Type;
+
+/** Gives a live call a new snapshot of its thread and Stage. */
+export const LiveVoiceRefreshContextInput = Schema.Struct({
+  threadId: ThreadId,
+  callId: TrimmedNonEmptyString,
+});
+export type LiveVoiceRefreshContextInput = typeof LiveVoiceRefreshContextInput.Type;
+
+export const LiveVoiceRefreshContextResult = Schema.Struct({
+  thread: LiveVoiceThread,
+  contextUpdated: Schema.Boolean,
+});
+export type LiveVoiceRefreshContextResult = typeof LiveVoiceRefreshContextResult.Type;
 
 export const LiveVoiceStartResult = Schema.Struct({
   callId: TrimmedNonEmptyString,
@@ -139,6 +187,13 @@ export const LiveVoiceEvent = Schema.Union([
     error: Schema.optional(Schema.String),
     /** With "closed": the connection or Codex ended the call, so its client can offer to rejoin. */
     dropped: Schema.optional(Schema.Boolean),
+  }),
+  /** The same call goes on, on another thread. Its later events name that one. */
+  Schema.Struct({
+    type: Schema.Literal("switched"),
+    threadId: ThreadId,
+    callId: TrimmedNonEmptyString,
+    fromThreadId: ThreadId,
   }),
   Schema.Struct({
     type: Schema.Literal("handoff"),

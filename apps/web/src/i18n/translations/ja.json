@@ -352,6 +352,8 @@
   "f200311dec130fc5": [["count", "plural", { "other": ["Stage を ", ["count"], " 回変更しようとしました"] }]],
   "9878ee867a6031f3": [["count", "plural", { "other": ["Stage を ", ["count"], " 回読み取りました"] }]],
   "a771f0261ca8e7d5": [["count", "plural", { "other": ["Stage を ", ["count"], " 回読み取ろうとしました"] }]],
+  "09fa91621038c44e": [["count", "plural", { "other": ["音声通話を ", ["count"], " 回更新しました"] }]],
+  "08a0da8e64a3e109": [["count", "plural", { "other": ["音声通話の更新を ", ["count"], " 回試みました"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "other": [["count"], " 件のメッセージを送信しました"] }]],
   "d614e1263207ab30": [["count", "plural", { "other": [["count"], " 件のメッセージを送信しようとしました"] }]],
   "8c1d2bab52241228": [["count", "plural", { "other": ["スレッドを ", ["count"], " 回一覧表示しました"] }]],
@@ -2268,6 +2270,34 @@
     ["status", "select", { "completed": "Stage の一部を閉じました", "declined": "Stage の一部を閉じる操作は拒否されました", "failed": "Stage の一部を閉じられませんでした", "inProgress": "Stage の一部を閉じています", "other": "Stage の一部を閉じています", "stopped": "Stage の一部を閉じる操作を中止しました" }]
   ],
   "4a0da3e8c61e3589": [["status", "select", { "completed": "Stage を読み取りました", "declined": "Stage の読み取りは拒否されました", "failed": "Stage を読み取れませんでした", "inProgress": "Stage を読み取っています", "other": "Stage を読み取っています", "stopped": "Stage の読み取りを中止しました" }]],
+  "cbe23271d5b8843d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "音声通話のスレッドを切り替えました",
+        "declined": "音声通話のスレッドの切り替えは拒否されました",
+        "failed": "音声通話のスレッドを切り替えられませんでした",
+        "inProgress": "音声通話のスレッドを切り替えています",
+        "other": "音声通話のスレッドを切り替えています",
+        "stopped": "音声通話のスレッドの切り替えを中止しました"
+      }
+    ]
+  ],
+  "8ed0c33a1daa968b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "音声通話のコンテキストを更新しました",
+        "declined": "音声通話のコンテキストの更新は拒否されました",
+        "failed": "音声通話のコンテキストを更新できませんでした",
+        "inProgress": "音声通話のコンテキストを更新しています",
+        "other": "音声通話のコンテキストを更新しています",
+        "stopped": "音声通話のコンテキストの更新を中止しました"
+      }
+    ]
+  ],
   "2a97245638df3df5": [
     [
       "status",

@@ -10967,7 +10967,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 // brings back what the user cleared or undid in T3.
                 includeStartupContext: false,
                 realtimeStartInstructions:
-                  "Use the client delegation handoff for any request that needs real work, facts, files, tools, or subagents. Keep small talk in voice. The T3 application executes delegated work and returns the result.",
+                  "Use the client delegation handoff for any request that needs real work, facts, files, tools, or subagents, that moves this call to another thread or project, or that refreshes its context. Keep small talk in voice. The T3 application executes delegated work and returns the result.",
                 ...(startInput.initialItems === undefined || startInput.initialItems.length === 0
                   ? {}
                   : { initialItems: startInput.initialItems }),

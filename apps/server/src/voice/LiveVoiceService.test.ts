@@ -53,6 +53,7 @@ import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
@@ -121,6 +122,8 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
       | "reads late",
     /** Runs once, right after the call's start has read the thread's recent messages. */
     afterHistoryRead: undefined as Effect.Effect<void> | undefined,
+    /** Runs once, before a typed message is given to the call. */
+    beforeTyped: undefined as Effect.Effect<void> | undefined,
     beforeDispatch: Effect.void,
     /** Fails reads of a single steer's row until `failed` reaches `until`. */
     steerReads: { failed: 0, until: 0 },
@@ -128,6 +131,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
   const steered = yield* Queue.unbounded<string>();
   const steers: Array<ProviderAdapter.ProviderAdapterSteerInput> = [];
   const lateSteer = yield* Deferred.make<void>();
+  const unloaded: Array<ProviderSessionId | null> = [];
   const opened: Array<ProviderAdapter.ProviderAdapterOpenSessionInput> = [];
   const starts: Array<Parameters<ProviderAdapter.ProviderAdapterRealtime["start"]>[0]> = [];
   const appended = yield* Queue.unbounded<{
@@ -229,7 +233,10 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
                     ),
                   ),
                 applyThreadTitle: () => Effect.void,
-                unloadThread: () => Effect.void,
+                unloadThread: ({ providerThread }) =>
+                  Effect.sync(() => {
+                    unloaded.push(providerThread.providerSessionId);
+                  }),
                 interruptTurn: ({ providerThread, providerTurnId }) =>
                   Effect.andThen(
                     Effect.forEach(held.get(providerTurnId) ?? [], Fiber.interrupt, {
@@ -305,7 +312,11 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
                     turn.message.text.endsWith(text),
                   );
                   const replies = script.replies.get(prompt ?? "") ?? [{ text: "The tests pass." }];
-                  const scope = { threadId, runId: turn.runId, nodeId: turn.rootNodeId };
+                  const scope = {
+                    threadId: turn.threadId,
+                    runId: turn.runId,
+                    nodeId: turn.rootNodeId,
+                  };
                   const terminal = {
                     type: "turn.terminal",
                     driver: runtime.driver,
@@ -440,7 +451,14 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
               sendToThread: (input) =>
                 script.beforeDispatch.pipe(Effect.andThen(threads.sendToThread(input))),
               getThreadRecords: (id, fields, filter) =>
-                threads.getThreadRecords(id, fields, filter).pipe(
+                Effect.suspend(() => {
+                  const hook = script.beforeTyped;
+                  if (hook === undefined || !filter?.messageIds?.[0]?.startsWith("voice:typed:"))
+                    return Effect.void;
+                  script.beforeTyped = undefined;
+                  return hook;
+                }).pipe(
+                  Effect.andThen(threads.getThreadRecords(id, fields, filter)),
                   Effect.tap(() => {
                     const hook = script.afterHistoryRead;
                     if (hook === undefined || filter?.recentMessageLimit === undefined)
@@ -509,6 +527,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
         ),
       ),
       Layer.provideMerge(HtmlRenderOwners.layer),
+      Layer.provideMerge(ProjectStore.layer),
       Layer.provideMerge(layerServerSettings),
       Layer.provideMerge(layerDatabase),
       Layer.provide(NodeCrypto.layer),
@@ -613,6 +632,57 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
     starts,
     appended,
     addMessage,
+    /** Adds another thread, in a project of that name. */
+    addThread: Effect.fnUntraced(function* (title: string, project: string) {
+      const id = ThreadId.make(`thread-${title}`);
+      const inProject = ProjectId.make(`project-${project}`);
+      const at = "2026-01-01T00:00:00.000Z";
+      yield* Context.get(runtime, ProjectStore.ProjectStoreV2)
+        .apply({
+          sequence: 1,
+          eventId: EventId.make(`project-${title}`),
+          aggregateKind: "project",
+          aggregateId: inProject,
+          occurredAt: at,
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "project.created",
+          payload: {
+            projectId: inProject,
+            title: project,
+            workspaceRoot: `/work/${project}`,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: at,
+            updatedAt: at,
+          },
+        })
+        .pipe(Effect.orDie);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create-${title}`),
+        threadId: id,
+        projectId: inProject,
+        title,
+        modelSelection: handoffConfig("codex", "full-access").modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      return id;
+    }),
+    unloaded,
+    drain: effectWorker.drain(),
+    /** What is said on a thread without a run. */
+    spokenOn: (id: ThreadId) =>
+      Effect.map(orchestrator.getThreadProjection(id), ({ messages }) =>
+        messages.filter(({ runId }) => runId === null).map(({ text }) => text),
+      ),
     script,
     effectOutbox,
     sql,
@@ -3079,4 +3149,412 @@ it.effect.each([
       1,
     );
   }).pipe(Effect.scoped),
+);
+
+const switchedTo = (id: ThreadId) => (event: LiveVoiceEvent) =>
+  event.type === "switched" && event.threadId === id;
+
+/** The snapshot a call was given, after checking that every piece says what it is. */
+const snapshotIn = (
+  told: ReadonlyArray<{ lane: string; role?: string | undefined; text: string }>,
+) => {
+  for (const [index, { lane, role, text }] of told.entries()) {
+    assert.deepEqual([lane, role], ["text", "developer"]);
+    assert.isAtMost(utf8Length(text), 500);
+    assert.isTrue(text.isWellFormed());
+    assert.include(text, `[Context only, ${index + 1}/${told.length}: do not read aloud`);
+  }
+  return told.map(({ text }) => text).join("\n");
+};
+
+it.effect("a call moves to a thread named aloud and goes on there without a new connection", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeHarness;
+    const { service, addThread, appended, ask, counts, emit, script, sent, speak } = harness;
+    const markets = yield* addThread("Markets RS", "markets-rs");
+    yield* addThread("Fix the fee table", "markets-rs");
+    // Long enough for several pieces, with characters a cut could split.
+    script.replies.set("Compare the venues", [{ text: "Fees differ. 直した🚀".repeat(60) }]);
+    script.replies.set("check the fees", [{ text: "The fees match." }]);
+    const { events } = yield* collect(service);
+    yield* service.start({ ...attempt, threadId: markets, offerSdp });
+    yield* ask("earlier", "Compare the venues", `native:codex:${markets}`);
+    yield* handoffResult(events);
+    yield* service.stop({ ...attempt, threadId: markets });
+    yield* harness.stage.show(markets, { kind: "diff" });
+
+    const release = yield* harness.holdTurns;
+    const { callId } = yield* service.start({
+      ...attempt,
+      offerSdp,
+      handoffConfig: handoffConfig("codex", "approval-required"),
+    });
+    const connected = { ...counts };
+    yield* speak("user", "Good morning");
+    yield* speak("assistant", "Good morning, what can I do?");
+    yield* ask("on-core", "Run the tests");
+    yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
+    // Someone goes on talking while the call moves.
+    const talking = { type: "transcript", threadId: nativeThreadId, role: "user" } as const;
+    yield* emit({ ...talking, text: "One more thing", done: false });
+    yield* takeUntil(events, (event) => event.type === "transcript" && !event.done);
+    yield* Queue.clear(appended);
+
+    assert.deepEqual(
+      yield* service.switchThread({ threadId, callId, query: "the markets RS thread" }),
+      {
+        status: "switched",
+        thread: { threadId: markets, title: "Markets RS", project: "markets-rs" },
+        contextUpdated: true,
+      },
+    );
+    yield* takeUntil(events, switchedTo(markets));
+    const snapshot = snapshotIn(yield* Queue.clear(appended));
+    for (const part of [
+      "“Markets RS”, project “markets-rs”",
+      "replaces what you knew of earlier threads",
+      "Request: Compare the venues",
+      "Answer: Fees differ.",
+      "Pane 1: the diff",
+    ])
+      assert.include(snapshot, part);
+    assert.notInclude(snapshot, "Good morning");
+
+    yield* release;
+    const [done] = (yield* takeUntil(
+      events,
+      (event) => event.type === "handoff" && event.done,
+    )).slice(-1);
+    assert.deepInclude(done, { type: "handoff", handoffId: "on-core", threadId: markets });
+    yield* emit({ ...talking, text: ", check the fees", done: false });
+    yield* emit({
+      type: "item",
+      threadId: nativeThreadId,
+      item: { type: "handoff_request", handoff_id: "on-markets", input_transcript: "the fees" },
+    });
+    yield* emit({ ...talking, text: "One more thing, check the fees", done: true });
+    assert.equal(yield* handoffResult(events), "The fees match.");
+    assert.deepEqual(
+      (yield* Queue.clear(appended)).map(({ lane, text }) => [lane, text]),
+      [
+        [
+          "speech",
+          "From the other thread “Voice call”, about the user's request “Run the tests”: The tests pass.",
+        ],
+        ["speech", "About the user's request “check the fees”: The fees match."],
+      ],
+    );
+    assert.deepEqual(
+      sent.map((turn) => [turn.threadId, turn.message.text, turn.appThread.runtimeMode]),
+      [
+        [markets, "Compare the venues", "full-access"],
+        [threadId, "Run the tests", "approval-required"],
+        // The settings picked for the other thread are not this one's.
+        [markets, "check the fees", "full-access"],
+      ],
+    );
+    assert.deepEqual(yield* harness.spokenOn(threadId), [
+      "Good morning",
+      "Good morning, what can I do?",
+      "One more thing",
+    ]);
+    assert.deepEqual(yield* harness.spokenOn(markets), []);
+
+    assert.deepEqual([counts.starts, counts.stops], [connected.starts, connected.stops]);
+    // A client that has not heard of the move ends the call as it knows it.
+    assert.deepEqual(yield* service.stop(attempt), { stopped: true });
+    assert.equal(counts.stops, connected.stops + 1);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a call that moved follows its new thread and outlives the one it left", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeHarness;
+    const { service, addThread, appended, finishSubagent, orchestrator, type } = harness;
+    const markets = yield* addThread("Markets RS", "markets-rs");
+    const { callId } = yield* service.start({ ...attempt, offerSdp });
+    const twice = service.switchThread({ threadId, callId, toThreadId: markets });
+    const results = yield* Effect.all([twice, twice], { concurrency: 2 });
+    assert.sameMembers(
+      results.map(({ status }) => status),
+      ["switched", "already-there"],
+    );
+    snapshotIn(yield* Queue.clear(appended));
+    yield* type("Format the code");
+    yield* finishSubagent("late-subagent");
+    yield* orchestrator.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make("archive"),
+      threadId,
+    });
+    yield* harness.drain;
+    yield* TestClock.adjust("3 minutes");
+    assert.isTrue(yield* harness.sessions.isLive(voiceSessionId));
+    assert.notInclude(harness.unloaded, voiceSessionId);
+    assert.lengthOf(yield* Queue.clear(appended), 0);
+    yield* service.sendText({ threadId: markets, text: "Still there?" });
+    assert.deepEqual(yield* harness.spokenOn(markets), ["Still there?"]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a call stays where it is unless one free thread is meant", () =>
+  Effect.gen(function* () {
+    const { service, addThread, appended, orchestrator } = yield* makeHarness;
+    const fees = yield* addThread("Fix the fee table", "markets-rs");
+    const venues = yield* addThread("Compare venues", "markets-rs");
+    const old = yield* addThread("Archived work", "markets-rs");
+    yield* orchestrator.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make("archive"),
+      threadId: old,
+    });
+    const { callId } = yield* service.start({ ...attempt, offerSdp });
+    yield* service.start({ ...secondAttempt, threadId: venues, offerSdp });
+    yield* Queue.clear(appended);
+    const ambiguous = yield* service.switchThread({ threadId, callId, query: "Markets RS" });
+    assert.equal(ambiguous.status, "ambiguous");
+    assert.sameMembers(ambiguous.candidates?.map((thread) => thread.threadId) ?? [], [
+      fees,
+      venues,
+    ]);
+    for (const target of [{ query: "archived work" }, { toThreadId: old }])
+      assert.deepEqual(yield* service.switchThread({ threadId, callId, ...target }), {
+        status: "not-found",
+      });
+    assert.equal(
+      (yield* service.switchThread({ threadId, callId, query: "voice call" })).status,
+      "already-there",
+    );
+    assert.match(
+      (yield* Effect.flip(service.switchThread({ threadId, callId, toThreadId: venues }))).message,
+      /call of its own/,
+    );
+    assert.match(
+      (yield* Effect.flip(service.switchThread({ threadId, callId: "ended", toThreadId: venues })))
+        .message,
+      /no live call/,
+    );
+    assert.lengthOf(yield* Queue.clear(appended), 0);
+    const { snapshot } = yield* collect(service);
+    assert.sameMembers(
+      snapshot.type === "snapshot" ? snapshot.calls.map((call) => call.threadId) : [],
+      [threadId, venues],
+    );
+  }).pipe(Effect.scoped),
+);
+
+it.effect("tells a call anew what its thread is about, and says when Codex did not take it", () =>
+  Effect.gen(function* () {
+    const { service, appended, realtime, stage, type } = yield* makeHarness;
+    const { callId } = yield* service.start({ ...attempt, offerSdp });
+    yield* type("Run the tests");
+    yield* Queue.take(appended);
+    yield* stage.show(threadId, { kind: "diff" });
+    const thread = { threadId, title: "Voice call", project: null };
+    assert.deepEqual(yield* service.refreshContext({ threadId, callId }), {
+      thread,
+      contextUpdated: true,
+    });
+    const snapshot = snapshotIn(yield* Queue.clear(appended));
+    assert.include(snapshot, "Fresh snapshot of the active thread: “Voice call”");
+    assert.include(snapshot, "Answer: The tests pass.");
+    assert.include(snapshot, "Pane 1: the diff");
+    realtime.appendText = () => Effect.fail(codexError("too long"));
+    assert.deepEqual(yield* service.refreshContext({ threadId, callId }), {
+      thread,
+      contextUpdated: false,
+    });
+  }).pipe(Effect.scoped),
+);
+
+/** The threads that have a call, with its id. */
+const callsIn = (snapshot: LiveVoiceEvent) =>
+  snapshot.type === "snapshot" ? snapshot.calls.map((call) => [call.threadId, call.callId]) : [];
+
+it.effect("a typed message that waited while the call moved is not said on the new thread", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeHarness;
+    const { service, addThread, appended, script, spokenOn } = harness;
+    const markets = yield* addThread("Markets RS", "markets-rs");
+    const { callId } = yield* service.start({ ...attempt, offerSdp });
+    script.beforeTyped = service
+      .switchThread({ threadId, callId, toThreadId: markets })
+      .pipe(Effect.orDie, Effect.asVoid);
+    const refused = yield* Effect.flip(service.sendText({ threadId, text: "Use port 4000" }));
+    assert.match(refused.message, /moved to another thread/);
+    snapshotIn(yield* Queue.clear(appended));
+    assert.deepEqual(yield* spokenOn(threadId), []);
+    assert.deepEqual(yield* spokenOn(markets), []);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a turn moves the call that asked for it, never a newer one on its thread", () =>
+  Effect.gen(function* () {
+    const { service, addThread, ask, holdTurns, orchestrator } = yield* makeHarness;
+    const markets = yield* addThread("Markets RS", "markets-rs");
+    const venues = yield* addThread("Compare venues", "markets-rs");
+    const { events } = yield* collect(service);
+    const release = yield* holdTurns;
+    const first = yield* service.start({ ...attempt, offerSdp });
+    yield* ask("on-core", "Switch to the venues");
+    yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    const runId = runs[0]!.id;
+    yield* service.switchThread({ threadId, callId: first.callId, toThreadId: markets });
+    const second = yield* service.start({ ...secondAttempt, offerSdp });
+
+    assert.equal(
+      (yield* service.switchThread({ threadId, runId, toThreadId: venues })).status,
+      "switched",
+    );
+    assert.sameDeepMembers(callsIn((yield* collect(service)).snapshot), [
+      [venues, first.callId],
+      [threadId, second.callId],
+    ]);
+    // Without the call that asked, there is nothing for the turn to move.
+    yield* service.stop(attempt);
+    yield* Effect.flip(service.switchThread({ threadId, runId, toThreadId: markets }));
+    yield* Effect.flip(service.refreshContext({ threadId, runId }));
+    assert.deepEqual(callsIn((yield* collect(service)).snapshot), [[threadId, second.callId]]);
+    yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["is still up", "has closed"] as const)(
+  "a client that missed the move rejoins where its call went when that call %s",
+  (state) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const { service, addThread, appended, ask, counts, emit, orchestrator } = harness;
+      const markets = yield* addThread("Markets RS", "markets-rs");
+      const { events } = yield* collect(service);
+      const release = yield* harness.holdTurns;
+      const first = yield* service.start({ ...attempt, offerSdp });
+      yield* ask("on-core", "Run the tests");
+      yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
+      yield* service.switchThread({ threadId, callId: first.callId, toThreadId: markets });
+      if (state === "has closed") {
+        yield* TestClock.adjust("40 minutes");
+        yield* emit({ type: "closed", threadId: nativeThreadId, reason: "transport_closed" });
+        yield* takeUntil(events, (event) => event.type === "status" && event.status === "closed");
+      }
+      yield* Queue.clear(appended);
+      const second = yield* service.start({
+        ...secondAttempt,
+        offerSdp,
+        rejoinOf: first.callId,
+        handoffConfig: handoffConfig("claude", "approval-required"),
+      });
+      assert.deepEqual(callsIn((yield* collect(service)).snapshot), [[markets, second.callId]]);
+      assert.equal(counts.stops, state === "is still up" ? 1 : 0);
+      // What the lost call was waiting for is still said, and the other thread's settings stay there.
+      if (state === "is still up") {
+        yield* release;
+        assert.match((yield* Queue.take(appended)).text, /^From the other thread “Voice call”/);
+      }
+      yield* ask("on-markets", "Check the fees", `native:codex:${markets}`);
+      yield* takeUntil(
+        events,
+        (event) =>
+          event.type === "handoff" && event.handoffId === "on-markets" && event.phase === "working",
+      );
+      const { runs, thread } = yield* orchestrator.getThreadProjection(markets);
+      assert.deepEqual(
+        [...runs.map((run) => run.modelSelection.instanceId as string), thread.runtimeMode],
+        ["codex", "full-access"],
+      );
+    }).pipe(Effect.scoped),
+);
+
+it.effect("a call does not move to a thread archived while its context is read", () =>
+  Effect.gen(function* () {
+    const { service, addThread, appended, orchestrator, script } = yield* makeHarness;
+    const markets = yield* addThread("Markets RS", "markets-rs");
+    const { callId } = yield* service.start({ ...attempt, offerSdp });
+    script.afterHistoryRead = orchestrator
+      .dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive"),
+        threadId: markets,
+      })
+      .pipe(Effect.orDie, Effect.asVoid);
+    const refused = yield* Effect.flip(
+      service.switchThread({ threadId, callId, toThreadId: markets }),
+    );
+    assert.match(refused.message, /archived/);
+    assert.lengthOf(yield* Queue.clear(appended), 0);
+    assert.deepEqual(callsIn((yield* collect(service)).snapshot), [[threadId, callId]]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a turn an ended call asked for has no say over the call that follows it", () =>
+  Effect.gen(function* () {
+    const { service, addThread, appended, ask, holdTurns, orchestrator } = yield* makeHarness;
+    const markets = yield* addThread("Markets RS", "markets-rs");
+    const { events } = yield* collect(service);
+    const release = yield* holdTurns;
+    yield* service.start({ ...attempt, offerSdp });
+    yield* ask("on-core", "Run the tests");
+    yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
+    yield* service.stop(attempt);
+    const second = yield* service.start({ ...secondAttempt, offerSdp });
+    const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+    yield* Effect.flip(service.switchThread({ threadId, runId, toThreadId: markets }));
+    yield* Effect.flip(service.refreshContext({ threadId, runId }));
+    assert.deepEqual(callsIn((yield* collect(service)).snapshot), [[threadId, second.callId]]);
+    assert.lengthOf(yield* Queue.clear(appended), 0);
+    // It still says what the turn comes to.
+    yield* release;
+    assert.include((yield* Queue.take(appended)).text, "The tests pass.");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a turn that one call asked for twice still moves that call", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeHarness;
+    const { service, addThread, ask, holdTurns, orchestrator, steered, type } = harness;
+    const markets = yield* addThread("Markets RS", "markets-rs");
+    const release = yield* holdTurns;
+    const { callId } = yield* service.start({ ...attempt, offerSdp });
+    yield* type("Format the code", "running");
+    yield* ask("first", "Run the tests");
+    yield* Queue.take(steered);
+    yield* ask("second", "Switch to Markets RS");
+    yield* Queue.take(steered);
+    const { runs, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+    const runId = runs[0]!.id;
+    assert.lengthOf(
+      turnItems.filter((item) => item.type === "user_message" && item.runId === runId),
+      3,
+    );
+    yield* service.switchThread({ threadId, runId, toThreadId: markets });
+    assert.deepEqual(callsIn((yield* collect(service)).snapshot), [[markets, callId]]);
+    yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["its own recovery", "another device"] as const)(
+  "never rejoins on the thread a call left while %s is on the one it went to",
+  (occupant) =>
+    Effect.gen(function* () {
+      const { service, addThread, emit } = yield* makeHarness;
+      const markets = yield* addThread("Markets RS", "markets-rs");
+      const { events } = yield* collect(service);
+      const lost = yield* service.start({ ...attempt, offerSdp });
+      yield* service.switchThread({ threadId, callId: lost.callId, toThreadId: markets });
+      yield* emit({ type: "closed", threadId: nativeThreadId, reason: "transport_closed" });
+      yield* takeUntil(events, (event) => event.type === "status" && event.status === "closed");
+      const rejoin = { threadId, offerSdp, rejoinOf: lost.callId };
+      const current = yield* service.start(
+        occupant === "another device"
+          ? { ...secondAttempt, threadId: markets, offerSdp }
+          : { ...secondAttempt, ...rejoin },
+      );
+      // The client's own recovery stays known however long it lasts.
+      if (occupant === "its own recovery") yield* TestClock.adjust("40 minutes");
+      const attemptId = "0b6f3f0e-4a43-4a7c-8a51-6b1c3c1f7f10";
+      const refused = yield* Effect.flip(service.start({ ...rejoin, attemptId }));
+      assert.match(refused.message, /on a call on another device/);
+      assert.deepEqual(callsIn((yield* collect(service)).snapshot), [[markets, current.callId]]);
+    }).pipe(Effect.scoped),
 );
