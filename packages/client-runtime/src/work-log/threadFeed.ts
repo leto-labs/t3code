@@ -8,7 +8,8 @@ import {
   type TurnFoldReplyEntry,
 } from "../turnFoldReplies.ts";
 import {
-  turnItemIsWithdrawnReply,
+  repeatedVoicePromptIds,
+  turnItemIsWithdrawnMessage,
   turnItemIsWorkspacePreparation,
 } from "../state/turnItemPresentation.ts";
 import { formatSubagentDisplayTitle, subagentGroupSummary } from "../state/subagentDisplay.ts";
@@ -3391,6 +3392,7 @@ interface ThreadFeedBuild {
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode> | undefined;
   readonly foldedAnswerRunIdByMessageId: ReadonlyMap<string, RunId | null>;
   readonly delegatedChildrenByRun: ReadonlyMap<RunId, ReadonlySet<string>>;
+  readonly repeatedPromptIds: ReadonlySet<string>;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   /** Grouping is empty before `row`: the rows before it produced `feed.slice(0, feedLength)`. */
   readonly restarts: ReadonlyArray<{ readonly row: number; readonly feedLength: number }>;
@@ -3514,6 +3516,7 @@ export function buildThreadFeed(
   // An answer that started a later run stays a normal message at that run's position.
   const foldedAnswerRunIdByMessageId = new Map<string, RunId | null>();
   const delegatedChildrenByRun = new Map<RunId, Set<string>>();
+  const repeatedPromptIds = repeatedVoicePromptIds(visibleTurnItems);
   // A stopped compaction's own row already says it stopped. A `/compact` run stopped
   // before its provider started has no such row, so it keeps the interrupted one.
   const compactPromptRunIds = new Set<RunId>();
@@ -3546,7 +3549,8 @@ export function buildThreadFeed(
     previous.attempts === options?.attempts &&
     previous.nodes === options?.nodes &&
     mapsEqual(previous.foldedAnswerRunIdByMessageId, foldedAnswerRunIdByMessageId) &&
-    setMapsEqual(previous.delegatedChildrenByRun, delegatedChildrenByRun)
+    setMapsEqual(previous.delegatedChildrenByRun, delegatedChildrenByRun) &&
+    setsEqual(previous.repeatedPromptIds, repeatedPromptIds)
   ) {
     const firstChanged =
       getProjectionArrayReplacementIndex(previous.rows, visibleTurnItems) ??
@@ -3569,7 +3573,7 @@ export function buildThreadFeed(
     const item = row.item;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork && !row.workAnchorId) continue;
     if (item.type === "todo_list" || item.type === "checkpoint") continue;
-    if (turnItemIsWithdrawnReply(item)) continue;
+    if (turnItemIsWithdrawnMessage(item) || repeatedPromptIds.has(item.id)) continue;
     if (
       item.type === "user_message" &&
       item.inputIntent === "queued_turn" &&
@@ -3786,6 +3790,7 @@ export function buildThreadFeed(
             nodes: options?.nodes,
             foldedAnswerRunIdByMessageId,
             delegatedChildrenByRun,
+            repeatedPromptIds,
             feed,
             restarts,
           };

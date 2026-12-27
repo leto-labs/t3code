@@ -7,6 +7,9 @@ import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import type { ComposerAttachmentInsertion } from "@t3tools/client-runtime/composer-editor/attachment-insertion";
+import type { LiveVoiceTarget } from "@t3tools/client-runtime/live-voice";
+import { liveVoiceAccountAvailability } from "@t3tools/client-runtime/live-voice-accounts";
+import { isLiveVoiceDraft } from "@t3tools/client-runtime/live-voice-draft";
 import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { isPreviewFocused } from "../../lib/previewFocus";
@@ -77,6 +80,20 @@ import type {
   IndirectUploadRoute,
 } from "@t3tools/client-runtime/connection";
 import {
+  LiveVoiceCallControls,
+  LiveVoicePill,
+  LiveVoiceRejoinControls,
+  LiveVoiceStartButton,
+  useLiveVoiceHandoffConfig,
+} from "./LiveVoiceControls";
+import {
+  liveVoiceCalls,
+  liveVoiceErrorMessage,
+  useLiveVoiceBlocksRecording,
+  useLiveVoiceCall,
+  useLiveVoiceDropped,
+} from "../../state/liveVoice";
+import {
   executeAtomQuery,
   isAtomCommandInterrupted,
   settlePromise,
@@ -120,7 +137,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
+import { getMessages, msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { createPortal, flushSync } from "react-dom";
 import {
   clampCollapsedComposerCursor,
@@ -332,7 +349,12 @@ import { useManagedPolicy } from "../../state/managedPolicy";
 import { hasProviderSetup } from "./ProviderStatusBanner";
 import { type AppModelOption, getAppModelOptionsForInstance } from "../../modelSelection";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
-import { isVideoAttachment, type SessionPhase, type Thread } from "../../types";
+import {
+  DEFAULT_INTERACTION_MODE,
+  isVideoAttachment,
+  type SessionPhase,
+  type Thread,
+} from "../../types";
 import {
   type ComposerPromptHistory,
   type ComposerPromptHistoryPosition,
@@ -540,6 +562,7 @@ export interface ChatComposerProps {
   activeThread: Thread | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
   readPromptHistory: () => ComposerPromptHistory;
+  isServerThread: boolean;
   forceExpandedOnMobile: boolean;
   projectSelectionRequired: boolean;
 
@@ -586,6 +609,8 @@ export interface ChatComposerProps {
   reportedModelSelection?: ModelSelection | null;
   activeProjectId: ProjectId | null;
   projectName?: string | undefined;
+  /** Creates a draft's thread the way its first message would, before a call starts. */
+  onEnsureLiveVoiceThread: () => Promise<void>;
 
   compactThreadUnavailable: boolean;
   compactDisabled: boolean;
@@ -772,6 +797,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeThread,
     activeThreadRuns,
     readPromptHistory,
+    isServerThread,
     forceExpandedOnMobile,
     projectSelectionRequired,
     phase,
@@ -798,6 +824,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     reportedModelSelection,
     activeProjectId,
     projectName,
+    onEnsureLiveVoiceThread,
     compactThreadUnavailable,
     compactDisabled,
     resolvedTheme,
@@ -2379,7 +2406,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const readComposerSnapshotStable = useStableCallback(readComposerSnapshot);
 
+  const liveVoiceBlocksRecording = useLiveVoiceBlocksRecording();
   const dictationDisabled =
+    liveVoiceBlocksRecording ||
     !canOperateThread ||
     environmentUnavailable !== null ||
     projectSelectionRequired ||
@@ -2557,30 +2586,51 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const dictationLevelFloats =
     speechInput.state.phase === "recording" || speechInput.state.phase === "transcribing";
-  // The stack holds this form and the cards a parent renders above it, so the meter clears them all.
-  const [dictationPillHost, setDictationPillHost] = useState<HTMLElement | null>(null);
+  const liveVoiceThreadId = activeThread?.id ?? null;
+  const liveVoiceCall = useLiveVoiceCall(environmentId, liveVoiceThreadId);
+  const liveVoiceDropped = useLiveVoiceDropped(environmentId, liveVoiceThreadId);
+  const liveVoiceTarget =
+    liveVoiceCall !== null && liveVoiceThreadId !== null
+      ? { environmentId, threadId: liveVoiceThreadId }
+      : null;
+  // A call blocks dictation and the other way round, so one capsule is enough.
+  const voicePillFloats = dictationLevelFloats || liveVoiceTarget !== null;
+  // The stack holds this form and the cards a parent renders above it, so the pill clears them all.
+  const [voicePillHost, setVoicePillHost] = useState<HTMLElement | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- finds the composer stack a parent renders, in the DOM
   useLayoutEffect(() => {
-    setDictationPillHost(
-      dictationLevelFloats
+    setVoicePillHost(
+      voicePillFloats
         ? (composerFormRef.current?.closest<HTMLElement>('[data-chat-composer-stack="true"]') ??
             null)
         : null,
     );
-  }, [dictationLevelFloats]);
-  const dictationPill = dictationLevelFloats ? (
+  }, [voicePillFloats]);
+  const voicePill = voicePillFloats ? (
     <div
-      data-chat-composer-dictation-pill="true"
+      data-chat-composer-voice-pill="true"
       className={cn(
-        "pointer-events-none absolute inset-x-0 bottom-full z-20 flex justify-center",
+        "pointer-events-none absolute inset-x-0 bottom-full z-20 flex flex-wrap justify-center gap-2",
         // Both sit centered above the composer, so the pill moves above the button.
         props.scrollToEndShown && !composerSuggestionsVisible ? "mb-12" : "mb-2",
       )}
     >
-      <ComposerDictationLevelPill
-        ownerKey={questionAttachmentTarget ?? composerDraftTargetKey}
-        live={speechInput.state.phase === "recording"}
-      />
+      {dictationLevelFloats ? (
+        <ComposerDictationLevelPill
+          ownerKey={questionAttachmentTarget ?? composerDraftTargetKey}
+          live={speechInput.state.phase === "recording"}
+        />
+      ) : liveVoiceTarget !== null && liveVoiceCall !== null ? (
+        <LiveVoicePill
+          target={liveVoiceTarget}
+          call={liveVoiceCall}
+          account={
+            providerInstanceEntries.find(
+              ({ instanceId }) => instanceId === liveVoiceCall.providerInstanceId,
+            )?.displayName ?? null
+          }
+        />
+      ) : null}
     </div>
   ) : null;
   const speechDownload = speechInput.state.phase === "idle" ? (speechInput.download ?? null) : null;
@@ -3017,6 +3067,35 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       staysInThread: followsUp && (isFollowUpDraft(composerDraftTarget) || threadOwesWork()),
     };
   };
+  /** Whether a call is there to hear plain text, and nothing else in the thread is waiting for it. */
+  const callTakesText =
+    liveVoiceCall?.state === "active" &&
+    !activePendingProgress &&
+    !isComposerApprovalState &&
+    !isEditingQueuedMessage;
+  const sendsToCall =
+    callTakesText &&
+    canOperateThread &&
+    preparingComposerImages.length === 0 &&
+    isLiveVoiceDraft(prompt) &&
+    !composerDraftHasNonPromptContent(composerDraft);
+  const sendDraftToCall = (target: LiveVoiceTarget) => {
+    const text = promptRef.current;
+    applyPromptReplacement(0, text.length, "");
+    setComposerSubmissionError(null);
+    onTypingGuardSend();
+    liveVoiceCalls.sendText(target, text.trim()).catch(async (error: unknown) => {
+      // The words come back, unless something else has been typed since.
+      if (!composerDraftHasUserContent(getComposerDraft(composerDraftTarget)))
+        setComposerDraftPrompt(composerDraftTarget, text);
+      const resolve = await getMessages();
+      toastManager.add({
+        type: "error",
+        title: resolve(msg("The call did not get your message")),
+        description: liveVoiceErrorMessage(error, resolve),
+      });
+    });
+  };
   const submitComposer = (
     event?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -3162,6 +3241,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       event?.preventDefault();
       if (isSendBusy || environmentUnavailable !== null) return false;
       onResume();
+      return true;
+    }
+    // Read from the draft, not the last render: a key can land between the two.
+    const callWouldTake =
+      callTakesText &&
+      liveVoiceTarget !== null &&
+      isLiveVoiceDraft(promptRef.current) &&
+      !composerDraftHasNonPromptContent(getComposerDraft(composerDraftTarget)) &&
+      countPreparingComposerImages(attachmentTargetKey) === 0;
+    if (
+      callWouldTake &&
+      // There is no turn to queue behind or steer, so both ways to send mean the same.
+      (sendIntent === undefined || sendIntent === "foreground" || sendIntent === "alternate")
+    ) {
+      event?.preventDefault();
+      sendDraftToCall(liveVoiceTarget);
       return true;
     }
     const submission = submitComposerDraft({
@@ -5032,6 +5127,44 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onRemoveFile={removeComposerFileFromDraft}
       />
     ) : null;
+  const liveVoiceHandoffConfig = {
+    modelSelection: selectedModelSelection,
+    runtimeMode,
+    interactionMode: DEFAULT_INTERACTION_MODE,
+  };
+  useLiveVoiceHandoffConfig(liveVoiceTarget, liveVoiceHandoffConfig);
+  const liveVoiceAvailability = liveVoiceAccountAvailability(
+    providerStatuses,
+    settings,
+    activeProjectId,
+  );
+  const callUnavailableReason =
+    activeThread === undefined
+      ? gt`Choose a project before starting a call`
+      : !canOperateThread
+        ? gt`You can't start calls in this environment`
+        : liveVoiceAvailability !== "usable"
+          ? gt`Sign in to Codex in Settings to start a call`
+          : voiceInputActive || speechInput.busyElsewhere
+            ? gt`Finish the recording before starting a call`
+            : null;
+  const liveVoiceControl =
+    liveVoiceCall !== null && liveVoiceTarget !== null ? (
+      <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
+    ) : liveVoiceDropped && liveVoiceThreadId !== null ? (
+      <LiveVoiceRejoinControls
+        target={{ environmentId, threadId: liveVoiceThreadId }}
+        unavailableReason={callUnavailableReason}
+      />
+    ) : liveVoiceAvailability !== "unavailable" ? (
+      <LiveVoiceStartButton
+        environmentId={environmentId}
+        threadId={liveVoiceThreadId}
+        handoffConfig={liveVoiceHandoffConfig}
+        unavailableReason={callUnavailableReason}
+        onEnsureThread={isServerThread ? undefined : onEnsureLiveVoiceThread}
+      />
+    ) : null;
   const composerAttachButton =
     showComposerAttachAction && !speechInput.freezesEditor ? (
       <ComposerAttachButton
@@ -5125,11 +5258,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
-      {dictationPill === null || composerSuggestionsVisible ? null : dictationPillHost ? (
-        createPortal(dictationPill, dictationPillHost)
+      {voicePill === null || composerSuggestionsVisible ? null : voicePillHost ? (
+        createPortal(voicePill, voicePillHost)
       ) : (
-        // Zero height, so the composer and its banners keep their place under the floating meter.
-        <div className="relative">{dictationPill}</div>
+        // Zero height, so the composer and its banners keep their place under the floating pill.
+        <div className="relative">{voicePill}</div>
       )}
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
@@ -5329,7 +5462,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 open={composerSuggestionsVisible}
                 anchor={composerMenuAnchor}
               >
-                {dictationPill}
+                {voicePill}
                 <ComposerCommandMenu
                   listId={composerSuggestionListId}
                   composerFormRef={composerFormRef}
@@ -5571,6 +5704,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     isSendBusy={isSendBusy}
                     isSendHeld={composerSendHeld}
                     sendDisabledReason={primaryActionSendDisabledReason}
+                    sendsToCall={sendsToCall}
                     isEnvironmentUnavailable={primaryActionEnvironmentUnavailable}
                     isPreparingWorktree={isPreparingWorktree}
                     hasSendableContent={hasMessageToSend || voiceInputActive}
@@ -5587,7 +5721,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    {speechControls}
+                    {liveVoiceControl}
+                    {/* A call has the microphone, so its controls stand in for dictation's. */}
+                    {liveVoiceCall === null ? speechControls : null}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

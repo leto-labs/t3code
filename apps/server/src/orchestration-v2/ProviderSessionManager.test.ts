@@ -8,6 +8,7 @@ import {
   EventId,
   ProjectId,
   ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -40,6 +41,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpServer from "effect/http/HttpServer";
@@ -716,6 +718,8 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
 
 function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
+  /** Serves the same adapter under a second instance id. */
+  readonly alsoServes?: ProviderInstanceId;
   readonly adapterDriver?: ProviderDriverKind;
   readonly supportsClaimProcessEnvironment?: true;
   readonly claimKeyFile?: string;
@@ -852,11 +856,16 @@ function layerTest(input: {
       ...(input.closeEvent === undefined ? {} : { closeEvent: input.closeEvent }),
     }).pipe(
       Effect.map((adapter) =>
-        ProviderAdapterRegistry.layerSingle({
-          ...adapter,
-          ...(input.retired && { retired: Deferred.await(input.retired) }),
-          ...(input.superseded && { superseded: Deferred.await(input.superseded) }),
-        }),
+        ProviderAdapterRegistry.layerFromAdapters(
+          [adapter.instanceId, ...(input.alsoServes === undefined ? [] : [input.alsoServes])].map(
+            (instanceId) => ({
+              ...adapter,
+              instanceId,
+              ...(input.retired && { retired: Deferred.await(input.retired) }),
+              ...(input.superseded && { superseded: Deferred.await(input.superseded) }),
+            }),
+          ),
+        ),
       ),
     ),
   );
@@ -1262,6 +1271,40 @@ it.effect("otherWorkingThreads reads only the unfinished runs of threads sharing
         [working],
       );
     }).pipe(Effect.provide(Layer.merge(layerTest({ state }), layerTestDatabase)));
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 keeps an idle session open while it is held alive", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-keep-alive");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const hold = yield* Scope.make();
+      yield* manager
+        .keepAlive({
+          providerSessionId,
+          providerThreadId: ProviderThreadId.make("provider-thread-keep-alive"),
+          key: "live-voice",
+        })
+        .pipe(Scope.provide(hold));
+      yield* TestClock.adjust("2 seconds");
+      assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
+      yield* Scope.close(hold, Exit.void);
+      yield* TestClock.adjust("2 seconds");
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000 })));
   }),
 );
 
@@ -4586,4 +4629,95 @@ it.effect.each([
         ),
       );
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("ProviderSessionManagerV2 opens a turnless session beside the thread's own agent", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const otherInstance = ProviderInstanceId.make("codex-other");
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const registry = yield* McpSessionRegistry.McpSessionRegistry;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-turnless");
+      const own = ProviderSessionId.make("own-session");
+      const call = ProviderSessionId.make("call-session");
+      const openCall = manager.open({
+        threadId,
+        providerSessionId: call,
+        modelSelection: { ...modelSelection, instanceId: otherInstance },
+        runtimePolicy,
+        turnless: true,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      yield* manager.open({ threadId, providerSessionId: own, modelSelection, runtimePolicy });
+      const credential = yield* mcpSessions.read(threadId);
+      const isValid = registry
+        .resolve(credential!.authorizationHeader.replace(/^Bearer\s+/, ""))
+        .pipe(Effect.map((resolved) => resolved !== undefined));
+
+      // The running agent keeps the one bearer it was started with, before and after the call.
+      yield* openCall;
+      assert.isTrue(yield* isValid);
+      yield* manager.close(call);
+      assert.isTrue(yield* isValid);
+
+      // An open call does not keep a credential alive that only the agent used.
+      yield* openCall;
+      yield* manager.close(own);
+      assert.isFalse(yield* isValid);
+    }).pipe(Effect.scoped, Effect.provide(layerTest({ state, alsoServes: otherInstance })));
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 releases an idle turnless session beside a dev server", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const otherInstance = ProviderInstanceId.make("codex-other");
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const threadId = ThreadId.make("thread-provider-session-manager-turnless-idle");
+      const own = ProviderSessionId.make("own-session");
+      const call = ProviderSessionId.make("call-session");
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+        ],
+      });
+      // The agent's dev server keeps the agent's session, which may have started it, and no other.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* manager.open({ threadId, providerSessionId: own, modelSelection, runtimePolicy });
+          yield* manager.open({
+            threadId,
+            providerSessionId: call,
+            modelSelection: { ...modelSelection, instanceId: otherInstance },
+            runtimePolicy,
+            turnless: true,
+          });
+        }),
+      );
+      yield* TestClock.adjust("3 seconds");
+      assert.isFalse(yield* manager.isLive(call));
+      assert.isTrue(yield* manager.isLive(own));
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          alsoServes: otherInstance,
+          idleTimeoutMs: 1_000,
+          portDiscoveryLayer: PortScanner.layerTestWith({
+            hasAgentServerForThreads: () => Effect.succeed(true),
+          }),
+        }),
+      ),
+    );
+  }),
 );

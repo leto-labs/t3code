@@ -1,4 +1,6 @@
 import { ReadAloudSection } from "./ReadAloudSection";
+import { LiveVoiceSettings } from "../live-voice/LiveVoiceSettings";
+import { supportsLiveVoice } from "../live-voice/liveVoice";
 import { type M, msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
@@ -298,6 +300,7 @@ export function SettingsVoiceRouteScreen() {
             onValueChange={(dictationEnabled) => void savePreferences({ dictationEnabled })}
           />
         </SettingsSection>
+        {supportsLiveVoice ? <LiveVoiceSettings environments={environments} /> : null}
         <SettingsSection title={gt`Transcribe on`}>
           <ListChoiceRow
             label={gt`This device`}

@@ -1723,6 +1723,15 @@ export const ServerSettings = Schema.Struct({
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
   ),
+  liveVoiceEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** The Codex account or pool calls use. Null picks one, a Codex Auto pool first. */
+  liveVoiceProviderInstanceId: Schema.NullOr(ProviderInstanceId).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** The realtime model calls ask Codex for. Null leaves the choice to Codex. */
+  liveVoiceModel: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 
   projectSettingsOverrides: Schema.Record(
     ProjectId,
@@ -2525,6 +2534,9 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  liveVoiceEnabled: Schema.optionalKey(Schema.Boolean),
+  liveVoiceProviderInstanceId: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
+  liveVoiceModel: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(

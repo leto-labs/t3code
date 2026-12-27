@@ -1,0 +1,237 @@
+import * as Schema from "effect/Schema";
+
+import { MessageId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
+import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
+import type { ServerProvider } from "./server.ts";
+
+export class LiveVoiceRpcError extends Schema.TaggedError<LiveVoiceRpcError>()(
+  "LiveVoiceRpcError",
+  {
+    threadId: ThreadId,
+    message: Schema.String,
+  },
+) {}
+
+export const LiveVoiceAttemptInput = Schema.Struct({
+  threadId: ThreadId,
+  attemptId: Schema.String.check(Schema.isUUID()),
+});
+export type LiveVoiceAttemptInput = typeof LiveVoiceAttemptInput.Type;
+
+export const LiveVoiceStopInput = Schema.Struct({
+  ...LiveVoiceAttemptInput.fields,
+  /** Nobody ended the call: its audio failed, so the next call repeats what was just said. */
+  dropped: Schema.optional(Schema.Boolean),
+});
+export type LiveVoiceStopInput = typeof LiveVoiceStopInput.Type;
+
+/**
+ * The Codex account a call runs on. In a request it can also name a pool, and the server chooses
+ * when it is absent. Older servers do not say which one they chose.
+ */
+const LiveVoiceSeat = { providerInstanceId: Schema.optional(ProviderInstanceId) };
+
+export const LiveVoicePrepareInput = Schema.Struct({
+  ...LiveVoiceAttemptInput.fields,
+  ...LiveVoiceSeat,
+});
+export type LiveVoicePrepareInput = typeof LiveVoicePrepareInput.Type;
+
+/** Run settings for handoffs; the realtime conversation itself stays on Codex. */
+export const LiveVoiceHandoffConfig = Schema.Struct({
+  modelSelection: ModelSelection,
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+});
+export type LiveVoiceHandoffConfig = typeof LiveVoiceHandoffConfig.Type;
+
+export const LiveVoiceStartInput = Schema.Struct({
+  ...LiveVoicePrepareInput.fields,
+  // SDP is line-oriented and the provider's parser needs the final CRLF, so a
+  // trimming schema would corrupt the offer.
+  offerSdp: Schema.String.check(Schema.isNonEmpty()),
+  /** Overrides the environment's realtime model for this call. */
+  model: Schema.optional(TrimmedNonEmptyString),
+  handoffConfig: Schema.optional(LiveVoiceHandoffConfig),
+  /** The dropped call this one goes on with. The server then replaces no other client's call. */
+  rejoinOf: Schema.optional(TrimmedNonEmptyString),
+});
+export type LiveVoiceStartInput = typeof LiveVoiceStartInput.Type;
+
+/** Realtime models settings offer by name. Any other can be typed. */
+export const LIVE_VOICE_MODELS = ["gpt-live-1.2-codex"] as const;
+
+/** Whether settings show a requested model as typed rather than picked. */
+export const isCustomLiveVoiceModel = (model: string | null): boolean =>
+  model !== null && !LIVE_VOICE_MODELS.some((preset) => preset === model);
+
+/** Applies to the next handoff; a running handoff keeps the settings it started with. */
+export const LiveVoiceConfigureInput = Schema.Struct({
+  threadId: ThreadId,
+  handoffConfig: LiveVoiceHandoffConfig,
+});
+export type LiveVoiceConfigureInput = typeof LiveVoiceConfigureInput.Type;
+
+/** Text typed for the call itself, which it answers aloud. */
+export const LiveVoiceSendTextInput = Schema.Struct({
+  threadId: ThreadId,
+  text: TrimmedNonEmptyString,
+  /** The same for a message sent again, so it is saved and said once. */
+  attemptId: Schema.optional(Schema.String.check(Schema.isUUID())),
+});
+export type LiveVoiceSendTextInput = typeof LiveVoiceSendTextInput.Type;
+
+export const LiveVoiceSendTextResult = Schema.Struct({ messageId: MessageId });
+export type LiveVoiceSendTextResult = typeof LiveVoiceSendTextResult.Type;
+
+export const LiveVoiceStartResult = Schema.Struct({
+  callId: TrimmedNonEmptyString,
+  answerSdp: Schema.String,
+});
+export type LiveVoiceStartResult = typeof LiveVoiceStartResult.Type;
+
+export const LiveVoiceCallStatus = Schema.Literals(["starting", "active", "stopping", "closed"]);
+export type LiveVoiceCallStatus = typeof LiveVoiceCallStatus.Type;
+
+export const LiveVoiceHandoffPhase = Schema.Literals(["queued", "working", "done"]);
+export type LiveVoiceHandoffPhase = typeof LiveVoiceHandoffPhase.Type;
+
+const LiveVoiceHandoffFields = {
+  handoffId: TrimmedNonEmptyString,
+  /** A check-in reports finished background work that the call did not request. */
+  kind: Schema.Literals(["handoff", "checkin"]),
+  /**
+   * The result the call should speak, or what Codex did not confirm of it. Empty until then. Older
+   * servers put progress here.
+   */
+  text: Schema.String,
+  done: Schema.Boolean,
+  /** Absent from older servers and on check-ins, which arrive finished. */
+  phase: Schema.optional(LiveVoiceHandoffPhase),
+  /** The server gave all of this to the call, so a client that sends it too makes it speak twice. */
+  deliveredByServer: Schema.optional(Schema.Boolean),
+};
+
+export const LiveVoiceCallSnapshot = Schema.Struct({
+  threadId: ThreadId,
+  callId: TrimmedNonEmptyString,
+  status: LiveVoiceCallStatus,
+  ...LiveVoiceSeat,
+  /** Latest update per handoff, so a reconnecting client can still deliver results. */
+  handoffs: Schema.Array(Schema.Struct(LiveVoiceHandoffFields)),
+});
+export type LiveVoiceCallSnapshot = typeof LiveVoiceCallSnapshot.Type;
+
+/** The first event of every subscription is a snapshot of the environment's calls. */
+export const LiveVoiceEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("snapshot"),
+    calls: Schema.Array(LiveVoiceCallSnapshot),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("status"),
+    threadId: ThreadId,
+    callId: TrimmedNonEmptyString,
+    status: LiveVoiceCallStatus,
+    ...LiveVoiceSeat,
+    error: Schema.optional(Schema.String),
+    /** With "closed": the connection or Codex ended the call, so its client can offer to rejoin. */
+    dropped: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("handoff"),
+    threadId: ThreadId,
+    callId: TrimmedNonEmptyString,
+    ...LiveVoiceHandoffFields,
+  }),
+  /** Partial phrases are live only; a finished phrase names the row it was saved as. */
+  Schema.Struct({
+    type: Schema.Literal("transcript"),
+    threadId: ThreadId,
+    callId: TrimmedNonEmptyString,
+    role: Schema.Literals(["user", "assistant"]),
+    text: Schema.String,
+    done: Schema.Boolean,
+    messageId: Schema.optional(MessageId),
+  }),
+]);
+export type LiveVoiceEvent = typeof LiveVoiceEvent.Type;
+
+/** The voice saved in an account's ChatGPT settings. Calls on the account speak with it. */
+export const LiveVoiceSavedVoice = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+});
+export type LiveVoiceSavedVoice = typeof LiveVoiceSavedVoice.Type;
+
+export const LiveVoiceAccountVoice = Schema.Struct({
+  providerInstanceId: ProviderInstanceId,
+  /** With a `problem`, the last one T3 read, if any. */
+  voice: Schema.NullOr(LiveVoiceSavedVoice),
+  problem: Schema.optional(Schema.Literals(["signed-out", "unsupported", "unreachable"])),
+});
+export type LiveVoiceAccountVoice = typeof LiveVoiceAccountVoice.Type;
+
+export const LiveVoiceAccountVoicesInput = Schema.Struct({
+  /** Asks every account again instead of answering from a recent read. */
+  fresh: Schema.optional(Schema.Boolean),
+});
+export type LiveVoiceAccountVoicesInput = typeof LiveVoiceAccountVoicesInput.Type;
+
+/** Every enabled Codex account that can take a call. A pool is listed as its accounts. */
+export const LiveVoiceAccountVoicesResult = Schema.Struct({
+  accounts: Schema.Array(LiveVoiceAccountVoice),
+});
+export type LiveVoiceAccountVoicesResult = typeof LiveVoiceAccountVoicesResult.Type;
+
+/**
+ * Whether a Codex account can take a call, by its last status check. Before the first check an
+ * account reads as not installed with an unknown sign-in, so only a finished check rules one out.
+ */
+export function liveVoiceAccountReadiness(
+  account: Pick<ServerProvider, "auth" | "availability" | "installed" | "status">,
+): "ready" | "unchecked" | "unusable" {
+  if (
+    account.availability === "unavailable" ||
+    account.status === "disabled" ||
+    account.auth.status === "unauthenticated" ||
+    (account.status === "error" && !account.installed)
+  )
+    return "unusable";
+  return account.status === "ready" ||
+    (account.status === "warning" && account.auth.status === "authenticated")
+    ? "ready"
+    : "unchecked";
+}
+
+const SPEECH_ID_PREFIX = "voice:";
+const HANDOFF_ID_PREFIX = "voice-handoff:";
+
+/** One thing said on a call; the sequence keeps repeated phrases distinct. */
+export const liveVoiceMessageId = (callId: string, sequence: number): MessageId =>
+  MessageId.make(`${SPEECH_ID_PREFIX}${callId}:${sequence}`);
+
+/** One typed message, the same each time it is sent and whichever call takes it. */
+export const liveVoiceTypedMessageId = (attemptId: string): MessageId =>
+  MessageId.make(`${SPEECH_ID_PREFIX}typed:${attemptId}`);
+
+/** A handoff's message when the thread has no message that says what it asks for. */
+export const liveVoiceHandoffMessageId = (threadId: ThreadId, handoffId: string): MessageId =>
+  MessageId.make(`${HANDOFF_ID_PREFIX}${threadId}:${handoffId}`);
+
+/**
+ * Whether a message was said on a call. One without a run is conversation; one with a run is a
+ * request the call handed over, which moved into that run.
+ */
+export const isLiveVoiceMessageId = (id: string): boolean =>
+  id.startsWith(SPEECH_ID_PREFIX) || id.startsWith(HANDOFF_ID_PREFIX);
+
+/** A turn item for something said on a call that no run has taken. */
+export const isLiveVoiceSpeechItem = (item: {
+  readonly runId: string | null;
+  readonly messageId?: string;
+}): boolean =>
+  item.runId === null && item.messageId !== undefined && isLiveVoiceMessageId(item.messageId);

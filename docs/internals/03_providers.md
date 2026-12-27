@@ -75,6 +75,18 @@ and permission claims match what the protocol can enforce.
 - **T3 MCP tools.** Inject the thread's authenticated MCP server so agents can reach T3 tools, and
   keep turns working if that server is unreachable.
 
+## Codex live calls
+
+A live call has two connections to Codex's voice model: the client's WebRTC media and data channel, and a WebSocket of the app-server's own. Prefer the second. It works while a locked phone suspends the client.
+
+- `thread/realtime/appendSpeech` and `appendText` use the app-server's connection, but their answers confirm only that Codex queued the text. A later refusal arrives as a `thread/realtime/error` notification.
+- Neither can say which handoff a result belongs to, because no request takes a delegation id. Only a `delegation.context.append` frame on the data channel can, so the server names the request in the text instead. The client sends such frames only for what Codex did not confirm to the server.
+- Both ways refuse a frame over 500 tokens, and a refusal ends the call. Split speech into 500-byte pieces, since a token is at least a byte.
+- `clientManagedHandoffs` has to stay on. Without it Codex runs a handoff in its own thread, past the thread's provider and permissions.
+- The voice comes from the account's ChatGPT settings (`account/voiceSettings/read`). Codex drops one named in `thread/realtime/start`, and never reports the model it serves.
+- A handoff's `input_transcript` is only the end of what was said, and one request can arrive twice under two ids. The transcript events hold the rest, but can come later than the handoff, and a turn's final text can come after the reply to it. Both sides' words also interleave when they talk at once, so a reply in between is not enough to split a turn.
+- Codex's schema export names the fields of `thread/realtime/item/*` variants in snake_case, but it sends camelCase. The generator accepts both, so check the runtime payload before trusting the schema for a new variant.
+
 ## Model manifest
 
 The bundled [`model-manifest.json`](../../apps/server/src/provider/model-manifest.json) enables

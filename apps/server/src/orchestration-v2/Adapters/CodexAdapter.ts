@@ -138,6 +138,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
@@ -1505,7 +1506,7 @@ function codexExhaustionHttpStatus(errorInfo: CodexErrorInfo | null | undefined)
   return typeof errorInfo === "object" &&
     errorInfo !== null &&
     "responseTooManyFailedAttempts" in errorInfo
-    ? (errorInfo.responseTooManyFailedAttempts.httpStatusCode ?? null)
+    ? codexErrorHttpStatus(errorInfo)
     : null;
 }
 
@@ -1536,16 +1537,15 @@ function codexTerminalFailureClass(
   code: string | null,
 ) {
   if (codexUsageLimitError(code, errorInfo)) return "usage_limit";
-  if (typeof errorInfo === "object" && errorInfo !== null) {
-    const transport =
-      "responseStreamDisconnected" in errorInfo
-        ? errorInfo.responseStreamDisconnected
-        : "responseStreamConnectionFailed" in errorInfo
-          ? errorInfo.responseStreamConnectionFailed
-          : "httpConnectionFailed" in errorInfo
-            ? errorInfo.httpConnectionFailed
-            : undefined;
-    if (transport !== undefined && transport.httpStatusCode == null) return "transport_error";
+  if (
+    typeof errorInfo === "object" &&
+    errorInfo !== null &&
+    ("responseStreamDisconnected" in errorInfo ||
+      "responseStreamConnectionFailed" in errorInfo ||
+      "httpConnectionFailed" in errorInfo) &&
+    codexErrorHttpStatus(errorInfo) === null
+  ) {
+    return "transport_error";
   }
   return "provider_error";
 }
@@ -2810,21 +2810,22 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     }),
     openSession: Effect.fn("CodexAdapter.openSession")(
       function* (input) {
-        const openingMcpSession = yield* mcpSessions.read(input.threadId);
+        // The credential stored for the thread belongs to the agent that runs its turns.
+        const readMcpSession = (threadId: ThreadId) =>
+          input.turnless === true ? Effect.undefined : mcpSessions.read(threadId);
+        const openingMcpSession = yield* readMcpSession(input.threadId);
         const reviewMcpSession =
           openingMcpSession?.reviewProfile === undefined ? undefined : openingMcpSession;
         const readPinnedMcpSession = (threadId: ThreadId) =>
-          mcpSessions
-            .read(threadId)
-            .pipe(
-              Effect.map((session) =>
-                reviewMcpSession !== undefined && threadId === input.threadId
-                  ? session?.reviewProfile === reviewMcpSession.reviewProfile
-                    ? session
-                    : reviewMcpSession
-                  : session,
-              ),
-            );
+          readMcpSession(threadId).pipe(
+            Effect.map((session) =>
+              reviewMcpSession !== undefined && threadId === input.threadId
+                ? session?.reviewProfile === reviewMcpSession.reviewProfile
+                  ? session
+                  : reviewMcpSession
+                : session,
+            ),
+          );
         const usageLogin = adapterOptions.usageLogin?.();
         const isUsageLoginCurrent = (retryLogin?: ServerProviderAuth) => {
           const current = adapterOptions.usageLogin?.();
@@ -2879,6 +2880,50 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ? (input.backgroundCompaction ?? Effect.succeed(false))
             : Effect.succeed(false);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
+        const realtimeEvents =
+          yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterRealtimeEvent>();
+        const publishRealtime = (event: ProviderAdapter.ProviderAdapterRealtimeEvent) =>
+          PubSub.publish(realtimeEvents, event).pipe(Effect.asVoid);
+        // The `thread/realtime/item/*` timeline is left alone. It repeats these transcripts, cut at
+        // every interjection, and promotes turn items that T3 already shows from the turn itself.
+        yield* client.handleServerNotification("thread/realtime/sdp", ({ threadId, sdp }) =>
+          publishRealtime({ type: "sdp", threadId, answerSdp: sdp }),
+        );
+        yield* client.handleServerNotification("thread/realtime/transcript/delta", (params) =>
+          params.role === "user" || params.role === "assistant"
+            ? publishRealtime({
+                type: "transcript",
+                threadId: params.threadId,
+                role: params.role,
+                text: params.delta,
+                done: false,
+              })
+            : Effect.void,
+        );
+        yield* client.handleServerNotification("thread/realtime/transcript/done", (params) =>
+          params.role === "user" || params.role === "assistant"
+            ? publishRealtime({
+                type: "transcript",
+                threadId: params.threadId,
+                role: params.role,
+                text: params.text,
+                done: true,
+              })
+            : Effect.void,
+        );
+        yield* client.handleServerNotification("thread/realtime/itemAdded", ({ threadId, item }) =>
+          publishRealtime({ type: "item", threadId, item }),
+        );
+        yield* client.handleServerNotification("thread/realtime/error", ({ threadId, message }) =>
+          publishRealtime({ type: "error", threadId, message }),
+        );
+        yield* client.handleServerNotification("thread/realtime/closed", ({ threadId, reason }) =>
+          publishRealtime({
+            type: "closed",
+            threadId,
+            ...(reason === null || reason === undefined ? {} : { reason }),
+          }),
+        );
         const additionalContextByThread = yield* Ref.make(
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
         );
@@ -3734,7 +3779,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           nativeThreadId: string,
         ) {
           const failures = pendingMcpStartup.get(nativeThreadId);
-          if (failures === undefined) return;
+          // The thread shows its own agent's servers, not those of a session beside it.
+          if (failures === undefined || input.turnless === true) return;
           const root = rootProviderThreads.get(nativeThreadId);
           const threadId = root?.appThreadId ?? appThreadByNativeThread.get(nativeThreadId);
           if (threadId === undefined) return;
@@ -10873,6 +10919,94 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
           }
         });
+        const realtimeError = (detail: string) => (cause: unknown) =>
+          new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: CODEX_PROVIDER,
+            detail,
+            payload: cause,
+          });
+        /** Fails with `outcome_unknown` when the call may have what was added to it. */
+        const appendToRealtime = Effect.fnUntraced(function* (
+          detail: string,
+          request: Effect.Effect<unknown, CodexErrors.CodexAppServerError>,
+        ) {
+          yield* ensureInitialized.pipe(Effect.mapError(realtimeError(detail)));
+          const running = yield* client.isRunning;
+          yield* request.pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CODEX_PROVIDER,
+                  detail,
+                  payload: cause,
+                  // Only Codex's own rejection, or a request T3 could not encode, proves that the
+                  // call has nothing. An answer T3 cannot decode comes after the fact.
+                  ...(running &&
+                  !(
+                    cause._tag === "CodexAppServerRequestError" &&
+                    (cause.operation === "receive-response" || cause.operation === "encode-payload")
+                  )
+                    ? { reason: "outcome_unknown" }
+                    : {}),
+                }),
+            ),
+          );
+        });
+        const realtime: ProviderAdapter.ProviderAdapterRealtime = {
+          subscribe: PubSub.subscribe(realtimeEvents).pipe(Effect.map(Stream.fromSubscription)),
+          start: Effect.fn("CodexAdapter.realtimeStart")(
+            function* (startInput) {
+              yield* ensureInitialized;
+              yield* client.request("thread/realtime/start", {
+                threadId: startInput.providerThreadId,
+                outputModality: "audio",
+                // WebRTC uses the v3 voice lane; pinning it keeps host config from choosing websockets.
+                version: "v3",
+                ...(startInput.model ? { model: startInput.model } : {}),
+                // T3 runs delegated work on the thread's own harness and returns the result.
+                clientManagedHandoffs: true,
+                // Codex would add this thread's native history and other recent threads, which
+                // brings back what the user cleared or undid in T3.
+                includeStartupContext: false,
+                realtimeStartInstructions:
+                  "Use the client delegation handoff for any request that needs real work, facts, files, tools, or subagents. Keep small talk in voice. The T3 application executes delegated work and returns the result.",
+                ...(startInput.initialItems === undefined || startInput.initialItems.length === 0
+                  ? {}
+                  : { initialItems: startInput.initialItems }),
+                transport: { type: "webrtc", sdp: startInput.offerSdp },
+              });
+            },
+            Effect.mapError(realtimeError("Failed to start Codex realtime.")),
+          ),
+          stop: Effect.fn("CodexAdapter.realtimeStop")(
+            function* (stopInput) {
+              yield* ensureInitialized;
+              yield* client.request("thread/realtime/stop", {
+                threadId: stopInput.providerThreadId,
+              });
+            },
+            Effect.mapError(realtimeError("Failed to stop Codex realtime.")),
+          ),
+          appendText: Effect.fn("CodexAdapter.realtimeAppendText")((appendInput) =>
+            appendToRealtime(
+              "Failed to add text to Codex realtime.",
+              client.request("thread/realtime/appendText", {
+                threadId: appendInput.providerThreadId,
+                text: appendInput.text,
+                ...(appendInput.role === undefined ? {} : { role: appendInput.role }),
+              }),
+            ),
+          ),
+          appendSpeech: Effect.fn("CodexAdapter.realtimeAppendSpeech")((appendInput) =>
+            appendToRealtime(
+              "Failed to add speech to Codex realtime.",
+              client.request("thread/realtime/appendSpeech", {
+                threadId: appendInput.providerThreadId,
+                text: appendInput.text,
+              }),
+            ),
+          ),
+        };
 
         const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
           instanceId: adapterOptions.instanceId,
@@ -12289,6 +12423,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }
             }),
           },
+          realtime,
           readThreadSnapshot: Effect.fn("CodexAdapter.readThreadSnapshot")(
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.providerThread);

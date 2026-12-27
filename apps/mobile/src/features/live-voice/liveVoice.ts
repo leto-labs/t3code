@@ -1,0 +1,434 @@
+import {
+  createLiveVoiceRegistry,
+  liveVoiceKey,
+  type LiveVoiceCallView,
+  type LiveVoicePeerEvents,
+  type LiveVoicePlatform,
+  type LiveVoiceStartRequest,
+  type LiveVoiceTarget,
+} from "@t3tools/client-runtime/live-voice";
+import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
+import { createLiveVoiceEnvironmentAtoms } from "@t3tools/client-runtime/state/live-voice";
+import {
+  runAtomCommand,
+  squashAtomCommandFailure,
+  type AtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
+import { requireOptionalNativeModule } from "expo";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { getMessages, msg } from "gt-react-native";
+import { useEffect, useSyncExternalStore } from "react";
+import { AppState, PermissionsAndroid, Platform } from "react-native";
+
+import * as Dialog from "../../components/ui/Dialog";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import {
+  acquireAudioSession,
+  activateLiveVoiceAudioSession,
+  releaseAudioSession,
+} from "../../lib/audioSession";
+import { uuidv4 } from "../../lib/uuid";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentPresentations } from "../../state/presentation";
+import { createVoiceRecordingPermission } from "../voice-input/voiceRecordingPermission";
+
+async function notificationLabels() {
+  const m = await getMessages();
+  return {
+    title: m(msg("Live voice")),
+    connecting: m(msg("Connecting")),
+    live: m(msg("Call in progress")),
+    held: m(msg("On hold")),
+    reconnecting: m(msg("Reconnecting")),
+    hold: m(msg({ context: "put a call on hold" })`Hold`),
+    resume: m(msg({ context: "resume a held call" })`Resume`),
+    end: m(msg("End call")),
+  };
+}
+
+type NativeEvent =
+  | "end"
+  | "hold"
+  | "resume"
+  | "interrupted"
+  | "focus-unavailable"
+  | "connected"
+  | "reconnecting"
+  | "failed";
+
+type NativeEvents = {
+  onCallEvent: (event: { readonly id: string; readonly event: NativeEvent }) => void;
+};
+
+interface NativeLiveVoice {
+  addListener(event: "onCallEvent", listener: NativeEvents["onCallEvent"]): { remove(): void };
+  start(id: string, labels: Awaited<ReturnType<typeof notificationLabels>>): Promise<void>;
+  createOffer(id: string): Promise<string>;
+  setLocalDescription(id: string, sdp: string): Promise<void>;
+  gatherLocalDescription(id: string): Promise<string | null>;
+  setRemoteDescription(id: string, sdp: string): Promise<void>;
+  sendRealtimeEvent(id: string, message: string): Promise<void>;
+  setReady(id: string): Promise<void>;
+  setHeld(id: string, held: boolean): Promise<boolean>;
+  stop(id: string): Promise<void>;
+}
+
+const native =
+  Platform.OS === "android" ? requireOptionalNativeModule<NativeLiveVoice>("T3LiveVoice") : null;
+
+const rpc = createLiveVoiceEnvironmentAtoms(connectionAtomRuntime);
+
+export const liveVoiceStartPermission = rpc.start.permissionAtom;
+export const liveVoiceAccountVoices = rpc.accountVoices;
+export const supportsLiveVoice = native !== null;
+
+async function run<W, A, E>(command: AtomCommand<W, A, E>, value: W): Promise<A> {
+  const result = await runAtomCommand(appAtomRegistry, command, value, { reportFailure: false });
+  if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+  return result.value;
+}
+
+async function ensurePermissions(signal: AbortSignal) {
+  const m = await getMessages();
+  signal.throwIfAborted();
+  const permission = createVoiceRecordingPermission(() => {});
+  signal.addEventListener("abort", permission.dispose, { once: true });
+  try {
+    if (!(await permission.requestPermission()).granted) {
+      throw new Error(m(msg("Allow microphone access in Android Settings to start a call.")));
+    }
+  } finally {
+    signal.removeEventListener("abort", permission.dispose);
+    permission.dispose();
+  }
+  signal.throwIfAborted();
+
+  if (Number(Platform.Version) >= 33) {
+    await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(
+      () => undefined,
+    );
+  }
+  if (AppState.currentState === "active" || signal.aborted) return;
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      subscription.remove();
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") finish();
+    });
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
+/** One native call. A rejoin opens another. */
+interface NativeCall {
+  readonly id: string;
+  readonly lifecycle: AbortController;
+  peerEvents?: LiveVoicePeerEvents | undefined;
+  releaseMedia?: () => void;
+  /** Another app took call audio before this call was live. */
+  interrupted?: boolean;
+}
+
+function endNativeCall(call: NativeCall | null) {
+  call?.lifecycle.abort();
+  call?.releaseMedia?.();
+}
+
+/** A call on one thread, with the calls that rejoin it. */
+function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
+  const key = liveVoiceKey(request.environmentId, request.threadId);
+  let leg: NativeCall | null = null;
+  let connecting = false;
+
+  const platform: LiveVoicePlatform<string> = {
+    acquireMedia: async () => {
+      const call: NativeCall = { id: uuidv4(), lifecycle: new AbortController() };
+      leg = call;
+      const { id } = call;
+      const { signal } = call.lifecycle;
+      await ensurePermissions(signal);
+      const labels = await notificationLabels();
+      signal.throwIfAborted();
+      const session = acquireAudioSession(
+        "live-voice",
+        () => {
+          void endCall();
+        },
+        () => module.stop(id),
+      );
+      const stop = () => {
+        void releaseAudioSession(session).catch(() => {});
+      };
+      call.releaseMedia = stop;
+      try {
+        if (!(await activateLiveVoiceAudioSession(session, () => module.start(id, labels)))) {
+          throw new Error("Audio session was superseded.");
+        }
+        signal.throwIfAborted();
+      } catch (error) {
+        stop();
+        throw error;
+      }
+      return {
+        stream: id,
+        // The native peer holds both audio directions together, including from the lock screen.
+        tracks: [{ enabled: true, stop }],
+      };
+    },
+    createPeer: (events) => {
+      if (leg === null) throw new Error("The call ended.");
+      const call = leg;
+      const { id } = call;
+      call.peerEvents = events;
+      let description: string | null = null;
+      return {
+        addMedia: () => {},
+        createOffer: async () => ({ sdp: await module.createOffer(id) }),
+        setLocalDescription: ({ sdp }) => module.setLocalDescription(id, sdp ?? ""),
+        waitForIceGathering: async () => {
+          description = await module.gatherLocalDescription(id);
+        },
+        localDescriptionSdp: () => description ?? undefined,
+        setRemoteDescription: ({ sdp }) => module.setRemoteDescription(id, sdp),
+        sendRealtimeEvent: (message) => {
+          void module.sendRealtimeEvent(id, message).catch(() => {});
+        },
+        // The native peer does not record, so there is nothing to play after a hold.
+        hold: () => {
+          void module.setHeld(id, true).catch(() => {});
+          return false;
+        },
+        resume: () => {
+          void module.setHeld(id, false).catch(() => {});
+          return false;
+        },
+        playMissed: async () => {},
+        dismissMissed: () => {},
+        close: () => {
+          call.peerEvents = undefined;
+        },
+      };
+    },
+    startMeter: () => () => {},
+    newAttemptId: uuidv4,
+    prepare: async ({ environmentId, ...input }) => {
+      await run(rpc.prepare, { environmentId, input });
+    },
+    start: ({ environmentId, ...attempt }, input) =>
+      run(rpc.start, { environmentId, input: { ...attempt, ...input } }),
+    configure: async ({ environmentId, threadId }, handoffConfig) => {
+      await run(rpc.configure, { environmentId, input: { threadId, handoffConfig } });
+    },
+    sendText: async ({ environmentId, threadId }, text, attemptId) => {
+      await run(rpc.sendText, { environmentId, input: { threadId, text, attemptId } });
+    },
+    stop: async ({ environmentId, ...input }) => {
+      await run(rpc.stop, { environmentId, input });
+    },
+    followServerState: (environmentId, onState, onLink) => {
+      const stopState = appAtomRegistry.subscribe(
+        rpc.serverState({ environmentId, input: {} }),
+        (result) => {
+          const state = Option.getOrUndefined(AsyncResult.value(result));
+          if (state !== undefined) onState(state);
+        },
+        { immediate: true },
+      );
+      const stopLink = appAtomRegistry.subscribe(
+        environmentPresentations.presentationAtom(environmentId),
+        (presentation) => onLink(presentation?.connection.phase === "connected"),
+        { immediate: true },
+      );
+      return () => {
+        stopState();
+        stopLink();
+      };
+    },
+    // The bar above every screen offers to rejoin, so only a reason is left to say.
+    reportDropped: (_target, error) => {
+      if (error === undefined) return;
+      void getMessages().then((m) => Dialog.alert(m(msg("The voice call dropped")), error));
+    },
+  };
+
+  const registry = createLiveVoiceRegistry(platform);
+  const getView = () => registry.getSnapshot().get(key) ?? null;
+  const isDropped = () => registry.getDropped().has(key);
+  const subscription = module.addListener("onCallEvent", ({ id, event }) => {
+    const call = leg;
+    if (call === null || id !== call.id || call.lifecycle.signal.aborted) return;
+    switch (event) {
+      case "hold":
+      case "resume":
+        registry.setHeld(request, event === "hold");
+        break;
+      case "connected":
+      case "reconnecting":
+        call.peerEvents?.onReconnecting(event === "reconnecting");
+        break;
+      // Nobody ended these calls. Without a peer yet, creating one fails and start() reports it.
+      case "interrupted":
+        call.interrupted = true;
+        call.peerEvents?.onFailed();
+        break;
+      case "failed":
+        call.peerEvents?.onFailed();
+        break;
+      case "end":
+        void endCall();
+        break;
+      case "focus-unavailable":
+        void showFocusError();
+        break;
+    }
+  });
+
+  async function connect(begin: () => Promise<void>) {
+    connecting = true;
+    try {
+      await begin();
+      if (leg !== null && getView() !== null) await module.setReady(leg.id);
+    } catch (error) {
+      const interrupted = leg?.interrupted === true;
+      endNativeCall(leg);
+      if (!interrupted) throw error;
+      const m = await getMessages();
+      throw new Error(m(msg("Another app is using call audio.")), { cause: error });
+    } finally {
+      connecting = false;
+    }
+  }
+
+  return {
+    request,
+    getView,
+    /** Nobody ended the call, so it can be rejoined. */
+    isDropped,
+    /** Ended for good, for example from another device. */
+    isOver: () => !connecting && getView() === null && !isDropped(),
+    subscribe: registry.subscribe,
+    configure: (handoffConfig: LiveVoiceHandoffConfig) => {
+      registry.configure(request, handoffConfig);
+    },
+    setHeld: async (held: boolean) => {
+      const call = leg;
+      if (call === null) return;
+      if (await module.setHeld(call.id, held)) registry.setHeld(request, held);
+      else if (!call.lifecycle.signal.aborted) await showFocusError();
+    },
+    start: () => connect(() => registry.start(request)),
+    rejoin: () => connect(() => registry.rejoin(request)),
+    stop: () => {
+      subscription.remove();
+      endNativeCall(leg);
+      return registry.stop(request);
+    },
+  };
+}
+
+async function showFocusError() {
+  const m = await getMessages();
+  Dialog.alert(m(msg("Could not resume the call")), m(msg("Another app is using call audio.")));
+}
+
+interface MobileLiveVoiceRequest extends LiveVoiceStartRequest {
+  readonly title: string;
+}
+
+type Call = ReturnType<typeof createCall>;
+let current: Call | null = null;
+let unsubscribe: (() => void) | undefined;
+/** A call without a view dropped, and can be rejoined. */
+let snapshot: { readonly call: Call; readonly view: LiveVoiceCallView | null } | null = null;
+const listeners = new Set<() => void>();
+
+function publish() {
+  if (current?.isOver()) {
+    void endCall();
+    return;
+  }
+  const view = current?.getView() ?? null;
+  if (snapshot?.call === current && snapshot.view === view) return;
+  snapshot = current === null ? null : { call: current, view };
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function useMobileLiveVoice() {
+  return useSyncExternalStore(subscribe, () => snapshot);
+}
+
+export function liveVoiceBlocksDictation(): boolean {
+  return Boolean(snapshot?.view);
+}
+
+export function useLiveVoiceBlocksDictation(): boolean {
+  return useSyncExternalStore(subscribe, liveVoiceBlocksDictation);
+}
+
+export function useMobileLiveVoiceHandoffConfig(
+  target: LiveVoiceTarget,
+  { modelSelection, runtimeMode, interactionMode }: LiveVoiceHandoffConfig,
+) {
+  const call = useSyncExternalStore(subscribe, () =>
+    current?.request.environmentId === target.environmentId &&
+    current.request.threadId === target.threadId
+      ? current
+      : null,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends the composer's resolved run settings to the server for the next handoff
+  useEffect(() => {
+    call?.configure({ modelSelection, runtimeMode, interactionMode });
+  }, [call, modelSelection, runtimeMode, interactionMode]);
+}
+
+async function connect(call: Call, begin: () => Promise<void>) {
+  try {
+    await begin();
+    // It may have ended while it connected.
+    publish();
+  } catch (error) {
+    if (current !== call) return;
+    publish();
+    const m = await getMessages();
+    Dialog.alert(
+      m(msg("Live voice could not start.")),
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
+export async function startCall(request: MobileLiveVoiceRequest) {
+  if (native === null || current !== null) return;
+  const call = createCall(native, request);
+  current = call;
+  unsubscribe = call.subscribe(publish);
+  await connect(call, call.start);
+}
+
+/** Ends the call, or dismisses one that dropped. */
+export async function endCall() {
+  const call = current;
+  if (!call) return;
+  unsubscribe?.();
+  unsubscribe = undefined;
+  current = null;
+  publish();
+  await call.stop();
+}
+
+export async function rejoinCall() {
+  const call = current;
+  if (call === null || !call.isDropped() || call.getView() !== null) return;
+  await connect(call, call.rejoin);
+}

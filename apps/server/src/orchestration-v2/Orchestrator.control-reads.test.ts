@@ -21,6 +21,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { liveVoiceMessageId } from "@t3tools/contracts/liveVoice";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
@@ -579,6 +580,163 @@ it.effect("a change to a thread's tool overrides waits for its work and replaces
     const unchanged = CommandId.make("tool-overrides:unchanged");
     yield* setOverrides(unchanged);
     assert.deepEqual(yield* outbox.listByCommandId(unchanged), []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps what is said on a call as one row each, which a handoff moves into its run", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const threadId = ThreadId.make("thread:voice-transcript");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-voice-transcript"),
+      threadId,
+      projectId: ProjectId.make("project:voice-transcript"),
+      title: "Voice",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const say = Effect.fnUntraced(function* (sequence: number, text: string, save = 1) {
+      const messageId = liveVoiceMessageId("call-1", sequence);
+      const commandId = CommandId.make(`${messageId}:${save}`);
+      yield* orchestrator.dispatch({
+        type: "voice.transcript.append",
+        commandId,
+        threadId,
+        messageId,
+        role: "user",
+        text,
+      });
+      assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
+      return messageId;
+    });
+    yield* say(1, "yes");
+    const second = yield* say(2, "yes");
+    const rows = Effect.map(
+      projections.getThreadRecords(threadId, ["messages", "turnItems"]),
+      ({ messages, turnItems }) => {
+        assert.deepEqual(
+          turnItems.flatMap((item) =>
+            item.type === "user_message" ? [[item.text, item.runId]] : [],
+          ),
+          messages.map((message) => [message.text, message.runId]),
+        );
+        return messages.map((message) => [message.text, message.runId]);
+      },
+    );
+    assert.deepEqual(yield* rows, [
+      ["yes", null],
+      ["yes", null],
+    ]);
+
+    // More of the same phrase, then the handoff it asks for: still one row.
+    yield* say(2, "yes, run the tests", 2);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("handoff"),
+      threadId,
+      messageId: second,
+      text: "yes, run the tests",
+      attachments: [],
+      dispatchMode: { type: "defer_start" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const [run] = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+    assert.deepEqual(yield* rows, [
+      ["yes", null],
+      ["yes, run the tests", run!.id],
+    ]);
+    // A late save must not take the prompt out of its run.
+    assert.isTrue(Result.isFailure(yield* say(2, "yes, run", 3).pipe(Effect.result)));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a run that takes speech saved by an older server leaves one row of it", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:voice-upgrade");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-voice-upgrade"),
+      threadId,
+      projectId: ProjectId.make("project:voice-upgrade"),
+      title: "Voice",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const messageId = liveVoiceMessageId("old-call", 1);
+    yield* orchestrator.dispatch({
+      type: "voice.transcript.append",
+      commandId: CommandId.make("say"),
+      threadId,
+      messageId,
+      role: "user",
+      text: "Run the tests",
+    });
+    const read = projections.getThreadRecords(threadId, ["runs", "messages", "turnItems"]);
+    const [row] = (yield* read).turnItems;
+    // Older servers named the row after the message alone.
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ${threadId}`;
+    yield* sql`DELETE FROM orchestration_v2_turn_item_positions WHERE thread_id = ${threadId}`;
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("event:old-row"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: row!.updatedAt,
+          payload: { ...row!, id: TurnItemId.make(messageId) },
+        },
+      ],
+    });
+
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("handoff"),
+      threadId,
+      messageId,
+      text: "Run the tests",
+      attachments: [],
+      dispatchMode: { type: "defer_start" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { messages, runs, turnItems } = yield* read;
+    assert.deepEqual(
+      messages.map((message) => [message.text, message.runId]),
+      [["Run the tests", runs[0]!.id]],
+    );
+    assert.deepEqual(
+      turnItems.flatMap((item) =>
+        // Clients show nothing for a cancelled row without text.
+        item.type === "user_message" && item.text !== "" ? [[item.text, item.runId]] : [],
+      ),
+      [["Run the tests", runs[0]!.id]],
+    );
+    // Reads by message, such as whether a steer was delivered, find the prompt.
+    const byMessage = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      firstUserMessageItemForMessageId: messageId,
+    });
+    assert.deepEqual(
+      byMessage.turnItems.map((item) => item.runId),
+      [runs[0]!.id],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

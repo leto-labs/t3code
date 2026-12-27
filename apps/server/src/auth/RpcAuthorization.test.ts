@@ -118,6 +118,21 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("lets read-only clients follow voice calls but not start or end them", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.liveVoiceSubscribe)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    for (const method of [
+      WS_METHODS.liveVoicePrepare,
+      WS_METHODS.liveVoiceConfigure,
+      WS_METHODS.liveVoiceStart,
+      WS_METHODS.liveVoiceStop,
+      WS_METHODS.liveVoiceSendText,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+  });
+
   it("lets read-only clients watch a thread's Stage but not change it", () => {
     for (const method of [WS_METHODS.stageGet, WS_METHODS.subscribeStage]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);

@@ -4945,6 +4945,18 @@ const OrchestrationV2InternalCommand = Schema.Union([
       }),
     ),
   }),
+  /**
+   * Something said on a live voice call, as conversation without a run. Sent again for the same
+   * message with more of what was said, until a `message.dispatch` moves it into a run.
+   */
+  Schema.Struct({
+    type: Schema.Literal("voice.transcript.append"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+    role: Schema.Literals(["user", "assistant"]),
+    text: TrimmedNonEmptyString,
+  }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;
 
