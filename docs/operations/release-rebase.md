@@ -70,9 +70,29 @@ code.
 ## Releasing
 
 Tag the branch tip `v<upstream version>-t3custom.<n>`, for example `v0.1.7-t3custom.1`, and push
-that one tag. `.github/workflows/fork.yml` checks it, builds the Linux x64 CLI archive, and publishes
-it, with `SHA256SUMS`, as this repository's latest GitHub Release. Push tags one at a time: an
-upstream prerelease tag would also match the workflow.
+that one tag. [The fork workflow](../../.github/workflows/fork.yml) checks it and publishes the
+Linux x64 CLI archive, Linux x64 Desktop AppImage and `.deb`, Android `arm64-v8a` APK, and a
+unified `SHA256SUMS` to this repository's latest GitHub Release. Push tags one at a time because
+an upstream prerelease tag can also match the workflow. Use the workflow's manual dispatch to
+build selected packages and download them as workflow artifacts.
+
+Both runner variables default to `ubuntu-24.04`. To enable Blacksmith runners and Sticky Disk
+caching, set `FORK_RUNNER_LINUX` to `blacksmith-8vcpu-ubuntu-2404` and `FORK_RUNNER_ANDROID`
+to `blacksmith-32vcpu-ubuntu-2404` or `blacksmith-8vcpu-ubuntu-2404`.
+
+The Android job builds the `preview` variant, `com.t3tools.t3code.preview`, so the APK installs as
+T3 Code Preview beside T3 Code from Google Play. Android refuses to update an installed app with an
+APK signed by another key, so keep signing with the same one.
+
+To sign the Android APK, set all four repository secrets together.
+
+- `FORK_ANDROID_KEYSTORE_BASE64`
+- `FORK_ANDROID_KEYSTORE_PASSWORD`
+- `FORK_ANDROID_KEY_ALIAS`
+- `FORK_ANDROID_KEY_PASSWORD`
+
+With all four unset, the workflow uploads an `-unsigned.apk` that requires signing before
+installation. With only some set, the Android job fails.
 
 The build sets `T3CODE_RELEASE_REPOSITORY` to this repository, so a runtime installed from these
 releases updates from them too: `t3 update` installs the newest one, and `t3 update <version>` a
