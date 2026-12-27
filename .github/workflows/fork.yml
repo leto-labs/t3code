@@ -47,18 +47,18 @@ env:
 jobs:
   check:
     name: Check fork commits
-    if: github.repository != 'pingdotgg/t3code'
+    if: github.repository != 'pingdotgg/t3code' && github.event_name == 'push'
     runs-on: ${{ vars.FORK_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 60
     outputs:
       base: ${{ steps.meta.outputs.base }}
-      version: ${{ steps.meta.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # Full history without blobs, so check:changed can find the merge base with the upstream tag.
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
+          fetch-depth: 0
           filter: blob:none
           sparse-checkout: |
             /*
@@ -66,23 +66,15 @@ jobs:
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
 
-      - name: Resolve build version and upstream base
+      - name: Resolve build version
+        if: github.ref_type == 'tag'
+        id: version
+        uses: ./.github/actions/fork-build-version
+
+      - name: Resolve upstream base
         id: meta
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            version="$(jq -er '.version' apps/server/package.json)"
-            echo "version=${version%%-*}-fork.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="${GITHUB_REF_NAME#v}"
-            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]; then
-              echo "::error::$GITHUB_REF_NAME is not a fork release tag such as v0.1.7-t3custom.1."
-              exit 1
-            fi
-            echo "version=$version" >> "$GITHUB_OUTPUT"
-          fi
           if [[ ! "${GITHUB_REF_NAME##*/}" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+) ]]; then
             echo "::error::$GITHUB_REF_NAME does not name its upstream base, as fork/v0.1.7 or v0.1.7-t3custom.1 do."
             exit 1
@@ -95,24 +87,22 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
 
       - name: Setup dependencies
-        if: github.event_name == 'push'
         uses: ./.github/actions/setup-ci-deps
 
       # check:changed runs the browser tests beside changed web files in headless Chromium.
       - name: Resolve Playwright version
-        if: github.event_name == 'push'
         id: playwright_version
         run: echo "version=$(node -p "require('./apps/web/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
 
       - name: Mount Chromium cache
-        if: github.event_name == 'push' && startsWith(vars.FORK_RUNNER_LINUX || 'ubuntu-24.04', 'blacksmith-')
+        if: startsWith(vars.FORK_RUNNER_LINUX || 'ubuntu-24.04', 'blacksmith-')
         uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
         with:
           path: ~/.cache/ms-playwright
           key: ${{ github.repository }}-fork-chromium-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
 
       - name: Cache Chromium
-        if: github.event_name == 'push' && !startsWith(vars.FORK_RUNNER_LINUX || 'ubuntu-24.04', 'blacksmith-')
+        if: ${{ !startsWith(vars.FORK_RUNNER_LINUX || 'ubuntu-24.04', 'blacksmith-') }}
         id: chromium_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -120,11 +110,10 @@ jobs:
           key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
 
       - name: Install Chromium for web browser tests
-        if: github.event_name == 'push' && steps.chromium_cache.outputs.cache-hit != 'true'
+        if: steps.chromium_cache.outputs.cache-hit != 'true'
         run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
 
       - name: Install missing Chromium system dependencies
-        if: github.event_name == 'push'
         run: |
           browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
           test -n "$browser"
@@ -133,7 +122,6 @@ jobs:
           fi
 
       - name: Check changes since the upstream base
-        if: github.event_name == 'push'
         env:
           CHECK_CHANGED_TIMEOUT: "1800"
           BASE: ${{ steps.meta.outputs.base }}
@@ -141,23 +129,24 @@ jobs:
 
   release-desktop-linux:
     name: Linux x64 Desktop
-    needs: check
-    if: github.event_name == 'workflow_dispatch' && inputs.desktop || github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.repository != 'pingdotgg/t3code' && (github.event_name == 'workflow_dispatch' && inputs.desktop || github.event_name == 'push' && github.ref_type == 'tag')
     runs-on: ${{ vars.FORK_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
-      VERSION: ${{ needs.check.outputs.version }}
       T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 1
           sparse-checkout: |
             /*
             !/.repos/
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
+
+      - uses: ./.github/actions/fork-build-version
 
       - uses: ./.github/actions/setup-apt-mirrors
 
@@ -235,8 +224,7 @@ jobs:
 
   release-android:
     name: Android ARM64
-    needs: check
-    if: github.event_name == 'workflow_dispatch' && inputs.android || github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.repository != 'pingdotgg/t3code' && (github.event_name == 'workflow_dispatch' && inputs.android || github.event_name == 'push' && github.ref_type == 'tag')
     runs-on: ${{ vars.FORK_RUNNER_ANDROID || 'ubuntu-24.04' }}
     timeout-minutes: 90
     outputs:
@@ -244,7 +232,6 @@ jobs:
     env:
       # The preview package ID installs beside the store app.
       APP_VARIANT: preview
-      T3CODE_MOBILE_VERSION: ${{ needs.check.outputs.version }}
       T3CODE_MOBILE_UPDATES_ENABLED: "0"
       MOBILE_VERSION_POLICY: appVersion
       EXPO_NO_TELEMETRY: "1"
@@ -253,11 +240,17 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 1
           sparse-checkout: |
             /*
             !/.repos/
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
+
+      - uses: ./.github/actions/fork-build-version
+
+      - name: Export Android build version
+        run: echo "T3CODE_MOBILE_VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-apt-mirrors
 
@@ -388,23 +381,23 @@ jobs:
 
   release-cli:
     name: Linux x64 CLI
-    needs: check
-    if: github.event_name == 'workflow_dispatch' && inputs.cli || github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.repository != 'pingdotgg/t3code' && (github.event_name == 'workflow_dispatch' && inputs.cli || github.event_name == 'push' && github.ref_type == 'tag')
     runs-on: ${{ vars.FORK_RUNNER_LINUX || 'ubuntu-24.04' }}
     timeout-minutes: 60
-    env:
-      VERSION: ${{ needs.check.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 1
           filter: blob:none
           sparse-checkout: |
             /*
             !/.repos/
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
+
+      - uses: ./.github/actions/fork-build-version
 
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
@@ -491,7 +484,7 @@ jobs:
     name: Publish fork release
     needs: [check, release-cli, release-desktop-linux, release-android]
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    runs-on: ${{ vars.FORK_RUNNER_LINUX || 'ubuntu-24.04' }}
+    runs-on: ${{ startsWith(vars.FORK_RUNNER_LINUX, 'blacksmith-') && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: write

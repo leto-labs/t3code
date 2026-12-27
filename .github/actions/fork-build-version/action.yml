@@ -1,0 +1,25 @@
+name: Resolve fork build version
+description: Resolve the version from the release tag or manual run.
+outputs:
+  version:
+    description: Version without the leading v
+    value: ${{ steps.version.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: version
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          version="$(jq -er '.version' apps/server/package.json)"
+          version="${version%%-*}-fork.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+        else
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]; then
+            echo "::error::$GITHUB_REF_NAME is not a fork release tag such as v0.1.7-t3custom.1."
+            exit 1
+          fi
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "VERSION=$version" >> "$GITHUB_ENV"
