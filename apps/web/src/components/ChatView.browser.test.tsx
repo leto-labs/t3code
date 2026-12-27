@@ -861,10 +861,15 @@ it("Escape in the empty composer shows Stop as Stopping, like a click", async ()
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {
   await page.viewport(1400, 900);
   const thread = threadWithHistory("side-attachments", 1);
+  const heldFork = Promise.withResolvers<void>();
   let holdFork = false;
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
-    holdCommand: (command) => holdFork && command.type === "thread.fork",
+    holdCommand: (command) => {
+      if (!holdFork || command.type !== "thread.fork") return false;
+      heldFork.resolve();
+      return true;
+    },
   });
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   using _uploads = acceptAttachmentUploads();
@@ -881,7 +886,7 @@ it("/side sends the draft's attachments and context, and keeps them when it does
       .dispatchEvent(
         new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
       );
-    await expect.element(image).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Preview shot.png" })).toBeEnabled();
     await insertText("/side what is this?");
     await userEvent.keyboard("{Enter}");
     await expect.element(image).not.toBeInTheDocument();
@@ -889,12 +894,10 @@ it("/side sends the draft's attachments and context, and keeps them when it does
   // The tab opens once the start finished; until then `/side` refuses another side chat.
   const sideChatTabs = page.getByRole("button", { name: "Side chat", exact: true });
   const sentMessage = async (fields: Record<string, unknown>, openTabs: number) => {
-    await vi.waitFor(() =>
-      expect(dispatchedCommands()).toContainEqual(
-        expect.objectContaining({ type: "message.dispatch", ...fields }),
-      ),
-    );
     await expect.element(sideChatTabs).toHaveLength(openTabs);
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: "message.dispatch", ...fields }),
+    );
   };
 
   await sendImageToSideChat();
@@ -928,11 +931,7 @@ it("/side sends the draft's attachments and context, and keeps them when it does
   holdFork = true;
   await sendImageToSideChat();
   await insertText("next draft");
-  await vi.waitFor(() =>
-    expect(dispatchedCommands().filter((command) => command.type === "thread.fork")).toHaveLength(
-      3,
-    ),
-  );
+  await heldFork.promise;
   await rejectPendingCommand("Side chats are paused.");
   await expect.element(image).toBeVisible();
   await vi.waitFor(() =>
