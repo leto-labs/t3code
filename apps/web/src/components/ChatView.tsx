@@ -1318,6 +1318,7 @@ export default function ChatView(props: ChatViewProps) {
     if (embedded || backgroundThread || routeKind !== "server") return;
     return followRightPanelStage(scopeThreadRef(environmentId, threadId));
   }, [embedded, backgroundThread, routeKind, environmentId, threadId]);
+  const [sheetStageVoiceHost, setSheetStageVoiceHost] = useState<HTMLElement | null>(null);
   const shouldUsePlanSidebarSheet =
     prefersPlanSidebarSheet &&
     ((rightPanelState.stage?.panes.length ?? 0) > 0 || rightPanelState.maximized !== true);
@@ -4547,6 +4548,13 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
+                                liveVoiceOverlayHost={
+                                  rightPanelMaximized
+                                    ? shouldUsePlanSidebarSheet
+                                      ? sheetStageVoiceHost
+                                      : workspaceLayoutElement
+                                    : null
+                                }
                                 onPromptEdit={prepareWorktreeOnEdit}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
@@ -4949,6 +4957,7 @@ export default function ChatView(props: ChatViewProps) {
           ref={rightPanelTabsRef}
           threadRef={activeThreadRef}
           sheet={shouldUsePlanSidebarSheet}
+          onSheetVoiceHost={setSheetStageVoiceHost}
           stage={renderedRightPanelState?.stage}
           renderSurface={renderRightPanelSurface}
           workspaceLayoutElement={workspaceLayoutElement}

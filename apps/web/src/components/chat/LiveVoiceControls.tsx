@@ -1,16 +1,15 @@
 import type { LiveVoiceCallView, LiveVoiceTarget } from "@t3tools/client-runtime/live-voice";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
-import { MicIcon, PauseIcon, PhoneIcon, PhoneOffIcon, PlayIcon, XIcon } from "lucide-react";
+import { MicIcon, PauseIcon, PhoneIcon, PhoneOffIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import { memo, useEffect, type ReactNode } from "react";
 
-import { liveVoiceCalls, rejoinLiveVoiceCall, startLiveVoiceCall } from "../../state/liveVoice";
+import { liveVoiceCalls, startLiveVoiceCall } from "../../state/liveVoice";
 import { cn } from "~/lib/utils";
 import { Button, type ButtonSize, type ButtonVariant } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
-import { StopGlyph } from "./ComposerSpeechButton";
 import { VOICE_LEVEL_PILL_METER } from "./VoiceInputPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
 import { VoiceLevelPill } from "./VoiceLevelPill";
@@ -118,44 +117,6 @@ function CallLevel({ target }: { readonly target: LiveVoiceTarget }) {
   );
 }
 
-/** A capsule beside the state, for something the call offers. It does not crowd the composer. */
-function MissedAudio(props: {
-  readonly target: LiveVoiceTarget;
-  readonly state: "ready" | "playing";
-}) {
-  const gt = useGT();
-  const { target } = props;
-  const playing = props.state === "playing";
-  return (
-    <VoiceLevelPill className="pointer-events-auto gap-0.5 px-0.5">
-      {playing ? (
-        <span role="status" className="px-2 text-sm text-muted-foreground">
-          {gt`Playing missed audio`}
-        </span>
-      ) : (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm-pill"
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={() => void liveVoiceCalls.playMissed(target)}
-          className="shrink-0"
-        >
-          <PlayIcon aria-hidden />
-          {gt`Play missed audio`}
-        </Button>
-      )}
-      <VoiceButton
-        label={playing ? gt`Stop missed audio` : gt`Dismiss missed audio`}
-        size="icon-sm-pill"
-        onClick={() => liveVoiceCalls.dismissMissed(target)}
-      >
-        {playing ? <StopGlyph /> : <XIcon />}
-      </VoiceButton>
-    </VoiceLevelPill>
-  );
-}
-
 /** A call's state, in the capsule dictation uses. Its controls sit in the composer. */
 export function LiveVoicePill(props: {
   readonly target: LiveVoiceTarget;
@@ -181,32 +142,23 @@ export function LiveVoicePill(props: {
       ) : (
         <CallLevel target={target} />
       )}
-      <span
-        role="status"
-        className={cn(
-          "truncate text-sm",
-          held ? "font-medium text-warning-foreground" : "text-muted-foreground",
-        )}
-      >
-        {connecting
-          ? gt({ context: "voice call status" })`Connecting`
-          : held
-            ? gt`On hold`
-            : gt({ context: "voice call status" })`Live`}
-      </span>
+      {connecting || held ? (
+        <span
+          role="status"
+          className={cn(
+            "truncate text-sm",
+            held ? "font-medium text-warning-foreground" : "text-muted-foreground",
+          )}
+        >
+          {connecting ? gt({ context: "voice call status" })`Connecting` : gt`On hold`}
+        </span>
+      ) : null}
     </VoiceLevelPill>
   );
-  return (
-    <>
-      {account === null ? (
-        pill
-      ) : (
-        <SharedTooltipTrigger render={pill} label={gt`Calling on ${{ account }}`} />
-      )}
-      {!connecting && call.state === "active" && call.missedAudio !== "none" ? (
-        <MissedAudio target={target} state={call.missedAudio} />
-      ) : null}
-    </>
+  return account === null ? (
+    pill
+  ) : (
+    <SharedTooltipTrigger render={pill} label={gt`Calling on ${{ account }}`} />
   );
 }
 
@@ -226,30 +178,16 @@ export function LiveVoiceCallControls(props: {
               type="button"
               variant="secondary"
               size="sm-pill"
-              aria-label={
-                call.responseWaiting ? gt`Resume call, response waiting` : gt`Resume call`
-              }
+              aria-label={gt`Resume call`}
               onPointerDown={(event) => event.preventDefault()}
               onClick={() => liveVoiceCalls.setHeld(target, false)}
               className="shrink-0"
             />
           }
-          label={
-            <>
-              <div>{gt`Turns your microphone and speaker back on`}</div>
-              {call.replayUnavailable ? (
-                <div>{gt`This browser can't keep what is said on hold`}</div>
-              ) : call.responseWaiting ? (
-                <div>{gt`You can play what you missed afterwards`}</div>
-              ) : null}
-            </>
-          }
+          label={gt`Turns your microphone and speaker back on`}
         >
           <MicIcon aria-hidden />
           {gt({ context: "verb, resumes a voice call on hold" })`Resume`}
-          {call.responseWaiting ? (
-            <span aria-hidden className="size-1.5 rounded-full bg-success" />
-          ) : null}
         </SharedTooltipTrigger>
       ) : call.state === "active" ? (
         <VoiceButton
@@ -268,43 +206,6 @@ export function LiveVoiceCallControls(props: {
         onClick={() => void liveVoiceCalls.stop(target)}
       >
         <PhoneOffIcon />
-      </VoiceButton>
-    </>
-  );
-}
-
-/** One tap back into a call that nobody ended, such as one a locked phone cut off. */
-export function LiveVoiceRejoinControls(props: {
-  readonly target: LiveVoiceTarget;
-  readonly unavailableReason: string | null;
-}) {
-  const gt = useGT();
-  const { target } = props;
-  return (
-    <>
-      <SharedTooltipTrigger
-        render={
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm-pill"
-            aria-label={gt`Rejoin call`}
-            disabled={props.unavailableReason !== null}
-            onPointerDown={(event) => event.preventDefault()}
-            onClick={() => rejoinLiveVoiceCall(target)}
-            className="shrink-0"
-          />
-        }
-        label={props.unavailableReason ?? gt`The call dropped. Rejoin where you left off.`}
-      >
-        <PhoneIcon aria-hidden />
-        {gt({ context: "verb, goes back into a dropped voice call" })`Rejoin`}
-      </SharedTooltipTrigger>
-      <VoiceButton
-        label={gt`Dismiss dropped call`}
-        onClick={() => liveVoiceCalls.dismissDropped(target)}
-      >
-        <XIcon />
       </VoiceButton>
     </>
   );

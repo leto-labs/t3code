@@ -82,7 +82,6 @@ import type {
 import {
   LiveVoiceCallControls,
   LiveVoicePill,
-  LiveVoiceRejoinControls,
   LiveVoiceStartButton,
   useLiveVoiceHandoffConfig,
 } from "./LiveVoiceControls";
@@ -91,7 +90,6 @@ import {
   liveVoiceErrorMessage,
   useLiveVoiceBlocksRecording,
   useLiveVoiceCall,
-  useLiveVoiceDropped,
 } from "../../state/liveVoice";
 import {
   executeAtomQuery,
@@ -539,6 +537,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  liveVoiceOverlayHost?: HTMLElement | null | undefined;
   /** Runs on each edit of the message, but not of an answer to a question. */
   onPromptEdit: () => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
@@ -2588,13 +2587,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     speechInput.state.phase === "recording" || speechInput.state.phase === "transcribing";
   const liveVoiceThreadId = activeThread?.id ?? null;
   const liveVoiceCall = useLiveVoiceCall(environmentId, liveVoiceThreadId);
-  const liveVoiceDropped = useLiveVoiceDropped(environmentId, liveVoiceThreadId);
   const liveVoiceTarget =
     liveVoiceCall !== null && liveVoiceThreadId !== null
       ? { environmentId, threadId: liveVoiceThreadId }
       : null;
   // A call blocks dictation and the other way round, so one capsule is enough.
-  const voicePillFloats = dictationLevelFloats || liveVoiceTarget !== null;
+  const voicePillFloats =
+    dictationLevelFloats || (liveVoiceTarget !== null && !props.liveVoiceOverlayHost);
   // The stack holds this form and the cards a parent renders above it, so the pill clears them all.
   const [voicePillHost, setVoicePillHost] = useState<HTMLElement | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- finds the composer stack a parent renders, in the DOM
@@ -5148,14 +5147,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           : voiceInputActive || speechInput.busyElsewhere
             ? gt`Finish the recording before starting a call`
             : null;
+  const workspaceVoicePill =
+    props.liveVoiceOverlayHost && liveVoiceCall && liveVoiceTarget
+      ? createPortal(
+          <div className="pointer-events-none absolute inset-x-0 bottom-5 z-40 flex justify-center">
+            <div className="pointer-events-auto flex items-center gap-1 rounded-full border bg-background p-1 shadow-lg">
+              <LiveVoicePill
+                target={liveVoiceTarget}
+                call={liveVoiceCall}
+                account={
+                  providerInstanceEntries.find(
+                    ({ instanceId }) => instanceId === liveVoiceCall.providerInstanceId,
+                  )?.displayName ?? null
+                }
+              />
+              <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
+            </div>
+          </div>,
+          props.liveVoiceOverlayHost,
+        )
+      : null;
   const liveVoiceControl =
     liveVoiceCall !== null && liveVoiceTarget !== null ? (
-      <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
-    ) : liveVoiceDropped && liveVoiceThreadId !== null ? (
-      <LiveVoiceRejoinControls
-        target={{ environmentId, threadId: liveVoiceThreadId }}
-        unavailableReason={callUnavailableReason}
-      />
+      props.liveVoiceOverlayHost ? null : (
+        <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
+      )
     ) : liveVoiceAvailability !== "unavailable" ? (
       <LiveVoiceStartButton
         environmentId={environmentId}
@@ -5258,6 +5274,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
+      {workspaceVoicePill}
       {voicePill === null || composerSuggestionsVisible ? null : voicePillHost ? (
         createPortal(voicePill, voicePillHost)
       ) : (

@@ -44,18 +44,20 @@ export function ReadAloudKeyDialog({
   environment,
   provider,
   active,
+  purpose,
   onEnable,
   close,
 }: {
   environment: Pick<EnvironmentPresentation, "environmentId" | "label" | "serverConfig">;
-  provider: CloudSpeechSynthesisProvider;
+  provider: CloudSpeechSynthesisProvider | "openai";
   /** Read-aloud already uses this provider here, so the dialog only manages its key. */
   active: boolean;
+  purpose?: "viewport";
   onEnable: () => void;
   close: () => void;
 }) {
   const id = environment.environmentId;
-  const name = READ_ALOUD_LABELS[provider];
+  const name = provider === "openai" ? "OpenAI" : READ_ALOUD_LABELS[provider];
   const company = CLOUD_SPEECH_PROVIDER_NAMES[provider];
   const gt = useGT();
   const messages = useMessages();
@@ -122,7 +124,16 @@ export function ReadAloudKeyDialog({
                 : gt`Read replies aloud with ${{ name }}?`}
           </DialogTitle>
           <DialogDescription>
-            {remove ? (
+            {purpose === "viewport" ? (
+              remove ? (
+                <T>
+                  Removing this key disables fast viewport routing and any dictation or read aloud
+                  using it.
+                </T>
+              ) : (
+                <T>Fast viewport routing shares this key with OpenAI dictation and read aloud.</T>
+              )
+            ) : remove ? (
               <T>
                 Everyone using <Var>{company}</Var> for dictation or read aloud on{" "}
                 <strong className="font-medium text-foreground">
@@ -232,7 +243,7 @@ export function ReadAloudKeyDialog({
                       {source?.invalidReferenceMessage ??
                         gt`Enter an API key, not a URL or secret reference.`}
                     </p>
-                  ) : active ? (
+                  ) : active && purpose !== "viewport" ? (
                     <p className="text-sm text-muted-foreground">
                       {gt`Updating the key keeps read aloud on.`}
                     </p>
