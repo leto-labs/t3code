@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -58,6 +59,73 @@ describe("KeepAwake.holdWhileWanted", () => {
       yield* TestClock.adjust("120 seconds");
       expect(yield* Queue.take(transitions)).toBe("released");
       expect(yield* Queue.size(transitions)).toBe(0);
+    }),
+  );
+});
+
+describe("KeepAwake.superviseHold", () => {
+  const exited = (stderr: string) =>
+    new KeepAwake.KeepAwakeInhibitorExited({ exitCode: 1, stderr });
+  /** What a day of work turning on and off asks of the host, and what it logs. */
+  const day = Effect.fnUntraced(function* (
+    failure: KeepAwake.KeepAwakeInhibitorExited | PlatformError.PlatformError,
+  ) {
+    const logged: Array<string> = [];
+    let attempts = 0;
+    const hold = yield* KeepAwake.superviseHold(
+      Effect.suspend(() => {
+        attempts += 1;
+        return Effect.fail(failure);
+      }),
+    );
+    const work = Effect.forEach([1, 2, 3], () => hold.pipe(Effect.timeoutOption("8 hours")));
+    yield* work.pipe(
+      Effect.provide(
+        Logger.layer([Logger.make(({ logLevel }) => logged.push(logLevel))], {
+          mergeWithExisting: false,
+        }),
+      ),
+      Effect.forkScoped,
+    );
+    yield* TestClock.adjust("24 hours");
+    return { attempts, logged };
+  });
+
+  it.effect.each<
+    readonly [string, KeepAwake.KeepAwakeInhibitorExited | PlatformError.PlatformError]
+  >([
+    [
+      "policy denies it",
+      exited(
+        "Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.",
+      ),
+    ],
+    [
+      "it has no inhibitor command",
+      PlatformError.systemError({
+        _tag: "NotFound",
+        module: "ChildProcess",
+        method: "spawn",
+        pathOrDescriptor: "systemd-inhibit",
+        syscall: "spawn",
+      }),
+    ],
+  ])("asks a host once when %s, without a warning", ([, failure]) =>
+    Effect.gen(function* () {
+      expect(yield* day(failure)).toEqual({ attempts: 1, logged: ["Info"] });
+    }),
+  );
+
+  it.effect.each([
+    "Terminated",
+    // The bus and logind can start after the server does.
+    "Failed to connect to bus: No such file or directory",
+    "Failed to connect to system scope bus via local transport: No such file or directory",
+  ])("keeps trying after %j", (stderr) =>
+    Effect.gen(function* () {
+      const { attempts, logged } = yield* day(exited(stderr));
+      expect(attempts).toBeGreaterThan(10);
+      expect(new Set(logged)).toEqual(new Set(["Warn"]));
     }),
   );
 });

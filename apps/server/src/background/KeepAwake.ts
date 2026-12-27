@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import type * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -133,8 +134,8 @@ export const holdWhileWanted = <E, R>(
     Stream.runDrain,
   );
 
-// Reads, the event subscription and the inhibitor retry until they succeed; the cap keeps a
-// host without an inhibitor (e.g. no logind) from retrying and warning constantly.
+// Reads, the event subscription and the inhibitor retry until they succeed; the cap keeps one that
+// keeps failing from retrying and warning constantly.
 const backoff = Schedule.exponential("5 seconds").pipe(
   Schedule.modifyDelay(({ duration }) =>
     Effect.succeed(Duration.min(duration, Duration.minutes(10))),
@@ -149,7 +150,7 @@ const retryWithBackoff =
       Effect.retry(backoff),
     );
 
-class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExited>()(
+export class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExited>()(
   "KeepAwakeInhibitorExited",
   { exitCode: Schema.Number, stderr: Schema.String },
 ) {
@@ -157,6 +158,40 @@ class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExit
     return `sleep inhibitor exited with code ${this.exitCode}${this.stderr ? `: ${this.stderr}` : ""}`;
   }
 }
+
+// What `systemd-inhibit` says where policy denies the server the lock, as for one without a login
+// session. A bus or logind that is not there may only be starting, so those are retried.
+const REFUSED = /access denied|permission denied|interactive authentication/i;
+
+/** Whether this host will refuse the inhibitor however often it is asked. */
+const isRefused = (error: KeepAwakeInhibitorExited | PlatformError.PlatformError): boolean =>
+  error._tag === "KeepAwakeInhibitorExited"
+    ? REFUSED.test(error.stderr)
+    : error.reason._tag === "NotFound" || error.reason._tag === "PermissionDenied";
+
+/**
+ * Keeps `holdOnce` running until interrupted. A host that refuses the inhibitor is asked once, and
+ * then not again until the server restarts.
+ */
+export const superviseHold = <R>(
+  holdOnce: Effect.Effect<never, KeepAwakeInhibitorExited | PlatformError.PlatformError, R>,
+): Effect.Effect<Effect.Effect<void, never, R>> =>
+  Effect.map(Ref.make(false), (refused) => {
+    const supervised = holdOnce.pipe(
+      Effect.catchIf(isRefused, (error) =>
+        Ref.set(refused, true).pipe(
+          Effect.andThen(
+            Effect.logInfo("keep-awake is off: this host does not let T3 Code hold off sleep", {
+              reason: error.message,
+            }),
+          ),
+        ),
+      ),
+      retryWithBackoff("keep-awake sleep inhibitor stopped"),
+      Effect.ignore,
+    );
+    return Effect.flatMap(Ref.get(refused), (skip) => (skip ? Effect.void : supervised));
+  });
 
 // Background work `backgroundWorkHoldsCompletion` holds a thread for.
 const pendingBackgroundWork = (sql: SqlClient.SqlClient) => sql`
@@ -349,10 +384,7 @@ export const layer = Layer.effectDiscard(
       }
       return yield* holdSubprocess;
     });
-    const hold = holdOnce.pipe(
-      retryWithBackoff("keep-awake sleep inhibitor stopped"),
-      Effect.ignore,
-    );
+    const hold = yield* superviseHold(holdOnce);
 
     yield* forkParked(
       holdWhileWanted(
