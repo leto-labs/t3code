@@ -610,6 +610,7 @@ export function HtmlRenderDocument(props: {
           postShortcuts();
         }}
         // Match the blank document's scheme to avoid dark-mode white flashes, then follow the app after load.
+        data-html-render-loaded={loaded || undefined}
         className={cn("border-0 scheme-light", reveal, props.className)}
         style={loaded ? { colorScheme: theme.appearance } : undefined}
       />

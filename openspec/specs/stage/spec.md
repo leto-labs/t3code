@@ -12,7 +12,7 @@ voice call and every client change one Stage and see the same one.
 
 Each thread MUST have one Stage: a layout, up to three panes, a focused pane and the user's
 selected lines. Panes MUST be numbered from 1 without gaps, and each MUST hold 1 to 12 items.
-The layout is the chat alone, both side by side, or the Stage alone. The server MUST hold the
+The layout is the chat alone, both side by side, or the Stage alone. The chat's share of the width MAY be set too. The server MUST hold the
 Stage in memory only, so a restart empties it. Only a thread that exists MAY hold one. A change of
 layout MUST NOT hide the chat while no pane is open.
 
@@ -38,6 +38,42 @@ oldest item.
 
 - **WHEN** three panes are open and an item is shown in a new pane
 - **THEN** it opens in the third
+
+### Requirement: highlights and scrolling
+
+A file MUST be able to have several separate line ranges highlighted at once. A single range, as
+older agents and clients name it, MUST keep working, and an older client MUST still mark the first
+range. Ranges that overlap MUST become one, and more than 20 that are left MUST be refused. An agent MUST be able to scroll a file to a line, and
+choose where that line lands, without a change to its highlight. Showing a file with neither lines
+nor a scroll MUST clear its highlight.
+
+#### Scenario: an agent walks through a highlighted file
+
+- **WHEN** a file has lines 3 through 8 highlighted and the agent scrolls it to line 200
+- **THEN** line 200 is brought into view, and lines 3 through 8 stay highlighted
+
+#### Scenario: the same line again
+
+- **WHEN** the user has scrolled away and the agent scrolls to the same line once more
+- **THEN** the line is brought into view again
+
+### Requirement: the chat's width
+
+The agent and the user MUST both be able to set the chat's share of the width beside the Stage, from
+20 to 80 percent. The agent's value MUST be brought into that range, not refused, and MUST NOT count as a change if
+that leaves the width as it is. A new width MUST NOT change the tab a client shows. The last one set MUST win, and it MUST last until the server restarts, even when everything on the Stage closes. While
+nobody has set one, a client MUST leave most of the width to two or more panes.
+
+#### Scenario: the user asks for a narrower chat
+
+- **WHEN** the user says "make the chat a third of the screen" and the agent sets 33
+- **THEN** every client with room for both shows the chat at about a third
+
+#### Scenario: the user drags the divider afterwards
+
+- **WHEN** the user drags the divider to give the chat half
+- **THEN** the chat keeps half when more panes open and when the chat is hidden and shown again
+- **AND** the agent reads 50
 
 ### Requirement: only the thread's workspace
 
@@ -155,6 +191,45 @@ only when it is the last one the conversation was given. Without anything in vie
 - **WHEN** a turn starts while the Stage is empty or hidden
 - **THEN** its prompt says nothing about the Stage
 
+### Requirement: the agent knows what the screen measures
+
+A client that may change the Stage MUST report what it shows once the view has been still for a
+moment, and only when that differs from its last report. A report has the window's width, the chat's
+share, and each visible pane's width, open file tree, lines in view, and HTML page height and load
+state. The Android app MUST NOT report, because its sheet has no panes to squeeze.
+
+#### Scenario: panes are too narrow
+
+- **WHEN** three files are open in a small window and the agent reads the Stage
+- **THEN** it sees each pane's width and the lines in view
+
+#### Scenario: the user scrolls a long file
+
+- **WHEN** the user scrolls without a pause
+- **THEN** nothing is sent until they stop
+
+### Requirement: a report is not a change
+
+A report MUST NOT count as a revision, reach subscribers, or be taken as an arrangement. It MUST be
+dropped once anything but the user's selection changes, and clients MUST then measure again, even when
+the result is the same. One measured before that change MUST be ignored. A report with a pane twice or an impossible size MUST be refused.
+`t3_stage_read` MUST say nothing about the screen while the Stage is not in view or has no report.
+
+#### Scenario: the agent reads right after showing another file
+
+- **WHEN** the agent shows a file in pane 2 and reads the Stage before the screen was measured again
+- **THEN** it gets no measurements, rather than those from before
+
+#### Scenario: a report arrives late
+
+- **WHEN** a report from before the chat's width changed arrives after it, with the same panes
+- **THEN** it is ignored
+
+#### Scenario: a file is closed and opened again
+
+- **WHEN** a file is closed and opened again in the same pane
+- **THEN** what was measured before it closed is gone, and the client reports it anew
+
 ### Requirement: the Stage fits the client
 
 Web and desktop MUST show up to three panes at 1600 pixels and wider, up to two
@@ -175,11 +250,40 @@ MUST leave the shared layout unchanged.
 - **THEN** its chat and Stage action are available
 - **AND** opening and dismissing the Android sheet leaves the desktop pane arrangement intact
 
+### Requirement: a dismissed sheet stays closed
+
+A sheet the user dismissed on Android MUST stay closed when only the user's selected lines or the
+chat's width change on another client.
+
+#### Scenario: the user selects lines on their desktop
+
+- **WHEN** the Android sheet was dismissed and the user selects lines in the file on their desktop
+- **THEN** the sheet stays closed, until something else is shown
+
+### Requirement: panes leave room for what they show
+
+A pane MUST start with its file tree closed when the agent opened the file, when it shares the row
+with another pane, or when it is narrower than 560 pixels. The user MUST be able to open the tree
+there, and one they opened MUST stay when they pick another file. An HTML page MUST fill at least the height of its
+pane, and the pane MUST scroll a taller one. While a Stage is open, one button on web and desktop MUST
+hide the chat and show it again.
+
+#### Scenario: an agent opens two files side by side
+
+- **WHEN** the agent shows two files in two panes
+- **THEN** both start without a file tree, and the user can open it in either
+
+#### Scenario: the user hides the chat
+
+- **WHEN** the user presses Hide chat beside a Stage, and then Show chat
+- **THEN** the Stage fills the width, and then the chat is back at the width it had
+
 ### Requirement: source highlights and selections
 
-A source viewer MUST scroll to the first line of the Stage highlight and mark its
-inclusive range. It MUST show a highlight label when one is provided. Web and
-desktop MUST send the user's selected lines back to the shared Stage.
+A source viewer MUST scroll to the first line of the Stage highlight and mark every
+range, first and last line included. On web and desktop that line MUST land in the upper third
+of the view unless the agent asked for another place. The viewer MUST show a highlight label when one
+is provided. Web and desktop MUST send the user's selected lines back to the shared Stage.
 
 #### Scenario: an agent highlights a range
 

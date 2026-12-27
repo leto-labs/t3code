@@ -19,6 +19,7 @@ import {
   squashAtomCommandFailure,
 } from "../state/runtime.ts";
 import { createStageSyncManager } from "./sync.ts";
+import { createStageViewportReporter } from "./viewport.ts";
 
 export function createStageEnvironment<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
@@ -70,16 +71,28 @@ export function createStageEnvironment<R, E>(
         throw squashAtomCommandFailure(result);
       },
     );
+    const viewport = createStageViewportReporter(async (next, baseRevision) => {
+      const result = await runAtomCommand(
+        registry,
+        sync,
+        { environmentId, input: { threadId, baseRevision, viewport: next } },
+        { reportFailure: false },
+      );
+      return result._tag === "Success";
+    });
     const unfollow = registry.subscribe(
       stream({ environmentId, input }),
       (result) => {
         const value = Option.getOrUndefined(AsyncResult.value(result));
-        if (value) manager.receive(...value);
+        if (!value) return;
+        manager.receive(...value);
+        viewport.receive(value[1]);
       },
       { immediate: true },
     );
     return {
       manager,
+      viewport,
       dispose: () => {
         unfollow();
         manager.dispose();
@@ -97,6 +110,7 @@ export function createStageEnvironment<R, E>(
       stage.readers++;
       return {
         ...stage.manager,
+        viewport: stage.viewport,
         release() {
           if (--stage.readers > 0) return;
           stages.delete(key);

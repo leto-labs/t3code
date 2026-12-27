@@ -1,5 +1,5 @@
 import { matchesStageArrangement } from "@t3tools/client-runtime/stage";
-import type { StageHighlight, StageItem, StageSnapshot } from "@t3tools/contracts/stage";
+import type { StageFileItem, StageItem, StageSnapshot } from "@t3tools/contracts/stage";
 import {
   parseScopedThreadKey,
   scopedThreadKey,
@@ -76,19 +76,20 @@ export type RightPanelSurface =
       /** Set when breadcrumbs moved a folder browser up to the workspace root. */
       folderTrail?: string;
     }
-  | {
+  | (Pick<StageFileItem, "highlight" | "highlights" | "reveal"> & {
       id: `file:${string}` | `attachment:${string}`;
       kind: "file";
       relativePath: string;
       revealLine: number | null;
-      highlight?: StageHighlight;
+      /** The Stage opened it here, not the user, so its file tree starts closed. */
+      openedByStage?: true;
       title?: string;
       revealRequestId: number;
       tabMode?: "preview";
       attachment?: ChatFileAttachment;
       /** Deepest workspace path retained for navigating back down after moving up. */
       folderTrail?: string;
-    }
+    })
   | {
       id: `pull-request:${string}`;
       kind: "pull-request";
@@ -434,19 +435,27 @@ function stageSurface(item: StageItem, existing: RightPanelSurface | undefined):
   switch (item.kind) {
     case "file": {
       const current = existing?.kind === "file" ? existing : undefined;
-      const unchanged =
-        current && JSON.stringify(current.highlight) === JSON.stringify(item.highlight);
+      const marks = ({ highlight, highlights, reveal }: Partial<StageFileItem>) =>
+        JSON.stringify([highlight, highlights, reveal]);
+      const unchanged = current && marks(current) === marks(item);
       const revealRequestId = unchanged ? current.revealRequestId : nextFileRevealRequestId();
       const {
         highlight: _highlight,
+        highlights: _highlights,
+        reveal: _reveal,
         title: _title,
         ...surface
-      } = current ?? fileSurface(item.path, null, revealRequestId);
+      } = current ?? {
+        ...fileSurface(item.path, null, revealRequestId),
+        openedByStage: true as const,
+      };
       return {
         ...surface,
         revealLine: item.highlight?.startLine ?? null,
         revealRequestId,
         ...(item.highlight ? { highlight: item.highlight } : {}),
+        ...(item.highlights ? { highlights: item.highlights } : {}),
+        ...(item.reveal ? { reveal: item.reveal } : {}),
         ...(item.title ? { title: item.title } : {}),
       };
     }
@@ -1897,6 +1906,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           automaticUpdate(state, scopedThreadKey(ref), (current) => {
             const previous = current.stage;
             if (previous && matchesStageArrangement(previous, stage)) return current;
+            // A new width alone says nothing about which tab the user should look at.
+            if (
+              previous &&
+              matchesStageArrangement(previous, { ...stage, chatWidthPct: undefined })
+            )
+              return { ...current, stage };
             const oldItems = previous?.panes.flatMap(({ items }) => items) ?? [];
             const items = stage.panes.flatMap((pane) => pane.items);
             const stagedIds = new Set([...oldItems, ...items].map(({ id }) => id));

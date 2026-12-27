@@ -1,5 +1,5 @@
 import * as stageState from "../../state/stage";
-import type { StageHighlight } from "@t3tools/contracts/stage";
+import type { StageFileItem } from "@t3tools/contracts/stage";
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProjectReadFileError, type ProjectReadFileResult } from "@t3tools/contracts/project";
@@ -273,9 +273,10 @@ function markdownPreview(
 function filePreview(
   relativePath: string,
   workspaceMutationId: string | null = null,
-  reveal: { line: number; requestId: number; highlight?: StageHighlight } | null = null,
+  reveal: { line: number; requestId: number } | null = null,
   thread = threadRef,
   reportStageSelection = false,
+  stage: Partial<StageFileItem> & { compact?: boolean; treeCollapsed?: boolean } = {},
 ) {
   return (
     <FilePreviewPanel
@@ -290,7 +291,11 @@ function filePreview(
       openInShortcutEnabled={false}
       revealLine={reveal?.line ?? null}
       reportStageSelection={reportStageSelection}
-      highlight={reveal?.highlight}
+      highlight={stage.highlight}
+      highlights={stage.highlights}
+      reveal={stage.reveal}
+      compact={stage.compact ?? false}
+      treeCollapsed={stage.treeCollapsed ?? false}
       revealRequestId={reveal?.requestId ?? 0}
       onOpenFile={vi.fn()}
       onNavigateFolder={vi.fn()}
@@ -664,10 +669,12 @@ describe("source file scroll", () => {
     state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
     await using screen = await render(
       <div style={{ height: 360, display: "flex", flexDirection: "column" }}>
-        {filePreview(relativePath, null, {
-          line: 2,
-          requestId: 1,
-          highlight: { startLine: 2, endLine: 4, label: "Read this block" },
+        {filePreview(relativePath, null, null, threadRef, false, {
+          highlight: { startLine: 1, endLine: 2, label: "Read this block" },
+          highlights: [
+            { startLine: 1, endLine: 2 },
+            { startLine: 4, endLine: 5 },
+          ],
         })}
       </div>,
     );
@@ -678,8 +685,91 @@ describe("source file scroll", () => {
         Array.from(root?.querySelectorAll("[data-line][data-file-link-reveal]") ?? []).map((row) =>
           row.getAttribute("data-line"),
         ),
-      ).toEqual(["2", "3", "4"]);
+      ).toEqual(["1", "2", "4", "5"]);
     });
+  });
+
+  it("shows a Stage highlight in the upper third, and scrolls elsewhere without moving it", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const contents = Array.from({ length: 900 }, (_, i) => `const line${i} = ${i};`).join("\n");
+    const stageFile = (requestId: number, reveal?: StageFileItem["reveal"]) => {
+      state.file = {
+        relativePath: "staged.ts",
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+      };
+      return (
+        <div style={{ height: 500, display: "flex", flexDirection: "column" }}>
+          {filePreview("staged.ts", null, { line: 300, requestId }, threadRef, false, {
+            highlight: { startLine: 300, endLine: 340 },
+            reveal,
+          })}
+        </div>
+      );
+    };
+    const scroller = () => document.querySelector<HTMLElement>(".file-preview-virtualizer")!;
+    const row = (line: number) =>
+      document.querySelector("diffs-container")?.shadowRoot?.querySelector(`[data-line="${line}"]`);
+    const offset = (line: number) =>
+      (row(line)?.getBoundingClientRect().top ?? Number.NaN) -
+      scroller().getBoundingClientRect().top;
+
+    await using screen = await render(stageFile(1));
+    await vi.waitFor(() => {
+      const share = offset(300) / scroller().clientHeight;
+      expect(share).toBeGreaterThan(0.18);
+      expect(share).toBeLessThan(0.26);
+    });
+
+    await screen.rerender(stageFile(2, { line: 700, alignment: "top", requestId: 9 }));
+    await vi.waitFor(() => expect(Math.abs(offset(700))).toBeLessThan(2));
+    expect(row(700)?.hasAttribute("data-file-link-reveal")).toBe(false);
+
+    await screen.rerender(stageFile(3, { line: 340, alignment: "bottom", requestId: 10 }));
+    await vi.waitFor(() => expect(Math.abs(offset(341) - scroller().clientHeight)).toBeLessThan(2));
+    expect(row(340)?.hasAttribute("data-file-link-reveal")).toBe(true);
+  });
+
+  it("starts a Stage pane that shares its row without the file tree, until the user opens it", async () => {
+    using _settings = setup();
+    const contents = "one";
+    state.file = { relativePath: "staged.ts", contents, byteLength: 3, truncated: false };
+    localStorage.setItem("t3code.fileExplorerOpen", "true");
+    const pane = (compact: boolean, width: number, treeCollapsed = false) => (
+      <div style={{ height: 360, width, display: "flex", flexDirection: "column" }}>
+        {filePreview("staged.ts", null, null, threadRef, true, { compact, treeCollapsed })}
+      </div>
+    );
+    await using screen = await render(pane(false, 900));
+    const tree = screen.getByRole("complementary", { name: "File explorer" });
+    await expect.element(tree).toBeInTheDocument();
+    await screen.rerender(pane(false, 500));
+    await expect.element(tree).not.toBeInTheDocument();
+    await screen.rerender(pane(true, 900));
+    await expect.element(tree).not.toBeInTheDocument();
+
+    await screen.getByRole("button", { name: "Show file explorer" }).click();
+    await expect.element(tree).toBeInTheDocument();
+    await screen.getByRole("button", { name: "Hide file explorer" }).click();
+    await expect.element(tree).not.toBeInTheDocument();
+    // Neither changed what a pane with room for the tree does.
+    await screen.rerender(pane(false, 900));
+    await expect.element(tree).toBeInTheDocument();
+
+    // Opened beside an agent's file, it stays when the user picks another, whatever they prefer.
+    await screen.getByRole("button", { name: "Hide file explorer" }).click();
+    await screen.rerender(pane(false, 900, true));
+    await screen.getByRole("button", { name: "Show file explorer" }).click();
+    await screen.rerender(pane(false, 900));
+    await expect.element(tree).toBeInTheDocument();
+    await screen.getByRole("button", { name: "Hide file explorer" }).click();
+    await expect.element(tree).not.toBeInTheDocument();
   });
 
   it("centers a linked line in a scrolled read-only file, and again when the viewer is rebuilt", async () => {

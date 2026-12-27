@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { StageAlignment, StageLineRange } from "@t3tools/contracts/stage";
 import { DEFAULT_TOKENIZE_MAX_LENGTH } from "@pierre/diffs";
 import type { FileOptions } from "@pierre/diffs/react";
 import { useGT } from "gt-react";
@@ -44,6 +45,8 @@ export default function LargeFilePreview(props: {
     | undefined;
   readonly revealLine: number | null;
   readonly revealRequestId: number;
+  readonly revealAlignment?: StageAlignment | undefined;
+  readonly markedRanges?: readonly StageLineRange[] | null | undefined;
   readonly wordWrap: boolean;
   readonly onRangeChange?: ComponentProps<typeof SourceFilePreview>["onRangeChange"];
   readonly onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
@@ -142,6 +145,8 @@ function PlainViewer(props: Parameters<typeof LargeFilePreview>[0]) {
         delimiter={props.delimiter}
         revealLine={props.revealLine}
         revealRequestId={props.revealRequestId}
+        revealAlignment={props.revealAlignment}
+        markedRanges={props.markedRanges}
         wordWrap={props.wordWrap}
       />
     </Suspense>

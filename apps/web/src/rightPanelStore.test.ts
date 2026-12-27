@@ -1,3 +1,4 @@
+import type { StageFileItem } from "@t3tools/contracts/stage";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -18,6 +19,7 @@ import {
   selectThreadRightPanelState,
   showPanelOnPage,
   startPanelOpen,
+  type RightPanelSurface,
   useRightPanelStore,
 } from "./rightPanelStore";
 
@@ -71,6 +73,58 @@ describe("rightPanelStore", () => {
       { id: "diff:src/app.ts", stageDiff: { path: "src/app.ts", turnId: "run-2" } },
       { id: "file:src/other.ts" },
     ]);
+  });
+
+  it("knows which Stage files the agent opened, and reveals again only when it asks", () => {
+    const store = useRightPanelStore.getState();
+    const show = (reveal?: StageFileItem["reveal"], chatWidthPct: number | null = null) => {
+      const file = (path: string) => ({ id: `file:${path}`, kind: "file" as const, path });
+      const highlight = { startLine: 3, endLine: 8 };
+      store.applyStage(
+        refA,
+        {
+          threadId: refA.threadId,
+          revision: 1,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          layout: "split",
+          activePane: 1,
+          panes: [
+            {
+              paneIndex: 1,
+              activeItemId: "file:agent.ts",
+              items: [
+                file("user.ts"),
+                { ...file("agent.ts"), highlight, ...(reveal ? { reveal } : {}) },
+              ],
+            },
+          ],
+          selection: null,
+          chatWidthPct,
+        },
+        true,
+      );
+      return selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)
+        .surfaces as ReadonlyArray<Extract<RightPanelSurface, { kind: "file" }>>;
+    };
+    store.openFile(refA, "user.ts");
+    const [user, agent] = show();
+    expect(user?.openedByStage).toBeUndefined();
+    expect(agent).toMatchObject({ openedByStage: true, revealLine: 3 });
+
+    const reveal = { line: 200, alignment: "upper", requestId: 4 } as const;
+    const scrolled = show(reveal)[1];
+    expect(scrolled).toMatchObject({ reveal, highlight: { startLine: 3, endLine: 8 } });
+    const again = show({ ...reveal, requestId: 5 })[1];
+    expect(new Set([agent, scrolled, again].map((surface) => surface?.revealRequestId)).size).toBe(
+      3,
+    );
+
+    // Another client's drag resizes the chat, and leaves the tab the user is on.
+    store.openTerminal(refA, "term-1");
+    show({ ...reveal, requestId: 5 }, 40);
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(panel.stage?.chatWidthPct).toBe(40);
+    expect(panel.activeSurfaceId).toBe("terminal:term-1");
   });
 
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {

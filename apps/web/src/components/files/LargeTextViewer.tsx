@@ -1,3 +1,4 @@
+import type { StageAlignment, StageLineRange } from "@t3tools/contracts/stage";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import {
   useEffectEvent,
@@ -94,6 +95,9 @@ export default function LargeTextViewer(props: {
   readonly delimiter: "," | "\t" | null;
   readonly revealLine?: number | null;
   readonly revealRequestId?: number;
+  readonly revealAlignment?: StageAlignment | undefined;
+  /** The lines to mark. Without it, the revealed one. */
+  readonly markedRanges?: readonly StageLineRange[] | null | undefined;
   /** A preview's own wrap toggle; omitted follows the word wrap setting. */
   readonly wordWrap?: boolean;
 }) {
@@ -442,6 +446,8 @@ export default function LargeTextViewer(props: {
           wrap={wordWrap}
           revealLine={meta.complete ? (props.revealLine ?? null) : null}
           revealRequestId={props.revealRequestId ?? 0}
+          revealAlignment={props.revealAlignment}
+          markedRanges={props.markedRanges}
           getRows={(page) => pages.get(page)}
           loadPage={(page) => {
             if (pending.current.has(page)) return;

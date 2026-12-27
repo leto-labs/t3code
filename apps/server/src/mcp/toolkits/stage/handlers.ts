@@ -51,14 +51,14 @@ const change = Effect.fn("StageToolkit.change")(
 
 export const layer = McpToolAccess.toLayer(StageToolkit, {
   t3_stage_show: McpToolAccess.actsAsCaller(
-    ({ kind, path, startLine, endLine, label, turnId, artifactId, title, pane, layout }) =>
+    ({ kind, path, turnId, artifactId, title, pane, layout, ...lines }) =>
       change("t3_stage_show", (stage, threadId) => {
         const where = { pane, layout };
         switch (kind) {
           case "file":
             return path === undefined
               ? Effect.fail(invalid("A file needs a `path`."))
-              : stage.show(threadId, { kind, path, startLine, endLine, label, title, ...where });
+              : stage.show(threadId, { kind, path, title, ...lines, ...where });
           case "diff":
             return stage.show(threadId, { kind, path, turnId, ...where });
           case "html":
@@ -68,14 +68,18 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
         }
       }),
   ),
-  t3_stage_layout: McpToolAccess.actsAsCaller(({ layout, pane, swapPanes }) =>
+  t3_stage_layout: McpToolAccess.actsAsCaller(({ layout, pane, swapPanes, chatWidthPct }) =>
     change("t3_stage_layout", (stage, threadId) => {
       const [first, second] = swapPanes ?? [];
-      return layout === undefined && pane === undefined && first === undefined
-        ? Effect.fail(invalid("Give `layout`, `pane`, or `swapPanes`."))
+      return layout === undefined &&
+        pane === undefined &&
+        first === undefined &&
+        chatWidthPct === undefined
+        ? Effect.fail(invalid("Give `layout`, `pane`, `swapPanes`, or `chatWidthPct`."))
         : stage.setLayout(threadId, {
             layout,
             activePane: pane,
+            chatWidthPct,
             ...(first === undefined || second === undefined ? {} : { swapPanes: [first, second] }),
           });
     }),
@@ -99,8 +103,18 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_stage_read");
       const stage = yield* StageService.StageService;
-      const { layout, activePane, panes, selection } = yield* stage.get(thread.threadId);
-      return { layout, activePane, panes, selection };
+      const { layout, activePane, panes, selection, chatWidthPct } = yield* stage.get(
+        thread.threadId,
+      );
+      const viewport = yield* stage.viewport(thread.threadId);
+      return {
+        layout,
+        activePane,
+        panes,
+        selection,
+        ...(chatWidthPct == null ? {} : { chatWidthPct }),
+        ...(viewport === null ? {} : { viewport }),
+      };
     }),
   ),
 });

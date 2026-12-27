@@ -1,6 +1,8 @@
 import { PositiveInt } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
+  STAGE_MAX_HIGHLIGHTS,
+  StageAlignment,
   StageArtifactId,
   StageLayout,
   StagePaneIndex,
@@ -8,6 +10,7 @@ import {
   StageSnapshot,
   StageText,
   StageTurnId,
+  StageViewport,
 } from "@t3tools/contracts/stage";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -62,7 +65,22 @@ const StageShowTool = Tool.make("t3_stage_show", {
     ),
     startLine: Schema.optional(PositiveInt.annotate({ description: "file: highlight from here." })),
     endLine: Schema.optional(PositiveInt),
+    highlights: Schema.optional(
+      Schema.Array(Schema.Struct({ startLine: PositiveInt, endLine: Schema.optional(PositiveInt) }))
+        .check(Schema.isMaxLength(STAGE_MAX_HIGHLIGHTS))
+        .annotate({ description: "file: several separate ranges to highlight." }),
+    ),
     label: Schema.optional(StageText.pipe(described("Short note on the lines."))),
+    scrollToLine: Schema.optional(
+      PositiveInt.annotate({
+        description: "file: scroll here. Alone, it keeps the current highlight.",
+      }),
+    ),
+    revealAlignment: Schema.optional(
+      StageAlignment.annotate({
+        description: 'Where the line lands. Default "upper", the upper third.',
+      }),
+    ),
     turnId: Schema.optional(
       StageTurnId.pipe(described("diff: one turn's changes. Default: the thread's.")),
     ),
@@ -91,7 +109,7 @@ const StageShowTool = Tool.make("t3_stage_show", {
 const StageLayoutTool = Tool.make("t3_stage_layout", {
   ...shared,
   description:
-    "Arrange the Stage: show only the chat, both, or only the Stage; focus a pane; swap two panes.",
+    "Arrange the Stage: show only the chat, both, or only the Stage; set the chat's width; focus a pane; swap two panes.",
   parameters: Schema.Struct({
     layout: Schema.optional(StageLayout),
     pane: Schema.optional(StagePaneIndex.annotate({ description: "Pane to focus, 1 to 3." })),
@@ -99,6 +117,11 @@ const StageLayoutTool = Tool.make("t3_stage_layout", {
       Schema.Array(StagePaneIndex)
         .check(Schema.isMinLength(2), Schema.isMaxLength(2))
         .annotate({ description: "Two pane numbers." }),
+    ),
+    chatWidthPct: Schema.optional(
+      Schema.Finite.annotate({
+        description: "Chat's share of the width in split, 20 to 80. A third is 33.",
+      }),
     ),
   }),
   success: StageSummary,
@@ -130,12 +153,14 @@ const StageCloseTool = Tool.make("t3_stage_close", {
 const StageReadTool = Tool.make("t3_stage_read", {
   ...shared,
   description:
-    "Read what the user has on the Stage: panes, tabs, highlighted lines, and the lines they selected.",
+    "Read what the user has on the Stage: panes, tabs, highlighted lines, and the lines they selected. `viewport` is what their screen shows, missing for a second after a change: pane widths, visible lines, the chat's width. Use it to check that nothing is squeezed.",
   success: Schema.Struct({
     layout: StageSnapshot.fields.layout,
     activePane: StageSnapshot.fields.activePane,
     panes: StageSnapshot.fields.panes,
     selection: StageSnapshot.fields.selection,
+    chatWidthPct: StageSnapshot.fields.chatWidthPct,
+    viewport: Schema.optional(StageViewport),
   }),
 })
   .annotate(Tool.Title, "Read the Stage")

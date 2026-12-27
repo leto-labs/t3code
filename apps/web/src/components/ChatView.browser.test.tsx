@@ -12,6 +12,7 @@ import {
   BearerConnectionTarget,
 } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { AssetCreateUrlInput } from "@t3tools/contracts/assets";
 import {
   EnvironmentId,
   EventId,
@@ -41,7 +42,7 @@ import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
-import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { cdp, commands, page, userEvent } from "vite-plus/test/browser";
 
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
@@ -50,6 +51,7 @@ import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { assetEnvironment } from "~/state/assets";
 import { environmentThreadDetails } from "~/state/threads";
 import {
   composerFileNeedsReattach,
@@ -618,6 +620,89 @@ it("shows an agent's Stage panes, folding the overflow into tabs on a phone", as
     .toBeVisible();
 });
 
+it("sizes the chat beside a Stage by its share, and hides and shows it with one button", async () => {
+  const thread = threadWithHistory("thread-stage-split", 1);
+  using _environment = installFakeEnvironment([thread]);
+  let stage: StageSnapshot = {
+    threadId: thread.id,
+    revision: 1,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    layout: "split",
+    activePane: 1,
+    panes: ([1, 2] as const).map((paneIndex) => {
+      const id = `html:page-${paneIndex}`;
+      return {
+        paneIndex,
+        activeItemId: id,
+        items: [{ id, kind: "html", artifactId: `page-${paneIndex}`, title: `Page ${paneIndex}` }],
+      };
+    }),
+    selection: null,
+    chatWidthPct: null,
+  };
+  const agentChange = Promise.withResolvers<StageSnapshot>();
+  const change = (next: Partial<StageSyncInput>) => {
+    stage = { ...stage, ...next, revision: stage.revision + 1 } as StageSnapshot;
+    return stage;
+  };
+  using _stage = answerRpc(WS_METHODS.subscribeStage, () =>
+    Stream.succeed(stage).pipe(
+      Stream.concat(Stream.fromEffect(Effect.promise(() => agentChange.promise))),
+      Stream.concat(Stream.never),
+    ),
+  );
+  const viewports: Array<StageSyncInput["viewport"]> = [];
+  using _sync = answerRpc(
+    WS_METHODS.stageSync,
+    ({ viewport, baseRevision: _, ...input }: StageSyncInput) => {
+      if (viewport) viewports.push(viewport);
+      return Effect.succeed(viewport ? stage : change(input));
+    },
+  );
+  const size = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = { [Symbol.asyncDispose]: () => page.viewport(size.width, size.height) };
+  await page.viewport(1500, 900);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const panel = () => document.querySelector<HTMLElement>("[data-preview-panel-mode='inline']")!;
+  const chatShare = () => {
+    const width = Number.parseFloat(panel().style.getPropertyValue("--resizable-width"));
+    return 100 * (1 - width / panel().parentElement!.clientWidth);
+  };
+  await expect.element(screen.getByRole("button", { name: "Page 2", exact: true })).toBeVisible();
+  // Nobody has chosen a width, and two panes need more than one does.
+  await vi.waitFor(() => expect(chatShare()).toBeCloseTo(35, 0));
+
+  agentChange.resolve(change({ chatWidthPct: 50 }));
+  await vi.waitFor(() => expect(chatShare()).toBeCloseTo(50, 0));
+
+  // The user's drag replaces it, for the agent too.
+  const handle = panel().querySelector(":scope > [role='separator']")!;
+  using _capture = vi.spyOn(handle, "setPointerCapture").mockImplementation(() => {});
+  const pointer = { bubbles: true, pointerId: 1, button: 0 };
+  const row = panel().parentElement!.clientWidth;
+  await act(() => {
+    handle.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, clientX: 700 }));
+    handle.dispatchEvent(new PointerEvent("pointermove", { ...pointer, clientX: 700 + row / 10 }));
+    handle.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: 700 + row / 10 }));
+  });
+  await vi.waitFor(() => expect(stage.chatWidthPct).toBeCloseTo(60, 0));
+  expect(chatShare()).toBeCloseTo(60, 0);
+
+  await screen.getByRole("button", { name: "Hide chat" }).click();
+  await vi.waitFor(() => expect(stage.layout).toBe("stage"));
+  await screen.getByRole("button", { name: "Show chat" }).click();
+  await vi.waitFor(() => expect(stage).toMatchObject({ layout: "split", panes: { length: 2 } }));
+  await expect.element(screen.getByRole("button", { name: "Hide chat" })).toBeVisible();
+  expect(chatShare()).toBeCloseTo(60, 0);
+
+  await vi.waitFor(() =>
+    expect(viewports.at(-1)?.panes).toEqual([
+      expect.objectContaining({ paneIndex: 1, itemId: "html:page-1", loaded: false }),
+      expect.objectContaining({ paneIndex: 2, itemId: "html:page-2", loaded: false }),
+    ]),
+  );
+});
+
 it("keeps a plain Stage diff unscoped when switching back to its tab", async () => {
   const thread = threadWithHistory("thread-stage-diff-tab", 1);
   using _environment = installFakeEnvironment([thread]);
@@ -856,6 +941,36 @@ it("Escape in the empty composer shows Stop as Stopping, like a click", async ()
   await expect
     .element(page.getByRole("button", { name: "Stopping" }), { timeout: 2_000 })
     .toBeDisabled();
+});
+
+it("asset requests a test left unanswered, queued ones too, do not hold up the next test", async () => {
+  const thread = threadWithHistory("asset-queue", 1);
+  const assetUrl = (attachmentId: string) =>
+    assetEnvironment.createUrl({
+      environmentId: ENVIRONMENT_ID,
+      input: { resource: { _tag: "attachment", attachmentId } },
+    });
+  // The client asks for six at a time, so two more waves queue behind the first.
+  const ids = Array.from({ length: 18 }, (_, index) => `left-${index}`);
+  using mounts = new DisposableStack();
+  {
+    using _environment = installFakeEnvironment([thread]);
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    for (const id of ids) mounts.defer(appAtomRegistry.mount(assetUrl(id)));
+  }
+  // What the runner does between two tests.
+  await commands.resetPointer();
+
+  using _environment = installFakeEnvironment([thread]);
+  const asked: string[] = [];
+  using _answer = answerRpc(WS_METHODS.assetsCreateUrl, (input: AssetCreateUrlInput) => {
+    if (input.resource._tag === "attachment") asked.push(input.resource.attachmentId);
+    return Effect.succeed({ relativeUrl: "/next", expiresAt: 0 });
+  });
+  mounts.defer(appAtomRegistry.mount(assetUrl("next")));
+  await vi.waitFor(() => expect(appAtomRegistry.get(assetUrl("next"))._tag).toBe("Success"));
+  expect(asked).toEqual(["next"]);
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

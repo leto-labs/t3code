@@ -1,10 +1,21 @@
 import { Fragment, useRef, useState, type ReactNode } from "react";
 import { useGT } from "gt-react";
 
+import { observeResize } from "~/lib/observeResize";
+
 export function StagePaneSplit({
   panes,
+  attachRow,
+  onPaneResize,
 }: {
-  readonly panes: readonly { key: number; content: ReactNode }[];
+  readonly panes: readonly {
+    key: number;
+    paneIndex: number | undefined;
+    itemId: string | null | undefined;
+    content: ReactNode;
+  }[];
+  readonly attachRow: (row: HTMLDivElement) => (() => void) | undefined;
+  readonly onPaneResize: () => void;
 }) {
   const gt = useGT();
   const [widths, setWidths] = useState<readonly number[]>([]);
@@ -27,9 +38,18 @@ export function StagePaneSplit({
       ),
     );
   };
+  const observePane = (pane: HTMLElement) => observeResize(pane, onPaneResize);
+  const setRow = (element: HTMLDivElement) => {
+    row.current = element;
+    const detach = attachRow(element);
+    return () => {
+      row.current = null;
+      detach?.();
+    };
+  };
   return (
-    <div ref={row} className="flex min-h-0 min-w-0 flex-1" data-stage-pane-split>
-      {panes.map(({ key, content }, index) => (
+    <div ref={setRow} className="flex min-h-0 min-w-0 flex-1" data-stage-pane-split>
+      {panes.map(({ key, paneIndex, itemId, content }, index) => (
         <Fragment key={key}>
           {index > 0 ? (
             <div
@@ -65,6 +85,9 @@ export function StagePaneSplit({
             />
           ) : null}
           <section
+            ref={observePane}
+            data-stage-pane={paneIndex}
+            data-stage-item={itemId}
             className="flex min-h-0 min-w-0 flex-col overflow-hidden"
             style={{ flex: `${fractions[index]} 1 0` }}
           >

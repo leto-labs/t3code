@@ -1348,6 +1348,7 @@ export function PullRequestsPage() {
       {rightPanelState.isOpen ? (
         <RightPanelMaximizeControl
           maximized={rightPanelMaximized}
+          stageOpen={false}
           onToggle={toggleRightPanelMaximized}
           shortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggleMaximized")}
         />

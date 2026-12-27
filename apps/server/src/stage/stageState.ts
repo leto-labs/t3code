@@ -3,19 +3,24 @@ import {
   STAGE_MAX_PANES,
   type StageItem,
   type StageLayout,
+  type StageLineRange,
   type StagePane,
   type StagePaneIndex,
   type StageSnapshot,
   type StageSyncInput,
 } from "@t3tools/contracts/stage";
 
-export type StageState = Pick<StageSnapshot, "layout" | "activePane" | "panes" | "selection">;
+export type StageState = Pick<
+  StageSnapshot,
+  "layout" | "activePane" | "panes" | "selection" | "chatWidthPct"
+>;
 
 export const EMPTY_STAGE: StageState = {
   layout: "chat",
   activePane: 1,
   panes: [],
   selection: null,
+  chatWidthPct: null,
 };
 
 interface DraftPane {
@@ -50,7 +55,7 @@ const withoutItems = (draft: DraftPane, remove: (item: StageItem) => boolean) =>
 
 /** Closes empty panes, numbers the rest from 1, and drops what no longer fits them. */
 const settle = (
-  state: Pick<StageState, "layout" | "selection">,
+  state: Pick<StageState, "layout" | "selection" | "chatWidthPct">,
   drafts: ReadonlyArray<DraftPane>,
   focused: DraftPane | undefined,
 ): StageState => {
@@ -73,8 +78,25 @@ const settle = (
     panes,
     selection:
       state.selection !== null && isFileOpen(panes, state.selection.path) ? state.selection : null,
+    chatWidthPct: state.chatWidthPct,
   };
 };
+
+/** Sorted from the top down, with ranges that overlap made one. */
+export const mergeRanges = (
+  ranges: ReadonlyArray<StageLineRange>,
+): ReadonlyArray<StageLineRange> => {
+  const merged: Array<StageLineRange> = [];
+  for (const { startLine, endLine } of ranges.toSorted((a, b) => a.startLine - b.startLine)) {
+    const last = merged.at(-1);
+    if (last === undefined || startLine > last.endLine) merged.push({ startLine, endLine });
+    else if (endLine > last.endLine) merged[merged.length - 1] = { ...last, endLine };
+  }
+  return merged;
+};
+
+export const findItem = (state: StageState, id: string): StageItem | undefined =>
+  state.panes.flatMap(({ items }) => items).find((item) => item.id === id);
 
 export type StagePaneTarget = "active" | "new" | StagePaneIndex;
 
@@ -122,12 +144,13 @@ export interface StageArrangement {
   /** Focuses an open item, wherever it is. */
   readonly itemId?: string | undefined;
   readonly swapPanes?: readonly [StagePaneIndex, StagePaneIndex] | undefined;
+  readonly chatWidthPct?: number | undefined;
 }
 
 /** Focus stays on what was focused when panes swap. Focusing something shows a hidden Stage. */
 export const arrange = (
   state: StageState,
-  { layout, activePane, itemId, swapPanes }: StageArrangement,
+  { layout, activePane, itemId, swapPanes, chatWidthPct }: StageArrangement,
 ): StageState => {
   const drafts = draftsOf(state.panes);
   let focused = drafts[state.activePane - 1];
@@ -146,14 +169,24 @@ export const arrange = (
   }
   const focuses = activePane !== undefined || openIn !== undefined;
   return settle(
-    { ...state, layout: layout ?? (focuses && state.layout === "chat" ? "split" : state.layout) },
+    {
+      ...state,
+      layout: layout ?? (focuses && state.layout === "chat" ? "split" : state.layout),
+      chatWidthPct: chatWidthPct ?? state.chatWidthPct,
+    },
     drafts,
     focused,
   );
 };
 
+/** The width the user or agent chose outlives what was open. */
+export const closeAll = ({ chatWidthPct }: StageState): StageState => ({
+  ...EMPTY_STAGE,
+  chatWidthPct,
+});
+
 const afterClosing = (state: StageState): StageState =>
-  state.panes.length === 0 ? EMPTY_STAGE : state;
+  state.panes.length === 0 ? closeAll(state) : state;
 
 export const closePane = (state: StageState, paneIndex: StagePaneIndex): StageState => {
   const drafts = draftsOf(state.panes);
@@ -178,7 +211,7 @@ export const closePath = (state: StageState, path: string): StageState => {
  */
 export const syncState = (
   state: StageState,
-  input: Pick<StageSyncInput, "layout" | "activePane" | "panes" | "selection">,
+  input: Pick<StageSyncInput, "layout" | "activePane" | "panes" | "selection" | "chatWidthPct">,
   behind: boolean,
 ): StageState => {
   const next = behind ? state : withClientPanes(state, input);
@@ -190,7 +223,7 @@ export const syncState = (
 
 const withClientPanes = (
   state: StageState,
-  input: Pick<StageSyncInput, "layout" | "activePane" | "panes">,
+  input: Pick<StageSyncInput, "layout" | "activePane" | "panes" | "chatWidthPct">,
 ): StageState => {
   const wanted = input.activePane ?? state.activePane;
   const panes = (input.panes ?? state.panes).toSorted(
@@ -217,7 +250,15 @@ const withClientPanes = (
         panes.findLastIndex(({ paneIndex }) => paneIndex <= wanted),
       )
     ];
-  const next = settle({ ...state, layout: input.layout ?? state.layout }, drafts, focused);
+  const next = settle(
+    {
+      ...state,
+      layout: input.layout ?? state.layout,
+      chatWidthPct: input.chatWidthPct === undefined ? state.chatWidthPct : input.chatWidthPct,
+    },
+    drafts,
+    focused,
+  );
   return input.layout === undefined ? afterClosing(next) : next;
 };
 
@@ -248,9 +289,10 @@ const describeLines = ({
 const describeStageItem = (item: StageItem): string => {
   switch (item.kind) {
     case "file": {
-      const { highlight } = item;
+      const { highlight, highlights } = item;
+      const lines = (highlights ?? (highlight === undefined ? [] : [highlight])).map(describeLines);
       const label = highlight?.label === undefined ? "" : ` "${inline(highlight.label)}"`;
-      return `${inline(item.path, "end")}${highlight === undefined ? "" : ` ${describeLines(highlight)}${label}`}`;
+      return `${inline(item.path, "end")}${lines.length === 0 ? "" : ` ${lines.join(", ")}${label}`}`;
     }
     case "diff":
       return item.path === undefined ? "the diff" : `the diff of ${inline(item.path, "end")}`;

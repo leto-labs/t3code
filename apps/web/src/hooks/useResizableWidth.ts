@@ -17,6 +17,11 @@ export interface UseResizableWidthOptions {
   readonly minWidth: number;
   readonly maxWidth: number;
   readonly edge: "left" | "right";
+  /** Used instead of the saved width. */
+  readonly width?: number | undefined;
+  /** Gets the width a drag ends on, which is saved too unless `saves` is false. */
+  readonly onResize?: ((width: number) => void) | undefined;
+  readonly saves?: boolean | undefined;
 }
 
 export interface ResizableWidthHandlers {
@@ -34,7 +39,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
   readonly setWidth: (width: number) => void;
   readonly handlers: ResizableWidthHandlers;
 } {
-  const { storageKey, defaultWidth, minWidth, maxWidth, edge } = options;
+  const { storageKey, defaultWidth, minWidth, maxWidth, edge, onResize, saves = true } = options;
 
   const clamp = (value: number): number => {
     if (!Number.isFinite(value)) return defaultWidth;
@@ -43,7 +48,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
 
   // Panels that share a key follow each other's drags, in this tab and in others.
   const [storedWidth] = useLocalStorage(storageKey, null, StoredWidthSchema);
-  const clampedWidth = clamp(storedWidth ?? defaultWidth);
+  const clampedWidth = clamp(options.width ?? storedWidth ?? defaultWidth);
   const restoreWidth = useStableCallback((host: HTMLElement | null) => {
     host?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${clampedWidth}px`);
   });
@@ -72,7 +77,8 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
         return nextWidth;
       },
       finish(finalWidth, moved) {
-        if (moved) commitWidth(startStorageKey, finalWidth);
+        if (moved && saves) commitWidth(startStorageKey, finalWidth);
+        if (moved) onResize?.(finalWidth);
         if (!moved || currentStorageKey() !== startStorageKey) restoreWidth(host);
       },
       cleanup(committed) {

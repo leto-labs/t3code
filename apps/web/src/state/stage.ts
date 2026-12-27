@@ -14,6 +14,7 @@ import {
   type StagePane,
   type StageSnapshot,
   type StageUserSelection,
+  type StageViewport,
 } from "@t3tools/contracts/stage";
 
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -26,6 +27,8 @@ import {
 
 export const stageEnvironment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
 const panels = new Map<string, ReturnType<typeof connectRightPanelStage>>();
+/** Kept apart from `panels`: a thread's panel can mount before its Stage connects. */
+const viewportMeasures = new Map<string, () => StageViewport | null>();
 
 function toStageItem(surface: RightPanelSurface): StageItem | undefined {
   switch (surface.kind) {
@@ -41,6 +44,8 @@ function toStageItem(surface: RightPanelSurface): StageItem | undefined {
         kind: "file",
         path: surface.relativePath,
         ...(highlight ? { highlight } : {}),
+        ...(surface.highlights ? { highlights: surface.highlights } : {}),
+        ...(surface.reveal ? { reveal: surface.reveal } : {}),
         ...(surface.title ? { title: surface.title } : {}),
       };
     }
@@ -70,6 +75,12 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
     useRightPanelStore.getState().applyStage(ref, snapshot, !applyingLocal);
     projecting = false;
   };
+  const unfollowViewport = channel.viewport.follow(() =>
+    (channel.getSnapshot()?.panes.length ?? 0) > 0 &&
+    appAtomRegistry.get(stageEnvironment.permissionAtom(ref.environmentId))
+      ? (viewportMeasures.get(key)?.() ?? null)
+      : null,
+  );
   const unfollowStage = channel.subscribe(project);
   project();
 
@@ -157,8 +168,15 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
   return {
     channel,
     readers: 0,
+    /** Keeps the tab the user is on, which need not be the Stage's. */
+    resizeChat(chatWidthPct: number) {
+      applyingLocal = true;
+      channel.update({ chatWidthPct });
+      applyingLocal = false;
+    },
     dispose: () => {
       unfollowPanel();
+      unfollowViewport();
       unfollowStage();
       channel.release();
     },
@@ -183,6 +201,24 @@ export function moveFileIntoStagePane(ref: ScopedThreadRef, surfaceId: string) {
   if (stage && appAtomRegistry.get(stageEnvironment.permissionAtom(ref.environmentId))) {
     channel?.update(splitStageItem(stage, surfaceId));
   }
+}
+
+export function resizeStageChat(ref: ScopedThreadRef, chatWidthPct: number) {
+  panels.get(scopedThreadKey(ref))?.resizeChat(chatWidthPct);
+}
+
+/** Reports what `measure` finds to the server, for the agent, while the Stage is on screen. */
+export function followStageViewport(ref: ScopedThreadRef, measure: () => StageViewport | null) {
+  const key = scopedThreadKey(ref);
+  viewportMeasures.set(key, measure);
+  noteStageViewChange(ref);
+  return () => {
+    if (viewportMeasures.get(key) === measure) viewportMeasures.delete(key);
+  };
+}
+
+export function noteStageViewChange(ref: ScopedThreadRef) {
+  panels.get(scopedThreadKey(ref))?.channel.viewport.changed();
 }
 
 export function selectStageLines(

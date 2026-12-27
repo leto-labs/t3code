@@ -1,12 +1,16 @@
 import { ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
 import {
+  STAGE_CHAT_WIDTH_PCT,
+  STAGE_MAX_HIGHLIGHTS,
   StageSnapshot,
   stageItemId,
+  type StageAlignment,
   type StageItem,
   type StageLayout,
   type StagePane,
   type StagePaneIndex,
   type StageSyncInput,
+  type StageViewport,
 } from "@t3tools/contracts/stage";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
@@ -26,10 +30,13 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
   arrange,
+  closeAll,
   closePane,
   closePath,
   describeStage,
   EMPTY_STAGE,
+  findItem,
+  mergeRanges,
   showItem,
   syncState,
   type StageArrangement,
@@ -69,12 +76,14 @@ export class StagePathError extends Schema.TaggedError<StagePathError>()("StageP
 
 export class StageLinesError extends Schema.TaggedError<StageLinesError>()("StageLinesError", {
   threadId: ThreadId,
-  reason: Schema.Literals(["no-start", "end-before-start"]),
+  reason: Schema.Literals(["no-start", "end-before-start", "too-many"]),
 }) {
   override get message(): string {
-    return this.reason === "no-start"
-      ? "`endLine` and `label` need a `startLine`."
-      : "`endLine` must be at or after `startLine`.";
+    return {
+      "no-start": "`endLine` needs a `startLine`, and `label` needs `startLine` or `highlights`.",
+      "end-before-start": "`endLine` must be at or after `startLine`.",
+      "too-many": `A file can have at most ${STAGE_MAX_HIGHLIGHTS} separate ranges highlighted.`,
+    }[this.reason];
   }
 }
 
@@ -147,6 +156,17 @@ export type StageShowInput = ShowOptions &
         /** `startLine` without it. */
         readonly endLine?: number | undefined;
         readonly label?: string | undefined;
+        /** More ranges to mark, in any order. */
+        readonly highlights?:
+          | ReadonlyArray<{
+              readonly startLine: number;
+              readonly endLine?: number | undefined;
+            }>
+          | undefined;
+        /** Scrolls here. Without lines to mark, the file keeps the ones it has. */
+        readonly scrollToLine?: number | undefined;
+        /** Where the line it scrolls to lands. "upper" without it. */
+        readonly revealAlignment?: StageAlignment | undefined;
         readonly title?: string | undefined;
       }
     | {
@@ -185,6 +205,11 @@ export class StageService extends Context.Service<
       threadId: ThreadId,
       input: Omit<StageSyncInput, "threadId">,
     ) => Mutation;
+    /**
+     * What the user's screen measured since the Stage last changed. Null while it is not in view
+     * or no client has reported since.
+     */
+    readonly viewport: (threadId: ThreadId) => Effect.Effect<StageViewport | null>;
     /** What is on screen, in 2 to 5 lines for a model, or null while the Stage is not in view. */
     readonly formatPromptContext: (threadId: ThreadId) => Effect.Effect<string | null>;
   }
@@ -213,6 +238,9 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const htmlRenders = yield* HtmlRenderOwners.HtmlRenderOwners;
   const stages = new Map<ThreadId, StageSnapshot>();
+  const viewports = new Map<ThreadId, StageViewport>();
+  /** The revision of each Stage's last change to more than the selection. */
+  const arrangedAt = new Map<ThreadId, number>();
   const changes = yield* PubSub.unbounded<StageSnapshot>();
 
   const current = (threadId: ThreadId): StageSnapshot =>
@@ -222,31 +250,34 @@ const make = Effect.gen(function* () {
    * Checks, changes and publishes in one step. Nothing can change the Stage between a check and
    * its change, and changes reach subscribers in order.
    */
-  const commit = Effect.fnUntraced(function* (
+  const commit = Effect.fnUntraced(function* <E>(
     threadId: ThreadId,
-    change: (stage: StageSnapshot) => Result.Result<StageState, StageTargetError>,
+    change: (stage: StageSnapshot) => Result.Result<StageState, E>,
     {
       expectedRevision,
       skipUnchanged = false,
     }: ChangeOptions & { readonly skipUnchanged?: boolean } = {},
   ) {
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
-    return yield* Effect.suspend(
-      (): Effect.Effect<StageSnapshot, StageTargetError | StageChangedError> => {
-        const before = current(threadId);
-        const { revision } = before;
-        if (expectedRevision !== undefined && expectedRevision !== revision)
-          return Effect.fail(new StageChangedError({ threadId, expectedRevision, revision }));
-        const changed = change(before);
-        if (Result.isFailure(changed)) return Effect.fail(changed.failure);
-        const next = { ...before, ...changed.success };
-        if (skipUnchanged && isSameStage(before, next)) return Effect.succeed(before);
-        const committed = { ...next, revision: revision + 1, updatedAt };
-        stages.set(threadId, committed);
-        PubSub.publishUnsafe(changes, committed);
-        return Effect.succeed(committed);
-      },
-    );
+    return yield* Effect.suspend((): Effect.Effect<StageSnapshot, E | StageChangedError> => {
+      const before = current(threadId);
+      const { revision } = before;
+      if (expectedRevision !== undefined && expectedRevision !== revision)
+        return Effect.fail(new StageChangedError({ threadId, expectedRevision, revision }));
+      const changed = change(before);
+      if (Result.isFailure(changed)) return Effect.fail(changed.failure);
+      const next = { ...before, ...changed.success };
+      if (skipUnchanged && isSameStage(before, next)) return Effect.succeed(before);
+      // Only a selection moves nothing on screen. After anything else, clients measure again.
+      if (!isSameStage(before, { ...next, selection: before.selection })) {
+        viewports.delete(threadId);
+        arrangedAt.set(threadId, revision + 1);
+      }
+      const committed = { ...next, revision: revision + 1, updatedAt };
+      stages.set(threadId, committed);
+      PubSub.publishUnsafe(changes, committed);
+      return Effect.succeed(committed);
+    });
   });
 
   /** Pages the thread has on its Stage already were checked when they were opened. */
@@ -323,7 +354,7 @@ const make = Effect.gen(function* () {
 
   /** The item a request describes, with the path it was given resolved to `path`. */
   const describedItem = (
-    threadId: ThreadId,
+    stage: StageSnapshot,
     input: StageShowInput,
     path: string | undefined,
   ): Result.Result<StageItem, StageLinesError> => {
@@ -345,20 +376,55 @@ const make = Effect.gen(function* () {
         ...(turnId === undefined ? {} : { turnId }),
       });
     }
-    const { kind, startLine, endLine = startLine, label, title } = input;
-    if (startLine === undefined && (endLine !== undefined || label !== undefined))
+    const { threadId } = stage;
+    const { kind, startLine, endLine, label, scrollToLine } = input;
+    const requested = [
+      ...(startLine === undefined ? [] : [{ startLine, endLine }]),
+      ...(input.highlights ?? []),
+    ].map((range) => ({ startLine: range.startLine, endLine: range.endLine ?? range.startLine }));
+    if (
+      (startLine === undefined && endLine !== undefined) ||
+      (requested.length === 0 && label !== undefined)
+    )
       return Result.fail(new StageLinesError({ threadId, reason: "no-start" }));
-    if (startLine !== undefined && endLine !== undefined && endLine < startLine)
+    if (requested.some((range) => range.endLine < range.startLine))
       return Result.fail(new StageLinesError({ threadId, reason: "end-before-start" }));
     const shown = path ?? input.path;
+    const id = stageItemId({ kind, path: shown });
+    const ranges = mergeRanges(requested);
+    if (ranges.length > STAGE_MAX_HIGHLIGHTS)
+      return Result.fail(new StageLinesError({ threadId, reason: "too-many" }));
+    const [first] = ranges;
+    // Only a scroll leaves the lines that are marked already as they are.
+    const open =
+      first === undefined && scrollToLine !== undefined ? findItem(stage, id) : undefined;
+    const { highlight, highlights, title } = open?.kind === "file" ? open : {};
+    const revealLine =
+      scrollToLine ?? (input.revealAlignment === undefined ? undefined : first?.startLine);
+    const shownTitle = input.title ?? title;
     return Result.succeed({
-      id: stageItemId({ kind, path: shown }),
+      id,
       kind,
       path: shown,
-      ...(startLine === undefined || endLine === undefined
+      ...(first === undefined
+        ? {
+            ...(highlight === undefined ? {} : { highlight }),
+            ...(highlights === undefined ? {} : { highlights }),
+          }
+        : {
+            highlight: { ...first, ...(label === undefined ? {} : { label }) },
+            ...(ranges.length === 1 ? {} : { highlights: ranges }),
+          }),
+      ...(revealLine === undefined
         ? {}
-        : { highlight: { startLine, endLine, ...(label === undefined ? {} : { label }) } }),
-      ...(title === undefined ? {} : { title }),
+        : {
+            reveal: {
+              line: revealLine,
+              alignment: input.revealAlignment ?? "upper",
+              requestId: stage.revision + 1,
+            },
+          }),
+      ...(shownTitle === undefined ? {} : { title: shownTitle }),
     });
   };
 
@@ -368,10 +434,10 @@ const make = Effect.gen(function* () {
       const filePath =
         input.kind === "html" || input.path === undefined ? undefined : yield* fromRoot(input.path);
       if (input.kind === "html") yield* requireOwnPage(threadId, input.artifactId);
-      const item = yield* Effect.fromResult(describedItem(threadId, input, filePath));
       return yield* commit(
         threadId,
-        (stage) => Result.succeed(showItem(stage, item, input)),
+        (stage) =>
+          Result.map(describedItem(stage, input, filePath), (item) => showItem(stage, item, input)),
         input,
       );
     },
@@ -398,12 +464,24 @@ const make = Effect.gen(function* () {
                     ? "screen"
                     : undefined;
           return missing === undefined
-            ? Result.succeed(arrange(stage, input))
+            ? Result.succeed(
+                arrange(stage, {
+                  ...input,
+                  chatWidthPct:
+                    input.chatWidthPct === undefined
+                      ? undefined
+                      : Math.min(
+                          STAGE_CHAT_WIDTH_PCT.max,
+                          Math.max(STAGE_CHAT_WIDTH_PCT.min, input.chatWidthPct),
+                        ),
+                }),
+              )
             : Result.fail(
                 new StageTargetError({ threadId, target: missing, openPanes: panes.length }),
               );
         },
-        input,
+        // A new revision makes clients drop what the user is dragging right now.
+        { ...input, skipUnchanged: true },
       );
     },
   );
@@ -411,7 +489,8 @@ const make = Effect.gen(function* () {
   const close: StageService["Service"]["close"] = Effect.fn("StageService.close")(
     function* (threadId, input) {
       const fromRoot = yield* openThread(threadId);
-      if ("all" in input) return yield* commit(threadId, () => Result.succeed(EMPTY_STAGE), input);
+      if ("all" in input)
+        return yield* commit(threadId, (stage) => Result.succeed(closeAll(stage)), input);
       const target =
         "paneIndex" in input
           ? ({ type: "pane", paneIndex: input.paneIndex } as const)
@@ -467,8 +546,24 @@ const make = Effect.gen(function* () {
 
   const syncFromClient: StageService["Service"]["syncFromClient"] = Effect.fn(
     "StageService.syncFromClient",
-  )(function* (threadId, { baseRevision, layout, activePane, panes, selection }) {
+  )(function* (
+    threadId,
+    { baseRevision, layout, activePane, panes, selection, chatWidthPct, viewport },
+  ) {
     const fromRoot = yield* openThread(threadId);
+    const { panes: open, revision: latest } = current(threadId);
+    if (
+      viewport !== undefined &&
+      baseRevision !== undefined &&
+      baseRevision >= (arrangedAt.get(threadId) ?? 0) &&
+      baseRevision <= latest
+    ) {
+      // A pane can have a tab in front that only this client has, such as a terminal.
+      const measured = viewport.panes.filter(({ paneIndex, itemId }) =>
+        open.some((pane) => pane.paneIndex === paneIndex && pane.activeItemId === itemId),
+      );
+      viewports.set(threadId, { ...viewport, panes: measured });
+    }
     // An arrangement that will not be taken is not checked either: what it names may be gone, and
     // that must not cost the user their selection. `commit` compares again, in case it changes now.
     const arrangement =
@@ -476,6 +571,7 @@ const make = Effect.gen(function* () {
         ? {
             layout,
             activePane,
+            chatWidthPct,
             panes:
               panes === undefined
                 ? undefined
@@ -498,6 +594,16 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const viewport: StageService["Service"]["viewport"] = Effect.fn("StageService.viewport")(
+    function* (threadId) {
+      return yield* Effect.sync(() => {
+        const { layout, panes } = current(threadId);
+        if (layout === "chat" || panes.length === 0) return null;
+        return viewports.get(threadId) ?? null;
+      });
+    },
+  );
+
   const formatPromptContext: StageService["Service"]["formatPromptContext"] = Effect.fn(
     "StageService.formatPromptContext",
   )(function* (threadId) {
@@ -518,6 +624,7 @@ const make = Effect.gen(function* () {
     setLayout,
     close,
     syncFromClient,
+    viewport,
     formatPromptContext,
   });
 });

@@ -1,6 +1,7 @@
-import { Button } from "../ui/button";
 import {
   PanelBottomIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
   PanelRightIcon,
   SquareMenuIcon,
   Maximize2Icon,
@@ -174,34 +175,40 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
 
 export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl({
   maximized,
-  showChat,
+  stageOpen,
   onToggle,
   shortcutLabel,
 }: {
   maximized: boolean;
-  showChat?: boolean;
+  /** Beside a Stage, the control names what the user sees change: the chat. */
+  stageOpen: boolean;
   onToggle: () => void;
   shortcutLabel: string | null;
 }) {
   const gt = useGT();
-  if (maximized && showChat) {
-    return (
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={onToggle}
-        className="shrink-0 [-webkit-app-region:no-drag]"
-      >
-        {gt`Show chat`}
-      </Button>
-    );
-  }
-  const label = maximized ? gt`Restore panel size` : gt`Maximize panel`;
-  const tooltipLabel = shortcutLabel
+  const label = stageOpen
     ? maximized
-      ? gt`Restore panel size (${{ shortcut: shortcutLabel }})`
-      : gt`Maximize panel (${{ shortcut: shortcutLabel }})`
-    : label;
+      ? gt`Show chat`
+      : gt`Hide chat`
+    : maximized
+      ? gt`Restore panel size`
+      : gt`Maximize panel`;
+  const labelWithShortcut = (shortcut: string) =>
+    stageOpen
+      ? maximized
+        ? gt`Show chat (${{ shortcut }})`
+        : gt`Hide chat (${{ shortcut }})`
+      : maximized
+        ? gt`Restore panel size (${{ shortcut }})`
+        : gt`Maximize panel (${{ shortcut }})`;
+  const tooltipLabel = shortcutLabel ? labelWithShortcut(shortcutLabel) : label;
+  const Icon = stageOpen
+    ? maximized
+      ? PanelLeftOpenIcon
+      : PanelLeftCloseIcon
+    : maximized
+      ? Minimize2Icon
+      : Maximize2Icon;
   return (
     <SharedTooltipTrigger
       render={
@@ -213,7 +220,7 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
           variant="ghost"
           size="sm"
         >
-          {maximized ? <Minimize2Icon className="size-4" /> : <Maximize2Icon className="size-4" />}
+          <Icon className="size-4" />
         </Toggle>
       }
       label={tooltipLabel}
@@ -244,7 +251,7 @@ export function WorkspaceTitlebarControls(props: {
   readonly rightPanelOpen: boolean;
   readonly animationsActive: boolean;
   readonly maximized: boolean;
-  readonly showChat?: boolean;
+  readonly stageOpen: boolean;
   readonly onToggleMaximized: () => void;
   readonly maximizeShortcutLabel: string | null;
   readonly children: ReactNode;
@@ -298,7 +305,7 @@ export function WorkspaceTitlebarControls(props: {
         >
           <RightPanelMaximizeControl
             maximized={props.maximized}
-            showChat={props.showChat ?? false}
+            stageOpen={props.stageOpen}
             onToggle={props.onToggleMaximized}
             shortcutLabel={props.maximizeShortcutLabel}
           />

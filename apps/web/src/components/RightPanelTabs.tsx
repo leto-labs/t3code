@@ -148,7 +148,8 @@ export interface RightPanelTabsProps {
   renderPanes?: ((primary: ReactNode) => ReactNode) | undefined;
   stageFocused?: boolean;
   stageAction?: ReactNode;
-  showChat?: boolean;
+  /** Set on each pane of a Stage: only the last one is under the window's controls. */
+  lastStagePane?: boolean;
   onFocusStagePane?: (() => void) | undefined;
   secondaryStagePane?: boolean;
   selectionScope?: string | null;
@@ -1308,7 +1309,12 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const gt = useGT();
   const messages = useMessages();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
-  const ownsDesktopTitleBar = isElectron && props.mode === "inline";
+  const inline = props.mode === "inline" || props.secondaryStagePane === true;
+  const ownsDesktopTitleBar = isElectron && inline;
+  // The window's own controls float over the top right, which only the last pane reaches.
+  const { lastStagePane = true } = props;
+  const coversPanelControls =
+    lastStagePane && inline && (props.secondaryStagePane === true || !props.layoutControls);
   const browserProfiles = useBrowserDefaults().profiles;
   const { resolvedTheme } = useTheme();
   const tabListRef = useRef<HTMLDivElement>(null);
@@ -1731,15 +1737,10 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       <div
         className={cn(
           "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
-          props.mode === "inline" && !props.layoutControls
-            ? props.showChat
-              ? "pr-44"
-              : "pr-28"
-            : "pr-3",
+          coversPanelControls ? "pr-28" : props.secondaryStagePane ? "pr-1" : "pr-3",
           ownsDesktopTitleBar && "drag-region",
-          props.secondaryStagePane && "pr-1",
           props.stageFocused && "border-b-2 border-primary",
-          ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
+          ownsDesktopTitleBar && lastStagePane && "wco:pr-(--workspace-native-controls-inset)",
           props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
         data-right-panel-tabbar
@@ -1961,10 +1962,10 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         </div>
         {props.stageAction}
         {props.layoutControls}
-        {ownsDesktopTitleBar && !props.layoutControls ? (
+        {ownsDesktopTitleBar && coversPanelControls ? (
           <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
         ) : null}
-        {ownsDesktopTitleBar ? (
+        {ownsDesktopTitleBar && lastStagePane ? (
           <span
             aria-hidden
             className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"

@@ -79,6 +79,7 @@ import {
 } from "~/hooks/useSettings";
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import LargeTextViewer from "./LargeTextViewer";
+import { measureStageViewport } from "~/components/chat/stageViewport";
 import { MermaidFilePreview } from "./MermaidFilePreview";
 import JSZip from "jszip";
 import BinaryViewer from "./BinaryViewer";
@@ -1053,6 +1054,51 @@ it("reports a denied clipboard write when copying an attached file's contents", 
   await expect.element(page.getByText("Could not copy file")).toBeVisible();
   expect(write).toHaveBeenCalledWith("attached notes\n");
   expect(screen.getByRole("button", { name: "Copied" }).query()).toBeNull();
+});
+
+it("marks a Stage's ranges in the plain viewer, and aligns the line it scrolls to", async () => {
+  const text = Array.from({ length: 5_000 }, (_, i) => `line-${i + 1}`).join("\n");
+  const viewer = (alignment: "upper" | "bottom", requestId: number) => (
+    <div data-stage-pane="1" data-stage-item="file:huge.log">
+      <div
+        data-right-panel-kept-surface
+        style={{ display: "flex", flexDirection: "column", height: 700, width: 600 }}
+      >
+        <LargeTextViewer
+          name="huge.log"
+          text={text}
+          delimiter={null}
+          revealLine={3_000}
+          revealRequestId={requestId}
+          revealAlignment={alignment}
+          markedRanges={[
+            { startLine: 2_998, endLine: 2_999 },
+            { startLine: 3_002, endLine: 3_002 },
+          ]}
+        />
+      </div>
+    </div>
+  );
+  await using screen = await render(viewer("upper", 1));
+  const row = () => screen.container.querySelector('[data-preview-row="2999"]');
+  const share = () => {
+    const scroller = row()?.closest('[tabindex="0"]')?.getBoundingClientRect();
+    const box = row()?.getBoundingClientRect();
+    return box && scroller ? (box.top - scroller.top) / (scroller.height - box.height) : Number.NaN;
+  };
+  await vi.waitFor(() => expect(share()).toBeCloseTo(0.22, 1), { timeout: 10_000 });
+  expect(
+    Array.from(screen.container.querySelectorAll<HTMLElement>("[data-preview-reveal]")).map(
+      (marked) => marked.dataset.previewRow,
+    ),
+  ).toEqual(["2997", "2998", "3001"]);
+  await screen.rerender(viewer("bottom", 2));
+  await vi.waitFor(() => expect(share()).toBeCloseTo(1, 1));
+  // Line 3,000 is the last one in view, and rows are at least 29 pixels tall.
+  const lines = measureStageViewport(screen.container, null)?.panes[0]?.visibleLines;
+  expect(lines?.endLine).toBe(3_000);
+  expect(3_000 - lines!.startLine).toBeGreaterThan(15);
+  expect(3_000 - lines!.startLine).toBeLessThan(25);
 });
 
 it("copies every indexed line rather than the mounted preview rows", async () => {

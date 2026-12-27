@@ -1,13 +1,24 @@
 import { useAtomValue } from "@effect/atom-react";
-import { resolveMaxVisibleStagePanes } from "@t3tools/client-runtime/stage";
+import {
+  resolveMaxVisibleStagePanes,
+  resolveStageChatWidthPct,
+} from "@t3tools/client-runtime/stage";
 import type { StageSnapshot } from "@t3tools/contracts/stage";
 import { Columns2 } from "lucide-react";
 import { useGT } from "gt-react";
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useOwnerWindow } from "../../lib/ownerWindow";
-import { moveFileIntoStagePane, rightPanelStagePanes, stageEnvironment } from "../../state/stage";
+import {
+  followStageViewport,
+  moveFileIntoStagePane,
+  noteStageViewChange,
+  resizeStageChat,
+  rightPanelStagePanes,
+  stageEnvironment,
+} from "../../state/stage";
 import { Button } from "../ui/button";
 import { StagePaneSplit } from "./StagePaneSplit";
+import { measureStageViewport } from "./stageViewport";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { previewRuntimeTabId } from "../../browser/previewRuntimeTabId";
 import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
@@ -32,6 +43,7 @@ type ChatRightPanelProps = Omit<
   readonly renderSurface: (
     surface: RightPanelTabsProps["surfaces"][number] | null,
     surfaces: RightPanelTabsProps["surfaces"],
+    compact: boolean,
   ) => ReactNode;
   readonly maximized: boolean;
   readonly workspaceLayoutElement: HTMLElement | null;
@@ -59,9 +71,32 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     renderSurface,
     ...tabs
   } = props;
+  const canEdit = useAtomValue(stageEnvironment.permissionAtom(threadRef.environmentId));
+  // A connection that may not change the Stage still gets the width it drags, until another is set.
+  const [ownSplit, setOwnSplit] = useState<{
+    threadId: string;
+    over: number | null;
+    chatWidthPct: number;
+  } | null>(null);
+  const over = stage?.chatWidthPct ?? null;
+  const split =
+    stage && stage.panes.length > 0
+      ? {
+          chatWidthPct:
+            ownSplit?.threadId === threadRef.threadId && ownSplit.over === over
+              ? ownSplit.chatWidthPct
+              : resolveStageChatWidthPct(stage),
+          multiplePanes: stage.panes.length > 1,
+          onChange: (chatWidthPct: number) => {
+            if (canEdit) resizeStageChat(threadRef, chatWidthPct);
+            else setOwnSplit({ threadId: threadRef.threadId, over, chatWidthPct });
+          },
+        }
+      : undefined;
   const inlineSize = usePreviewPanelInlineSize({
     container: workspaceLayoutElement,
     widthStorageKey,
+    split,
   });
   const previewState = useThreadPreviewState(threadRef);
   const resolvePreviewRuntimeTabId = (tabId: string) =>
@@ -76,9 +111,9 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     () => resolveMaxVisibleStagePanes(view.innerWidth),
     () => 1,
   );
-  const canEdit = useAtomValue(stageEnvironment.permissionAtom(threadRef.environmentId));
   const visiblePanes = stage ? rightPanelStagePanes(stage, sheet ? 1 : count) : [];
   const secondary = visiblePanes.slice(1);
+  const compact = secondary.length > 0;
   const primary = visiblePanes[0];
   const secondaryIds = new Set(secondary.flatMap(({ items }) => items.map(({ id }) => id)));
   const primaryTabs = tabs.surfaces.filter(({ id }) => !secondaryIds.has(id));
@@ -86,6 +121,25 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     primaryTabs.find(({ id }) => id === tabs.activeSurfaceId) ??
     primaryTabs.find(({ id }) => id === primary?.activeItemId) ??
     null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a commit may have moved what the reporter measures from the DOM
+  useEffect(() => noteStageViewChange(threadRef));
+  const open = tabs.open === true;
+  const attachRow = (row: HTMLDivElement) => {
+    const noteChange = () => noteStageViewChange(threadRef);
+    // Neither event bubbles: a pane's scroll, and an HTML page's load.
+    row.addEventListener("scroll", noteChange, { capture: true, passive: true });
+    row.addEventListener("load", noteChange, true);
+    const unfollow = open
+      ? followStageViewport(threadRef, () =>
+          measureStageViewport(row, sheet ? null : workspaceLayoutElement),
+        )
+      : undefined;
+    return () => {
+      row.removeEventListener("scroll", noteChange, true);
+      row.removeEventListener("load", noteChange, true);
+      unfollow?.();
+    };
+  };
   const splitControl = (pane: typeof primary, id: string | null) =>
     canEdit &&
     stage &&
@@ -130,12 +184,19 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
       }
       layoutControls={sheet ? layoutControls : undefined}
       stageAction={splitControl(primary, activePrimary?.id ?? null)}
-      showChat={maximized && stage?.layout === "stage"}
+      lastStagePane={!compact}
       renderPanes={(contents) => (
         <StagePaneSplit
+          attachRow={attachRow}
+          onPaneResize={() => noteStageViewChange(threadRef)}
           panes={[
-            { key: 1, content: contents },
-            ...secondary.map((pane) => {
+            {
+              key: 1,
+              paneIndex: primary?.paneIndex,
+              itemId: activePrimary?.id,
+              content: contents,
+            },
+            ...secondary.map((pane, index) => {
               const surfaces = tabs.surfaces.filter(({ id }) =>
                 pane.items.some((item) => item.id === id),
               );
@@ -145,12 +206,15 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
                 null;
               return {
                 key: pane.paneIndex,
+                paneIndex: pane.paneIndex,
+                itemId: surface?.id,
                 content: (
                   <RightPanelTabs
                     {...sharedTabs}
                     ref={surface?.id === tabs.activeSurfaceId ? tabs.ref : undefined}
                     mode="embedded"
                     secondaryStagePane
+                    lastStagePane={index === secondary.length - 1}
                     stageFocused={stage?.activePane === pane.paneIndex}
                     surfaces={surfaces}
                     activeSurfaceId={surface?.id ?? null}
@@ -161,7 +225,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
                     }
                     layoutControls={splitControl(pane, surface?.id ?? null)}
                   >
-                    {renderSurface(surface, surfaces)}
+                    {renderSurface(surface, surfaces, compact)}
                   </RightPanelTabs>
                 ),
               };
@@ -170,7 +234,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
         />
       )}
     >
-      {renderSurface(activePrimary, primaryTabs)}
+      {renderSurface(activePrimary, primaryTabs, compact)}
     </RightPanelTabs>
   );
   if (!sheet) return panel;

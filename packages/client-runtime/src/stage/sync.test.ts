@@ -3,6 +3,7 @@ import type { StageSnapshot, StageSyncInput } from "@t3tools/contracts/stage";
 import { expect, it, vi } from "vite-plus/test";
 
 import { createStageSyncManager } from "./sync.ts";
+import { createStageViewportReporter } from "./viewport.ts";
 
 const thread = { threadId: ThreadId.make("stage-thread") };
 const stage: StageSnapshot = {
@@ -114,6 +115,61 @@ it("flushes the last queued edit when the thread closes during an in-flight sync
     expect(await finalRequest.promise).toEqual({ ...thread, layout: "chat", baseRevision: 9 });
   } finally {
     channel.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("reports a viewport once it is still, and not again until it differs or the server drops it", async () => {
+  vi.useFakeTimers();
+  const viewport = (startLine: number) => ({
+    viewportWidth: 1600,
+    chatWidthPct: 35,
+    panes: [
+      {
+        paneIndex: 1 as const,
+        itemId: "file:readme.md",
+        widthPx: 900,
+        visibleLines: { startLine, endLine: startLine + 30 },
+      },
+    ],
+  });
+  let line = 1;
+  const measure = vi.fn(() => viewport(line));
+  const send = vi.fn(async (_viewport: unknown, _baseRevision: number) => true);
+  const reporter = createStageViewportReporter(send);
+  const stop = reporter.follow(measure);
+  try {
+    reporter.receive({ ...stage, revision: 7 });
+    // A scroll that takes 2 s moves the lines all the time.
+    for (; line < 21; line++) {
+      reporter.changed();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(measure).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(send).toHaveBeenCalledExactlyOnceWith(viewport(21), 7);
+
+    const sentAfter = async (next: Partial<StageSnapshot>) => {
+      reporter.receive({ ...stage, ...next });
+      reporter.changed();
+      await vi.advanceTimersByTimeAsync(500);
+      return send.mock.calls.length;
+    };
+    expect(await sentAfter({ revision: 8, chatWidthPct: 35 })).toBe(2);
+    const selection = { path: "readme.md", startLine: 3, endLine: 5 };
+    expect(await sentAfter({ revision: 9, chatWidthPct: 35, selection })).toBe(2);
+    expect(await sentAfter({ revision: 10, chatWidthPct: 40 })).toBe(3);
+    expect(send).toHaveBeenLastCalledWith(viewport(21), 10);
+    // Changed and changed back between two snapshots, so the server dropped the report.
+    expect(await sentAfter({ revision: 12, chatWidthPct: 40 })).toBe(4);
+    expect(await sentAfter({ revision: 0 })).toBe(5);
+
+    stop();
+    line = 40;
+    reporter.changed();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(send).toHaveBeenCalledTimes(5);
+  } finally {
     vi.useRealTimers();
   }
 });

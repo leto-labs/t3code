@@ -1,6 +1,11 @@
 import { useIsFocused } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
-import { focusedStagePane, focusStageItem } from "@t3tools/client-runtime/stage";
+import {
+  focusedStagePane,
+  focusStageItem,
+  matchesStageArrangement,
+  stageFileRanges,
+} from "@t3tools/client-runtime/stage";
 import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { StageItem, StageSnapshot } from "@t3tools/contracts/stage";
@@ -45,13 +50,17 @@ function StageFile({
   );
   if (!file.data)
     return <StageNotice label={file.isPending ? gt`Loading file…` : gt`File unavailable`} />;
-  const { highlight } = item;
-  const lines = highlight ? prepareSourceFileDocument(file.data.contents).lines.length : 0;
-  const first = Math.min(highlight?.startLine ?? 1, lines);
-  const last = Math.min(highlight?.endLine ?? 0, lines);
-  const selectedRowIds = Array.from({ length: Math.max(0, last - first + 1) }, (_, index) =>
-    nativeSourceRowId(first + index - 1),
-  );
+  const { highlight, reveal } = item;
+  const ranges = stageFileRanges(item);
+  const lines = ranges.length > 0 ? prepareSourceFileDocument(file.data.contents).lines.length : 0;
+  const selectedRowIds = ranges.flatMap(({ startLine, endLine }) => {
+    const first = Math.min(startLine, lines);
+    const last = Math.min(endLine, lines);
+    return Array.from({ length: Math.max(0, last - first + 1) }, (_, index) =>
+      nativeSourceRowId(first + index - 1),
+    );
+  });
+  const initialLine = reveal?.line ?? highlight?.startLine ?? null;
   return (
     <View className="flex-1">
       {highlight?.label ? (
@@ -63,10 +72,10 @@ function StageFile({
         </Text>
       ) : null}
       <SourceFileSurface
-        key={`${item.path}:${highlight?.startLine ?? 0}`}
+        key={`${item.path}:${initialLine ?? 0}:${reveal?.requestId ?? 0}`}
         path={item.path}
         contents={file.data.contents}
-        initialLine={highlight?.startLine ?? null}
+        initialLine={initialLine}
         selectedRowIds={selectedRowIds}
         embedded
       />
@@ -146,7 +155,12 @@ export function ThreadStage({
         open:
           initial || !previous || snapshot.panes.length === 0
             ? false
-            : snapshot.revision === previous.snapshot.revision
+            : // Lines selected or a split resized on a desktop are nothing new to look at here.
+              matchesStageArrangement(previous.snapshot, {
+                  layout: snapshot.layout,
+                  activePane: snapshot.activePane,
+                  panes: snapshot.panes,
+                })
               ? previous.open
               : snapshot.layout === "chat"
                 ? previous.snapshot.layout === "chat" && previous.open

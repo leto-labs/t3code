@@ -53,7 +53,8 @@ interface SourceFileSurfaceProps {
   readonly initialLine?: number | null;
   readonly headerInsetTop?: number;
   readonly selectable?: boolean;
-  readonly selectedRowIds?: ReadonlyArray<string>;
+  /** The rows to mark, none if it is empty. Without it, the initial line. */
+  readonly selectedRowIds?: ReadonlyArray<string> | undefined;
   readonly onPressLine?: (input: {
     readonly rowId: string;
     readonly gesture: "tap" | "longPress";
@@ -234,7 +235,7 @@ function NativeSourceFileSurface(
   const tokensJson = JSON.stringify(buildNativeSourceTokens(tokens));
   const hasSelection = (selectedRowIds?.length ?? 0) > 0;
   const selectedRowIdsJson = JSON.stringify(
-    hasSelection ? selectedRowIds : targetIndex === null ? [] : [nativeSourceRowId(targetIndex)],
+    selectedRowIds ?? (targetIndex === null ? [] : [nativeSourceRowId(targetIndex)]),
   );
   const themeJson = JSON.stringify(createNativeReviewDiffTheme(themeAppearance, themeId, appTheme));
   const styleJson = JSON.stringify(nativeSourceStyle);
@@ -325,7 +326,7 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
         index={index}
         line={item}
         tokens={tokens?.[index] ?? null}
-        highlighted={hasSelection ? selectedRowIdSet.has(rowId) : index === targetIndex}
+        highlighted={selectedRowIds ? selectedRowIdSet.has(rowId) : index === targetIndex}
         wordBreak={codeWordBreak}
         onPress={onPressLine ? () => onPressLine({ rowId, gesture: "tap" }) : undefined}
         onLongPress={onPressLine ? () => onPressLine({ rowId, gesture: "longPress" }) : undefined}

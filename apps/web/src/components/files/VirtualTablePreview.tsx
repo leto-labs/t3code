@@ -1,7 +1,9 @@
 /* oxlint-disable react/no-array-index-key -- Positions identify source rows and columns. */
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import type { StageAlignment, StageLineRange } from "@t3tools/contracts/stage";
 import { useClientSettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
+import { spaceAboveLine } from "./fileLineReveal";
 import { PREVIEW_PAGE_ROWS } from "./largeTextProtocol";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
@@ -27,6 +29,9 @@ export default function VirtualTablePreview(props: {
   readonly wrap?: boolean;
   readonly revealLine?: number | null;
   readonly revealRequestId?: number;
+  readonly revealAlignment?: StageAlignment | undefined;
+  /** The lines to mark. Without it, the revealed one. */
+  readonly markedRanges?: readonly StageLineRange[] | null | undefined;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [left, setLeft] = useState(0);
@@ -233,6 +238,12 @@ function RowPage(
   }, [rows, page, loadPage, props.count]);
   const start = props.page * PREVIEW_PAGE_ROWS;
   const count = Math.min(PREVIEW_PAGE_ROWS, props.count - start, props.limit ?? PREVIEW_PAGE_ROWS);
+  const revealed =
+    props.revealLine == null ? null : Math.min(props.count, Math.max(1, props.revealLine));
+  const isMarked = (line: number) =>
+    props.markedRanges
+      ? props.markedRanges.some(({ startLine, endLine }) => line >= startLine && line <= endLine)
+      : line === revealed;
   return (
     <div role="rowgroup">
       {Array.from({ length: count }, (_, local) => {
@@ -248,16 +259,11 @@ function RowPage(
             aria-rowindex={props.source ? undefined : index + 1}
             className={
               props.source
-                ? `flex min-h-[29px] font-mono ${props.revealLine != null && Math.min(props.count, Math.max(1, props.revealLine)) === index + 1 ? "bg-primary/10" : ""}`
+                ? `flex min-h-[29px] font-mono ${isMarked(index + 1) ? "bg-primary/10" : ""}`
                 : `flex min-h-[29px] border-b border-border/60 ${(index - (props.header ? 1 : 0)) % 2 ? "bg-muted/30" : ""}`
             }
             style={rowMinHeight ? { minHeight: rowMinHeight } : undefined}
-            data-preview-reveal={
-              props.revealLine != null &&
-              Math.min(props.count, Math.max(1, props.revealLine)) === index + 1
-                ? "true"
-                : undefined
-            }
+            data-preview-reveal={isMarked(index + 1) ? "true" : undefined}
           >
             <div
               role={props.source ? undefined : "rowheader"}
@@ -330,6 +336,7 @@ interface PendingReveal {
   row: number;
   attempts: number;
   expectedTop?: number | undefined;
+  alignment?: StageAlignment | undefined;
 }
 
 function pendingRevealAt(node: HTMLElement, pending: PendingReveal | null): PendingReveal | null {
@@ -429,9 +436,17 @@ function ScaledRows(
     node.scrollTop = Math.max(0, (row - headerRows) * 29) * scale;
     setTop(node.scrollTop);
     pendingEnd.current = null;
-    pendingReveal.current = { row, attempts: 0 };
+    pendingReveal.current = { row, attempts: 0, alignment: props.revealAlignment };
     handledReveal.current = key;
-  }, [props.indexing, props.revealLine, props.revealRequestId, props.count, headerRows, scale]);
+  }, [
+    props.indexing,
+    props.revealAlignment,
+    props.revealLine,
+    props.revealRequestId,
+    props.count,
+    headerRows,
+    scale,
+  ]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Return a reopened file to its saved row once that row has streamed in.
   useLayoutEffect(() => {
     const saved = pendingRestore.current;
@@ -619,8 +634,11 @@ function ScaledRows(
       return;
     const bounds = row.getBoundingClientRect();
     const viewport = node.getBoundingClientRect();
-    const delta =
-      alignStart || bounds.top < viewport.top
+    const delta = pending.alignment
+      ? bounds.top -
+        viewport.top -
+        spaceAboveLine(pending.alignment, node.clientHeight, bounds.height)
+      : alignStart || bounds.top < viewport.top
         ? bounds.top - viewport.top
         : Math.min(bounds.bottom, bounds.top + viewport.height) > viewport.bottom
           ? Math.min(bounds.bottom, bounds.top + viewport.height) - viewport.bottom

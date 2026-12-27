@@ -15,6 +15,9 @@ import {
  */
 export const STAGE_MAX_PANES = 3;
 export const STAGE_MAX_PANE_ITEMS = 12;
+/** Ranges one file can have marked. */
+export const STAGE_MAX_HIGHLIGHTS = 20;
+export const STAGE_CHAT_WIDTH_PCT = { min: 20, max: 80 } as const;
 const STAGE_PATH_MAX_LENGTH = 4096;
 const STAGE_LABEL_MAX_LENGTH = 200;
 /** As for thread and message ids in citations. A run id holds its thread's. */
@@ -41,6 +44,12 @@ const isLineRange = Schema.makeFilter(
 );
 
 /** Lines count from 1, and `endLine` is included. */
+export const StageLineRange = Schema.Struct({
+  startLine: PositiveInt,
+  endLine: PositiveInt,
+}).check(isLineRange);
+export type StageLineRange = typeof StageLineRange.Type;
+
 export const StageHighlight = Schema.Struct({
   startLine: PositiveInt,
   endLine: PositiveInt,
@@ -48,15 +57,36 @@ export const StageHighlight = Schema.Struct({
 }).check(isLineRange);
 export type StageHighlight = typeof StageHighlight.Type;
 
+/** Where in the viewport a line lands. "upper" leaves some lines of context above it. */
+export const StageAlignment = Schema.Literals(["top", "upper", "center", "bottom"]);
+export type StageAlignment = typeof StageAlignment.Type;
+
+/** A line to scroll to. It marks nothing, so a file scrolls without a change to its highlight. */
+export const StageReveal = Schema.Struct({
+  line: PositiveInt,
+  alignment: StageAlignment,
+  /** Differs for every request, so asking for the same line again scrolls there again. */
+  requestId: NonNegativeInt,
+});
+export type StageReveal = typeof StageReveal.Type;
+
 const StageItemId = Schema.NonEmptyString.check(Schema.isMaxLength(STAGE_PATH_MAX_LENGTH + 8));
 
 export const StageFileItem = Schema.Struct({
   id: StageItemId,
   kind: Schema.Literal("file"),
   path: StagePath,
+  /** The first marked range, with the label of them all. */
   highlight: Schema.optional(StageHighlight),
+  /** Every marked range from the top down, `highlight` included, once there is more than one. */
+  highlights: Schema.optional(
+    Schema.Array(StageLineRange).check(Schema.isMaxLength(STAGE_MAX_HIGHLIGHTS)),
+  ),
+  /** Without it, a highlight scrolls to its first line. */
+  reveal: Schema.optional(StageReveal),
   title: Schema.optional(StageText),
 });
+export type StageFileItem = typeof StageFileItem.Type;
 export const StageDiffItem = Schema.Struct({
   id: StageItemId,
   kind: Schema.Literal("diff"),
@@ -102,6 +132,11 @@ export type StagePane = typeof StagePane.Type;
 
 const StagePanes = Schema.Array(StagePane).check(Schema.isMaxLength(STAGE_MAX_PANES));
 
+/** The chat's share of the width beside a split Stage. */
+export const StageChatWidthPct = Schema.Finite.check(
+  Schema.isBetween({ minimum: STAGE_CHAT_WIDTH_PCT.min, maximum: STAGE_CHAT_WIDTH_PCT.max }),
+);
+
 /** Lines the user selected in an open file. Lines count from 1, and `endLine` is included. */
 export const StageUserSelection = Schema.Struct({
   path: StagePath,
@@ -124,18 +159,53 @@ export const StageSnapshot = Schema.Struct({
   /** Open panes, numbered from 1 without gaps. Each has at least one item. */
   panes: StagePanes,
   selection: Schema.NullOr(StageUserSelection),
+  /** Set by the agent or by the user's drag. Without it, each client picks a width that fits. */
+  chatWidthPct: Schema.optional(Schema.NullOr(StageChatWidthPct)),
 });
 export type StageSnapshot = typeof StageSnapshot.Type;
 
 export const StageThreadInput = Schema.Struct({ threadId: ThreadId });
 export type StageThreadInput = typeof StageThreadInput.Type;
 
+/** CSS pixels. More than any screen has, and than an HTML page may be tall. */
+const StagePixels = NonNegativeInt.check(Schema.isLessThanOrEqualTo(32_768));
+
+/** What one visible pane measured on the user's screen. */
+export const StagePaneViewport = Schema.Struct({
+  paneIndex: StagePaneIndex,
+  /** What was on it then. */
+  itemId: StageItemId,
+  widthPx: StagePixels,
+  fileTreeVisible: Schema.optional(Schema.Boolean),
+  visibleLines: Schema.optional(StageLineRange),
+  frameHeightPx: Schema.optional(StagePixels),
+  /** Whether an HTML page has finished loading. */
+  loaded: Schema.optional(Schema.Boolean),
+});
+export type StagePaneViewport = typeof StagePaneViewport.Type;
+
+/** What the user's screen last showed of the Stage. A client reports it, and nothing reads it back. */
+export const StageViewport = Schema.Struct({
+  viewportWidth: StagePixels,
+  /** 0 while the chat is hidden or covered. */
+  chatWidthPct: NonNegativeInt.check(Schema.isLessThanOrEqualTo(100)),
+  panes: Schema.Array(StagePaneViewport).check(
+    Schema.isMaxLength(STAGE_MAX_PANES),
+    Schema.makeFilter(
+      (panes: ReadonlyArray<StagePaneViewport>) =>
+        new Set(panes.map(({ paneIndex }) => paneIndex)).size === panes.length,
+      { expected: "each pane at most once" },
+    ),
+  ),
+});
+export type StageViewport = typeof StageViewport.Type;
+
 /** What the user changed by hand. A field left out stays as it is. */
 export const StageSyncInput = Schema.Struct({
   threadId: ThreadId,
   /**
-   * The revision the change was made on. The server takes `layout`, `activePane` and `panes` only
-   * when it is the current one. Without it, or with any other, it takes only `selection` and
+   * The revision the change was made on. The server takes `layout`, `activePane`, `panes` and
+   * `chatWidthPct` only when it is the current one. Without it, or with any other, it takes only `selection` and
    * answers with its own snapshot, which the client then shows.
    */
   baseRevision: Schema.optional(NonNegativeInt),
@@ -144,6 +214,12 @@ export const StageSyncInput = Schema.Struct({
   /** Replaces every pane. The server drops empty ones and numbers the rest from 1. */
   panes: Schema.optional(StagePanes),
   selection: Schema.optional(Schema.NullOr(StageUserSelection)),
+  chatWidthPct: Schema.optional(Schema.NullOr(StageChatWidthPct)),
+  /**
+   * Kept for the agent to read. It is no change to the Stage, so it reaches no subscriber. The
+   * server ignores one measured before the last change on screen, or without `baseRevision`.
+   */
+  viewport: Schema.optional(StageViewport),
 });
 export type StageSyncInput = typeof StageSyncInput.Type;
 

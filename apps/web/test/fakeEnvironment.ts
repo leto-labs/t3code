@@ -555,14 +555,20 @@ const handlers: Record<string, RpcHandler> = {
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
 };
 
-// Unanswered calls stay pending, like a server that has not replied yet.
+// Unanswered calls stay pending, like a server that has not replied yet, until their test ends.
+// The client outlives a test and only runs a few of some calls at once, so ones left pending
+// would keep a later test's from starting. The queue behind them starts once they end, so until
+// the next test installs its environment every such call ends at once.
+let unanswered = Deferred.makeUnsafe<never>();
 const clientOf = (environmentId: EnvironmentId) =>
   new Proxy(handlers, {
     get: (target, method: string) => (input: never) => {
       const handler = target[method];
       if (handler) return handler(input, environmentId);
       const rpc = WsRpcGroup.requests.get(method);
-      return rpc && RpcSchema.isStreamSchema(rpc.successSchema) ? Stream.never : Effect.never;
+      return rpc && RpcSchema.isStreamSchema(rpc.successSchema)
+        ? Stream.never
+        : Effect.suspend(() => Deferred.await(unanswered));
     },
   }) as unknown as WsRpcProtocolClient;
 
@@ -674,6 +680,7 @@ export function installFakeEnvironment(
     if (/^\/(api|oauth|\.well-known)\//.test(url.pathname)) return json({}, 404);
     return realFetch(input, init);
   };
+  unanswered = Deferred.makeUnsafe();
   releaseFirstDiscovery();
   return {
     [Symbol.dispose]: () => {
@@ -685,6 +692,7 @@ export function installFakeEnvironment(
       projects = [project];
       holdCommand = () => false;
       pendingDispatches = [];
+      Effect.runSync(Deferred.interrupt(unanswered));
       publishSnapshots();
     },
   };

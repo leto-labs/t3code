@@ -1,5 +1,6 @@
-import type { StageHighlight } from "@t3tools/contracts/stage";
-import { selectStageLines } from "../../state/stage";
+import { stageFileRanges } from "@t3tools/client-runtime/stage";
+import type { StageAlignment, StageFileItem, StageLineRange } from "@t3tools/contracts/stage";
+import { noteStageViewChange, selectStageLines } from "../../state/stage";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
 import {
@@ -161,7 +162,7 @@ import {
 import LargeFilePreview from "./LargeFilePreview";
 import { countLineBreaks } from "./fullFileText";
 import { FULL_TEXT_MAX_BYTES } from "./largeTextProtocol";
-import { resolveCenteredFileLineScrollTop } from "./fileLineReveal";
+import { resolveFileLineScrollTop } from "./fileLineReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { useLongLineNotes } from "../diffs/StyledDiffCodeView";
 import { projectFileCacheKey } from "./fileContentRevision";
@@ -192,7 +193,7 @@ import {
 
 const NO_FILE_REVISION_ATOM = Atom.make(null);
 
-interface FilePreviewPanelProps {
+interface FilePreviewPanelProps extends Pick<StageFileItem, "highlight" | "highlights" | "reveal"> {
   environmentId: EnvironmentId;
   cwd: string;
   projectName: string;
@@ -213,8 +214,11 @@ interface FilePreviewPanelProps {
   availableEditors: ReadonlyArray<EditorId>;
   openInShortcutEnabled: boolean;
   revealLine: number | null;
-  highlight?: StageHighlight | undefined;
   reportStageSelection?: boolean;
+  /** Starts with the file tree closed, and keeps the header short: it shares the row with others. */
+  compact?: boolean;
+  /** Starts with the file tree closed. */
+  treeCollapsed?: boolean;
   revealRequestId: number;
   onSettleReveal?: ((relativePath: string, revealRequestId: number) => void) | undefined;
   onOpenFile: (relativePath: string, tabMode?: FileTabMode) => void;
@@ -231,6 +235,8 @@ const MermaidFilePreview = lazy(() =>
 );
 
 const FILE_EXPLORER_STORAGE_KEY = "t3code.fileExplorerOpen";
+/** Below this, a file tree leaves too little of a Stage pane for the code. */
+const STAGE_TREE_MIN_PANE_WIDTH = 560;
 const RENDER_BROWSER_FILE_STORAGE_KEY = "t3code.renderBrowserFile";
 const RENDER_TABLE_STORAGE_KEY = "t3code.renderTable";
 type FilePostRender = <LAnnotation>(
@@ -743,21 +749,24 @@ function resolveRevealLine(contents: string | undefined, line: number | null, co
   return lineCount >= line ? Math.max(1, line) : complete ? lineCount : null;
 }
 
-function updateFileLinkReveal(
-  fileContainer: HTMLElement,
-  start: number | null,
-  end: number | null,
-): void {
+function updateFileLinkReveal(fileContainer: HTMLElement, ranges: readonly StageLineRange[]): void {
   const root = fileContainer.shadowRoot ?? fileContainer;
-  if (start === null && !root.querySelector(`[${FILE_LINK_REVEAL_ATTRIBUTE}]`)) return;
+  if (ranges.length === 0 && !root.querySelector(`[${FILE_LINK_REVEAL_ATTRIBUTE}]`)) return;
   for (const element of root.querySelectorAll<HTMLElement>("[data-line], [data-column-number]")) {
     const line = Number(element.dataset.line ?? element.dataset.columnNumber);
     element.toggleAttribute(
       FILE_LINK_REVEAL_ATTRIBUTE,
-      start !== null && line >= start && line <= (end ?? start),
+      ranges.some(({ startLine, endLine }) => line >= startLine && line <= endLine),
     );
   }
 }
+
+const VIEWER_ALIGNMENT = {
+  top: "start",
+  upper: "start",
+  center: "center",
+  bottom: "end",
+} as const satisfies Record<StageAlignment, ScrollLogicalPosition>;
 
 const REVEAL_MAX_ATTEMPTS = 30;
 /** Hold the reveal target against late focus/restoration scroll resets. */
@@ -787,7 +796,9 @@ function useFileLineReveal(
   positionKey: string | null,
   revealLine: number | null,
   revealRequestId: number,
-  highlightEndLine: number | undefined,
+  /** The lines to mark. Null marks the revealed one. */
+  ranges: readonly StageLineRange[] | null,
+  alignment: StageAlignment,
 ): (scroller: "virtualizer" | "codeView", complete?: boolean) => FilePostRender {
   const [revealStatesByPath] = useState(() => new Map<string, FileRevealState>());
 
@@ -844,7 +855,12 @@ function useFileLineReveal(
 
     const contents = instance.file?.contents;
     const targetLine = resolveRevealLine(contents, revealLine, complete);
-    updateFileLinkReveal(fileContainer, targetLine, highlightEndLine ?? targetLine);
+    const markLines = (line: number | null) =>
+      updateFileLinkReveal(
+        fileContainer,
+        ranges ?? (line === null ? [] : [{ startLine: line, endLine: line }]),
+      );
+    markLines(targetLine);
 
     if (!(instance instanceof VirtualizedFile)) return;
 
@@ -911,7 +927,8 @@ function useFileLineReveal(
       const renderedLineElement = root.querySelector<HTMLElement>(`[data-line="${line}"]`);
       const renderedLineRect = renderedLineElement?.getBoundingClientRect();
 
-      return resolveCenteredFileLineScrollTop({
+      return resolveFileLineScrollTop({
+        alignment,
         scrollTop: scrollContainer.scrollTop,
         scrollHeight: scrollContainer.scrollHeight,
         viewportTop: scrollContainerRect.top,
@@ -975,8 +992,8 @@ function useFileLineReveal(
         state.revealedScrollTop = scrollContainer.scrollTop;
         guardFrameId = requestAnimationFrame(holdTarget);
       };
-      guardFrameId = requestAnimationFrame(holdTarget);
       state.cancelGuard = cancelGuard;
+      holdTarget();
     };
 
     const scheduleReveal = (attempt: number) => {
@@ -996,13 +1013,13 @@ function useFileLineReveal(
           if (attempt < REVEAL_MAX_ATTEMPTS) scheduleReveal(attempt + 1);
           return;
         }
-        updateFileLinkReveal(fileContainer, line, highlightEndLine ?? line);
+        markLines(line);
 
         state.handledRequestId = revealRequestId;
         if (scroller === "codeView") {
           // That window's geometry cannot place the line, so the viewer scrolls to it.
-          // It centers its estimate of the line, and rows it mounts on arrival can still move it.
-          instance.scrollToLine(line, "center", (result) => {
+          // It places its estimate of the line, and rows it mounts on arrival can still move it.
+          instance.scrollToLine(line, VIEWER_ALIGNMENT[alignment], (result) => {
             if (result !== "settled") return;
             state.revealedScrollTop = scrollContainer.scrollTop;
             guardScrollTarget(line);
@@ -1616,7 +1633,11 @@ function FilePreviewPanelContent({
   openInShortcutEnabled,
   revealLine: requestedRevealLine,
   highlight,
-  reportStageSelection,
+  highlights,
+  reveal,
+  reportStageSelection = false,
+  compact = false,
+  treeCollapsed = false,
   revealRequestId,
   onSettleReveal,
   onOpenFile,
@@ -1632,7 +1653,7 @@ function FilePreviewPanelContent({
   });
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
-  const revealLine = highlight?.startLine ?? requestedRevealLine;
+  const revealLine = reveal?.line ?? highlight?.startLine ?? requestedRevealLine;
   const reportSelection = useStableCallback((range: FileLineSelectionRange | null) => {
     if (relativePath && reportStageSelection) {
       selectStageLines(threadRef, relativePath, range);
@@ -1725,7 +1746,20 @@ function FilePreviewPanelContent({
   });
   // Everything preview-related keys off previewPath; a folder has no preview.
   const previewPath = isFolder ? null : relativePath;
-  const [explorerOpen, setExplorerOpen] = useState(() => !dialog && initialExplorerOpen());
+  const [preferredExplorerOpen, setPreferredExplorerOpen] = useState(
+    () => !dialog && initialExplorerOpen(),
+  );
+  // Null until the user opens or closes the tree of a pane that starts without one. A tree they
+  // opened stays, whichever file the pane shows next.
+  const [paneExplorerOpen, setPaneExplorerOpen] = useState<boolean | null>(null);
+  const [narrow, setNarrow] = useState(true);
+  const observePane = (pane: HTMLDivElement) =>
+    observeResize(pane, ([entry]) => {
+      if (entry) setNarrow(entry.contentRect.width < STAGE_TREE_MIN_PANE_WIDTH);
+    });
+  const startsWithoutExplorer = reportStageSelection && (treeCollapsed || compact || narrow);
+  const explorerOpen =
+    paneExplorerOpen === true || (!startsWithoutExplorer && preferredExplorerOpen);
   const [selectedFiles, setSelectedFiles] = useState<readonly string[]>([]);
   const [savingFiles, setSavingFiles] = useState<readonly string[] | null>(null);
   const [documentActionsSlot, setDocumentActionsSlot] = useState<HTMLElement | null>(null);
@@ -1930,13 +1964,26 @@ function FilePreviewPanelContent({
       ? () => downloadFile(cwd, absolutePath)
       : null;
   const positionKey = useContext(PreviewPositionKey);
+  const marked = highlight || reveal ? stageFileRanges({ highlight, highlights }) : null;
+  const alignment = reveal?.alignment ?? (highlight ? "upper" : "center");
   const fileLineReveal = useFileLineReveal(
     relativePath,
     positionKey,
     revealLine,
     revealRequestId,
-    highlight?.endLine,
+    marked,
+    alignment,
   );
+  const handlePostRender = (
+    scroller: "virtualizer" | "codeView",
+    complete?: boolean,
+  ): FilePostRender => {
+    const revealLines = fileLineReveal(scroller, complete);
+    return (fileContainer, instance, phase) => {
+      revealLines(fileContainer, instance, phase);
+      if (reportStageSelection) noteStageViewChange(threadRef);
+    };
+  };
   // Mounting the file read under the workspace mutation id refetches it after each mutation.
   useAtomMount(
     canReadFiles &&
@@ -1984,16 +2031,27 @@ function FilePreviewPanelContent({
   }, [breadcrumbPath, breadcrumbTrail, canReadFiles]);
 
   const toggleExplorer = () => {
-    setExplorerOpen((current) => {
-      const next = !current;
-      if (dialog) return next;
-      try {
-        setLocalStorageItem(FILE_EXPLORER_STORAGE_KEY, next, Schema.Boolean);
-      } catch (error) {
-        console.error(error);
-      }
-      return next;
-    });
+    if (reportStageSelection) noteStageViewChange(threadRef);
+    if (startsWithoutExplorer) {
+      setPaneExplorerOpen(!explorerOpen);
+      return;
+    }
+    const next = !explorerOpen;
+    setPaneExplorerOpen(null);
+    setPreferredExplorerOpen(next);
+    if (dialog) return;
+    try {
+      setLocalStorageItem(FILE_EXPLORER_STORAGE_KEY, next, Schema.Boolean);
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
+  // The Files tab is a tree alone. Picking from it keeps the tree beside the file, however narrow.
+  const openFileFromExplorer: typeof onOpenFile = (path, tabMode) => {
+    if (previewPath === null && preferredExplorerOpen && (compact || narrow))
+      setPaneExplorerOpen(true);
+    onOpenFile(path, tabMode);
   };
 
   const handleOpenInBrowser = () => {
@@ -2037,13 +2095,20 @@ function FilePreviewPanelContent({
     );
   }
 
+  // A compact header gives its row to the path, and shows these once it is pointed at or focused.
+  const secondaryActionsClass = compact
+    ? "hidden shrink-0 items-center gap-2 group-focus-within/file-header:flex group-hover/file-header:flex group-has-data-popup-open/file-header:flex pointer-coarse:flex"
+    : "contents";
   const showsHeader = breadcrumbPath !== null && breadcrumbTrail !== null;
   const keptDocuments = attachment === undefined ? (keptDocumentPaths ?? []) : [];
   const showsKeptDocument = previewPath !== null && keptDocuments.includes(previewPath);
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+    <div ref={observePane} className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       {showsHeader ? (
-        <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
+        <div
+          className={cn(FILE_SURFACE_SUBHEADER_CLASS, "group/file-header")}
+          data-surface-subheader
+        >
           <ScrollArea
             radius="none"
             ref={breadcrumbRef}
@@ -2065,24 +2130,26 @@ function FilePreviewPanelContent({
               />
             </div>
           </ScrollArea>
-          {absolutePath &&
-          (environmentId === primaryEnvironmentId ||
-            environmentId === hostEnvironmentId ||
-            remoteOpenState.mode !== "local-exec") ? (
-            <OpenInPicker
-              environmentId={environmentId}
-              openFavoriteEditorShortcutLabel={shortcutLabelForCommand(
-                keybindings,
-                "editor.openFavorite",
-              )}
-              availableEditors={availableEditors}
-              enableShortcut={openInShortcutEnabled}
-              openInCwd={absolutePath}
-              openInCwdIsFile={file.isFile}
-              compact
-              fileManagerAction={fileManagerAction}
-            />
-          ) : null}
+          <div className={secondaryActionsClass}>
+            {absolutePath &&
+            (environmentId === primaryEnvironmentId ||
+              environmentId === hostEnvironmentId ||
+              remoteOpenState.mode !== "local-exec") ? (
+              <OpenInPicker
+                environmentId={environmentId}
+                openFavoriteEditorShortcutLabel={shortcutLabelForCommand(
+                  keybindings,
+                  "editor.openFavorite",
+                )}
+                availableEditors={availableEditors}
+                enableShortcut={openInShortcutEnabled}
+                openInCwd={absolutePath}
+                openInCwdIsFile={file.isFile}
+                compact
+                fileManagerAction={fileManagerAction}
+              />
+            ) : null}
+          </div>
           {showsRawText ? (
             <FileSurfaceAction
               label={wordWrap ? gt`Disable word wrap` : gt`Enable word wrap`}
@@ -2125,52 +2192,54 @@ function FilePreviewPanelContent({
               )}
             </FileSurfaceAction>
           ) : null}
-          {copyableContents !== null && previewPath !== null ? (
-            <FileSurfaceAction
-              label={isCopied ? gt`Copied` : gt`Copy contents`}
-              onPress={() => copyToClipboard(copyableContents, previewPath)}
-            >
-              {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-            </FileSurfaceAction>
-          ) : null}
-          {showsLargeText && absolutePath && relativePath ? (
-            <LargeFileActions
-              environmentId={environmentId}
-              threadRef={threadRef}
-              absolutePath={absolutePath}
-              draftCwd={draft ? cwd : null}
-              name={relativePath}
-              copyContents={copyLargeText}
-              hideSave={savesSelection}
-            />
-          ) : null}
-          {canOpenInBrowser ? (
-            <FileSurfaceAction
-              label={gt`Open file in preview browser`}
-              onPress={handleOpenInBrowser}
-            >
-              <Globe2 className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
-          {handleSave ? (
-            <FileSurfaceAction
-              label={
-                savesSelection
-                  ? gt`${plural({ count }, { one: part`Save ${{ count }} file`, other: part`Save ${{ count }} files` })}`
-                  : gt`Save file`
-              }
-              disabled={savesSelection && savingFiles === selectedFiles}
-              focusableWhenDisabled
-              onPress={() => {
-                setSavingFiles(selectedFiles);
-                void handleSave().finally(() =>
-                  setSavingFiles((files) => (files === selectedFiles ? null : files)),
-                );
-              }}
-            >
-              <DownloadIcon className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
+          <div className={secondaryActionsClass}>
+            {copyableContents !== null && previewPath !== null ? (
+              <FileSurfaceAction
+                label={isCopied ? gt`Copied` : gt`Copy contents`}
+                onPress={() => copyToClipboard(copyableContents, previewPath)}
+              >
+                {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+              </FileSurfaceAction>
+            ) : null}
+            {showsLargeText && absolutePath && relativePath ? (
+              <LargeFileActions
+                environmentId={environmentId}
+                threadRef={threadRef}
+                absolutePath={absolutePath}
+                draftCwd={draft ? cwd : null}
+                name={relativePath}
+                copyContents={copyLargeText}
+                hideSave={savesSelection}
+              />
+            ) : null}
+            {canOpenInBrowser ? (
+              <FileSurfaceAction
+                label={gt`Open file in preview browser`}
+                onPress={handleOpenInBrowser}
+              >
+                <Globe2 className="size-3.5" />
+              </FileSurfaceAction>
+            ) : null}
+            {handleSave ? (
+              <FileSurfaceAction
+                label={
+                  savesSelection
+                    ? gt`${plural({ count }, { one: part`Save ${{ count }} file`, other: part`Save ${{ count }} files` })}`
+                    : gt`Save file`
+                }
+                disabled={savesSelection && savingFiles === selectedFiles}
+                focusableWhenDisabled
+                onPress={() => {
+                  setSavingFiles(selectedFiles);
+                  void handleSave().finally(() =>
+                    setSavingFiles((files) => (files === selectedFiles ? null : files)),
+                  );
+                }}
+              >
+                <DownloadIcon className="size-3.5" />
+              </FileSurfaceAction>
+            ) : null}
+          </div>
           {/* Document previews render their actions here instead of a second header row. */}
           <div ref={setDocumentActionsSlot} className="contents" />
           {!isHostFile && previewPath !== null ? (
@@ -2375,11 +2444,16 @@ function FilePreviewPanelContent({
               copyContents={copyLargeText}
               preview={file.data?.contents ?? ""}
               sizeBytes={file.data?.byteLength ?? 0}
-              onPostRender={(complete) => fileLineReveal("codeView", complete)}
+              onPostRender={(complete) => handlePostRender("codeView", complete)}
               workspaceMutationId={workspaceMutationId}
               refreshRevision={fileRefreshRevision}
               revealLine={revealLine}
               revealRequestId={revealRequestId}
+              revealAlignment={alignment}
+              markedRanges={marked}
+              onLoad={() => {
+                if (reportStageSelection) noteStageViewChange(threadRef);
+              }}
               wordWrap={wordWrap}
               onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
               onRangeChange={reportStageSelection ? reportSelection : undefined}
@@ -2476,7 +2550,7 @@ function FilePreviewPanelContent({
                 cwd={cwd}
                 name={relativePath}
                 text={file.data.contents}
-                onPostRender={fileLineReveal("codeView")}
+                onPostRender={handlePostRender("codeView")}
                 wordWrap={wordWrap}
                 onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
                 onRangeChange={reportStageSelection ? reportSelection : undefined}
@@ -2494,7 +2568,7 @@ function FilePreviewPanelContent({
                   resolvedTheme={resolvedTheme}
                   revealRequestId={revealRequestId}
                   wordWrap={wordWrap}
-                  onPostRender={fileLineReveal("virtualizer")}
+                  onPostRender={handlePostRender("virtualizer")}
                   onStageSelection={reportStageSelection ? reportSelection : undefined}
                   onPendingChange={handlePendingChange}
                   onEditorChange={handleEditorChangeStable}
@@ -2524,10 +2598,10 @@ function FilePreviewPanelContent({
                     : trailChildOf(hostFolderPath, breadcrumbTrail ?? hostFolderPath)
                 }
                 selectedPathRevealId={revealRequestId}
-                onOpenFile={onOpenFile}
+                onOpenFile={openFileFromExplorer}
                 onOpenFilePreview={(path) => {
                   setRenderMarkdownPreferred(true);
-                  onOpenFile(path);
+                  openFileFromExplorer(path);
                 }}
                 onSelectedFilesChange={setSelectedFiles}
                 answersPanelFind={!previewPath}
@@ -2646,6 +2720,9 @@ export function WorkspaceLargeTextPreview(props: {
   refreshRevision?: number;
   revealLine: number | null;
   revealRequestId: number;
+  revealAlignment?: StageAlignment;
+  markedRanges?: readonly StageLineRange[] | null;
+  onLoad?: () => void;
   wordWrap: boolean;
   onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
   onRangeChange?: ((range: FileLineSelectionRange | null) => void) | undefined;
@@ -2713,7 +2790,10 @@ export function WorkspaceLargeTextPreview(props: {
     <LargeFilePreview
       key={`${src}:${revision}`}
       src={src}
-      onLoad={() => setFinishedUrl(loaded.url)}
+      onLoad={() => {
+        setFinishedUrl(loaded.url);
+        props.onLoad?.();
+      }}
       name={props.name}
       preview={props.preview}
       sizeBytes={props.sizeBytes}
@@ -2728,6 +2808,8 @@ export function WorkspaceLargeTextPreview(props: {
       onRangeChange={props.onRangeChange}
       revealLine={props.revealLine}
       revealRequestId={props.revealRequestId}
+      revealAlignment={props.revealAlignment}
+      markedRanges={props.markedRanges}
       wordWrap={props.wordWrap}
       {...(props.onQuoteSelection ? { onQuoteSelection: props.onQuoteSelection } : {})}
     />

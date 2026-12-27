@@ -157,9 +157,17 @@ it.effect("shows a client each change before the call that made it returns", () 
         { pane: 2, active: "html:page-1", items: ["diff", "html:page-1"] },
       ],
     });
-    yield* renders("t3_stage_layout", { layout: "split", swapPanes: [1, 2], pane: 2 });
+    yield* renders("t3_stage_layout", {
+      layout: "split",
+      swapPanes: [1, 2],
+      pane: 2,
+      chatWidthPct: 33,
+    });
+    const viewport = { viewportWidth: 1700, chatWidthPct: 33, panes: [] };
     yield* stage.syncFromClient(threadId, {
       selection: { path: "src/a.ts", startLine: 4, endLine: 5 },
+      viewport,
+      baseRevision: (yield* stage.get(threadId)).revision,
     });
     yield* shown;
     expect(yield* call("t3_stage_read")).toEqual({
@@ -188,6 +196,8 @@ it.effect("shows a client each change before the call that made it returns", () 
         },
       ],
       selection: { path: "src/a.ts", startLine: 4, endLine: 5 },
+      chatWidthPct: 33,
+      viewport,
     });
     yield* renders("t3_stage_close", { pane: 1 });
     expect(yield* renders("t3_stage_close", { path: "src/a.ts", all: false })).toEqual({

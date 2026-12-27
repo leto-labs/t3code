@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveCenteredFileLineScrollTop } from "./fileLineReveal";
+import { resolveFileLineScrollTop } from "./fileLineReveal";
 
-describe("resolveCenteredFileLineScrollTop", () => {
-  it("corrects a stale estimate from the rendered line geometry", () => {
+describe("resolveFileLineScrollTop", () => {
+  it.each([
+    ["top", 1_350],
+    ["upper", 1_266.4],
+    ["center", 1_160],
+    ["bottom", 970],
+  ] as const)("corrects a stale estimate from the rendered line, aligned %s", (alignment, top) => {
     expect(
-      resolveCenteredFileLineScrollTop({
+      resolveFileLineScrollTop({
+        alignment,
         scrollTop: 830,
         scrollHeight: 2_000,
         viewportTop: 100,
@@ -14,6 +20,6 @@ describe("resolveCenteredFileLineScrollTop", () => {
         estimatedLine: { top: 1_000, height: 20 },
         renderedLine: { top: 620, height: 20 },
       }),
-    ).toBe(1_160);
+    ).toBeCloseTo(top);
   });
 });

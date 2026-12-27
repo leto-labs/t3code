@@ -4060,6 +4060,7 @@ export default function ChatView(props: ChatViewProps) {
   const renderRightPanelSurface = (
     surface: typeof renderedRightPanelSurface,
     surfaces: Readonly<typeof renderedRightPanelSurfaces>,
+    compact: boolean,
   ) =>
     activeThreadRef ? (
       <ThreadRightPanelSurfaceContent
@@ -4070,6 +4071,7 @@ export default function ChatView(props: ChatViewProps) {
         serverThreadRef={routeKind === "server" ? routeThreadRef : null}
         environmentId={activeThread.environmentId}
         visible={rightPanelOpen}
+        compact={compact}
         composerDraftTarget={composerDraftTarget}
         keybindings={keybindings}
         previewScripts={activeProject ? activeProjectScripts : undefined}
@@ -4146,13 +4148,14 @@ export default function ChatView(props: ChatViewProps) {
     />
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
+  const stageOpen = (rightPanelState.stage?.panes.length ?? 0) > 0;
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
       showMaximizeControl={!shouldUsePlanSidebarSheet}
       rightPanelOpen={rightPanelOpen}
       animationsActive={panelAnimationsActive}
       maximized={rightPanelMaximized}
-      showChat={rightPanelState.stage?.layout === "stage"}
+      stageOpen={stageOpen}
       onToggleMaximized={toggleRightPanelMaximizedStable}
       maximizeShortcutLabel={rightPanelMaximizeShortcutLabel}
     >
@@ -4945,7 +4948,7 @@ export default function ChatView(props: ChatViewProps) {
               <div className="mr-px flex items-center gap-1">
                 <RightPanelMaximizeControl
                   maximized={rightPanelMaximized}
-                  showChat={rightPanelState.stage?.layout === "stage"}
+                  stageOpen={stageOpen}
                   onToggle={toggleRightPanelMaximizedStable}
                   shortcutLabel={rightPanelMaximizeShortcutLabel}
                 />

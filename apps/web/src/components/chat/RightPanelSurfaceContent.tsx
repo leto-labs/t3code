@@ -12,6 +12,7 @@ import type {
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { noteStageViewChange } from "../../state/stage";
 import { lazy, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
@@ -88,6 +89,8 @@ interface RightPanelSurfaceContentProps {
   readonly serverThreadRef: ScopedThreadRef | null;
   readonly environmentId: EnvironmentId;
   readonly visible: boolean;
+  /** Shares the row with other Stage panes. */
+  readonly compact: boolean;
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly previewScripts: ReadonlyArray<ProjectScript> | undefined;
@@ -232,7 +235,15 @@ function FilePanel(
       relativePath={surface.kind === "file" ? surface.relativePath : null}
       {...(attachment ? { attachment } : {})}
       keptDocumentPaths={props.keptDocumentPaths}
-      highlight={surface.kind === "file" ? surface.highlight : undefined}
+      {...(surface.kind === "file"
+        ? {
+            highlight: surface.highlight,
+            highlights: surface.highlights,
+            reveal: surface.reveal,
+            treeCollapsed: surface.openedByStage === true,
+          }
+        : {})}
+      compact={props.compact}
       reportStageSelection={surface.kind === "file" && !attachment}
       revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
       revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
@@ -280,8 +291,10 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       );
     case "html":
       return (
-        <div className="min-h-0 flex-1 overflow-auto p-2">
+        <div className="min-h-0 flex-1 overflow-auto">
           <HtmlRenderFrame
+            fill
+            onResize={() => noteStageViewChange(threadRef)}
             key={surface.artifactId}
             threadRef={threadRef}
             environmentId={props.environmentId}

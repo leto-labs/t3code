@@ -23,6 +23,7 @@ import { toastManager } from "../ui/toast";
 import { readRenderHeights, rememberRenderHeight, renderHeightKey } from "./htmlRenderHeights";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
 import { observeResize } from "~/lib/observeResize";
+import { cn } from "~/lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const MIN_URL_LIFE_MS = 5 * 60_000;
@@ -60,14 +61,20 @@ export function HtmlRenderFrame(props: {
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
+  /** Never shorter than its container, which scrolls a taller page. */
+  readonly fill?: boolean;
+  /** The frame took another size, such as when its page grew. */
+  readonly onResize?: () => void;
 }) {
   const gt = useGT();
   const { attachmentId, title } = props.htmlRender;
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
+  const { onResize } = props;
   const observeBox = (box: HTMLDivElement) => {
     setWidth(box.clientWidth);
     return observeResize(box, ([entry]) => {
       if (entry) setWidth(entry.contentRect.width);
+      onResize?.();
     });
   };
   const [contentHeight, setContentHeight] = useState<number>();
@@ -105,7 +112,12 @@ export function HtmlRenderFrame(props: {
   }, [expanded, onFullscreenChange]);
 
   return (
-    <div ref={observeBox} className="group/html-render relative" style={{ height }}>
+    <div
+      ref={observeBox}
+      data-html-render
+      className={cn("group/html-render relative", props.fill && "min-h-full")}
+      style={{ height }}
+    >
       {src !== null ? (
         <>
           <HtmlRenderDocument

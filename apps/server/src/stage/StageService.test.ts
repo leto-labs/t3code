@@ -5,6 +5,7 @@ import {
   StageDiffItem,
   StageHighlight,
   StageUserSelection,
+  StageViewport,
   type StageSnapshot,
 } from "@t3tools/contracts/stage";
 import * as DateTime from "effect/DateTime";
@@ -84,6 +85,7 @@ const file = (path: string) => ({ kind: "file", path }) as const;
 const isHighlight = Schema.is(StageHighlight);
 const isSelection = Schema.is(StageUserSelection);
 const isDiff = Schema.is(StageDiffItem);
+const isViewport = Schema.is(StageViewport);
 
 it.effect("opens beside the chat, splits up to three panes and never opens a thing twice", () =>
   Effect.gen(function* () {
@@ -204,6 +206,57 @@ it.effect("highlights whole line ranges only", () =>
       expect(yield* Effect.flip(show(lines))).toMatchObject({ _tag: "StageLinesError" });
     // Shown again without lines, it has none.
     expect((yield* show({})).panes[0]?.items[0]).not.toHaveProperty("highlight");
+    // Several ranges are sorted, and ones that overlap are one. Older clients mark the first.
+    const several = yield* stage.show(threadId, {
+      ...file("a.ts"),
+      highlights: [
+        { startLine: 40, endLine: 50 },
+        { startLine: 9 },
+        { startLine: 45, endLine: 60 },
+      ],
+      startLine: 3,
+      endLine: 5,
+      label: "the flow",
+    });
+    const marked = {
+      highlight: { startLine: 3, endLine: 5, label: "the flow" },
+      highlights: [
+        { startLine: 3, endLine: 5 },
+        { startLine: 9, endLine: 9 },
+        { startLine: 40, endLine: 60 },
+      ],
+    };
+    expect(several.panes[0]?.items[0]).toEqual({ id: "file:a.ts", ...file("a.ts"), ...marked });
+    expect(yield* stage.formatPromptContext(threadId)).toContain(
+      'a.ts L3-5, L9, L40-60 "the flow"',
+    );
+    // Scrolling leaves them alone, and asking for the same line twice is two requests.
+    const scrolls = yield* Effect.forEach([1, 2], () =>
+      stage.show(threadId, { ...file("a.ts"), scrollToLine: 200, revealAlignment: "top" }),
+    );
+    expect(scrolls.map(({ panes }) => panes[0]?.items[0])).toEqual(
+      scrolls.map(({ revision }) => ({
+        id: "file:a.ts",
+        ...file("a.ts"),
+        ...marked,
+        reveal: { line: 200, alignment: "top", requestId: revision },
+      })),
+    );
+    expect(
+      yield* Effect.flip(
+        stage.show(threadId, { ...file("a.ts"), highlights: [{ startLine: 9, endLine: 2 }] }),
+      ),
+    ).toMatchObject({ _tag: "StageLinesError", reason: "end-before-start" });
+    // `startLine` and `highlights` together can name more than one file may hold.
+    const apart = Array.from({ length: 20 }, (_, index) => ({ startLine: 10 * (index + 1) }));
+    const many = { ...file("a.ts"), highlights: apart };
+    expect(yield* Effect.flip(stage.show(threadId, { ...many, startLine: 1 }))).toMatchObject({
+      _tag: "StageLinesError",
+      reason: "too-many",
+    });
+    expect(
+      (yield* stage.show(threadId, { ...many, startLine: 5, endLine: 10 })).panes[0]?.items[0],
+    ).toMatchObject({ highlights: { length: 20 } });
     for (const [startLine, endLine, valid] of [
       [3, 3, true],
       [3, 2, false],
@@ -392,6 +445,92 @@ it.effect("changes nothing for a decision made on another revision, or a Stage w
     expect(
       yield* stage.setLayout(threadId, { layout: "stage", expectedRevision: after.revision }),
     ).toMatchObject({ layout: "stage", revision: after.revision + 1 });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("keeps the chat's width as the user and the agent last set it", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const set = (chatWidthPct: number) => stage.setLayout(threadId, { chatWidthPct });
+    expect(yield* set(33)).toMatchObject({ chatWidthPct: 33, layout: "chat" });
+    expect(yield* set(5)).toMatchObject({ chatWidthPct: 20 });
+    const widest = yield* set(95);
+    expect(widest).toMatchObject({ chatWidthPct: 80 });
+    // Clamped to what it is already, so it does not undo a drag that is on its way.
+    expect(yield* set(90)).toEqual(widest);
+    expect(
+      yield* stage.syncFromClient(threadId, { baseRevision: widest.revision, chatWidthPct: 47 }),
+    ).toMatchObject({ chatWidthPct: 47, revision: widest.revision + 1 });
+    const shown = yield* stage.show(threadId, file("a.ts"));
+    const dragged = yield* stage.syncFromClient(threadId, {
+      baseRevision: shown.revision,
+      chatWidthPct: 41.5,
+    });
+    expect(dragged).toMatchObject({ chatWidthPct: 41.5, revision: shown.revision + 1 });
+    expect(
+      yield* stage.syncFromClient(threadId, { baseRevision: shown.revision, chatWidthPct: 60 }),
+    ).toEqual(dragged);
+    expect(yield* stage.close(threadId, { all: true })).toMatchObject({ chatWidthPct: 41.5 });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("tells what the screen measured since the last change", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    yield* stage.show(threadId, file("a.ts"));
+    const before = yield* stage.show(threadId, { ...file("b.ts"), pane: "new" });
+    expect(yield* stage.viewport(threadId)).toBeNull();
+    const pane = (paneIndex: 1 | 2, path: string) => ({
+      paneIndex,
+      itemId: `file:${path}`,
+      widthPx: 500,
+      visibleLines: { startLine: 1, endLine: 40 },
+    });
+    const viewport = {
+      viewportWidth: 1600,
+      chatWidthPct: 35,
+      panes: [pane(1, "a.ts"), pane(2, "b.ts")],
+    };
+    const report = (baseRevision?: number) =>
+      stage.syncFromClient(threadId, { viewport, baseRevision });
+    // Without the revision it was measured on, or with one still to come, it could be anything.
+    for (const baseRevision of [undefined, before.revision + 1]) {
+      expect(yield* report(baseRevision)).toEqual(before);
+      expect(yield* stage.viewport(threadId)).toBeNull();
+    }
+    expect(yield* report(before.revision)).toEqual(before);
+    expect(yield* stage.viewport(threadId)).toEqual(viewport);
+    // A selection moves nothing on screen.
+    yield* stage.syncFromClient(threadId, {
+      selection: { path: "a.ts", startLine: 1, endLine: 2 },
+    });
+    expect(yield* stage.viewport(threadId)).toEqual(viewport);
+    // The same file in the same pane again, and still not measured since.
+    yield* stage.close(threadId, { paneIndex: 2 });
+    yield* stage.show(threadId, { ...file("b.ts"), pane: "new" });
+    expect(yield* stage.viewport(threadId)).toBeNull();
+    yield* stage.show(threadId, { ...file("c.ts"), pane: 2 });
+    // One pane has a tab in front that only this client has.
+    const arranged = yield* stage.setLayout(threadId, { chatWidthPct: 35 });
+    yield* report(arranged.revision);
+    expect(yield* stage.viewport(threadId)).toEqual({ ...viewport, panes: [pane(1, "a.ts")] });
+    // The panes are the same, but the report is from before the chat grew.
+    const wider = yield* stage.setLayout(threadId, { chatWidthPct: 60 });
+    yield* report(arranged.revision);
+    expect(yield* stage.viewport(threadId)).toBeNull();
+    // Selecting lines on the way moves nothing, so what was measured before still holds.
+    yield* stage.syncFromClient(threadId, {
+      selection: { path: "a.ts", startLine: 3, endLine: 4 },
+    });
+    yield* report(wider.revision);
+    expect(yield* stage.viewport(threadId)).not.toBeNull();
+    yield* stage.setLayout(threadId, { layout: "chat" });
+    expect(yield* stage.viewport(threadId)).toBeNull();
+
+    expect(isViewport(viewport)).toBe(true);
+    expect(isViewport({ ...viewport, panes: [pane(1, "a.ts"), pane(1, "b.ts")] })).toBe(false);
+    expect(isViewport({ ...viewport, viewportWidth: 1e9 })).toBe(false);
+    expect(isViewport({ ...viewport, panes: [{ ...pane(1, "a.ts"), widthPx: 1e9 }] })).toBe(false);
   }).pipe(Effect.provide(layer)),
 );
 

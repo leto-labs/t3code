@@ -1249,7 +1249,11 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           threadId={threadId}
           truncated={fileTruncated}
           selectable={selectingText}
-          selectedRowIds={canQuoteLines ? commentSelection.selectedRowIds : undefined}
+          selectedRowIds={
+            canQuoteLines && commentSelection.selectedRowIds.length > 0
+              ? commentSelection.selectedRowIds
+              : undefined
+          }
           onPressLine={
             canQuoteLines
               ? ({ rowId, gesture }) => commentSelection.pressLine(rowId, gesture)
