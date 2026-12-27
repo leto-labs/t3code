@@ -1,4 +1,5 @@
 import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { isLiveVoiceSpeechItem } from "@t3tools/contracts/liveVoice";
 import { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -25,7 +26,7 @@ export interface TurnItemPositionStoreV2Shape {
     readonly runOrdinal?: number;
     // `run_start` takes the run's unused first slot, ahead of its items, and appends once it is taken.
     // `newest_run` puts an item with no run after the items of the newest run that left the queue.
-    readonly placement?: "append" | "run_start" | "newest_run";
+    readonly placement?: "append" | "run_start" | "newest_run" | "thread_tail";
     // Keep an existing position even when it lies outside the run's range.
     readonly keepExisting?: boolean;
     readonly moveToEnd?: boolean;
@@ -70,7 +71,10 @@ export function preparePosition(
   }>`SELECT ordinal FROM orchestration_v2_turn_item_positions
     WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}`;
   const lo = sql`(SELECT COALESCE(base,0) FROM bounds)`;
-  const range = sql`thread_id = ${threadId} AND ordinal BETWEEN ${lo} AND ${lo}+999999`;
+  const range =
+    placement === "thread_tail"
+      ? sql`thread_id = ${threadId}`
+      : sql`thread_id = ${threadId} AND ordinal BETWEEN ${lo} AND ${lo}+999999`;
   const last = sql`(SELECT MAX(ordinal) FROM orchestration_v2_turn_item_positions WHERE ${range})`;
   const next = sql`COALESCE(${last},${lo})+1`;
   const allocate =
@@ -137,6 +141,8 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           // Queued steers keep their submission order until their run starts (see Orchestrator).
           keepExisting: item.status === "pending",
           moveToEnd,
+          // A call can add conversation rows between runs while keeping them runless.
+          ...(isLiveVoiceSpeechItem(item) ? { placement: "thread_tail" as const } : {}),
           ...(runOrdinal === undefined ? {} : { runOrdinal }),
           // A request that belongs to no run, its reply, and a failed delivery of that reply are
           // news. Clients would take a position ahead of the first run for history they have not

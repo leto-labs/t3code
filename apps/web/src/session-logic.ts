@@ -3,6 +3,7 @@ import { mSource, msg, plural, part } from "gt-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { isLiveVoiceMessageId } from "@t3tools/contracts/liveVoice";
 import type {
   OrchestrationV2Checkpoint,
   OrchestrationV2ExecutionNode,
@@ -43,7 +44,8 @@ import type {
 import type { ThreadRunSummary, ThreadRuntimeSummary } from "@t3tools/client-runtime/state/shell";
 import { threadRuntimeHasInterruptibleRun } from "@t3tools/client-runtime/state/thread-execution";
 import {
-  turnItemIsWithdrawnReply,
+  repeatedVoicePromptIds,
+  turnItemIsWithdrawnMessage,
   turnItemIsWorkspacePreparation,
 } from "@t3tools/client-runtime/state/turn-item-presentation";
 
@@ -597,11 +599,12 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         : [],
     ),
   );
+  const repeatedPromptIds = repeatedVoicePromptIds(input.visibleTurnItems);
   for (const row of input.visibleTurnItems) {
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
     if (item.type === "checkpoint") continue;
-    if (turnItemIsWithdrawnReply(item)) continue;
+    if (turnItemIsWithdrawnMessage(item) || repeatedPromptIds.has(item.id)) continue;
     if (
       item.type === "user_message" &&
       item.inputIntent === "queued_turn" &&
@@ -1021,7 +1024,8 @@ function reuseTimelineEntries(
   ) {
     return null;
   }
-  // Answer rows can replace a message already present in the retained prefix.
+  // Answer rows can replace a message already present in the retained prefix, and what was said on
+  // a call can repeat one.
   if (
     appended &&
     input.visibleTurnItems
@@ -1029,7 +1033,8 @@ function reuseTimelineEntries(
       .some(
         ({ item }) =>
           (item.type === "user_input_request" && item.questionAnswer !== undefined) ||
-          (item.type === "user_message" && item.messageId.startsWith("async-answer:")),
+          (item.type === "user_message" &&
+            (item.messageId.startsWith("async-answer:") || isLiveVoiceMessageId(item.messageId))),
       )
   )
     return null;

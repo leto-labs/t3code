@@ -4,6 +4,8 @@ import { resetVoiceInputGlobalsForTests } from "../../../../../packages/client-r
 import {
   acquireAudioSession,
   activateAudioSession,
+  activateLiveVoiceAudioSession,
+  createAudioPlaybackSession,
   isAudioSessionOwner,
   releaseAudioSession,
 } from "../../lib/audioSession";
@@ -65,6 +67,67 @@ function createSession(
 
 describe("global voice input", () => {
   beforeEach(() => resetVoiceInputGlobalsForTests());
+
+  it("releases the dictation recorder before opening the call microphone", async () => {
+    const recorderStopped = Promise.withResolvers<void>();
+    let recording!: ReturnType<typeof acquireAudioSession>;
+    const { session, recorder } = createSession({
+      configureRecording: async () => {
+        recording = acquireAudioSession("recording", () => session.controller.cancel());
+        await activateAudioSession(recording);
+      },
+      releaseRecording: () => releaseAudioSession(recording),
+    });
+    recorder.stop.mockImplementation(() => recorderStopped.promise);
+    await session.start(createVoiceInputTarget("first", () => "", vi.fn(), { start: 0, end: 0 }));
+    const call = acquireAudioSession("live-voice");
+    const start = vi.fn(async () => {});
+    try {
+      const activation = activateLiveVoiceAudioSession(call, start);
+      expect(recorder.stop).toHaveBeenCalledOnce();
+      expect(start).not.toHaveBeenCalled();
+
+      recorderStopped.resolve();
+      await expect(activation).resolves.toBe(true);
+      expect(session.controller.currentState.phase).toBe("idle");
+      expect(start).toHaveBeenCalledOnce();
+    } finally {
+      recorderStopped.resolve();
+      await releaseAudioSession(call);
+      session.dispose();
+    }
+  });
+
+  it("pauses read aloud for a call and finishes native teardown before playing again", async () => {
+    const player = { play: vi.fn(), pause: vi.fn() };
+    const playback = createAudioPlaybackSession(player);
+    await playback.play();
+    const stopped = Promise.withResolvers<void>();
+    const stopping = vi.fn(() => stopped.promise);
+    const call = acquireAudioSession(
+      "live-voice",
+      () => {
+        void releaseAudioSession(call);
+      },
+      stopping,
+    );
+    try {
+      await activateLiveVoiceAudioSession(call, async () => {});
+      expect(playback.requested).toBe(false);
+      expect(player.pause).toHaveBeenCalled();
+
+      const next = playback.play();
+      expect(player.play).toHaveBeenCalledOnce();
+      stopped.resolve();
+      await expect(next).resolves.toBe(true);
+      expect(stopping).toHaveBeenCalledOnce();
+      expect(player.play).toHaveBeenCalledTimes(2);
+    } finally {
+      stopped.resolve();
+      await releaseAudioSession(call);
+      playback.stop();
+    }
+  });
 
   it.each(["complete"])(
     "protects recording from inline playback and releases its session after %s",

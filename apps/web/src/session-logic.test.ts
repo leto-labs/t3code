@@ -1050,6 +1050,35 @@ describe("native provider presentation in the v2 timeline", () => {
     item,
   });
 
+  it("hides an older server's voice prompt only while the thread shows that it was said", () => {
+    const prompt: OrchestrationV2TurnItem = {
+      ...base,
+      type: "user_message",
+      messageId: MessageId.make("voice-handoff:thread:item"),
+      inputIntent: "turn_start",
+      text: "run the tests",
+      createdBy: "user",
+      creationSource: "server",
+      attachments: [],
+    };
+    const said: OrchestrationV2TurnItem = {
+      ...prompt,
+      id: TurnItemId.make("said"),
+      messageId: MessageId.make("voice:call:1"),
+      text: "Please run the tests.",
+      creationSource: "web",
+    };
+    const texts = (entries: ReadonlyArray<TimelineEntry>) =>
+      entries.map((entry) => (entry.kind === "message" ? entry.message.text : entry.kind));
+    const input = { visibleTurnItems: [visible(prompt)], optimisticMessages: [] };
+    const alone = deriveTimelineEntriesFromVisibleTurnItemsWithState(input);
+    expect(texts(alone.entries)).toEqual(["run the tests"]);
+    const both = { ...input, visibleTurnItems: [...input.visibleTurnItems, visible(said)] };
+    expect(texts(deriveTimelineEntriesFromVisibleTurnItemsWithState(both, alone).entries)).toEqual([
+      "Please run the tests.",
+    ]);
+  });
+
   it("keeps async answers in the question row, including incrementally appended replies", () => {
     const requestId = RuntimeRequestId.make("question");
     const question: OrchestrationV2TurnItem = {

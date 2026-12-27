@@ -109,6 +109,19 @@ import {
 } from "./auth.ts";
 import { ClientActivityReportInput } from "./background.ts";
 import {
+  LiveVoiceAccountVoicesInput,
+  LiveVoiceAccountVoicesResult,
+  LiveVoiceConfigureInput,
+  LiveVoiceEvent,
+  LiveVoicePrepareInput,
+  LiveVoiceRpcError,
+  LiveVoiceSendTextInput,
+  LiveVoiceSendTextResult,
+  LiveVoiceStartInput,
+  LiveVoiceStartResult,
+  LiveVoiceStopInput,
+} from "./liveVoice.ts";
+import {
   FilesystemGetMetadataInput,
   FilesystemGetMetadataResult,
   FilesystemBrowseInput,
@@ -553,6 +566,13 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
+  liveVoicePrepare: "liveVoice.prepare",
+  liveVoiceConfigure: "liveVoice.configure",
+  liveVoiceStart: "liveVoice.start",
+  liveVoiceStop: "liveVoice.stop",
+  liveVoiceSendText: "liveVoice.sendText",
+  liveVoiceAccountVoices: "liveVoice.accountVoices",
+  liveVoiceSubscribe: "liveVoice.subscribe",
   stageGet: "stage.get",
   stageReply: "stage.reply",
   subscribeStageActions: "subscribeStageActions",
@@ -2114,6 +2134,44 @@ const WsVcsRefreshBranchRpc = Rpc.make(WS_METHODS.vcsRefreshBranch, {
   error: Schema.Union([GitManagerServiceError, EnvironmentAuthorizationError]),
 });
 
+const LiveVoiceRpcFailure = Schema.Union([LiveVoiceRpcError, EnvironmentAuthorizationError]);
+const WsLiveVoicePrepareRpc = Rpc.make(WS_METHODS.liveVoicePrepare, {
+  payload: LiveVoicePrepareInput,
+  success: Schema.Struct({ prepared: Schema.Boolean }),
+  error: LiveVoiceRpcFailure,
+});
+const WsLiveVoiceConfigureRpc = Rpc.make(WS_METHODS.liveVoiceConfigure, {
+  payload: LiveVoiceConfigureInput,
+  success: Schema.Struct({ configured: Schema.Boolean }),
+  error: LiveVoiceRpcFailure,
+});
+const WsLiveVoiceStartRpc = Rpc.make(WS_METHODS.liveVoiceStart, {
+  payload: LiveVoiceStartInput,
+  success: LiveVoiceStartResult,
+  error: LiveVoiceRpcFailure,
+});
+const WsLiveVoiceStopRpc = Rpc.make(WS_METHODS.liveVoiceStop, {
+  payload: LiveVoiceStopInput,
+  success: Schema.Struct({ stopped: Schema.Boolean }),
+  error: LiveVoiceRpcFailure,
+});
+const WsLiveVoiceSendTextRpc = Rpc.make(WS_METHODS.liveVoiceSendText, {
+  payload: LiveVoiceSendTextInput,
+  success: LiveVoiceSendTextResult,
+  error: LiveVoiceRpcFailure,
+});
+const WsLiveVoiceAccountVoicesRpc = Rpc.make(WS_METHODS.liveVoiceAccountVoices, {
+  payload: LiveVoiceAccountVoicesInput,
+  success: LiveVoiceAccountVoicesResult,
+  error: EnvironmentAuthorizationError,
+});
+const WsLiveVoiceSubscribeRpc = Rpc.make(WS_METHODS.liveVoiceSubscribe, {
+  payload: Schema.Struct({}),
+  success: LiveVoiceEvent,
+  stream: true,
+  error: EnvironmentAuthorizationError,
+});
+
 const StageRpcFailure = Schema.Union([StageRpcError, EnvironmentAuthorizationError]);
 const WsStageGetRpc = Rpc.make(WS_METHODS.stageGet, {
   payload: StageThreadInput,
@@ -3060,6 +3118,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpGatewaySignInStartRpc,
   WsMcpGatewaySignInCompleteRpc,
   WsMcpGatewaySignOutRpc,
+  WsLiveVoicePrepareRpc,
+  WsLiveVoiceConfigureRpc,
+  WsLiveVoiceStartRpc,
+  WsLiveVoiceStopRpc,
+  WsLiveVoiceSendTextRpc,
+  WsLiveVoiceAccountVoicesRpc,
+  WsLiveVoiceSubscribeRpc,
   WsStageGetRpc,
   WsSubscribeStageActionsRpc,
   WsStageReplyRpc,

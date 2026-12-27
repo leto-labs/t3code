@@ -643,8 +643,10 @@ const readTimeline = Effect.fn("cli.thread.readTimeline")(function* (
 });
 
 // After a reconnect, the provider's withdrawn draft can sort after the reply that replaced it.
-const isWithdrawnReply = (item: OrchestratorMcpThreadTimelineItem) =>
-  item.type === "assistant_message" && item.status === "cancelled" && item.text === "";
+const isWithdrawnMessage = (item: OrchestratorMcpThreadTimelineItem) =>
+  (item.type === "assistant_message" || item.type === "user_message") &&
+  item.status === "cancelled" &&
+  item.text === "";
 
 /**
  * The latest `count` user and assistant messages, oldest first. Positions
@@ -691,7 +693,7 @@ export const readLatestMessages = Effect.fn("cli.thread.readLatestMessages")(fun
         ...page.items.filter(
           (item) =>
             (item.type === "user_message" || item.type === "assistant_message") &&
-            !isWithdrawnReply(item) &&
+            !isWithdrawnMessage(item) &&
             (end === undefined || item.position < end),
         ),
       );
@@ -749,7 +751,7 @@ const runResultText = Effect.fn("cli.thread.runResultText")(function* (
   );
   const item = items.findLast(
     (candidate) =>
-      candidate.runId === runId && candidate.type === type && !isWithdrawnReply(candidate),
+      candidate.runId === runId && candidate.type === type && !isWithdrawnMessage(candidate),
   );
   return item === undefined ? null : yield* readFullText(tools, threadId, item);
 });

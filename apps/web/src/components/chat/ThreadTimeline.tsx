@@ -3,6 +3,7 @@ import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
 import { useThreadNodes, useTimelineVisibleTurnItems } from "../../state/entities";
+import { useLiveVoiceTimelineMessages } from "../../state/liveVoice";
 import {
   peekRememberedThreadTimeline,
   rememberReadyThreadTimeline,
@@ -40,12 +41,16 @@ export function ThreadTimeline({
 }) {
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const nodes = useThreadNodes(threadDetailRef);
+  const liveVoiceMessages = useLiveVoiceTimelineMessages(threadDetailRef);
   const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
   const serverEntries = useIncrementalTimelineEntries(
     activeThreadKey,
     {
       ...entriesInput,
       nodes,
+      ...(liveVoiceMessages.length === 0
+        ? {}
+        : { optimisticMessages: [...entriesInput.optimisticMessages, ...liveVoiceMessages] }),
       visibleTurnItems,
     },
     remembered,

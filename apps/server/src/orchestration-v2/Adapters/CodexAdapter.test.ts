@@ -35,6 +35,7 @@ import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { CodexSettings, ServerSettingsError } from "@t3tools/contracts/settings";
 import { assert, describe, it } from "@effect/vitest";
 import * as CodexError from "effect-codex-app-server/errors";
+import * as CodexRpc from "effect-codex-app-server/rpc";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
@@ -757,6 +758,21 @@ const deriveCodexTurnId = (nativeTurnId: string) =>
       nativeTurnId,
     }),
   );
+
+const encodeRealtimeParams = {
+  "thread/realtime/start": Schema.encodeUnknownEffect(
+    CodexRpc.CLIENT_REQUEST_PARAMS["thread/realtime/start"],
+  ),
+  "thread/realtime/stop": Schema.encodeUnknownEffect(
+    CodexRpc.CLIENT_REQUEST_PARAMS["thread/realtime/stop"],
+  ),
+  "thread/realtime/appendText": Schema.encodeUnknownEffect(
+    CodexRpc.CLIENT_REQUEST_PARAMS["thread/realtime/appendText"],
+  ),
+  "thread/realtime/appendSpeech": Schema.encodeUnknownEffect(
+    CodexRpc.CLIENT_REQUEST_PARAMS["thread/realtime/appendSpeech"],
+  ),
+};
 
 const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(function* (
   options: {
@@ -2823,6 +2839,163 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("sends realtime requests in the shape Codex accepts", () =>
+    Effect.gen(function* () {
+      const { harness, controller, nativeThreadId } = yield* openCodexHarness({
+        scenario: "realtime-requests",
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method.startsWith("thread/realtime/") ? Effect.succeed({}) : fallback(),
+        },
+      });
+      const realtime = harness.session.realtime!;
+      const providerThreadId = nativeThreadId();
+      const call = { providerThreadId, offerSdp: "v=0\r\n" };
+      yield* realtime.start({
+        ...call,
+        model: "gpt-live-1.2-codex",
+        initialItems: [{ role: "assistant", text: "Done." }],
+      });
+      yield* realtime.start({ ...call, initialItems: [] });
+      yield* realtime.appendText!({ providerThreadId, role: "user", text: "Typed." });
+      yield* realtime.appendSpeech!({ providerThreadId, text: "Reviewer completed." });
+      yield* realtime.stop({ providerThreadId });
+
+      // Encoding drops fields the typed protocol does not know, which the fake client would miss.
+      const sent = yield* Effect.forEach(
+        controller.requests().filter(({ method }) => method.startsWith("thread/realtime/")),
+        ({ method, params }) =>
+          encodeRealtimeParams[method as keyof typeof encodeRealtimeParams](params).pipe(
+            Effect.map((wire): readonly [string, object] => [method, wire]),
+          ),
+      );
+      const start = {
+        threadId: providerThreadId,
+        outputModality: "audio",
+        version: "v3",
+        clientManagedHandoffs: true,
+        // Codex's own startup context would bring back what the user cleared or undid in T3.
+        includeStartupContext: false,
+        transport: { type: "webrtc", sdp: "v=0\r\n" },
+      };
+      assert.deepInclude(sent[0]![1], {
+        ...start,
+        model: "gpt-live-1.2-codex",
+        initialItems: [{ role: "assistant", text: "Done." }],
+      });
+      assert.deepInclude(sent[1]![1], start);
+      assert.notProperty(sent[1]![1], "initialItems");
+      // Without a model, Codex uses its own default. It takes the voice from the account.
+      assert.notProperty(sent[1]![1], "model");
+      assert.notProperty(sent[1]![1], "voice");
+      assert.deepEqual(sent.slice(2), [
+        [
+          "thread/realtime/appendText",
+          { threadId: providerThreadId, role: "user", text: "Typed." },
+        ],
+        [
+          "thread/realtime/appendSpeech",
+          { threadId: providerThreadId, text: "Reviewer completed." },
+        ],
+        ["thread/realtime/stop", { threadId: providerThreadId }],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([{ turnless: false }, { turnless: true }])(
+    "gives the thread's tool credential only to a session that runs turns (turnless: $turnless)",
+    ({ turnless }) =>
+      Effect.gen(function* () {
+        const { adapter, controller } = yield* openCodexHarness({
+          scenario: `mcp-credential-${turnless}`,
+          ensureThread: false,
+        });
+        const threadId = ThreadId.make("thread-with-credential");
+        // Claude runs this thread, so the stored credential and identity are Claude's.
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("test"),
+          threadId,
+          providerSessionId: "claude-credential",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer claude-bearer",
+          browserToolsAvailable: true,
+          identityAssertion: { url: "http://127.0.0.1:43123/identity", token: "claude-identity" },
+        });
+        const open = {
+          threadId,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+          providerSessionId: ProviderSessionId.make("beside-claude"),
+        };
+        const session = yield* adapter.openSession({
+          ...open,
+          ...(turnless ? { turnless: true } : {}),
+        });
+        const providerThread = yield* session.ensureThread(open);
+        yield* session.resumeThread({ ...open, providerThread });
+        const loads = controller
+          .requests()
+          .filter(({ method }) => method === "thread/start" || method === "thread/resume");
+        assert.include(
+          loads.map(({ method }) => method),
+          "thread/start",
+        );
+        for (const { method, params } of loads) {
+          const wire = JSON.stringify(params);
+          for (const secret of ["claude-bearer", "claude-identity", "43123"])
+            assert.equal(wire.includes(secret), !turnless, `${method} with ${secret}`);
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    { lane: "speech", method: "thread/realtime/appendSpeech" },
+    { lane: "text", method: "thread/realtime/appendText" },
+  ] as const)(
+    "tells $lane Codex refused from $lane the call may have",
+    ({ lane, method: append }) =>
+      Effect.gen(function* () {
+        const lost = codexTransportError("The app-server exited");
+        let failure: typeof lost | ReturnType<typeof codexRpcError> = codexRpcError(
+          append,
+          -32600,
+          "unknown variant",
+        );
+        const { harness, controller, nativeThreadId } = yield* openCodexHarness({
+          scenario: `realtime-${lane}-outcome`,
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === append ? Effect.fail(failure) : fallback(),
+          },
+        });
+        const realtime = harness.session.realtime!;
+        const add = lane === "speech" ? realtime.appendSpeech! : realtime.appendText!;
+        const outcome = add({
+          providerThreadId: nativeThreadId(),
+          text: "Reviewer completed.",
+        }).pipe(
+          Effect.flip,
+          Effect.map((error) =>
+            error._tag === "ProviderAdapterProtocolError" ? error.reason : error._tag,
+          ),
+        );
+        assert.isUndefined(yield* outcome);
+        failure = lost;
+        assert.equal(yield* outcome, "outcome_unknown");
+        // Codex answered, so it had the request, even though T3 could not read the answer.
+        failure = new CodexError.CodexAppServerRequestError({
+          code: -32602,
+          errorMessage: "Invalid payload",
+          operation: "decode-payload",
+        });
+        assert.equal(yield* outcome, "outcome_unknown");
+        // Nothing reaches an app-server that is already gone.
+        yield* controller.crash(lost);
+        assert.isUndefined(yield* outcome);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("compacts Codex with the native RPC and completes the compaction turn", () =>
     Effect.gen(function* () {
       const { harness, thread } = yield* openCodexHarness({
@@ -4878,7 +5051,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
           id: "turn-unlisted",
           items: [],
           status: "failed",
-          error: { message, codexErrorInfo: "modelNotFound", additionalDetails: null },
+          error: { message, codexErrorInfo: "errorNewerThanT3", additionalDetails: null },
         },
       });
       assert.equal(decoded.turn.status, "failed");
@@ -4890,7 +5063,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
               threadId,
               turnId,
               status: "failed",
-              error: { message, codexErrorInfo: "modelNotFound", additionalDetails: null },
+              error: { message, codexErrorInfo: "errorNewerThanT3", additionalDetails: null },
             }),
         },
       });

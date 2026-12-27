@@ -1049,6 +1049,29 @@ export const makeCodexSkillsProbe = Effect.fn("makeCodexSkillsProbe")(function* 
   });
 });
 
+const NO_CHATGPT_SIGN_IN = /chatgpt authentication required/i;
+
+/** The voice saved with the ChatGPT account, or null when the sign-in is not one. */
+export const readCodexSavedVoice = Effect.fn("readCodexSavedVoice")(function* (
+  client: CodexClient.CodexAppServerClient["Service"],
+) {
+  const settings = yield* client.request("account/voiceSettings/read", {}).pipe(
+    Effect.catchTags({
+      CodexAppServerRequestError: (error) =>
+        NO_CHATGPT_SIGN_IN.test(error.errorMessage) ? Effect.succeed(null) : Effect.fail(error),
+    }),
+  );
+  if (settings === null) return null;
+  const { selected, voices } = settings;
+  const voice = voices.find((candidate) => candidate.voice === selected);
+  const description = voice?.description?.trim();
+  return {
+    id: selected,
+    name: voice?.name.trim() || selected,
+    ...(description ? { description } : {}),
+  };
+});
+
 export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function* (input: {
   readonly helper: Effect.Success<ReturnType<typeof makeCodexAppServerHelper>>;
   readonly codexSettings: CodexSettings;
