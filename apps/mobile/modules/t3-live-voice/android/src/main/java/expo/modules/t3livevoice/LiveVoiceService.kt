@@ -1,0 +1,287 @@
+package expo.modules.t3livevoice
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Person
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import expo.modules.kotlin.Promise
+
+class LiveVoiceService : Service() {
+  private var request: StartRequest? = null
+  private var audio: LiveVoiceAudio? = null
+  private var wakeLock: PowerManager.WakeLock? = null
+  private var peer: LiveVoicePeer? = null
+  private var ready = false
+  private var held = false
+  private var reconnecting = false
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    val id = intent?.data?.lastPathSegment
+    when (intent?.action) {
+      START -> {
+        val next = pending?.takeIf { it.id == id }
+        if (next != null) startCall(next) else if (request == null) stopSelf(startId)
+      }
+      END -> if (request?.id == id) finishCall("end")
+      HOLD, RESUME -> if (request?.id == id) {
+        val shouldHold = intent.action == HOLD
+        if (setHeld(shouldHold)) request?.emit?.invoke(if (shouldHold) "hold" else "resume")
+        else request?.emit?.invoke("focus-unavailable")
+      }
+    }
+    return START_NOT_STICKY
+  }
+
+  private fun startCall(next: StartRequest) {
+    pending = null
+    request = next
+    active = this
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+          NotificationChannel(CHANNEL_ID, next.labels.getValue("title"), NotificationManager.IMPORTANCE_LOW),
+        )
+      }
+      val notification = notification(next)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+      check(!next.cancelled) { "The call ended." }
+      val session = LiveVoiceAudio(this, ::interrupted)
+      audio = session
+      check(session.acquire()) { "Could not acquire call audio focus." }
+      wakeLock = getSystemService(PowerManager::class.java)
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:live-voice")
+        .apply { acquire() }
+      next.promise.resolve(null)
+    } catch (error: Exception) {
+      next.promise.reject("ERR_LIVE_VOICE_SERVICE", error.message, error)
+      finishCall()
+    }
+  }
+
+  internal fun createOffer(promise: Promise) {
+    check(peer == null)
+    val connection = LiveVoicePeer(applicationContext, ::onPeerEvent)
+    peer = connection
+    connection.createOffer(held, promise)
+  }
+
+  internal fun setLocalDescription(sdp: String, promise: Promise) =
+    checkNotNull(peer).setLocalDescription(sdp, promise)
+
+  internal fun gatherLocalDescription(promise: Promise) =
+    checkNotNull(peer).gatherLocalDescription(promise)
+
+  internal fun setRemoteDescription(sdp: String, promise: Promise) =
+    checkNotNull(peer).setRemoteDescription(sdp, promise)
+
+  internal fun send(message: String) = peer?.send(message)
+
+  internal fun setReady() {
+    ready = true
+    updateNotification()
+  }
+
+  internal fun setHeld(value: Boolean): Boolean {
+    if (!ready) return false
+    if (held == value) return true
+    if (!value && audio?.acquire() != true) return false
+    held = value
+    peer?.setHeld(held)
+    if (held) audio?.release()
+    updateNotification()
+    return true
+  }
+
+  private fun interrupted() {
+    if (!ready) finishCall("interrupted")
+    else if (!held && setHeld(true)) request?.emit?.invoke("hold")
+  }
+
+  private fun onPeerEvent(event: String) {
+    if (event == "failed") {
+      finishCall(event)
+      return
+    }
+    reconnecting = event == "reconnecting"
+    updateNotification()
+    request?.emit?.invoke(event)
+  }
+
+  private fun updateNotification() {
+    val current = request ?: return
+    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(current))
+  }
+
+  private fun notification(current: StartRequest): Notification {
+    val openApp = packageManager.getLaunchIntentForPackage(packageName)
+    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Notification.Builder(this, CHANNEL_ID).setForegroundServiceBehaviorCompat()
+    } else {
+      @Suppress("DEPRECATION")
+      Notification.Builder(this)
+    }
+    val status = when {
+      held -> "held"
+      reconnecting -> "reconnecting"
+      ready -> "live"
+      else -> "connecting"
+    }
+    builder.setSmallIcon(R.drawable.t3_live_voice_notification)
+      .setContentTitle(current.labels.getValue("title"))
+      .setContentText(current.labels.getValue(status))
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setCategory(Notification.CATEGORY_CALL)
+
+    if (openApp != null) {
+      builder.setContentIntent(
+        PendingIntent.getActivity(this, 0, openApp, PendingIntent.FLAG_IMMUTABLE),
+      )
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      builder.setStyle(
+        Notification.CallStyle.forOngoingCall(
+          Person.Builder().setName(current.labels.getValue("title")).build(),
+          actionIntent(current, END),
+        ),
+      )
+    } else {
+      addAction(builder, current, END)
+    }
+    if (ready) addAction(builder, current, if (held) RESUME else HOLD)
+    return builder.build()
+  }
+
+  private fun Notification.Builder.setForegroundServiceBehaviorCompat(): Notification.Builder =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+    } else this
+
+  private fun addAction(builder: Notification.Builder, current: StartRequest, action: String) {
+    builder.addAction(
+      Notification.Action.Builder(
+        android.graphics.drawable.Icon.createWithResource(this, R.drawable.t3_live_voice_notification),
+        current.labels.getValue(action),
+        actionIntent(current, action),
+      ).build(),
+    )
+  }
+
+  private fun actionIntent(current: StartRequest, action: String): PendingIntent =
+    PendingIntent.getService(
+      this, 0, intent(this, current.id, action), PendingIntent.FLAG_IMMUTABLE,
+    )
+
+  private fun releaseCall(event: String? = null) {
+    val previous = request ?: return
+    request = null
+    if (active === this) active = null
+    try {
+      peer?.close()
+    } finally {
+      peer = null
+      try {
+        audio?.release()
+      } finally {
+        audio = null
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        ready = false
+        held = false
+        reconnecting = false
+        if (event != null) previous.emit(event)
+      }
+    }
+  }
+
+  private fun finishCall(event: String? = null) {
+    try {
+      releaseCall(event)
+    } finally {
+      stopForeground(STOP_FOREGROUND_REMOVE)
+      stopSelf()
+    }
+  }
+
+  override fun onTaskRemoved(rootIntent: Intent?) = finishCall("end")
+
+  override fun onDestroy() {
+    try {
+      // The system stopped the service, so nobody ended the call.
+      releaseCall("failed")
+    } finally {
+      super.onDestroy()
+    }
+  }
+
+  private class StartRequest(
+    val id: String,
+    val labels: Map<String, String>,
+    val promise: Promise,
+    val emit: (String) -> Unit,
+    var cancelled: Boolean = false,
+  )
+
+  companion object {
+    private const val CHANNEL_ID = "t3-live-voice"
+    private const val NOTIFICATION_ID = 0x5433
+    private const val START = "start"
+    private const val HOLD = "hold"
+    private const val RESUME = "resume"
+    private const val END = "end"
+
+    // Framework service callbacks and Expo bridge operations are confined to the main looper.
+    private var pending: StartRequest? = null
+    private var active: LiveVoiceService? = null
+
+    private fun intent(context: Context, id: String, action: String) =
+      Intent(context, LiveVoiceService::class.java)
+        .setAction(action)
+        .setData(Uri.Builder().scheme("t3-live-voice").appendPath(id).build())
+
+    internal fun start(
+      context: Context,
+      id: String,
+      labels: Map<String, String>,
+      promise: Promise,
+      emit: (String) -> Unit,
+    ) {
+      check(pending == null && active == null) { "A call is already open." }
+      pending = StartRequest(id, labels, promise, emit)
+      try {
+        val intent = intent(context, id, START)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+        else context.startService(intent)
+      } catch (error: Exception) {
+        pending = null
+        throw error
+      }
+    }
+
+    internal fun call(id: String): LiveVoiceService? = active?.takeIf { it.request?.id == id }
+
+    internal fun requireCall(id: String): LiveVoiceService =
+      checkNotNull(call(id)) { "The call ended." }
+
+    internal fun stop(id: String) {
+      pending?.takeIf { it.id == id }?.cancelled = true
+      call(id)?.finishCall()
+    }
+  }
+}

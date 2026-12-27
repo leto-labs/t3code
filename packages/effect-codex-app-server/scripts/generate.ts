@@ -17,7 +17,8 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-const UPSTREAM_REF = "687a119f0fcaace47e1f1abcc77cec6c813fd6da";
+// The commit rust-v0.179.0 points at.
+const UPSTREAM_REF = "def35dcf1e9d26e96d542cbe87d9db15d088cb6b";
 const USER_AGENT = "effect-codex-app-server-generator";
 const UPSTREAM_SCHEMA_BASE = `https://raw.githubusercontent.com/openai/codex/${UPSTREAM_REF}/codex-rs/app-server-protocol/schema`;
 
@@ -51,7 +52,14 @@ class GeneratorError extends Schema.TaggedError<GeneratorError>()("GeneratorErro
 // Codex leaves experimental requests out of its published schema.
 const ManualClientRequests: ReadonlyArray<MethodEntry> = [
   { method: "thread/settings/update", paramsType: "ThreadSettingsUpdateParams" },
+  { method: "thread/realtime/start", paramsType: "ThreadRealtimeStartParams" },
+  { method: "thread/realtime/stop", paramsType: "ThreadRealtimeStopParams" },
+  { method: "thread/realtime/appendText", paramsType: "ThreadRealtimeAppendTextParams" },
+  { method: "thread/realtime/appendSpeech", paramsType: "ThreadRealtimeAppendSpeechParams" },
+  { method: "account/voiceSettings/read", paramsType: "AccountVoiceSettingsReadParams" },
 ];
+
+const RealtimeTextRole: Schema.Json = { type: "string", enum: ["user", "assistant", "developer"] };
 
 const ManualSchemas: Record<string, Schema.Json> = {
   ThreadSettingsUpdateParams: {
@@ -68,6 +76,89 @@ const ManualSchemas: Record<string, Schema.Json> = {
   ThreadSettingsUpdateResponse: {
     type: "object",
     title: "ThreadSettingsUpdateResponse",
+  },
+  // Only the fields T3 sends. Upstream requires `threadId` and `outputModality`.
+  ThreadRealtimeStartParams: {
+    type: "object",
+    title: "ThreadRealtimeStartParams",
+    properties: {
+      threadId: { type: "string" },
+      clientManagedHandoffs: { type: "boolean" },
+      outputModality: { type: "string", enum: ["text", "audio"] },
+      version: { type: "string", enum: ["v1", "v2", "v3"] },
+      model: { type: "string" },
+      includeStartupContext: { anyOf: [{ type: "boolean" }, { type: "null" }] },
+      realtimeStartInstructions: { type: "string" },
+      initialItems: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { role: RealtimeTextRole, text: { type: "string" } },
+          required: ["role", "text"],
+        },
+      },
+      transport: {
+        type: "object",
+        properties: { type: { type: "string", enum: ["webrtc"] }, sdp: { type: "string" } },
+        required: ["type", "sdp"],
+      },
+    },
+    required: ["threadId", "outputModality"],
+  },
+  ThreadRealtimeStartResponse: { type: "object", title: "ThreadRealtimeStartResponse" },
+  ThreadRealtimeStopParams: {
+    type: "object",
+    title: "ThreadRealtimeStopParams",
+    properties: { threadId: { type: "string" } },
+    required: ["threadId"],
+  },
+  ThreadRealtimeStopResponse: { type: "object", title: "ThreadRealtimeStopResponse" },
+  ThreadRealtimeAppendTextParams: {
+    type: "object",
+    title: "ThreadRealtimeAppendTextParams",
+    properties: {
+      threadId: { type: "string" },
+      text: { type: "string" },
+      role: RealtimeTextRole,
+    },
+    required: ["threadId", "text"],
+  },
+  ThreadRealtimeAppendTextResponse: { type: "object", title: "ThreadRealtimeAppendTextResponse" },
+  ThreadRealtimeAppendSpeechParams: {
+    type: "object",
+    title: "ThreadRealtimeAppendSpeechParams",
+    properties: { threadId: { type: "string" }, text: { type: "string" } },
+    required: ["threadId", "text"],
+  },
+  ThreadRealtimeAppendSpeechResponse: {
+    type: "object",
+    title: "ThreadRealtimeAppendSpeechResponse",
+  },
+  // Only the fields T3 reads. The voices are the ones ChatGPT offers this account.
+  AccountVoiceSettingsReadParams: {
+    type: "object",
+    title: "AccountVoiceSettingsReadParams",
+    properties: { spokenLanguage: { anyOf: [{ type: "string" }, { type: "null" }] } },
+  },
+  AccountVoiceSettingsReadResponse: {
+    type: "object",
+    title: "AccountVoiceSettingsReadResponse",
+    properties: {
+      selected: { type: "string" },
+      voices: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            voice: { type: "string" },
+            name: { type: "string" },
+            description: { anyOf: [{ type: "string" }, { type: "null" }] },
+          },
+          required: ["voice", "name"],
+        },
+      },
+    },
+    required: ["selected", "voices"],
   },
   GetAuthStatusParams: {
     type: "object",
@@ -149,49 +240,10 @@ const DefinitionOverrides: Record<string, Schema.Json> = {
   PlanType: { type: "string" },
   // Newer Codex releases add hook events (e.g. `preModelRequest`); a closed enum drops their notifications.
   HookEventName: { type: "string" },
-  // Newer custom Codex binaries emit partial answers before additional tools or text.
-  MessagePhase: {
-    description:
-      'Classifies an assistant message as interim commentary or final answer text.\n\nProviders do not emit this consistently, so callers must treat `None` as "phase unknown" and keep compatibility behavior for legacy models.',
-    oneOf: [
-      {
-        type: "string",
-        enum: ["commentary"],
-        description:
-          "Mid-turn assistant text (for example preamble/progress narration).\n\nAdditional tool calls or assistant output may follow before turn completion.",
-      },
-      {
-        type: "string",
-        enum: ["partial_answer"],
-        description: "Stable answer text that may be followed by more assistant output or tools.",
-      },
-      {
-        type: "string",
-        enum: ["final_answer"],
-        description: "The assistant's terminal answer text for the current turn.",
-      },
-    ],
-  },
 };
 
-// Codex sends error codes this ref does not list yet (e.g. `modelNotFound`). A closed enum
-// fails the whole notification decode, which drops a failed `turn/completed` and leaves the turn running.
-const OpenStringEnumDefinitions = new Set(["CodexErrorInfo"]);
-
-function openStringEnum(schema: Schema.Json): Schema.Json {
-  if (!isJsonSchemaNode(schema) || !Array.isArray(schema.oneOf)) return schema;
-  return {
-    ...schema,
-    oneOf: schema.oneOf.map((variant: Schema.Json) =>
-      isJsonSchemaNode(variant) && variant.type === "string" && Array.isArray(variant.enum)
-        ? { type: "string" }
-        : variant,
-    ),
-  };
-}
-
-// Newer Codex identifies a generated image by `fileId` and omits the inline `result`.
-// Requiring `result` fails the whole notification decode and drops the finished image.
+// Codex identifies a generated image by an inline `result` or, since 0.179, a `fileId`. The
+// generator cannot fold that nested union into the item's shared fields, so accept either.
 function acceptImageFileIds(schema: Schema.Json): Schema.Json {
   if (!isJsonSchemaNode(schema) || !Array.isArray(schema.oneOf)) return schema;
   return {
@@ -207,30 +259,17 @@ function acceptImageFileIds(schema: Schema.Json): Schema.Json {
       ) {
         return variant;
       }
+      const { anyOf: _imageData, ...item } = variant;
       return {
-        ...variant,
-        properties: { ...variant.properties, fileId: { type: "string" } },
+        ...item,
+        properties: {
+          ...variant.properties,
+          result: { type: "string" },
+          fileId: { type: "string" },
+        },
         required: variant.required.filter((key: Schema.Json) => key !== "result"),
       };
     }),
-  };
-}
-
-// Newer Codex reports a Vertex AI login as `gcp`. A closed account union fails the whole
-// `account/read` decode, which hides the provider's models and skills.
-function acceptGcpAccount(schema: Schema.Json): Schema.Json {
-  if (!isJsonSchemaNode(schema) || !Array.isArray(schema.oneOf)) return schema;
-  return {
-    ...schema,
-    oneOf: [
-      ...schema.oneOf,
-      {
-        type: "object",
-        title: "GcpAccount",
-        properties: { type: { type: "string", enum: ["gcp"], title: "GcpAccountType" } },
-        required: ["type"],
-      },
-    ],
   };
 }
 
@@ -416,6 +455,19 @@ function isJsonSchemaNode(value: Schema.Json | undefined): value is JsonSchemaNo
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+// Codex repeats some `anyOf` branches as a `oneOf` that only lists their required keys. It narrows
+// nothing, and Effect cannot intersect the two unions.
+function isRequiredKeysUnion(value: Schema.Json | undefined): boolean {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (branch) =>
+        isJsonSchemaNode(branch) &&
+        Object.keys(branch).every((key) => key === "required" || key === "title"),
+    )
+  );
+}
+
 // Visit only schema positions so fields literally named properties stay untouched.
 // Close Codex structs that omit additionalProperties; Effect otherwise imports open records.
 // Fold shared fields into each object alternative because Effect cannot intersect them.
@@ -424,6 +476,7 @@ function adaptSchemaForEffect(value: Schema.Json): Schema.Json {
     return value;
   }
   const node: Record<string, Schema.Json> = { ...value };
+  if ("anyOf" in node && isRequiredKeysUnion(node.oneOf)) delete node.oneOf;
   for (const key of ["items", "additionalProperties"]) {
     const child = node[key];
     if (isJsonSchemaNode(child)) node[key] = adaptSchemaForEffect(child);
@@ -548,6 +601,7 @@ function resolveResponseTypeName(
     "account/gatewayOAuth/read": "GatewayOAuthReadResponse",
     "account/logout": "LogoutAccountResponse",
     "account/rateLimits/read": "GetAccountRateLimitsResponse",
+    "account/securitySetup/read": "GetAccountSecuritySetupResponse",
     "account/usage/read": "GetAccountTokenUsageResponse",
     "account/workspaceMessages/read": "GetWorkspaceMessagesResponse",
     "config/batchWrite": "ConfigWriteResponse",
@@ -555,6 +609,7 @@ function resolveResponseTypeName(
     "config/value/write": "ConfigWriteResponse",
     "configRequirements/read": "ConfigRequirementsReadResponse",
     "externalAgentConfig/import/readHistories": "ExternalAgentConfigImportHistoriesReadResponse",
+    "modelProvider/default/set": "ConfigWriteResponse",
   };
 
   const override = overrides[method];
@@ -621,9 +676,7 @@ function renderSchemaTypeReference(schemaName: string) {
 function overrideDefinition(name: string, schema: Schema.Json): Schema.Json {
   const override = DefinitionOverrides[name];
   if (override !== undefined) return override;
-  if (OpenStringEnumDefinitions.has(name)) return openStringEnum(schema);
   if (name === "ThreadItem") return acceptImageFileIds(schema);
-  if (name === "Account") return acceptGcpAccount(schema);
   if (name === "ThreadRealtimeItem") return acceptCamelCaseFields(schema);
   return schema;
 }

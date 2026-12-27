@@ -61,6 +61,8 @@ interface ComposerPrimaryActionsProps {
   /** A send is armed and waiting for its attachments to finish preparing or uploading. */
   isSendHeld?: boolean;
   sendDisabledReason: string | null;
+  /** Send speaks to the live call instead of the thread's agent. */
+  sendsToCall?: boolean;
   isEnvironmentUnavailable: boolean;
   isPreparingWorktree: boolean;
   hasSendableContent: boolean;
@@ -274,7 +276,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   compact,
   canOperateThread,
   pendingAction,
-  isRunning,
+  isRunning: isThreadRunning,
   canInterrupt,
   runId = null,
   followUpBehavior = "steer",
@@ -285,6 +287,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isSendBusy,
   isSendHeld = false,
   sendDisabledReason,
+  sendsToCall = false,
   isEnvironmentUnavailable,
   isPreparingWorktree,
   hasSendableContent,
@@ -319,6 +322,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const key = isMac ? "metaKey" : "ctrlKey";
   const keyboard = useShortcutModifierState()[key];
   const [pointer, setPointer] = useState<boolean | null>(null);
+  // The agent's turn does not queue or steer what the call answers.
+  const isRunning = isThreadRunning && !sendsToCall;
 
   // Paste clears shortcut hints for dictation. Over Send, preview what a click would do.
   const syncPointer: PointerEventHandler<HTMLButtonElement> = (event) => {
@@ -459,7 +464,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const showResume = canResume && !hasSendableContent && !isEditingQueuedMessage;
 
   const compactTokens =
-    compactBeforeSendTokens !== null && !showResume && !isEditingQueuedMessage
+    compactBeforeSendTokens !== null && !showResume && !isEditingQueuedMessage && !sendsToCall
       ? formatContextWindowTokens(compactBeforeSendTokens, formattingLocale)
       : null;
   const compactsBeforeSend = compactTokens !== null && !keepFullHistory;
@@ -468,13 +473,15 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     ? gt`Resume thread`
     : isEditingQueuedMessage
       ? gt`Update queued message`
-      : compactsBeforeSend
-        ? gt`Compact and send`
-        : isQueuing
-          ? gt`Queue message`
-          : isRunning
-            ? gt`Steer message`
-            : gt`Submit message`;
+      : sendsToCall
+        ? gt`Send to call`
+        : compactsBeforeSend
+          ? gt`Compact and send`
+          : isQueuing
+            ? gt`Queue message`
+            : isRunning
+              ? gt`Steer message`
+              : gt`Submit message`;
   const submitStatus = isEnvironmentUnavailable
     ? gt`Environment disconnected`
     : isSendHeld

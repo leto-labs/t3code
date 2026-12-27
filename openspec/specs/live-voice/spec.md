@@ -1,0 +1,760 @@
+# Live voice
+
+## Purpose
+
+Live voice adds a Codex realtime conversation to the same canonical T3 thread.
+The client, a browser or the Android app, owns the low-latency media path while T3
+remains authoritative for thread identity, signaling, transcripts, handoffs, and
+check-ins.
+
+## Requirements
+
+### Requirement: one canonical thread
+
+Starting voice MUST use the selected T3 thread. On a new draft, T3 MUST create
+the thread through the same launch path as the first text send, including
+workspace, worktree, and setup preparation, without a placeholder text turn.
+
+#### Scenario: voice starts on a draft
+
+- **WHEN** the user starts voice on a draft in New worktree mode
+- **THEN** T3 launches the thread with its worktree and setup
+- **AND** negotiates the call without sending a message
+
+### Requirement: the account a call runs on
+
+A call MUST run on a native Codex account, whatever provider its thread uses. The
+server MUST choose the first enabled one of: the account the client names, the one
+in settings, a Codex Auto pool, the thread's own, then any other. For a pool it MUST
+choose the member the pool's own routing ranks best, or its first enabled member when
+none reports allowance. Handoffs MUST still run on the thread's own settings.
+
+#### Scenario: a Claude thread starts a call
+
+- **WHEN** the user starts a call on a Claude thread and a Codex Auto pool is set up
+- **THEN** the call runs on the pool's best account
+- **AND** a handoff from the call runs on Claude
+
+#### Scenario: there is no Codex account
+
+- **WHEN** no Codex account is enabled for the thread's project
+- **THEN** the server refuses the call
+- **AND** the composer does not offer one
+
+### Requirement: accounts that can take a call
+
+A call MUST NOT use an account that a finished status check found signed out or not
+installed. An account that is ready MUST come before one that was not checked yet, within the
+same choice. When an account does not open, the server MUST try the next one, and report the
+first failure if none opens. When every account in use is signed out, the composer MUST say
+so instead of offering a call that cannot start. A pool counts only through its accounts.
+
+#### Scenario: the first account is signed out
+
+- **WHEN** one Codex account is signed out and another is ready
+- **THEN** the call runs on the ready one
+
+#### Scenario: a sign-in ended since the last check
+
+- **WHEN** the best account does not open
+- **THEN** the call runs on the next one
+
+#### Scenario: every account is signed out
+
+- **WHEN** the only Codex account is signed out
+- **THEN** the call button is disabled and says to sign in
+
+### Requirement: a prepared call is checked again
+
+A call that was prepared MUST be checked again when it starts. If calls were turned off, the
+server MUST refuse it. If another account is the best choice by now, also by a pool's own
+ranking, the call MUST run on that one.
+
+#### Scenario: calls are turned off while one is prepared
+
+- **WHEN** the user turns live voice off after a call was prepared and before it starts
+- **THEN** the server refuses to start it
+
+### Requirement: a call beside the thread's agent
+
+When a call's account is not the thread's own, it MUST have a provider session of its
+own. That session never runs a turn, so it MAY use a pool's account directly. It MUST NOT
+receive, replace or revoke the credentials the thread's agent uses for T3's tools, and a
+server that agent left running MUST NOT keep it open. The call MUST go on when the thread
+changes provider.
+
+#### Scenario: a call starts while Claude is working
+
+- **WHEN** a call starts on a thread whose Claude session is open
+- **THEN** Claude keeps its access to T3's tools during and after the call
+- **AND** the call's Codex session gets no access of its own
+
+#### Scenario: the thread changes provider during a call
+
+- **WHEN** a handoff moves the thread to another provider
+- **THEN** the call goes on
+
+### Requirement: settings
+
+Live voice settings MUST sit together in Voice settings: whether calls are on, the
+account or pool, the voice its accounts have saved, and the requested model. Calls are on
+by default. While they are off, the composer MUST NOT offer them and the server MUST refuse
+them. A model MUST be sent to Codex only when one is chosen, so Codex otherwise uses its own.
+The setting MUST be named as a request, because Codex does not report the model it serves.
+
+#### Scenario: no model is requested
+
+- **WHEN** a call starts and the requested model setting is empty
+- **THEN** the request to Codex names no model
+
+#### Scenario: calls are turned off
+
+- **WHEN** the user turns live voice off
+- **THEN** the call button leaves the composer
+- **AND** the server refuses to start a call
+
+### Requirement: the account's voice
+
+Codex speaks with the voice saved in the ChatGPT settings of the account a call runs on, and
+ignores one named by the client. T3 MUST NOT offer a voice of its own. It MUST show the voice
+each account that could take the call has saved, read through that account's own sign-in, and
+MUST flag accounts that differ by listing each one with its voice. Those are all the accounts the
+server can fall back to, in its order, since a sign-in can end without T3 knowing yet.
+
+#### Scenario: a pool's accounts have different voices
+
+- **WHEN** calls run on a Codex Auto pool whose accounts have different voices saved
+- **THEN** the settings say the accounts differ and list each account with its voice
+
+#### Scenario: an account outside the pool has another voice
+
+- **WHEN** a pool's accounts have the same voice and an account outside it has another
+- **THEN** the settings say the accounts differ and list that account last
+
+#### Scenario: the account in settings is signed out
+
+- **WHEN** the chosen account is signed out, so calls fall back to a pool
+- **THEN** the settings say so and show the voices of the pool's accounts too
+
+### Requirement: reading saved voices
+
+Reading voices MUST NOT hold up the settings page or fail because of one account. An account that
+is signed out or out of reach MUST say so, with the last voice T3 read if there is one. Recent
+reads MAY be reused until the user asks again.
+
+#### Scenario: an account cannot be reached
+
+- **WHEN** one account of a pool cannot be read
+- **THEN** the other accounts still show their voices
+- **AND** that account says it could not be checked
+
+### Requirement: the account in use is visible
+
+Once the server has chosen an account for a call, it MUST tell clients which one, also when they
+reconnect, and the call's state MUST name it.
+
+#### Scenario: Codex Auto picks an account
+
+- **WHEN** a call starts on a Codex Auto pool
+- **THEN** the call's state names the account the pool picked
+
+### Requirement: call controls
+
+The composer MUST offer a call right before the dictation microphone, in the same quiet
+style. While a call exists, its controls MUST take the place of dictation's in the composer:
+Hold while live, a labeled Resume while held, and End. Its state MUST float above the
+composer in the capsule dictation uses: connecting, live with the microphone's level, or on
+hold. Work the call handed over MUST show only as the thread's own turn. The level MUST be
+drawn only when a sample changes it.
+
+#### Scenario: a call is held
+
+- **WHEN** the user holds a call
+- **THEN** the capsule says the call is on hold
+- **AND** the composer shows a labeled button that resumes it
+
+#### Scenario: a handoff runs
+
+- **WHEN** the call hands work to the thread's agent
+- **THEN** the capsule still says the call is live
+- **AND** the thread shows the turn that does the work
+
+### Requirement: server-owned sessions
+
+The server MUST keep one call per thread for its own lifetime, independent of
+client connections, and MUST keep the provider session and native thread loaded
+while a call is live. A stale native thread MUST be recreated before retrying.
+
+#### Scenario: client reconnects
+
+- **WHEN** the T3 connection drops and returns during a call
+- **THEN** the client receives a snapshot of live calls, unfinished handoffs and undelivered
+  handoff results
+- **AND** the call continues without renegotiating media
+
+### Requirement: startup context
+
+A call MUST start with the thread's most recent settled conversation, oldest
+first: the prompts and final answer of each completed turn, and what was said on
+earlier calls, since the latest cleared context. A turn that did not complete or was
+undone MUST NOT be included, nor a prompt its turn did not take, or any other message
+without a turn. The provider MUST NOT add history of its own.
+
+#### Scenario: voice starts on a thread with history
+
+- **WHEN** the user starts a call on a thread that already has completed turns
+- **THEN** the call begins knowing the latest prompts and answers in order
+
+#### Scenario: a prompt is queued when the call starts
+
+- **WHEN** a queued prompt is edited before or while a call starts
+- **THEN** the call does not hear the prompt until its turn completes
+- **AND** hears it as edited
+
+#### Scenario: a turn refused a prompt before the call
+
+- **WHEN** the provider refused a message typed into a turn that then completed
+- **THEN** the call starts with that turn's own prompt and answer only
+
+#### Scenario: a prompt leaves its turn while the call starts
+
+- **WHEN** a turn declines a typed message while the call is reading the thread
+- **THEN** the call does not start with that prompt
+- **AND** hears it with its answer once its own turn completes
+
+#### Scenario: a prompt was refused long before the call
+
+- **WHEN** a disabled provider meant a refused prompt was never sent again, and
+  the record of its delivery has since been cleaned up
+- **THEN** the call still starts without that prompt, and the refusal does not
+  hold up removing the thread's worktree
+
+### Requirement: startup context limits
+
+The startup context MUST stay below the provider's item and token limits: older
+messages are dropped first and one long message is shortened without splitting a
+character. When the provider refuses the context, in its response or in a later
+error, T3 MUST start the call once more without it.
+
+#### Scenario: the provider refuses the context
+
+- **WHEN** Codex rejects a start because of its initial items
+- **THEN** T3 retries once without them
+- **AND** the call connects
+
+### Requirement: exclusive focus
+
+Several calls MAY stay connected, but at most one per environment has the microphone and
+speaker. Focusing or starting another call MUST hold the previous one. Only that and the
+user MAY hold a call. Environments MUST NOT affect each other.
+
+#### Scenario: a second call starts
+
+- **WHEN** the user starts a call while another one in the environment is live
+- **THEN** the first call is held and stays connected
+
+### Requirement: real hold
+
+Hold MUST keep the transport connected, mute both directions, and record what the remote
+side says, without long silences, into a bounded buffer. The limit covers everything recorded
+and not played or dismissed yet. A recording that reaches it MUST end there, since nothing
+after a gap can be played. When recording is unavailable, hold MUST still mute and report that
+nothing can be played later.
+
+#### Scenario: a held call answers
+
+- **WHEN** a held call's remote side speaks
+- **THEN** the client shows a waiting response
+- **AND** plays nothing
+
+### Requirement: resuming goes live at once
+
+Resume MUST open the microphone and the live audio at once and MUST NOT play a recording. When
+something was said on hold, the client MUST offer it as a separate action the user can take or
+dismiss. Playing it MUST NOT close the microphone or silence the live audio, and MUST give way
+while the remote side talks. A hold while it plays MUST end it and keep the rest for later.
+
+#### Scenario: something was said on hold
+
+- **WHEN** the user resumes a call whose remote side spoke on hold
+- **THEN** the microphone and the live audio are on right away
+- **AND** the recording plays only if the user asks for it
+
+#### Scenario: the recording cannot be played
+
+- **WHEN** the recorder does not stop, or the recording cannot be played
+- **THEN** the call stays live
+
+#### Scenario: the call answers while a recording plays
+
+- **WHEN** the remote side speaks while the recording plays
+- **THEN** the recording pauses and goes on once the remote side is quiet
+
+#### Scenario: the user holds while a recording plays
+
+- **WHEN** the user holds the call while the recording plays
+- **THEN** the call is muted at once
+- **AND** the next resume offers what was left
+
+### Requirement: transcripts
+
+Everything said on a call MUST appear in the thread once, whole and in one place. Partial
+phrases MUST be shown live and never persisted. A finished phrase MUST be persisted as a runless
+thread row without starting a turn, and MUST be carried into the context handoff of a later
+provider switch. What was still being said when the call ended MUST be saved.
+
+#### Scenario: a phrase finishes
+
+- **WHEN** the user finishes a spoken phrase during a call
+- **THEN** the phrase is saved as its own thread row without starting a turn
+- **AND** a later provider switch carries it in the handoff context
+
+#### Scenario: the call ends in the middle of a sentence
+
+- **WHEN** a call ends while someone is speaking
+- **THEN** what was said so far is saved
+
+### Requirement: phrases the provider splits
+
+When the provider ends a phrase only because the other side made a sound or acknowledged it,
+what follows MUST extend the same row. It MUST NOT once the other side has replied, so that two
+requests never become one, also when the provider finishes the first only later. Sounds the call makes while it listens MUST NOT get rows. What the
+user says MUST, also when it is only "uh-huh".
+
+#### Scenario: an acknowledgement interrupts a sentence
+
+- **WHEN** the user goes on with a sentence after the call says "Mm-hmm"
+- **THEN** the thread shows the whole sentence in one row
+- **AND** no row for the acknowledgement
+
+#### Scenario: the call answers between two requests
+
+- **WHEN** the user says "Show my branch", the call answers, and the user says "Run the tests"
+- **THEN** the thread's agent is asked only to run the tests
+- **AND** "Show my branch" has a row of its own, even if the provider has not finished it yet
+
+#### Scenario: both talk at once
+
+- **WHEN** the call says a few words while the user is in the middle of a sentence
+- **THEN** the thread shows the user's whole sentence in one row
+
+### Requirement: answers read back
+
+A call that reads out an answer it was given MUST NOT add a second copy of it. Speech MUST be
+left out only when it clearly repeats an answer the thread already shows. Speech with another
+outcome, negation or number, or that says something the answer does not, MUST be saved, and so
+MUST anything in doubt. The same words in another order can tell something else.
+
+#### Scenario: the call reads out a handoff's answer
+
+- **WHEN** the call repeats the answer of the turn it handed over
+- **THEN** the thread keeps only the turn's own answer
+
+#### Scenario: the call gets the outcome wrong
+
+- **WHEN** the answer says a deployment succeeded and the call says it failed
+- **THEN** the thread keeps what the call said
+
+#### Scenario: the call swaps two outcomes
+
+- **WHEN** the answer says production passed and staging failed, and the call says the reverse
+- **THEN** the thread keeps what the call said
+
+### Requirement: handoffs
+
+A handoff MUST run as one normal run on the thread using the run settings the
+client last configured: provider, model, options, permissions, and interaction
+mode. The settings MUST be snapshotted when the handoff starts and MUST change
+without restarting media.
+
+#### Scenario: the user changes the model during a call
+
+- **WHEN** the user picks another model in the composer while a call is live
+- **THEN** the next handoff runs on it
+- **AND** a running one keeps its own
+
+### Requirement: a handoff is what the user said
+
+A handoff's prompt MUST be all of what the user said, even when the provider names only the end
+of it. It MUST be the same message as the row that shows it, which moves into the run. Only what
+was just said counts, finished or not: older speech MUST match word for word. A handoff that repeats one just
+made, without anything new from the user, MUST NOT start another run.
+
+#### Scenario: the provider hands over the end of a sentence
+
+- **WHEN** the user asks for something and the provider's request holds only its last word
+- **THEN** the thread's agent receives the whole sentence
+- **AND** the thread shows it once
+
+#### Scenario: the provider asks twice
+
+- **WHEN** the provider hands over the same speech again under another id
+- **THEN** one run answers it, once
+
+#### Scenario: the user changes their mind
+
+- **WHEN** the provider hands over "Run the migration" a minute after the user said not to
+- **THEN** the agent is asked to run it, and the earlier words stay where they were
+
+#### Scenario: the next call hands over what the last one left open
+
+- **WHEN** a call ends before a question is answered and the next call hands it over
+- **THEN** the row from the last call moves into the run
+- **AND** the thread shows it once
+
+#### Scenario: an older server saved a request twice
+
+- **WHEN** a thread has a request as it was said and as a prompt the server wrote
+- **THEN** the thread shows what was said, and the prompt only where that is missing
+
+### Requirement: speech around a request
+
+Speech that reaches T3 after the request it belongs to MUST NOT be shown again. What the user
+says before or after a request MUST be kept, also when the call ends before the provider has
+finished it.
+
+#### Scenario: the transcript comes late
+
+- **WHEN** the provider hands over one or more requests before their transcripts arrive
+- **THEN** the thread shows each of them once
+
+#### Scenario: the user goes on talking
+
+- **WHEN** the provider finishes "Run the tests." after the user went on with "do not deploy"
+- **THEN** both are saved, even if the user hangs up right then
+- **AND** also when the provider corrected a word and finished with "Run the checks."
+
+### Requirement: results reach the call without its client
+
+The server MUST return a handoff's result to the call over the provider's own connection to it,
+so that a client a locked phone suspends is not needed. The text MUST say which request it is
+about, and go in pieces of at most 500 bytes. A result nobody heard because its call ended MUST
+be spoken by the next call on the thread, if that starts soon after.
+
+#### Scenario: the phone is locked
+
+- **WHEN** a handoff finishes while no client is connected
+- **THEN** the call speaks the result
+
+#### Scenario: the call dropped while T3 worked
+
+- **WHEN** the turn a dropped call handed over completes, before or after the user rejoins
+- **THEN** the new call speaks its answer, without another run
+
+#### Scenario: the call spoke to a phone that was gone
+
+- **WHEN** a call drops, or its client gives up on the audio, within a minute of speaking a result
+- **THEN** the next call speaks it again
+- **AND** it does not after a call that the user ended
+
+#### Scenario: the next call cannot start
+
+- **WHEN** rejoining fails while a result is waiting
+- **THEN** the call after that speaks it
+
+### Requirement: a result is delivered by one side
+
+A result MUST be published as delivered only when the provider confirmed all of it, and the
+owning client MUST NOT send it then. Otherwise the client MUST send what was not confirmed. A
+piece heard twice is better than a result nobody hears.
+
+#### Scenario: the provider cannot speak updates
+
+- **WHEN** the provider rejects the request or has no way to speak
+- **THEN** the owning client forwards the whole result to the call
+
+#### Scenario: the provider stops partway
+
+- **WHEN** the provider takes the first piece of a result and refuses or never confirms the next
+- **THEN** the owning client forwards the rest
+
+### Requirement: handoff progress
+
+A handoff MUST be published as queued, working and then done under one id. Until it is done
+it MUST carry no text, so nothing is spoken or shown as a message for it. Codex acknowledges
+the request itself.
+
+#### Scenario: a handoff starts
+
+- **WHEN** the call hands a request to T3
+- **THEN** the thread shows the turn that works on it
+- **AND** neither the thread nor the call receives a progress message
+
+### Requirement: text the call can take
+
+Text the server adds to a live call MUST stay below Codex's limit of 500 tokens, measured
+with every word T3 puts around it and with a margin for code, links and scripts that take
+many tokens. It MUST be shortened without splitting a character. T3 MUST NOT end a call
+because Codex refused added text. When Codex itself ends it right after, without another
+reason, the call MUST close with what Codex said about the text.
+
+#### Scenario: a turn has a long answer
+
+- **WHEN** a turn with a 4,000-byte answer full of code and links completes during a call
+- **THEN** the call receives its beginning within the limit
+- **AND** the thread keeps all of it
+
+#### Scenario: Codex refuses added text
+
+- **WHEN** Codex reports that added context has too many tokens during a live call
+- **THEN** T3 leaves the call open
+
+#### Scenario: Codex ends the call after refusing text
+
+- **WHEN** Codex refuses added text and then closes the call with no specific reason
+- **THEN** the user sees that the text was refused
+
+### Requirement: pieces of speech
+
+Text that has the call speak MUST go in pieces of at most 500 bytes, in order and without
+splitting a character, whether the server or a client sends it. Codex splits neither reliably.
+
+#### Scenario: a client forwards a long answer
+
+- **WHEN** the server could not deliver a 3,600-byte result and the client forwards it
+- **THEN** it sends pieces of at most 500 bytes that join to the same text
+
+### Requirement: handoff results follow the request
+
+A handoff MUST return the final answer of the turn that read the request, and
+never the answer of a turn that only received it. A request that steers a running
+turn moves to a turn of its own when the running one declines it or ends without
+reading it, and the handoff MUST then return that turn's answer. A request that
+no turn will read MUST be reported as unread without waiting for the turn it was
+sent to.
+
+#### Scenario: a running turn does not take the request
+
+- **WHEN** a spoken request steers a typed turn that ends without reading it
+- **THEN** the handoff returns the answer of the turn that later runs the request
+- **AND** the typed turn's answer reaches the call as that turn's own
+
+#### Scenario: the request cannot be delivered
+
+- **WHEN** the running turn drops the request, or the provider keeps refusing it
+- **THEN** the call hears that T3 did not get to it while that turn still runs
+
+### Requirement: each answer is given once
+
+An answer MUST reach a call once, whether as a handoff's result or as part of a
+typed turn. When a request is confirmed only after its turn was shared as a typed
+one, the handoff MUST wait for that share to settle, and then say that the answer
+is already in the conversation instead of repeating it. An answer the provider did
+not confirm taking was not given, so the handoff MUST return it in full.
+
+#### Scenario: a request is confirmed late
+
+- **WHEN** a turn is shared because its steer had not settled in time, and the
+  provider then confirms that the turn read the spoken request
+- **THEN** the handoff refers to the answer without repeating it
+
+#### Scenario: the provider refuses the shared turn
+
+- **WHEN** a handoff is ready while its turn is still being shared, and the
+  provider then refuses that share or never confirms it
+- **THEN** the handoff returns the full answer
+
+### Requirement: final answers
+
+An answer given to a call MUST be a message the provider marked as final, or did
+not mark at all. A progress note or partial answer MUST NOT stand in for it. A turn
+with no such message has no answer: a handoff says so, and a shared turn carries
+only its prompts.
+
+#### Scenario: a turn ends with only progress notes
+
+- **WHEN** a handoff's turn completes without a final answer
+- **THEN** the call hears that T3 finished without a summary
+
+### Requirement: check-ins
+
+A finished native subagent MUST be reported to the call once as a check-in. The
+server asks the provider to speak it and marks the published check-in as
+delivered when the provider took it or may have taken it, such as when it does
+not answer in time. The owning client MUST NOT send a delivered check-in again.
+No outcome of a delivery ends the call.
+
+#### Scenario: a subagent finishes during a call
+
+- **WHEN** a native subagent finishes while a call is live
+- **THEN** the server has the call speak the result
+- **AND** the owning client does not send it a second time
+
+### Requirement: check-in fallback
+
+The owning client MUST forward a check-in only when the provider certainly did
+not take it: it has no way to speak updates, it rejected the request, or the
+request was never sent. The check-in is then published unmarked.
+
+#### Scenario: the provider rejects a check-in
+
+- **WHEN** the provider rejects the request or cannot speak updates
+- **THEN** the owning client forwards the check-in
+
+#### Scenario: the outcome is unknown
+
+- **WHEN** the provider does not answer in time, is lost after it was asked, or
+  sends an answer that T3 cannot read
+- **THEN** the check-in is published as delivered
+- **AND** the owning client does not forward it
+
+### Requirement: text while live
+
+Sending a message MUST NOT hold a live call. Plain text typed while a call is live MUST be
+saved as a runless thread row and given to the call as something to answer, without a note
+that keeps it silent. A message the call did not take MUST NOT be saved and MUST return to the
+composer. A message sent again after its outcome was lost MUST be saved and said once, also when
+another call has replaced the one that took it.
+
+#### Scenario: user types during a call
+
+- **WHEN** the user sends plain text while a call is live
+- **THEN** the thread shows the message and the call answers it aloud
+- **AND** the microphone and speaker stay on
+
+#### Scenario: the call refuses a typed message
+
+- **WHEN** Codex refuses the text and the user sends it again
+- **THEN** the thread shows it once
+
+### Requirement: work for the agent during a call
+
+Whatever the call cannot take as speech MUST go to the thread's agent while the call goes on:
+attachments, commands, skills, file and context references, and text too long for the call.
+Every message while a call is held or after it ended MUST go to the agent too. Plain text typed
+while a call is live MUST go to the call, whichever way it is sent, and the composer MUST NOT
+offer a separate control for the agent.
+
+#### Scenario: user sends a command during a call
+
+- **WHEN** the user sends a slash command while a call is live
+- **THEN** the thread's agent runs it while the call goes on
+
+#### Scenario: user types on hold
+
+- **WHEN** the user sends plain text while the call is on hold
+- **THEN** the thread's agent answers it
+
+### Requirement: images during a call
+
+A message with an image MUST go to the thread's agent while the call goes on. When its turn
+completes, the server MUST have the call speak a short summary of the answer, or give it the
+summary as text it may speak when Codex cannot speak updates. The full answer stays in the
+thread.
+
+#### Scenario: user shares a screenshot during a call
+
+- **WHEN** a turn whose message has an image completes while a call is live
+- **THEN** the call tells the user what the thread found
+
+### Requirement: typed turns as call context
+
+When a turn without an image completes during a call, the server MUST give the call its
+prompts and final answer in one piece, marked as context the thread has handled. Long prompts
+MUST leave room for the answer. A turn that did not complete, or was undone or cleared by
+then, MUST NOT be given. Each message reaches a call at most once, and voice transcripts and
+handoffs never this way. A steer that never settles MUST NOT hold back typed turns.
+
+#### Scenario: a typed turn completes during a call
+
+- **WHEN** a turn the user typed completes while a call is live
+- **THEN** the call knows what was asked and answered
+
+#### Scenario: a handoff joins a typed turn
+
+- **WHEN** a typed turn reads a spoken request that steered it
+- **THEN** the call receives the typed prompt as context
+- **AND** receives the answer once, as the handoff's result
+
+### Requirement: ending a call
+
+Once a call is being stopped or replaced, the server MUST NOT send the provider
+another check-in or typed turn for it.
+
+#### Scenario: work finishes while a call is ending
+
+- **WHEN** a subagent or a typed turn finishes while the provider is ending the call
+- **THEN** nothing about it is sent to the provider
+
+### Requirement: recovery
+
+WebSocket or media loss MUST surface a recoverable state. A media connection that does not
+recover within a short window MUST end the call. A call that ended without anyone ending it MUST
+be offered again in one step, with the settings it had, on its thread and wherever the user is. The
+offer MUST last until a call connects or the user dismisses it. A call that someone ended, here or
+on another device, MUST NOT be offered.
+
+#### Scenario: a locked phone drops the call
+
+- **WHEN** the media connection drops while the phone is locked and does not come back
+- **THEN** the thread offers to rejoin the call in one tap
+
+#### Scenario: rejoining fails
+
+- **WHEN** the user rejoins and the call does not connect
+- **THEN** the offer stays for another try
+
+#### Scenario: another device ends the call
+
+- **WHEN** the call is ended or replaced from another device
+- **THEN** this device ends it without offering to rejoin
+
+#### Scenario: another device took over while this one was offline
+
+- **WHEN** the user rejoins a dropped call and another device is on a call on the thread
+- **THEN** the server refuses, and the other call goes on
+
+#### Scenario: the network is gone when the call drops
+
+- **WHEN** a client loses the network, so it cannot report the drop, and rejoins once it is back
+- **THEN** the new call speaks a result the last one had just spoken
+
+#### Scenario: permissions are tightened before rejoining
+
+- **WHEN** the user picks stricter permissions in the composer after a call dropped, and rejoins
+- **THEN** the new call hands over with the stricter permissions
+
+### Requirement: calls on Android outlive the screen
+
+The Android app MUST run a call in a foreground service of the microphone type, so the call goes
+on while the phone is locked or shows another app. The service MUST start only from the user's
+own action in the app and end with the call. Its notification MUST offer Hold or Resume, and End.
+The app MUST show the call with the same controls, and name its account, above every screen.
+
+#### Scenario: the phone is locked during a call
+
+- **WHEN** the user locks the phone while a call is live
+- **THEN** both sides still hear each other
+- **AND** the user can hold or end the call from the lock screen
+
+#### Scenario: the user removes the app from the recent apps
+
+- **WHEN** the user swipes the app away during a call
+- **THEN** the call ends as one the user ended
+
+### Requirement: Android media that fails
+
+When the native media connection fails, or the system or another app stops a call that was still
+connecting, the app MUST report the call to the server as dropped, not as ended by the user. When
+another app takes the audio of a live call, the call MUST go on hold and stay connected.
+
+#### Scenario: the connection is lost while the phone is locked
+
+- **WHEN** the media connection does not come back within the short window
+- **THEN** the server learns that the call dropped
+- **AND** the app offers to rejoin it from every screen
+
+#### Scenario: a phone call comes in
+
+- **WHEN** another app takes the audio during a live call
+- **THEN** the call is held until the user resumes it
+
+### Requirement: what Android leaves out
+
+The Android app cannot record a held call, so it MUST say that nothing can be replayed. It MUST
+NOT offer a call on a draft. Everything typed during a call MUST go to the thread's agent there.
+
+#### Scenario: a held call answers on Android
+
+- **WHEN** the remote side speaks while the call is on hold
+- **THEN** nothing is played, and resuming offers no missed audio

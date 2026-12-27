@@ -12,6 +12,7 @@ import {
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
+import { liveVoiceKey, type LiveVoiceCallView } from "@t3tools/client-runtime/live-voice";
 import {
   BearerConnectionCredential,
   BearerConnectionProfile,
@@ -37,7 +38,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
@@ -79,6 +80,7 @@ import {
 } from "~/components/chat/preparingComposerImages";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
+import { liveVoiceCalls } from "~/state/liveVoice";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
   CLAUDE_PROVIDER,
@@ -581,6 +583,150 @@ it.each(["new", "existing"] as const)(
   },
 );
 
+/** Puts this client's call on a thread into any state, until disposed. */
+function fakeLiveVoiceCall(threadId: ThreadId) {
+  const target = { environmentId: ENVIRONMENT_ID, threadId };
+  const listeners = new Set<() => void>();
+  const stack = new DisposableStack();
+  const snapshot = stack.use(
+    vi.spyOn(liveVoiceCalls, "getSnapshot").mockReturnValue(new Map<string, LiveVoiceCallView>()),
+  );
+  const dropped = stack.use(vi.spyOn(liveVoiceCalls, "getDropped").mockReturnValue(new Map()));
+  const key = liveVoiceKey(ENVIRONMENT_ID, threadId);
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  stack.use(
+    vi.spyOn(liveVoiceCalls, "subscribe").mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    }),
+  );
+  return {
+    target,
+    sendText: stack.use(vi.spyOn(liveVoiceCalls, "sendText").mockResolvedValue(undefined)),
+    setHeld: stack.use(vi.spyOn(liveVoiceCalls, "setHeld").mockReturnValue(undefined)),
+    drop: () =>
+      act(() => {
+        snapshot.mockReturnValue(new Map());
+        dropped.mockReturnValue(new Map([[key, { request: target, callId: "call-1" }]]));
+        notify();
+      }),
+    show: (view: Partial<LiveVoiceCallView> | null) =>
+      act(() => {
+        snapshot.mockReturnValue(
+          view === null
+            ? new Map()
+            : new Map([
+                [
+                  key,
+                  {
+                    state: "active",
+                    responseWaiting: false,
+                    replayUnavailable: false,
+                    missedAudio: "none",
+                    providerInstanceId: null,
+                    reconnecting: false,
+                    ...view,
+                  },
+                ],
+              ]),
+        );
+        dropped.mockReturnValue(new Map());
+        notify();
+      }),
+    [Symbol.dispose]: () => stack.dispose(),
+  };
+}
+
+it("keeps live calls and composer recordings from starting over each other", async () => {
+  const thread = threadWithHistory("thread-voice-controls", 1);
+  using _environment = installFakeEnvironment([thread], {
+    providers: [
+      {
+        ...CODEX_PROVIDER,
+        models: CODEX_PROVIDER.models.map((model) => ({ ...model, supportsAudioInput: true })),
+      },
+    ],
+  });
+  const rawAudioKey = "t3code:voice-raw-audio:v1";
+  const getItem = Storage.prototype.getItem;
+  using _rawAudio = vi.spyOn(localStorage, "getItem").mockImplementation(function (
+    this: Storage,
+    key,
+  ) {
+    return key === rawAudioKey ? "true" : getItem.call(this, key);
+  });
+  const context = new AudioContext();
+  await using _audio = { [Symbol.asyncDispose]: () => context.close() };
+  const stream = context.createMediaStreamDestination().stream;
+  using microphone = vi.spyOn(navigator.mediaDevices, "getUserMedia").mockResolvedValue(stream);
+  using liveCall = fakeLiveVoiceCall(thread.id);
+
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, () =>
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+      voiceShortcutMode: "toggle",
+    }),
+  );
+  using startCall = vi.spyOn(liveVoiceCalls, "start").mockResolvedValue(undefined);
+  const mic = screen.getByRole("button", { name: "Record audio" });
+  const call = screen.getByRole("button", { name: "Start call" });
+  const editor = screen.getByTestId("composer-editor");
+  await expect.element(mic).toBeEnabled();
+  await expect.element(call).toBeEnabled();
+  // One quiet pair: the call right before the mic, right before Send.
+  const send = screen.getByRole("button", { name: "Submit message" });
+  const footer = send.element().closest('[data-chat-composer-actions="right"]')!;
+  expect(Array.from(footer.querySelectorAll("button")).slice(-3)).toEqual([
+    call.element(),
+    mic.element(),
+    send.element(),
+  ]);
+  expect(call.element().className).toBe(mic.element().className);
+  await userEvent.click(editor);
+  const pressDictation = () => {
+    const mac = /Mac/i.test(navigator.platform);
+    return editor.element().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "D",
+        code: "KeyD",
+        ctrlKey: !mac,
+        metaKey: mac,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  };
+
+  for (const state of ["starting", "active"] as const) {
+    await liveCall.show({ state });
+    await expect.element(screen.getByRole("button", { name: "End call" })).toBeVisible();
+    await expect.element(mic).not.toBeInTheDocument();
+    expect(pressDictation()).toBe(true);
+    expect(microphone).not.toHaveBeenCalled();
+  }
+
+  await liveCall.show(null);
+  await expect.element(mic).toBeEnabled();
+  expect(pressDictation()).toBe(false);
+  try {
+    await expect.element(screen.getByRole("button", { name: "Stop voice input" })).toBeVisible();
+    expect(microphone).toHaveBeenCalledOnce();
+    const blockedCall = screen.getByRole("button", {
+      name: "Finish the recording before starting a call",
+    });
+    await expect.element(blockedCall).toBeDisabled();
+    (blockedCall.element() as HTMLButtonElement).click();
+    expect(startCall).not.toHaveBeenCalled();
+  } finally {
+    await userEvent.keyboard("{Escape}");
+  }
+  await expect.element(call).toBeEnabled();
+});
+
 it("jumps to a virtual chat message and returns a screenshot only when requested", async () => {
   const style = document.createElement("style");
   style.textContent = appCss;
@@ -939,6 +1085,331 @@ it("keeps a plain Stage diff unscoped when switching back to its tab", async () 
     expect(pane?.activeItemId).toBe("diff");
     expect(pane?.items.find(({ id }) => id === "diff")).toEqual({ id: "diff", kind: "diff" });
   });
+});
+
+it("shows a call's state above the composer and its controls in it", async () => {
+  const thread = threadWithHistory("thread-voice-pill", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using end = vi.spyOn(liveVoiceCalls, "stop").mockResolvedValue(undefined);
+  using play = vi.spyOn(liveVoiceCalls, "playMissed").mockResolvedValue(undefined);
+  using dismiss = vi.spyOn(liveVoiceCalls, "dismissMissed").mockReturnValue(undefined);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(screen.getByRole("button", { name: "Start call" })).toBeVisible();
+
+  await call.show({});
+  const pill = screen.getByRole("group", { name: "Voice call" });
+  await expect.element(pill).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Start call" })).not.toBeInTheDocument();
+  expect(pill.element().closest('[data-chat-composer-stack="true"]')).not.toBeNull();
+  expect(pill.element().closest('[data-chat-composer-main-surface="true"]')).toBeNull();
+  expect(pill.element().querySelector("canvas")).not.toBeNull();
+  const hold = screen.getByRole("button", { name: "Hold call" });
+  expect(hold.element().closest('[data-chat-composer-actions="right"]')).not.toBeNull();
+  await userEvent.click(hold);
+  expect(call.setHeld).toHaveBeenLastCalledWith(call.target, true);
+
+  for (const [view, status] of [
+    [{}, "Live"],
+    [{ state: "starting" }, "Connecting"],
+    [{ reconnecting: true }, "Connecting"],
+    [{ state: "held", responseWaiting: true }, "On hold"],
+  ] as const) {
+    await call.show(view);
+    await vi.waitFor(() => expect(pill.element().textContent).toBe(status));
+    expect(pill.element().querySelector("button")).toBeNull();
+    await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();
+  }
+  const resume = screen.getByRole("button", { name: "Resume call, response waiting" });
+  await expect.element(resume).toHaveTextContent("Resume");
+  await userEvent.click(resume);
+  expect(call.setHeld).toHaveBeenLastCalledWith(call.target, false);
+
+  // Resuming plays nothing by itself.
+  await call.show({ missedAudio: "ready" });
+  expect(play).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Play missed audio" }));
+  expect(play).toHaveBeenCalledExactlyOnceWith(call.target);
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss missed audio" }));
+  await call.show({ missedAudio: "playing" });
+  await userEvent.click(screen.getByRole("button", { name: "Stop missed audio" }));
+  expect(dismiss).toHaveBeenCalledTimes(2);
+
+  await userEvent.click(screen.getByRole("button", { name: "End call" }));
+  expect(end).toHaveBeenCalledExactlyOnceWith(call.target);
+});
+
+it("rejoins a dropped call in one tap", async () => {
+  const thread = threadWithHistory("thread-voice-dropped", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using rejoin = vi.spyOn(liveVoiceCalls, "rejoin").mockResolvedValue(undefined);
+  using dismiss = vi.spyOn(liveVoiceCalls, "dismissDropped").mockReturnValue(undefined);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await call.show({});
+  await call.drop();
+  await expect.element(screen.getByRole("button", { name: "End call" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Rejoin call" }));
+  expect(rejoin).toHaveBeenCalledExactlyOnceWith(call.target);
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss dropped call" }));
+  expect(dismiss).toHaveBeenCalledExactlyOnceWith(call.target);
+});
+
+it("speaks plain text to a live call and gives other work to the thread", async () => {
+  const thread = threadWithHistory("thread-voice-text", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  using _uploads = acceptAttachmentUploads();
+  using call = fakeLiveVoiceCall(thread.id);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const editor = screen.getByTestId("composer-editor");
+  await expect.element(screen.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await call.show({});
+  const sentToThread = () =>
+    dispatchedCommands().flatMap((command) =>
+      command.type === "message.dispatch" ? [command.text] : [],
+    );
+
+  await userEvent.click(editor);
+  await insertText("Use port 4000");
+  await expect.element(screen.getByRole("button", { name: "Send to call" })).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(call.sendText).toHaveBeenCalledExactlyOnceWith(call.target, "Use port 4000"),
+  );
+  expect(readComposerDraftPrompt(scopeThreadRef(ENVIRONMENT_ID, thread.id))).toBe("");
+  expect(sentToThread()).toEqual([]);
+
+  // There is no turn to steer, so the other way to send reaches the call too.
+  await insertText("And be quick");
+  await userEvent.click(screen.getByRole("button", { name: "Send to call" }), {
+    modifiers: [/Mac/i.test(navigator.platform) ? "Meta" : "Control"],
+  });
+  await vi.waitFor(() =>
+    expect(call.sendText).toHaveBeenLastCalledWith(call.target, "And be quick"),
+  );
+
+  // A message the call did not take comes back.
+  call.sendText.mockRejectedValueOnce(new Error("The call did not take that message."));
+  await insertText("And port 5000");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByText("The call did not get your message")).toBeVisible();
+  await expect.element(editor).toHaveTextContent("And port 5000");
+
+  // On hold, the composer writes to the thread again.
+  await call.show({ state: "held" });
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(sentToThread()).toEqual(["And port 5000"]));
+  await expect.element(editor).toHaveTextContent("");
+  await call.show({});
+
+  // The call cannot see an image, so its message goes to the thread as usual.
+  const files = new DataTransfer();
+  files.items.add(new File([PNG], "screen.png", { type: "image/png" }));
+  const input = document.querySelector<HTMLInputElement>(
+    'form[data-chat-composer-form] input[type="file"]',
+  )!;
+  input.files = files.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  await expect.element(screen.getByRole("img", { name: "screen.png" })).toBeVisible();
+  await userEvent.click(editor);
+  await insertText("What is wrong here?");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(sentToThread()).toEqual(["And port 5000", expect.stringContaining("What is wrong")]),
+  );
+  expect(call.sendText).toHaveBeenCalledTimes(3);
+  expect(call.setHeld).not.toHaveBeenCalled();
+});
+
+const SIGNED_OUT_CODEX = {
+  ...CODEX_PROVIDER,
+  status: "error",
+  auth: { status: "unauthenticated" },
+};
+const UNINSTALLED_CODEX = {
+  ...CODEX_PROVIDER,
+  installed: false,
+  status: "error",
+  auth: { status: "unknown" },
+};
+
+it.each([
+  { offer: "a call", codex: [CODEX_PROVIDER] },
+  { offer: "a call", codex: [SIGNED_OUT_CODEX, { ...CODEX_PROVIDER, instanceId: "codex_home" }] },
+  { offer: "a sign-in", codex: [SIGNED_OUT_CODEX] },
+  {
+    // The pool itself still reads as ready, with a sign-in it cannot tell.
+    offer: "a sign-in",
+    codex: [
+      SIGNED_OUT_CODEX,
+      { ...UNINSTALLED_CODEX, instanceId: "codex_home" },
+      { ...CODEX_PROVIDER, instanceId: "codex_auto", auth: { status: "unknown" } },
+    ],
+  },
+  { offer: "nothing with the setting off", codex: [CODEX_PROVIDER], liveVoiceEnabled: false },
+  { offer: "nothing without Codex", codex: [] },
+  { offer: "nothing without Codex installed", codex: [UNINSTALLED_CODEX] },
+])(
+  "a Claude thread offers $offer beside the microphone",
+  async ({ offer, codex, liveVoiceEnabled = true }) => {
+    const thread = {
+      ...threadWithHistory("thread-voice-claude", 1),
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-opus-4-6",
+      },
+    };
+    using _environment = installFakeEnvironment([thread], {
+      providers: [CLAUDE_PROVIDER, ...codex],
+      settings: {
+        liveVoiceEnabled,
+        providerInstances: {
+          codex_home: { driver: "codex" },
+          codex_auto: { driver: "codex", config: { autoPoolMemberIds: ["codex", "codex_home"] } },
+        },
+      },
+    });
+    await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    await expect.element(screen.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    await expect.element(screen.getByTestId("composer-editor")).toBeVisible();
+    const call = screen.getByRole("button", { name: "Start call" });
+    const signIn = screen.getByRole("button", {
+      name: "Sign in to Codex in Settings to start a call",
+    });
+    if (offer === "a call") await expect.element(call).toBeEnabled();
+    else await expect.element(call).not.toBeInTheDocument();
+    if (offer === "a sign-in") await expect.element(signIn).toBeDisabled();
+    else await expect.element(signIn).not.toBeInTheDocument();
+  },
+);
+
+/** Without the app's styles, the layer behind the Settings dialog lies over it. */
+function clickThroughDialogBackdrop(): Disposable {
+  const styles = document.createElement("style");
+  styles.textContent = "[data-base-ui-inert] { pointer-events: none }";
+  document.head.append(styles);
+  return { [Symbol.dispose]: () => styles.remove() };
+}
+
+it("keeps live voice settings together in Voice settings", async () => {
+  using _environment = installFakeEnvironment([], {
+    providers: [
+      CODEX_PROVIDER,
+      { ...CODEX_PROVIDER, instanceId: "codex_auto", displayName: "Codex Auto" },
+    ],
+    settings: {
+      providerInstances: {
+        codex: { driver: "codex" },
+        codex_auto: { driver: "codex", config: { autoPoolMemberIds: ["codex"] } },
+      },
+    },
+  });
+  const patches: unknown[] = [];
+  using _update = answerRpc(
+    WS_METHODS.serverUpdateSettings,
+    ({ patch }: { readonly patch: Record<string, unknown> }) => {
+      patches.push(patch);
+      return Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, ...patch });
+    },
+  );
+  using _styles = clickThroughDialogBackdrop();
+  await page.viewport(1280, 900);
+  await using screen = await openApp("/settings/voice");
+  const choose = async (picker: string, option: string) => {
+    await userEvent.click(screen.getByRole("combobox", { name: picker }));
+    await userEvent.click(screen.getByRole("option", { name: option, exact: true }));
+  };
+  await expect.element(screen.getByRole("switch", { name: "Enable live voice" })).toBeChecked();
+  await expect
+    .element(screen.getByRole("combobox", { name: "Call account" }))
+    .toHaveTextContent("Automatic (Codex Auto)");
+  await choose("Call account", "Codex Auto");
+  await userEvent.click(screen.getByRole("combobox", { name: "Requested model" }));
+  const models = screen.getByRole("option");
+  await expect.element(models.first()).toBeVisible();
+  expect(models.elements().map((option) => option.textContent)).toEqual([
+    "Codex default",
+    "gpt-live-1.2-codex",
+    "Custom",
+  ]);
+  await userEvent.click(models.nth(2));
+  await userEvent.fill(
+    screen.getByRole("textbox", { name: "Custom requested model" }),
+    " gpt-live-test ",
+  );
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(patches).toEqual([
+      { liveVoiceProviderInstanceId: "codex_auto" },
+      { liveVoiceModel: "gpt-live-test" },
+    ]),
+  );
+  await choose("Requested model", "Codex default");
+  (screen.getByRole("switch", { name: "Enable live voice" }).element() as HTMLElement).focus();
+  await userEvent.keyboard(" ");
+  await vi.waitFor(() =>
+    expect(patches.slice(2)).toEqual([{ liveVoiceModel: null }, { liveVoiceEnabled: false }]),
+  );
+  await expect
+    .element(screen.getByRole("combobox", { name: "Call account" }))
+    .not.toBeInTheDocument();
+});
+
+it("shows the voice each account a call can use has saved in ChatGPT, and that they differ", async () => {
+  const account = (instanceId: string, displayName: string) => ({
+    ...CODEX_PROVIDER,
+    instanceId,
+    displayName,
+  });
+  using _environment = installFakeEnvironment([], {
+    providers: [
+      account("codex", "Home"),
+      account("codex_work", "Work"),
+      account("codex_spare", "Spare"),
+      account("codex_alone", "Alone"),
+      account("codex_auto", "Codex Auto"),
+    ],
+    settings: {
+      providerInstances: {
+        codex: { driver: "codex" },
+        codex_work: { driver: "codex" },
+        codex_spare: { driver: "codex" },
+        codex_alone: { driver: "codex" },
+        codex_auto: {
+          driver: "codex",
+          config: { autoPoolMemberIds: ["codex", "codex_work", "codex_spare"] },
+        },
+      },
+    },
+  });
+  const maple = { id: "maple", name: "Maple" };
+  let work = { id: "breeze", name: "Breeze" };
+  let alone = { id: "sol", name: "Sol" };
+  const read = vi.fn((_input: { readonly fresh?: boolean }) =>
+    Effect.succeed({
+      accounts: [
+        { providerInstanceId: "codex", voice: maple },
+        { providerInstanceId: "codex_work", voice: work },
+        { providerInstanceId: "codex_spare", voice: maple },
+        { providerInstanceId: "codex_alone", voice: alone },
+      ],
+    }),
+  );
+  using _voices = answerRpc(WS_METHODS.liveVoiceAccountVoices, read);
+  using _styles = clickThroughDialogBackdrop();
+  await page.viewport(1280, 900);
+  await using screen = await openApp("/settings/voice");
+  await expect.element(screen.getByText("Accounts differ")).toBeVisible();
+  const list = screen.getByLabelText("Voice by account");
+  await expect.element(list).toHaveTextContent("HomeMapleWorkBreezeSpareMapleAloneSol");
+
+  // Aligned in ChatGPT, then checked again.
+  work = alone = maple;
+  await userEvent.click(screen.getByRole("button", { name: "Check voices again" }));
+  await expect.element(screen.getByText("Maple on all 4 accounts")).toBeVisible();
+  await expect.element(list).not.toBeInTheDocument();
+  expect(read.mock.calls.map(([input]) => input.fresh === true)).toEqual([false, true]);
 });
 
 it("a file picked after the phone composer collapses still attaches", async () => {
