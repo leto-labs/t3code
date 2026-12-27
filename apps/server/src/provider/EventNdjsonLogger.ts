@@ -63,6 +63,7 @@ const transientNativeMethods = new Set([
   "item/plan/delta",
   "item/reasoning/summaryTextDelta",
   "item/reasoning/textDelta",
+  "thread/realtime/item/transcript/delta",
   "thread/realtime/outputAudio/delta",
   "thread/realtime/transcript/delta",
   "turn/diff/updated",

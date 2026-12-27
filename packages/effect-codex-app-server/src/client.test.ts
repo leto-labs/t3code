@@ -237,6 +237,63 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
     }),
   );
 
+  it.effect("decodes every realtime timeline item with its fields spelled either way", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const warnings: Array<unknown> = [];
+      const client = yield* CodexClient.make(stdio).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make(({ logLevel, message }) => {
+              if (logLevel === "Warn") warnings.push(message);
+            }),
+          ]),
+        ),
+      );
+      const session = { id: "item-1", realtimeSessionId: "session-1" };
+      const items = [
+        { ...session, type: "realtimeSessionStarted" },
+        { ...session, type: "transcriptSegment", role: "user", text: " Hello" },
+        ...[
+          { type: "wholeItem" },
+          { type: "inlineMarkdown" },
+          { type: "inlineVisualization", index: 0 },
+        ].map((presentation) => ({
+          ...session,
+          type: "bemItemPromoted",
+          turnId: "turn-1",
+          itemId: "call_1",
+          presentation,
+        })),
+        {
+          ...session,
+          type: "bemItemPromoted",
+          turn_id: "turn-1",
+          item_id: "call_1",
+          presentation: { type: "wholeItem" },
+        },
+        { ...session, type: "realtimeSessionClosed", outcome: "ended" },
+      ];
+      const delivered = yield* Queue.unbounded<unknown>();
+      for (const method of [
+        "thread/realtime/item/started",
+        "thread/realtime/item/completed",
+      ] as const) {
+        yield* client.handleServerNotification(method, ({ item }) => Queue.offer(delivered, item));
+        for (const item of items) {
+          const message = {
+            method,
+            params: { threadId: "thread-1", item },
+            emittedAtMs: 1_798_328_627_370,
+          };
+          yield* Queue.offer(input, new TextEncoder().encode(`${JSON.stringify(message)}\n`));
+        }
+        assert.deepEqual(yield* Queue.takeN(delivered, items.length), items);
+      }
+      assert.deepEqual(warnings, []);
+    }),
+  );
+
   it.effect("a dying notification handler leaves no request waiting on a live app-server", () =>
     Effect.gen(function* () {
       const handle = yield* makeHandle();

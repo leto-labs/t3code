@@ -234,6 +234,37 @@ function acceptGcpAccount(schema: Schema.Json): Schema.Json {
   };
 }
 
+// Codex 0.180 sends these variants' fields in camelCase, but its schema export ignores the serde
+// attribute that renames them and publishes the Rust names. A later Codex can settle on either, and
+// a wrong guess drops every such item, so each variant is accepted in both spellings.
+function acceptCamelCaseFields(schema: Schema.Json): Schema.Json {
+  if (!isJsonSchemaNode(schema) || !Array.isArray(schema.oneOf)) return schema;
+  const camelCase = (name: string) =>
+    name.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+  return {
+    ...schema,
+    oneOf: schema.oneOf.flatMap((variant: Schema.Json) => {
+      if (!isJsonSchemaNode(variant) || !isJsonSchemaNode(variant.properties)) return [variant];
+      const { properties, required } = variant;
+      if (Object.keys(properties).every((name) => camelCase(name) === name)) return [variant];
+      const renamed = {
+        ...variant,
+        properties: Object.fromEntries(
+          Object.entries(properties).map(([name, field]) => [camelCase(name), field]),
+        ),
+        ...(Array.isArray(required)
+          ? {
+              required: required.map((name: Schema.Json) =>
+                typeof name === "string" ? camelCase(name) : name,
+              ),
+            }
+          : {}),
+      };
+      return [renamed, variant];
+    }),
+  };
+}
+
 const getGeneratedPaths = Effect.fn("getGeneratedPaths")(function* () {
   const path = yield* Path.Path;
   const generatedDir = path.join(import.meta.dirname, "..", "src", "_generated");
@@ -593,6 +624,7 @@ function overrideDefinition(name: string, schema: Schema.Json): Schema.Json {
   if (OpenStringEnumDefinitions.has(name)) return openStringEnum(schema);
   if (name === "ThreadItem") return acceptImageFileIds(schema);
   if (name === "Account") return acceptGcpAccount(schema);
+  if (name === "ThreadRealtimeItem") return acceptCamelCaseFields(schema);
   return schema;
 }
 

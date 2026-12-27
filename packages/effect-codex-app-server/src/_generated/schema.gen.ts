@@ -9713,6 +9713,14 @@ export type V2ThreadRealtimeItem =
   | {
       readonly id: string;
       readonly realtimeSessionId: string;
+      readonly itemId: string;
+      readonly presentation: V2ThreadRealtimeBemItemPresentation;
+      readonly turnId: string;
+      readonly type: "bemItemPromoted";
+    }
+  | {
+      readonly id: string;
+      readonly realtimeSessionId: string;
       readonly item_id: string;
       readonly presentation: V2ThreadRealtimeBemItemPresentation;
       readonly turn_id: string;
@@ -9743,6 +9751,16 @@ export const V2ThreadRealtimeItem = Schema.suspend(() =>
           title: "TranscriptSegmentThreadRealtimeItemType",
         }),
       }).annotate({ title: "TranscriptSegmentThreadRealtimeItem" }),
+      Schema.Struct({
+        id: Schema.String,
+        realtimeSessionId: Schema.String,
+        itemId: Schema.String,
+        presentation: V2ThreadRealtimeBemItemPresentation,
+        turnId: Schema.String,
+        type: Schema.Literal("bemItemPromoted").annotate({
+          title: "BemItemPromotedThreadRealtimeItemType",
+        }),
+      }).annotate({ title: "BemItemPromotedThreadRealtimeItem" }),
       Schema.Struct({
         id: Schema.String,
         realtimeSessionId: Schema.String,
