@@ -20,6 +20,7 @@ import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "./HtmlRender.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 
 const TEST_BROWSER_ENV = "T3CODE_TEST_HEADLESS_SHELL";
@@ -31,6 +32,7 @@ const layerHtmlRender = (
   ),
 ) =>
   HtmlRender.layer.pipe(
+    Layer.provide(SqlitePersistence.layerMemory),
     Layer.provideMerge(ThreadViewers.layer),
     Layer.provide(
       Layer.succeed(

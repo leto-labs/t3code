@@ -1,0 +1,530 @@
+import { ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  StageSnapshot,
+  stageItemId,
+  type StageItem,
+  type StageLayout,
+  type StagePane,
+  type StagePaneIndex,
+  type StageSyncInput,
+} from "@t3tools/contracts/stage";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import * as HtmlRenderOwners from "../htmlRender/HtmlRenderOwners.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import {
+  arrange,
+  closePane,
+  closePath,
+  describeStage,
+  EMPTY_STAGE,
+  showItem,
+  syncState,
+  type StageArrangement,
+  type StagePaneTarget,
+  type StageState,
+} from "./stageState.ts";
+
+export class StageThreadNotFoundError extends Schema.TaggedError<StageThreadNotFoundError>()(
+  "StageThreadNotFoundError",
+  { threadId: ThreadId },
+) {
+  override get message(): string {
+    return "The thread was not found, so it has no Stage.";
+  }
+}
+
+export class StageThreadReadError extends Schema.TaggedError<StageThreadReadError>()(
+  "StageThreadReadError",
+  { threadId: ThreadId, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "The thread's workspace could not be read.";
+  }
+}
+
+export class StagePathError extends Schema.TaggedError<StagePathError>()("StagePathError", {
+  threadId: ThreadId,
+  reason: Schema.Literals(["not-a-path", "outside-workspace"]),
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    return this.reason === "not-a-path"
+      ? "`path` is not a valid file path."
+      : "`path` must name a file inside the thread's workspace, relative to its root.";
+  }
+}
+
+export class StageLinesError extends Schema.TaggedError<StageLinesError>()("StageLinesError", {
+  threadId: ThreadId,
+  reason: Schema.Literals(["no-start", "end-before-start"]),
+}) {
+  override get message(): string {
+    return this.reason === "no-start"
+      ? "`endLine` and `label` need a `startLine`."
+      : "`endLine` must be at or after `startLine`.";
+  }
+}
+
+export class StageArtifactError extends Schema.TaggedError<StageArtifactError>()(
+  "StageArtifactError",
+  { threadId: ThreadId },
+) {
+  override get message(): string {
+    return "`artifactId` must be the attachmentId of a page that html_render made in this thread.";
+  }
+}
+
+export class StageTargetError extends Schema.TaggedError<StageTargetError>()("StageTargetError", {
+  threadId: ThreadId,
+  target: Schema.Literals(["pane", "path", "item", "swap", "screen"]),
+  openPanes: Schema.Int,
+}) {
+  override get message(): string {
+    const what = {
+      pane: "That pane is not open",
+      path: "That path is not open",
+      item: "That item is not open",
+      swap: "Swapping needs two different open panes",
+      screen: "Only a Stage with something open can hide the chat",
+    }[this.target];
+    return `${what}. The Stage has ${this.openPanes} open.`;
+  }
+}
+
+/** The Stage has changed since the revision that a change was decided on. */
+export class StageChangedError extends Schema.TaggedError<StageChangedError>()(
+  "StageChangedError",
+  { threadId: ThreadId, expectedRevision: Schema.Int, revision: Schema.Int },
+) {
+  override get message(): string {
+    return "The Stage has changed meanwhile.";
+  }
+}
+
+export type StageError =
+  | StageThreadNotFoundError
+  | StageThreadReadError
+  | StagePathError
+  | StageLinesError
+  | StageArtifactError
+  | StageTargetError
+  | StageChangedError;
+
+interface ChangeOptions {
+  /** Refuses the change unless this is still the revision, for one decided on what it showed. */
+  readonly expectedRevision?: number | undefined;
+}
+
+interface ShowOptions extends ChangeOptions {
+  /**
+   * Where it opens. "new" is the next free pane, or the last one when all are open. Without it,
+   * an item that is already open stays where it is and any other opens in the focused pane.
+   */
+  readonly pane?: StagePaneTarget | undefined;
+  /** Without it, a hidden Stage opens beside the chat and a visible one stays as it is. */
+  readonly layout?: Exclude<StageLayout, "chat"> | undefined;
+}
+
+export type StageShowInput = ShowOptions &
+  (
+    | {
+        readonly kind: "file";
+        readonly path: string;
+        readonly startLine?: number | undefined;
+        /** `startLine` without it. */
+        readonly endLine?: number | undefined;
+        readonly label?: string | undefined;
+        readonly title?: string | undefined;
+      }
+    | {
+        readonly kind: "diff";
+        readonly path?: string | undefined;
+        readonly turnId?: RunId | undefined;
+      }
+    | {
+        readonly kind: "html";
+        readonly artifactId: string;
+        readonly title?: string | undefined;
+      }
+  );
+
+export type StageCloseInput = ChangeOptions &
+  ({ readonly paneIndex: StagePaneIndex } | { readonly path: string } | { readonly all: true });
+
+type Mutation = Effect.Effect<StageSnapshot, StageError>;
+
+/**
+ * What each thread's Stage shows. The user's clients and the thread's agent both change it, and
+ * every change reaches subscribers before the call that made it returns.
+ */
+export class StageService extends Context.Service<
+  StageService,
+  {
+    readonly get: (threadId: ThreadId) => Effect.Effect<StageSnapshot>;
+    /** The current snapshot, then every change. */
+    readonly subscribe: (threadId: ThreadId) => Stream.Stream<StageSnapshot>;
+    readonly show: (threadId: ThreadId, input: StageShowInput) => Mutation;
+    readonly setLayout: (threadId: ThreadId, input: StageArrangement & ChangeOptions) => Mutation;
+    /** Closing the last pane goes back to the chat. */
+    readonly close: (threadId: ThreadId, input: StageCloseInput) => Mutation;
+    /** Takes an arrangement only on the current revision, and a selection on any. */
+    readonly syncFromClient: (
+      threadId: ThreadId,
+      input: Omit<StageSyncInput, "threadId">,
+    ) => Mutation;
+    /** What is on screen, in 2 to 5 lines for a model, or null while the Stage is not in view. */
+    readonly formatPromptContext: (threadId: ThreadId) => Effect.Effect<string | null>;
+  }
+>()("t3/stage/StageService") {}
+
+/**
+ * The Stage as a note beside a prompt, where adapters also put MCP app notes: the agent reads it
+ * and the thread does not show it. An adapter sends a note again only once its text has changed.
+ */
+export const forProvider = Effect.fn("StageService.forProvider")(function* (
+  stage: StageService["Service"],
+  threadId: ThreadId,
+): Effect.fn.Return<NonNullable<ProviderAdapter.ProviderAdapterTurnInput["appContext"]>> {
+  const text = yield* stage.formatPromptContext(threadId);
+  if (text === null) return [];
+  return [{ key: "t3_stage", text, updatedAt: (yield* stage.get(threadId)).updatedAt }];
+});
+
+const isSameStage = Schema.toEquivalence(StageSnapshot);
+const NEVER = DateTime.formatIso(DateTime.makeUnsafe(0));
+
+const make = Effect.gen(function* () {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+  const path = yield* Path.Path;
+  const htmlRenders = yield* HtmlRenderOwners.HtmlRenderOwners;
+  const stages = new Map<ThreadId, StageSnapshot>();
+  const changes = yield* PubSub.unbounded<StageSnapshot>();
+
+  const current = (threadId: ThreadId): StageSnapshot =>
+    stages.get(threadId) ?? { threadId, revision: 0, updatedAt: NEVER, ...EMPTY_STAGE };
+
+  /**
+   * Checks, changes and publishes in one step. Nothing can change the Stage between a check and
+   * its change, and changes reach subscribers in order.
+   */
+  const commit = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    change: (stage: StageSnapshot) => Result.Result<StageState, StageTargetError>,
+    {
+      expectedRevision,
+      skipUnchanged = false,
+    }: ChangeOptions & { readonly skipUnchanged?: boolean } = {},
+  ) {
+    const updatedAt = DateTime.formatIso(yield* DateTime.now);
+    return yield* Effect.suspend(
+      (): Effect.Effect<StageSnapshot, StageTargetError | StageChangedError> => {
+        const before = current(threadId);
+        const { revision } = before;
+        if (expectedRevision !== undefined && expectedRevision !== revision)
+          return Effect.fail(new StageChangedError({ threadId, expectedRevision, revision }));
+        const changed = change(before);
+        if (Result.isFailure(changed)) return Effect.fail(changed.failure);
+        const next = { ...before, ...changed.success };
+        if (skipUnchanged && isSameStage(before, next)) return Effect.succeed(before);
+        const committed = { ...next, revision: revision + 1, updatedAt };
+        stages.set(threadId, committed);
+        PubSub.publishUnsafe(changes, committed);
+        return Effect.succeed(committed);
+      },
+    );
+  });
+
+  /** Pages the thread has on its Stage already were checked when they were opened. */
+  const requireOwnPage = Effect.fnUntraced(function* (threadId: ThreadId, artifactId: string) {
+    const id = stageItemId({ kind: "html", artifactId });
+    if (current(threadId).panes.some(({ items }) => items.some((item) => item.id === id))) return;
+    const own = yield* htmlRenders
+      .owns(threadId, artifactId)
+      .pipe(Effect.mapError((cause) => new StageThreadReadError({ threadId, cause })));
+    if (!own) return yield* new StageArtifactError({ threadId });
+  });
+
+  /**
+   * Every change starts here, so only threads that exist hold a Stage. Returns what turns a path
+   * into one from the workspace root. An absolute path has one only when it is inside.
+   */
+  const openThread = Effect.fn("StageService.openThread")(function* (threadId: ThreadId) {
+    const thread = yield* projections
+      .findThread(threadId)
+      .pipe(Effect.mapError((cause) => new StageThreadReadError({ threadId, cause })));
+    if (thread === null || thread.deletedAt !== null)
+      return yield* new StageThreadNotFoundError({ threadId });
+    const root = yield* Effect.cached(
+      thread.worktreePath
+        ? Effect.succeed(thread.worktreePath)
+        : projects.get(thread.projectId).pipe(
+            Effect.mapError((cause) => new StageThreadReadError({ threadId, cause })),
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.fail(new StageThreadNotFoundError({ threadId })),
+                onSome: ({ workspaceRoot }) => Effect.succeed(workspaceRoot),
+              }),
+            ),
+          ),
+    );
+    return Effect.fnUntraced(function* (requested: string) {
+      if (requested.trim() === "" || requested.includes("\0"))
+        return yield* new StagePathError({ threadId, reason: "not-a-path" });
+      const workspaceRoot = yield* root;
+      const { relativePath } = yield* workspacePaths
+        .resolveRelativePathWithinRoot({
+          workspaceRoot,
+          relativePath: path.isAbsolute(requested)
+            ? path.relative(workspaceRoot, requested)
+            : requested,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) => new StagePathError({ threadId, reason: "outside-workspace", cause }),
+          ),
+        );
+      return relativePath;
+    });
+  });
+
+  const get: StageService["Service"]["get"] = Effect.fn("StageService.get")(function* (threadId) {
+    return yield* Effect.sync(() => current(threadId));
+  });
+
+  const subscribe: StageService["Service"]["subscribe"] = (threadId) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribed first, so a change made meanwhile is in the snapshot or follows it.
+        const subscription = yield* PubSub.subscribe(changes);
+        const first = current(threadId);
+        return Stream.concat(
+          Stream.make(first),
+          Stream.fromSubscription(subscription).pipe(
+            Stream.filter((next) => next.threadId === threadId && next.revision > first.revision),
+          ),
+        );
+      }),
+    );
+
+  /** The item a request describes, with the path it was given resolved to `path`. */
+  const describedItem = (
+    threadId: ThreadId,
+    input: StageShowInput,
+    path: string | undefined,
+  ): Result.Result<StageItem, StageLinesError> => {
+    if (input.kind === "html") {
+      const { kind, artifactId, title } = input;
+      return Result.succeed({
+        id: stageItemId(input),
+        kind,
+        artifactId,
+        ...(title === undefined ? {} : { title }),
+      });
+    }
+    if (input.kind === "diff") {
+      const { kind, turnId } = input;
+      return Result.succeed({
+        id: stageItemId({ kind, path }),
+        kind,
+        ...(path === undefined ? {} : { path }),
+        ...(turnId === undefined ? {} : { turnId }),
+      });
+    }
+    const { kind, startLine, endLine = startLine, label, title } = input;
+    if (startLine === undefined && (endLine !== undefined || label !== undefined))
+      return Result.fail(new StageLinesError({ threadId, reason: "no-start" }));
+    if (startLine !== undefined && endLine !== undefined && endLine < startLine)
+      return Result.fail(new StageLinesError({ threadId, reason: "end-before-start" }));
+    const shown = path ?? input.path;
+    return Result.succeed({
+      id: stageItemId({ kind, path: shown }),
+      kind,
+      path: shown,
+      ...(startLine === undefined || endLine === undefined
+        ? {}
+        : { highlight: { startLine, endLine, ...(label === undefined ? {} : { label }) } }),
+      ...(title === undefined ? {} : { title }),
+    });
+  };
+
+  const show: StageService["Service"]["show"] = Effect.fn("StageService.show")(
+    function* (threadId, input) {
+      const fromRoot = yield* openThread(threadId);
+      const filePath =
+        input.kind === "html" || input.path === undefined ? undefined : yield* fromRoot(input.path);
+      if (input.kind === "html") yield* requireOwnPage(threadId, input.artifactId);
+      const item = yield* Effect.fromResult(describedItem(threadId, input, filePath));
+      return yield* commit(
+        threadId,
+        (stage) => Result.succeed(showItem(stage, item, input)),
+        input,
+      );
+    },
+  );
+
+  const setLayout: StageService["Service"]["setLayout"] = Effect.fn("StageService.setLayout")(
+    function* (threadId, input) {
+      yield* openThread(threadId);
+      return yield* commit(
+        threadId,
+        (stage) => {
+          const { panes } = stage;
+          const { activePane, itemId, layout, swapPanes } = input;
+          const missing =
+            activePane !== undefined && activePane > panes.length
+              ? "pane"
+              : itemId !== undefined &&
+                  !panes.some(({ items }) => items.some(({ id }) => id === itemId))
+                ? "item"
+                : swapPanes !== undefined &&
+                    (swapPanes[0] === swapPanes[1] || Math.max(...swapPanes) > panes.length)
+                  ? "swap"
+                  : layout === "stage" && panes.length === 0
+                    ? "screen"
+                    : undefined;
+          return missing === undefined
+            ? Result.succeed(arrange(stage, input))
+            : Result.fail(
+                new StageTargetError({ threadId, target: missing, openPanes: panes.length }),
+              );
+        },
+        input,
+      );
+    },
+  );
+
+  const close: StageService["Service"]["close"] = Effect.fn("StageService.close")(
+    function* (threadId, input) {
+      const fromRoot = yield* openThread(threadId);
+      if ("all" in input) return yield* commit(threadId, () => Result.succeed(EMPTY_STAGE), input);
+      const target =
+        "paneIndex" in input
+          ? ({ type: "pane", paneIndex: input.paneIndex } as const)
+          : ({ type: "path", path: yield* fromRoot(input.path) } as const);
+      return yield* commit(
+        threadId,
+        (stage) => {
+          const { panes } = stage;
+          const open =
+            target.type === "pane"
+              ? target.paneIndex <= panes.length
+              : panes.some(({ items }) =>
+                  items.some((item) => item.kind !== "html" && item.path === target.path),
+                );
+          if (!open)
+            return Result.fail(
+              new StageTargetError({ threadId, target: target.type, openPanes: panes.length }),
+            );
+          return Result.succeed(
+            target.type === "pane"
+              ? closePane(stage, target.paneIndex)
+              : closePath(stage, target.path),
+          );
+        },
+        input,
+      );
+    },
+  );
+
+  /** Clients name items too, but only the server's ids can match the ones agents open. */
+  const checkedPane = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    fromRoot: Effect.Success<ReturnType<typeof openThread>>,
+    pane: StagePane,
+  ) {
+    const ids = new Map<string, string>();
+    const items = yield* Effect.forEach(
+      pane.items,
+      Effect.fnUntraced(function* (item) {
+        if (item.kind === "html") yield* requireOwnPage(threadId, item.artifactId);
+        const named: StageItem =
+          item.kind === "html" || item.path === undefined
+            ? item
+            : { ...item, path: yield* fromRoot(item.path) };
+        const id = stageItemId(named);
+        ids.set(item.id, id);
+        return { ...named, id };
+      }),
+    );
+    const activeItemId = pane.activeItemId === null ? null : (ids.get(pane.activeItemId) ?? null);
+    return { ...pane, items, activeItemId };
+  });
+
+  const syncFromClient: StageService["Service"]["syncFromClient"] = Effect.fn(
+    "StageService.syncFromClient",
+  )(function* (threadId, { baseRevision, layout, activePane, panes, selection }) {
+    const fromRoot = yield* openThread(threadId);
+    // An arrangement that will not be taken is not checked either: what it names may be gone, and
+    // that must not cost the user their selection. `commit` compares again, in case it changes now.
+    const arrangement =
+      baseRevision === current(threadId).revision
+        ? {
+            layout,
+            activePane,
+            panes:
+              panes === undefined
+                ? undefined
+                : yield* Effect.forEach(panes, (pane) => checkedPane(threadId, fromRoot, pane)),
+          }
+        : undefined;
+    const selected =
+      selection == null ? selection : { ...selection, path: yield* fromRoot(selection.path) };
+    return yield* commit(
+      threadId,
+      (stage) =>
+        Result.succeed(
+          syncState(
+            stage,
+            { ...arrangement, selection: selected },
+            arrangement === undefined || baseRevision !== stage.revision,
+          ),
+        ),
+      { skipUnchanged: true },
+    );
+  });
+
+  const formatPromptContext: StageService["Service"]["formatPromptContext"] = Effect.fn(
+    "StageService.formatPromptContext",
+  )(function* (threadId) {
+    return yield* Effect.sync(() => {
+      const stage = current(threadId);
+      if (stage.panes.length === 0 || stage.layout === "chat") return null;
+      return [
+        `The Stage is open ${stage.layout === "split" ? "beside the chat" : "over the chat"}. t3_stage_read has its latest state.`,
+        ...describeStage(stage),
+      ].join("\n");
+    });
+  });
+
+  return StageService.of({
+    get,
+    subscribe,
+    show,
+    setLayout,
+    close,
+    syncFromClient,
+    formatPromptContext,
+  });
+});
+
+export const layer = Layer.effect(StageService, make).pipe(
+  Layer.provide(
+    // By memoization, the owners that html_render records its pages with.
+    Layer.mergeAll(ProjectStore.layer, WorkspacePaths.layer, HtmlRenderOwners.layer),
+  ),
+);

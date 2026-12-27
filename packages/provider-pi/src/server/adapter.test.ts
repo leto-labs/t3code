@@ -2705,6 +2705,32 @@ describe("PiAdapter", () => {
   );
 
   piTest(
+    "tells the agent what the app shows, once, and never ahead of a command",
+    Effect.gen(function* () {
+      const { fake, thread } = yield* openPi();
+      const diff = { key: "t3_stage", text: "Pane 1: the diff" };
+      const file = { key: "t3_stage", text: "Pane 1: a.ts" };
+      // Pi runs a command only when it opens the prompt, so the note waits for the next one.
+      yield* finishTurn(thread, fake, "/review", { appContext: [diff] });
+      yield* finishTurn(thread, fake, "Fix it", { appContext: [diff] });
+      const third = yield* beginTurn(thread, fake, "And test it", { appContext: [diff] });
+      yield* third.steer("Only this one", { appContext: [file] });
+      yield* fake.takeRequest("prompt");
+      yield* fake.emitTurnEnd();
+      yield* third.awaitTerminal();
+      assert.deepEqual(
+        fake.requestsOf("prompt").map((request) => request["message"]),
+        [
+          "/review",
+          "<external_t3_stage>Pane 1: the diff</external_t3_stage>\n\nFix it",
+          "And test it",
+          "<external_t3_stage>Pane 1: a.ts</external_t3_stage>\n\nOnly this one",
+        ],
+      );
+    }),
+  );
+
+  piTest(
     "does not report an unread steer as delivered when Pi exits",
     Effect.gen(function* () {
       const { fake, harness, thread } = yield* openPi();

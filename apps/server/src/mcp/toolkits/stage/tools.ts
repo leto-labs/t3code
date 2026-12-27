@@ -1,0 +1,153 @@
+import { PositiveInt } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  StageArtifactId,
+  StageLayout,
+  StagePaneIndex,
+  StagePath,
+  StageSnapshot,
+  StageText,
+  StageTurnId,
+} from "@t3tools/contracts/stage";
+import * as Schema from "effect/Schema";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
+
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as StageService from "../../../stage/StageService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+
+const shared = {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    StageService.StageService,
+  ],
+};
+
+/** A description of text that is trimmed as it is read is advertised only from its encoded side. */
+const described =
+  (description: string) =>
+  <S extends Schema.Top>(schema: S): S["Rebuild"] =>
+    Schema.annotateEncoded<S>({ description })(schema);
+
+/** What is open after a change. `t3_stage_read` has the rest. */
+const StageSummary = Schema.Struct({
+  layout: StageLayout,
+  activePane: StagePaneIndex,
+  panes: Schema.Array(
+    Schema.Struct({
+      pane: StagePaneIndex,
+      active: Schema.NullOr(Schema.String),
+      items: Schema.Array(Schema.String),
+    }),
+  ),
+});
+
+// These change only what the user sees of the caller's thread, not its workspace, so read-only
+// sandboxes and plan mode may use them.
+const StageShowTool = Tool.make("t3_stage_show", {
+  ...shared,
+  description:
+    "Show the user a file, the diff, or an html_render page on the Stage beside the chat, at once. Use it when they ask to see something or when pointing at code helps. What is already open is updated, not opened twice.",
+  parameters: Schema.Struct({
+    kind: Schema.Literals(["file", "diff", "html"]),
+    path: Schema.optional(
+      StagePath.annotate({
+        description: "From the workspace root. Required for file. For diff, shows only that file.",
+      }),
+    ),
+    startLine: Schema.optional(PositiveInt.annotate({ description: "file: highlight from here." })),
+    endLine: Schema.optional(PositiveInt),
+    label: Schema.optional(StageText.pipe(described("Short note on the lines."))),
+    turnId: Schema.optional(
+      StageTurnId.pipe(described("diff: one turn's changes. Default: the thread's.")),
+    ),
+    artifactId: Schema.optional(
+      StageArtifactId.pipe(described("html: this thread's attachmentId from html_render.")),
+    ),
+    title: Schema.optional(StageText),
+    pane: Schema.optional(
+      Schema.Literals(["active", "new", 1, 2, 3]).annotate({
+        description: '"active", "new", or 1 to 3. "new" splits, up to 3.',
+      }),
+    ),
+    layout: Schema.optional(
+      Schema.Literals(["split", "stage"]).annotate({ description: "stage hides the chat." }),
+    ),
+  }),
+  success: StageSummary,
+})
+  .annotate(Tool.Title, "Show on the Stage")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const StageLayoutTool = Tool.make("t3_stage_layout", {
+  ...shared,
+  description:
+    "Arrange the Stage: show only the chat, both, or only the Stage; focus a pane; swap two panes.",
+  parameters: Schema.Struct({
+    layout: Schema.optional(StageLayout),
+    pane: Schema.optional(StagePaneIndex.annotate({ description: "Pane to focus, 1 to 3." })),
+    swapPanes: Schema.optional(
+      Schema.Array(StagePaneIndex)
+        .check(Schema.isMinLength(2), Schema.isMaxLength(2))
+        .annotate({ description: "Two pane numbers." }),
+    ),
+  }),
+  success: StageSummary,
+})
+  .annotate(Tool.Title, "Arrange the Stage")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const StageCloseTool = Tool.make("t3_stage_close", {
+  ...shared,
+  description: "Close one Stage pane, one path, or all. Give exactly one.",
+  parameters: Schema.Struct({
+    pane: Schema.optional(StagePaneIndex.annotate({ description: "1 to 3." })),
+    path: Schema.optional(StagePath),
+    all: Schema.optional(Schema.Boolean),
+  }),
+  success: StageSummary,
+})
+  .annotate(Tool.Title, "Close on the Stage")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const StageReadTool = Tool.make("t3_stage_read", {
+  ...shared,
+  description:
+    "Read what the user has on the Stage: panes, tabs, highlighted lines, and the lines they selected.",
+  success: Schema.Struct({
+    layout: StageSnapshot.fields.layout,
+    activePane: StageSnapshot.fields.activePane,
+    panes: StageSnapshot.fields.panes,
+    selection: StageSnapshot.fields.selection,
+  }),
+})
+  .annotate(Tool.Title, "Read the Stage")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const StageToolkit = Toolkit.make(
+  StageShowTool,
+  StageLayoutTool,
+  StageCloseTool,
+  StageReadTool,
+);

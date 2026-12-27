@@ -1243,7 +1243,7 @@ function useChatMarkdownState(
     if (found === null) return null;
     return () => {
       useDiffPanelStore.getState().selectTurn(threadRef, found.summary.runId, found.path);
-      useRightPanelStore.getState().open(threadRef, "diff");
+      useRightPanelStore.getState().openFileDiff(threadRef, found.path, found.summary.runId);
     };
   };
   const fileLinkChip = (

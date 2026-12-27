@@ -117,12 +117,12 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { OPENCODE_PROVIDER, openCodePermissionRequestKind } from "../adapter.ts";
 import {
-  appNotesText,
   recordAppNotes,
   unseenAppNotes,
+  withAppNotes,
   type AppNotes,
   type DeliveredAppNotes,
-} from "../appNotes.ts";
+} from "@t3tools/provider-core/server/appNotes";
 import {
   openCodeCodeModeHtmlRenders,
   openCodeCodeModeSentMessages,
@@ -5572,9 +5572,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         runtimeRequests: [],
       };
     });
-
-    const withAppNotes = (notes: AppNotes, text: string) =>
-      [appNotesText(notes), text].filter((part) => part.length > 0).join("\n\n");
 
     /** What the session's history holds, plus what its unread steers will add to it. */
     const seenAppNotes = (state: ThreadState, turn: ActiveTurn) => {

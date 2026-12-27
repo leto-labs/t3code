@@ -616,6 +616,51 @@ describe("CursorAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
+  it.effect("tells the agent what the app shows, once, ahead of the user's words", () =>
+    Effect.gen(function* () {
+      const sent: Array<string> = [];
+      const steered: Array<string> = [];
+      const steerable = yield* Deferred.make<void>();
+      const { thread } = yield* openCursorHarness({
+        onSend: ({ input, agentId, runId, sendIndex }) =>
+          Effect.sync(() => {
+            sent.push(typeof input.message === "string" ? input.message : input.message.text);
+            return {
+              agentId,
+              runId,
+              wait: (sendIndex === 2 ? Deferred.await(steerable) : Effect.void).pipe(
+                Effect.as(cursorRunResult("finished", { id: runId })),
+              ),
+              steer: (text: string) =>
+                Effect.sync(() => void steered.push(text)).pipe(
+                  Effect.as("complete_delivered" as const),
+                ),
+              cancel: Effect.void,
+            };
+          }),
+      });
+      const diff = { key: "t3_stage", text: "Pane 1: the diff" };
+      const file = { key: "t3_stage", text: "Pane 1: a.ts" };
+      yield* (yield* thread.startTurn("Fix it", { appContext: [diff] })).awaitTerminal();
+      const second = yield* thread.startTurn("And test it", { appContext: [diff] });
+      yield* second.steer("Only this one", { appContext: [file] });
+      yield* Deferred.succeed(steerable, undefined);
+      yield* second.awaitTerminal();
+      // Back to the diff, which is no longer the last thing the agent was told.
+      yield* (yield* thread.startTurn("Now ship it", { appContext: [diff] })).awaitTerminal();
+      assert.match(sent[2] ?? "", /^<external_t3_stage>Pane 1: the diff<\/external_t3_stage>/);
+      assert.match(
+        sent[0] ?? "",
+        /^<external_t3_stage>Pane 1: the diff<\/external_t3_stage>\n\nFix it/,
+      );
+      assert.match(sent[1] ?? "", /^And test it/);
+      assert.notInclude(sent[1], "external_t3_stage");
+      assert.deepEqual(steered, [
+        "<external_t3_stage>Pane 1: a.ts</external_t3_stage>\n\nOnly this one",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
   it.effect("sends T3 instructions to each Cursor conversation that lacks them", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("cursor-device-thread");

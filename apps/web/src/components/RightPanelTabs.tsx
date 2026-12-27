@@ -134,7 +134,7 @@ export interface RightPanelTabsHandle {
 }
 
 export interface RightPanelTabsProps {
-  ref?: Ref<RightPanelTabsHandle>;
+  ref?: Ref<RightPanelTabsHandle> | undefined;
   mode: PreviewPanelMode;
   maximized?: boolean;
   open?: boolean;
@@ -145,6 +145,12 @@ export interface RightPanelTabsProps {
   defaultWidth?: number;
   inlineSize?: PreviewPanelInlineSize;
   layoutControls?: ReactNode;
+  renderPanes?: ((primary: ReactNode) => ReactNode) | undefined;
+  stageFocused?: boolean;
+  stageAction?: ReactNode;
+  showChat?: boolean;
+  onFocusStagePane?: (() => void) | undefined;
+  secondaryStagePane?: boolean;
   selectionScope?: string | null;
   surfaces: readonly RightPanelSurface[];
   environmentId: EnvironmentId | null;
@@ -661,13 +667,19 @@ function surfaceTitle(
   resolve: MessageResolver = mSource,
 ): string {
   switch (surface.kind) {
+    case "html":
+      return surface.title ?? resolve(msg("HTML page"));
     case "diff":
-      return resolve(msg("Diff"));
+      return surface.stageDiff?.path ?? resolve(msg("Diff"));
     case "files":
       return resolve(msg("Files"));
     case "file":
-      return surface.relativePath.slice(
-        Math.max(surface.relativePath.lastIndexOf("/"), surface.relativePath.lastIndexOf("\\")) + 1,
+      return (
+        surface.title ??
+        surface.relativePath.slice(
+          Math.max(surface.relativePath.lastIndexOf("/"), surface.relativePath.lastIndexOf("\\")) +
+            1,
+        )
       );
     case "terminal":
       return (
@@ -757,6 +769,8 @@ function SurfaceIcon({
   switch (surface.kind) {
     case "preview":
       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
+    case "html":
+      return <Globe2 className="size-3 shrink-0" />;
     case "diff":
       return <FileDiff className="size-3 shrink-0" />;
     case "files":
@@ -1452,7 +1466,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         ]
       : []),
   ] as const;
-  const canAddSurface = addSurfaceActions.some((action) => action.available);
+  const canAddSurface =
+    !props.secondaryStagePane && addSurfaceActions.some((action) => action.available);
 
   if ((props.open === false || !canAddSurface) && addSurfaceMenuOpen) setAddSurfaceMenuOpen(false);
 
@@ -1711,46 +1726,19 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     };
   };
 
-  return (
-    <PreviewPanelShell
-      workspaceArea
-      workspaceFocusKey={`panel:${props.environmentId}:${props.activeSurfaceId ?? "empty"}`}
-      workspaceLabel={
-        focusedSurface
-          ? gt`Workspace panel: ${{
-              title: surfaceTitle(
-                focusedSurface,
-                props.previewSessions,
-                props.terminalLabelsById,
-                messages,
-              ),
-            }}`
-          : gt`Workspace panel`
-      }
-      mode={props.mode}
-      {...(props.maximized !== undefined ? { maximized: props.maximized } : {})}
-      {...(props.open !== undefined ? { open: props.open } : {})}
-      {...(props.restoreFocusOnUnmount
-        ? { restoreFocusOnUnmount: props.restoreFocusOnUnmount }
-        : {})}
-      {...(props.widthStorageKey !== undefined ? { widthStorageKey: props.widthStorageKey } : {})}
-      {...(props.defaultWidth !== undefined ? { defaultWidth: props.defaultWidth } : {})}
-      {...(props.inlineSize ? { inlineSize: props.inlineSize } : {})}
-      onMouseDown={preventThumbButtonFocus}
-      onMouseUp={(event) =>
-        takeThumbButtonNavigation(
-          event,
-          focusedSurface?.kind === "preview"
-            ? (action) => dispatchPreviewAction(action, view)
-            : undefined,
-        )
-      }
-    >
+  const contents = (
+    <>
       <div
         className={cn(
           "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
-          props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
+          props.mode === "inline" && !props.layoutControls
+            ? props.showChat
+              ? "pr-44"
+              : "pr-28"
+            : "pr-3",
           ownsDesktopTitleBar && "drag-region",
+          props.secondaryStagePane && "pr-1",
+          props.stageFocused && "border-b-2 border-primary",
           ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
           props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
@@ -1971,6 +1959,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             </div>
           ) : null}
         </div>
+        {props.stageAction}
         {props.layoutControls}
         {ownsDesktopTitleBar && !props.layoutControls ? (
           <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
@@ -1983,7 +1972,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         ) : null}
       </div>
       {/* Positioned for the document panels kept behind the selected tab. */}
-      <div className="relative flex min-h-0 flex-1 flex-col" data-right-panel-surface-content>
+      <div
+        className="relative flex min-h-0 flex-1 flex-col"
+        data-right-panel-surface-content
+        onPointerDownCapture={props.onFocusStagePane}
+      >
         {props.activeSurfaceId === null ? (
           <RightPanelEmptyState
             open={props.open ?? true}
@@ -2013,6 +2006,45 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           props.children
         )}
       </div>
+    </>
+  );
+  if (props.secondaryStagePane) return contents;
+  return (
+    <PreviewPanelShell
+      workspaceArea
+      workspaceFocusKey={`panel:${props.environmentId}:${props.activeSurfaceId ?? "empty"}`}
+      workspaceLabel={
+        focusedSurface
+          ? gt`Workspace panel: ${{
+              title: surfaceTitle(
+                focusedSurface,
+                props.previewSessions,
+                props.terminalLabelsById,
+                messages,
+              ),
+            }}`
+          : gt`Workspace panel`
+      }
+      mode={props.mode}
+      {...(props.maximized !== undefined ? { maximized: props.maximized } : {})}
+      {...(props.open !== undefined ? { open: props.open } : {})}
+      {...(props.restoreFocusOnUnmount
+        ? { restoreFocusOnUnmount: props.restoreFocusOnUnmount }
+        : {})}
+      {...(props.widthStorageKey !== undefined ? { widthStorageKey: props.widthStorageKey } : {})}
+      {...(props.defaultWidth !== undefined ? { defaultWidth: props.defaultWidth } : {})}
+      {...(props.inlineSize ? { inlineSize: props.inlineSize } : {})}
+      onMouseDown={preventThumbButtonFocus}
+      onMouseUp={(event) =>
+        takeThumbButtonNavigation(
+          event,
+          focusedSurface?.kind === "preview"
+            ? (action) => dispatchPreviewAction(action, view)
+            : undefined,
+        )
+      }
+    >
+      {props.renderPanes ? props.renderPanes(contents) : contents}
     </PreviewPanelShell>
   );
 }

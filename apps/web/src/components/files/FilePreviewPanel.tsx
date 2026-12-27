@@ -1,3 +1,5 @@
+import type { StageHighlight } from "@t3tools/contracts/stage";
+import { selectStageLines } from "../../state/stage";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
 import {
@@ -211,6 +213,8 @@ interface FilePreviewPanelProps {
   availableEditors: ReadonlyArray<EditorId>;
   openInShortcutEnabled: boolean;
   revealLine: number | null;
+  highlight?: StageHighlight | undefined;
+  reportStageSelection?: boolean;
   revealRequestId: number;
   onSettleReveal?: ((relativePath: string, revealRequestId: number) => void) | undefined;
   onOpenFile: (relativePath: string, tabMode?: FileTabMode) => void;
@@ -739,19 +743,20 @@ function resolveRevealLine(contents: string | undefined, line: number | null, co
   return lineCount >= line ? Math.max(1, line) : complete ? lineCount : null;
 }
 
-function updateFileLinkReveal(fileContainer: HTMLElement, line: number | null): void {
+function updateFileLinkReveal(
+  fileContainer: HTMLElement,
+  start: number | null,
+  end: number | null,
+): void {
   const root = fileContainer.shadowRoot ?? fileContainer;
-  for (const element of root.querySelectorAll<HTMLElement>(`[${FILE_LINK_REVEAL_ATTRIBUTE}]`)) {
-    element.removeAttribute(FILE_LINK_REVEAL_ATTRIBUTE);
+  if (start === null && !root.querySelector(`[${FILE_LINK_REVEAL_ATTRIBUTE}]`)) return;
+  for (const element of root.querySelectorAll<HTMLElement>("[data-line], [data-column-number]")) {
+    const line = Number(element.dataset.line ?? element.dataset.columnNumber);
+    element.toggleAttribute(
+      FILE_LINK_REVEAL_ATTRIBUTE,
+      start !== null && line >= start && line <= (end ?? start),
+    );
   }
-  if (line === null) return;
-
-  root
-    .querySelector<HTMLElement>(`[data-line="${line}"]`)
-    ?.setAttribute(FILE_LINK_REVEAL_ATTRIBUTE, "");
-  root
-    .querySelector<HTMLElement>(`[data-column-number="${line}"]`)
-    ?.setAttribute(FILE_LINK_REVEAL_ATTRIBUTE, "");
 }
 
 const REVEAL_MAX_ATTEMPTS = 30;
@@ -782,6 +787,7 @@ function useFileLineReveal(
   positionKey: string | null,
   revealLine: number | null,
   revealRequestId: number,
+  highlightEndLine: number | undefined,
 ): (scroller: "virtualizer" | "codeView", complete?: boolean) => FilePostRender {
   const [revealStatesByPath] = useState(() => new Map<string, FileRevealState>());
 
@@ -838,7 +844,7 @@ function useFileLineReveal(
 
     const contents = instance.file?.contents;
     const targetLine = resolveRevealLine(contents, revealLine, complete);
-    updateFileLinkReveal(fileContainer, targetLine);
+    updateFileLinkReveal(fileContainer, targetLine, highlightEndLine ?? targetLine);
 
     if (!(instance instanceof VirtualizedFile)) return;
 
@@ -990,7 +996,7 @@ function useFileLineReveal(
           if (attempt < REVEAL_MAX_ATTEMPTS) scheduleReveal(attempt + 1);
           return;
         }
-        updateFileLinkReveal(fileContainer, line);
+        updateFileLinkReveal(fileContainer, line, highlightEndLine ?? line);
 
         state.handledRequestId = revealRequestId;
         if (scroller === "codeView") {
@@ -1056,6 +1062,7 @@ interface EditableFileSurfaceProps {
   revealRequestId: number;
   wordWrap: boolean;
   onPostRender: FilePostRender;
+  onStageSelection?: ((range: FileLineSelectionRange | null) => void) | undefined;
   onPendingChange: (relativePath: string, pending: boolean) => void;
   onEditorChange: (editor: FileEditor | null) => void;
 }
@@ -1076,6 +1083,7 @@ function EditableFileSurface({
   revealRequestId,
   wordWrap,
   onPostRender,
+  onStageSelection,
   onPendingChange,
   onEditorChange,
 }: EditableFileSurfaceProps) {
@@ -1097,6 +1105,7 @@ function EditableFileSurface({
     selectionOverride?.revealRequestId === revealRequestId ? selectionOverride.range : null;
   const setSelectedRange = (range: SelectedLineRange | null) => {
     setSelectionOverride({ revealRequestId, range });
+    if (range) onStageSelection?.(normalizeFileCommentRange(range));
   };
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const toolbarElementRef = useRef<HTMLDivElement | null>(null);
@@ -1330,8 +1339,9 @@ function EditableFileSurface({
       isIgnoredTarget: (event) =>
         toolbarElementRef.current !== null &&
         event.composedPath().includes(toolbarElementRef.current),
-      onDismiss: () => {
+      onDismiss: (reason) => {
         setSelectedRange(null);
+        if (reason === "escape") onStageSelection?.(null);
         if (
           toolbarElementRef.current !== null ||
           hasNonCollapsedEditorSelection(editorRef.current?.getViewState().selections)
@@ -1340,7 +1350,7 @@ function EditableFileSurface({
         }
       },
     });
-  }, [hasOpenCommentForm, setSelectedRange]);
+  }, [hasOpenCommentForm, onStageSelection, setSelectedRange]);
   const resolveEditorSelection = (): ResolvedFileSelection | null => {
     const editor = editorRef.current;
     if (!editor || !scrollContainer) return null;
@@ -1488,6 +1498,7 @@ function EditableFileSurface({
           container={scrollContainer}
           disabled={hasOpenCommentForm}
           resetKey={`${externalFile.cacheKey}:${selectionDismissRevision}`}
+          onRangeChange={onStageSelection}
           watchKeyboard
           toolbarElementRef={toolbarElementRef}
           resolveSelection={resolveEditorSelection}
@@ -1517,6 +1528,7 @@ function RenderedMarkdownSurface({
   | "wordWrap"
   | "onPostRender"
   | "onEditorChange"
+  | "onStageSelection"
 > & {
   threadRef: ScopedThreadRef;
   readOnly: boolean;
@@ -1602,7 +1614,9 @@ function FilePreviewPanelContent({
   keybindings,
   availableEditors,
   openInShortcutEnabled,
-  revealLine,
+  revealLine: requestedRevealLine,
+  highlight,
+  reportStageSelection,
   revealRequestId,
   onSettleReveal,
   onOpenFile,
@@ -1618,6 +1632,12 @@ function FilePreviewPanelContent({
   });
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
+  const revealLine = highlight?.startLine ?? requestedRevealLine;
+  const reportSelection = useStableCallback((range: FileLineSelectionRange | null) => {
+    if (relativePath && reportStageSelection) {
+      selectStageLines(threadRef, relativePath, range);
+    }
+  });
   const draft = typeof composerDraftTarget === "string";
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const quoteReadOnlySelection = (filePath: string, selection: ReadOnlySourceQuoteSelection) => {
@@ -1910,7 +1930,13 @@ function FilePreviewPanelContent({
       ? () => downloadFile(cwd, absolutePath)
       : null;
   const positionKey = useContext(PreviewPositionKey);
-  const fileLineReveal = useFileLineReveal(relativePath, positionKey, revealLine, revealRequestId);
+  const fileLineReveal = useFileLineReveal(
+    relativePath,
+    positionKey,
+    revealLine,
+    revealRequestId,
+    highlight?.endLine,
+  );
   // Mounting the file read under the workspace mutation id refetches it after each mutation.
   useAtomMount(
     canReadFiles &&
@@ -2158,6 +2184,11 @@ function FilePreviewPanelContent({
           ) : null}
         </div>
       ) : null}
+      {highlight?.label ? (
+        <div className="shrink-0 truncate border-b border-primary/20 bg-primary/5 px-3 py-1.5 text-xs text-foreground">
+          {highlight.label}
+        </div>
+      ) : null}
       {relativePath && !attachment && !isHostFile && !canWriteFiles && !fileAccess.isPending ? (
         <div className="shrink-0 border-b px-3 py-1.5 text-2xs text-muted-foreground">
           <T>Read-only connection. Unsaved edits are kept until write access returns.</T>
@@ -2351,6 +2382,7 @@ function FilePreviewPanelContent({
               revealRequestId={revealRequestId}
               wordWrap={wordWrap}
               onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
+              onRangeChange={reportStageSelection ? reportSelection : undefined}
             />
           ) : relativePath &&
             absolutePath &&
@@ -2447,6 +2479,7 @@ function FilePreviewPanelContent({
                 onPostRender={fileLineReveal("codeView")}
                 wordWrap={wordWrap}
                 onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
+                onRangeChange={reportStageSelection ? reportSelection : undefined}
               />
             ) : (
               <DiffWorkerPoolProvider>
@@ -2462,6 +2495,7 @@ function FilePreviewPanelContent({
                   revealRequestId={revealRequestId}
                   wordWrap={wordWrap}
                   onPostRender={fileLineReveal("virtualizer")}
+                  onStageSelection={reportStageSelection ? reportSelection : undefined}
                   onPendingChange={handlePendingChange}
                   onEditorChange={handleEditorChangeStable}
                 />
@@ -2614,6 +2648,7 @@ export function WorkspaceLargeTextPreview(props: {
   revealRequestId: number;
   wordWrap: boolean;
   onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
+  onRangeChange?: ((range: FileLineSelectionRange | null) => void) | undefined;
 }) {
   const m = useMessages();
   const isLocalFile = useAtomValue(clientHostEnvironmentAtom(props.environmentId));
@@ -2690,6 +2725,7 @@ export function WorkspaceLargeTextPreview(props: {
       copyContents={props.copyContents}
       onRetry={retry}
       onPostRender={props.onPostRender}
+      onRangeChange={props.onRangeChange}
       revealLine={props.revealLine}
       revealRequestId={props.revealRequestId}
       wordWrap={props.wordWrap}

@@ -13,6 +13,7 @@ import readOnlySourceCss from "./readOnlySourcePreview.css?inline";
 import { FILE_LINK_REVEAL_UNSAFE_CSS, isScopedSelectAllEvent } from "./fileSurfaceChrome";
 import {
   type FileSelectionPlacement,
+  type FileLineSelectionRange,
   FileSelectionToolbar,
   type ResolvedFileSelection,
   resolveMountedLineSelectionPlacement,
@@ -42,6 +43,7 @@ export default function ReadOnlySourcePreview(props: {
   readonly wordWrap?: boolean;
   /** Files with more lines than this render without highlighting; omitted keeps Pierre's limit. */
   readonly tokenizeMaxLength?: number;
+  readonly onRangeChange?: ((range: FileLineSelectionRange | null) => void) | undefined;
   readonly onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
 }) {
   const resolvedTheme = useRenderedAppearance();
@@ -216,6 +218,7 @@ export default function ReadOnlySourcePreview(props: {
           container={scrollContainer}
           resetKey={`${props.name}:${resolvedTheme}:${sourceRevision.version}`}
           resolveSelection={resolveQuoteSelection}
+          onRangeChange={props.onRangeChange}
           onQuote={(range) => {
             onQuoteSelection({ ...range, contents: text });
             selection.clear();

@@ -54,6 +54,7 @@ const state = vi.hoisted(() => ({
   checkpoints: [] as unknown[],
   checkpointDiff: null as Partial<OrchestrationGetTurnDiffResult> | null,
   checkpointDiffReads: 0,
+  checkpointDiffTarget: null as unknown,
   turnItemDetailReads: 0,
   editorOpens: [] as string[],
 }));
@@ -105,8 +106,11 @@ vi.mock("~/hooks/useTheme", () => ({
   subscribeRenderedAppearance: () => () => {},
 }));
 vi.mock("~/state/queries", () => ({
-  useCheckpointDiff: (_input: unknown, options?: { readonly enabled?: boolean }) => {
-    if (options?.enabled) state.checkpointDiffReads += 1;
+  useCheckpointDiff: (input: unknown, options?: { readonly enabled?: boolean }) => {
+    if (options?.enabled) {
+      state.checkpointDiffReads += 1;
+      state.checkpointDiffTarget = input;
+    }
     return { data: state.checkpointDiff, error: null, isPending: false };
   },
   useTurnItemDetail: (target: unknown) => {
@@ -232,6 +236,7 @@ function setup(failedBaseRef: string | null) {
   state.checkpoints = [];
   state.checkpointDiff = null;
   state.checkpointDiffReads = 0;
+  state.checkpointDiffTarget = null;
   state.turnItemDetailReads = 0;
   state.editorOpens = [];
   const patch = Atom.make<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>(
@@ -589,6 +594,42 @@ it("says a turn diff cut off at the server's size limit is incomplete", async ()
   await expect
     .element(screen.getByText("This preview exceeds the size limit. Changes shown are incomplete."))
     .toBeVisible();
+});
+
+it("reads the full thread checkpoint range for a Stage file diff with no turn", async () => {
+  using context = setup("origin/orphan");
+  const onStageScopeChange = vi.fn();
+  state.checkpoints = [1, 2, 3].map((turn) => ({
+    runId: RunId.make(`run-${turn}`),
+    checkpointTurnCount: turn,
+    checkpointRef: CheckpointRef.make(`refs/t3/run-${turn}`),
+    status: turn === 3 ? "missing" : "ready",
+    files: [],
+    assistantMessageId: null,
+    completedAt: `2026-01-0${turn}T00:00:00Z`,
+  }));
+  state.checkpointDiff = {
+    diff: "diff --git a/first.txt b/first.txt\n--- a/first.txt\n+++ b/first.txt\n@@ -0,0 +1 @@\n+from the first turn\n",
+  };
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel
+          stageDiff={{ id: "diff:first.txt", kind: "diff", path: "first.txt" }}
+          onStageScopeChange={onStageScopeChange}
+          threadRef={context.threadRef}
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  await expect.element(screen.getByText("first.txt", { exact: true }).first()).toBeVisible();
+  expect(state.checkpointDiffTarget).toMatchObject({ fromTurnCount: 0, toTurnCount: 2 });
+  await screen.getByRole("button", { name: "Diff scope: Changes" }).click();
+  await screen.getByRole("menuitemradio", { name: "Latest turn" }).click();
+  expect(onStageScopeChange).toHaveBeenLastCalledWith(RunId.make("run-3"));
 });
 
 it("opens a tool call diff expanded and uses the path its agent recorded", async () => {

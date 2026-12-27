@@ -39,6 +39,7 @@ import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
+import * as HtmlRenderOwners from "./HtmlRenderOwners.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
@@ -566,6 +567,7 @@ const make = Effect.gen(function* () {
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const threadViewers = yield* ThreadViewers.ThreadViewers;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const owners = yield* HtmlRenderOwners.HtmlRenderOwners;
   const services = yield* Effect.context<
     FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
   >();
@@ -774,7 +776,7 @@ const make = Effect.gen(function* () {
             },
             reference,
           )
-          .pipe(Effect.as(reference));
+          .pipe(Effect.andThen(owners.record(input.threadId, attachmentId)), Effect.as(reference));
       }),
       // An interrupted publish must leave neither an attachment nor a recoverable reference.
       Effect.onError(() =>
@@ -847,4 +849,4 @@ const make = Effect.gen(function* () {
   return HtmlRender.of({ prepare, publish, preview });
 });
 
-export const layer = Layer.effect(HtmlRender, make);
+export const layer = Layer.effect(HtmlRender, make).pipe(Layer.provide(HtmlRenderOwners.layer));

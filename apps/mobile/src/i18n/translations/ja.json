@@ -3401,6 +3401,10 @@
   "0d15945149507ad6": [["count", "plural", { "other": [["count"], " 件の HTML ページをプレビューしようとしました"] }]],
   "610a9e5faa8b697b": [["count", "plural", { "other": [["count"], " 件の HTML ページをレンダリングしました"] }]],
   "d3a26798256de86d": [["count", "plural", { "other": [["count"], " 件の HTML ページをレンダリングしようとしました"] }]],
+  "6ddfbc5bad8b37c7": [["count", "plural", { "other": ["Stage を ", ["count"], " 回変更しました"] }]],
+  "f200311dec130fc5": [["count", "plural", { "other": ["Stage を ", ["count"], " 回変更しようとしました"] }]],
+  "9878ee867a6031f3": [["count", "plural", { "other": ["Stage を ", ["count"], " 回読み取りました"] }]],
+  "a771f0261ca8e7d5": [["count", "plural", { "other": ["Stage を ", ["count"], " 回読み取ろうとしました"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "other": [["count"], " 件のメッセージを送信しました"] }]],
   "d614e1263207ab30": [["count", "plural", { "other": [["count"], " 件のメッセージを送信しようとしました"] }]],
   "8c1d2bab52241228": [["count", "plural", { "other": ["スレッドを ", ["count"], " 回一覧表示しました"] }]],
@@ -5320,6 +5324,12 @@
       { "completed": "HTML ページをプレビューしました", "declined": "HTML ページのプレビューは拒否されました", "failed": "HTML ページをプレビューできませんでした", "inProgress": "HTML ページをプレビューしています", "other": "HTML ページをプレビューしています", "stopped": "HTML ページのプレビューを中止しました" }
     ]
   ],
+  "333433a9d78d249c": [["status", "select", { "completed": "Stage に表示しました", "declined": "Stage への表示は拒否されました", "failed": "Stage に表示できませんでした", "inProgress": "Stage に表示しています", "other": "Stage に表示しています", "stopped": "Stage への表示を中止しました" }]],
+  "cb197fb6d57b3b22": [["status", "select", { "completed": "Stage を整えました", "declined": "Stage の配置変更は拒否されました", "failed": "Stage を整えられませんでした", "inProgress": "Stage を整えています", "other": "Stage を整えています", "stopped": "Stage の配置変更を中止しました" }]],
+  "0731381700c575e7": [
+    ["status", "select", { "completed": "Stage の一部を閉じました", "declined": "Stage の一部を閉じる操作は拒否されました", "failed": "Stage の一部を閉じられませんでした", "inProgress": "Stage の一部を閉じています", "other": "Stage の一部を閉じています", "stopped": "Stage の一部を閉じる操作を中止しました" }]
+  ],
+  "4a0da3e8c61e3589": [["status", "select", { "completed": "Stage を読み取りました", "declined": "Stage の読み取りは拒否されました", "failed": "Stage を読み取れませんでした", "inProgress": "Stage を読み取っています", "other": "Stage を読み取っています", "stopped": "Stage の読み取りを中止しました" }]],
   "2a97245638df3df5": [
     [
       "status",
@@ -7111,6 +7121,13 @@
   "fb66d39aaa1fec32": ["サイドチャット ", ["title"], " を開く、承認が必要"],
   "3ed6c4abd72e6b31": ["サイドチャット ", ["title"], " を開く、入力が必要"],
   "0393de22f4c75ab3": "サイドチャット",
+  "c126bfbec487e70b": "ファイルを読み込み中…",
+  "46295aba6cd0ccc2": "HTML ページ",
+  "9418257628645b8a": "HTML ページを表示できません",
+  "c9f20d99449c7346": "HTML ページを読み込み中…",
+  "40fbe6a49d8e0c2b": "差分",
+  "36eb03dbe62fb67f": "ステージを開く",
+  "667be825b872299d": "ステージ",
   "7f2677966de2725a": [["label"], " ワークフロー、", ["status"]],
   "f59949f88261d67a": "ワークフローを折りたたみます",
   "b176915355b94aa1": "現在のフェーズを開きます",

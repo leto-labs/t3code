@@ -1,0 +1,239 @@
+import { useIsFocused } from "@react-navigation/native";
+import { useAtomValue } from "@effect/atom-react";
+import { focusedStagePane, focusStageItem } from "@t3tools/client-runtime/stage";
+import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { StageItem, StageSnapshot } from "@t3tools/contracts/stage";
+import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
+import { useGT } from "gt-react-native";
+import { useEffect, useRef, useState } from "react";
+import { Pressable, ScrollView, View } from "react-native";
+
+import { Sheet } from "../../components/ui/Sheet";
+import { AppText as Text } from "../../components/ui/AppText";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { cn } from "../../lib/cn";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { useAssetUrlState } from "../../state/assets";
+import { projectEnvironment } from "../../state/projects";
+import { useEnvironmentQuery } from "../../state/query";
+import { SourceFileSurface } from "../files/SourceFileSurface";
+import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
+import { prepareSourceFileDocument } from "../files/source-file-document";
+import { StageReview } from "../review/ReviewSheet";
+import { HtmlRenderWebView } from "./HtmlRenderWebView";
+
+const environment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
+
+function StageFile({
+  threadRef,
+  cwd,
+  item,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly cwd: string | null;
+  readonly item: Extract<StageItem, { kind: "file" }>;
+}) {
+  const gt = useGT();
+  const file = useEnvironmentQuery(
+    cwd === null
+      ? null
+      : projectEnvironment.readFile({
+          environmentId: threadRef.environmentId,
+          input: { cwd, relativePath: item.path },
+        }),
+  );
+  if (!file.data)
+    return <StageNotice label={file.isPending ? gt`Loading file…` : gt`File unavailable`} />;
+  const { highlight } = item;
+  const lines = highlight ? prepareSourceFileDocument(file.data.contents).lines.length : 0;
+  const first = Math.min(highlight?.startLine ?? 1, lines);
+  const last = Math.min(highlight?.endLine ?? 0, lines);
+  const selectedRowIds = Array.from({ length: Math.max(0, last - first + 1) }, (_, index) =>
+    nativeSourceRowId(first + index - 1),
+  );
+  return (
+    <View className="flex-1">
+      {highlight?.label ? (
+        <Text
+          numberOfLines={1}
+          className="border-b border-border bg-primary/10 px-4 py-2 text-sm text-foreground"
+        >
+          {highlight.label}
+        </Text>
+      ) : null}
+      <SourceFileSurface
+        key={`${item.path}:${highlight?.startLine ?? 0}`}
+        path={item.path}
+        contents={file.data.contents}
+        initialLine={highlight?.startLine ?? null}
+        selectedRowIds={selectedRowIds}
+        embedded
+      />
+    </View>
+  );
+}
+
+function StageHtml({
+  threadRef,
+  item,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly item: Extract<StageItem, { kind: "html" }>;
+}) {
+  const gt = useGT();
+  const title = item.title ?? gt`HTML page`;
+  const asset = useAssetUrlState(threadRef.environmentId, {
+    _tag: "attachment",
+    attachmentId: item.artifactId,
+    fileName: htmlRenderFileName(title),
+    mimeType: "text/html",
+    disposition: "inline",
+  });
+  const [uri, setUri] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  if (uri === null && asset._tag === "Success") setUri(asset.url);
+  return uri && !failed ? (
+    <HtmlRenderWebView uri={uri} title={title} nested={false} onLoadError={() => setFailed(true)} />
+  ) : (
+    <StageNotice
+      label={
+        failed || asset._tag === "Failure" ? gt`HTML page unavailable` : gt`Loading HTML page…`
+      }
+    />
+  );
+}
+
+function StageNotice({ label }: { readonly label: string }) {
+  return (
+    <View className="flex-1 items-center justify-center px-4">
+      <Text className="text-sm text-foreground-muted">{label}</Text>
+    </View>
+  );
+}
+
+export function ThreadStage({
+  threadRef,
+  cwd,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly cwd: string | null;
+}) {
+  const gt = useGT();
+  const canEdit = useAtomValue(environment.permissionAtom(threadRef.environmentId));
+  const focusedThread = useIsFocused();
+  const { environmentId, threadId } = threadRef;
+  const channel = useRef<ReturnType<typeof environment.acquire> | null>(null);
+  const [view, setView] = useState<{ snapshot: StageSnapshot; open: boolean } | null>(null);
+  const [localItem, setLocalItem] = useState<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the active thread's Stage subscription
+  useEffect(() => {
+    if (!focusedThread) return;
+    const current = environment.acquire({ environmentId, threadId });
+    channel.current = current;
+    let first = true;
+    const sync = () => {
+      const snapshot = current.getSnapshot();
+      if (!snapshot) {
+        setView(null);
+        return;
+      }
+      const initial = first;
+      first = false;
+      setView((previous) => ({
+        snapshot,
+        open:
+          initial || !previous || snapshot.panes.length === 0
+            ? false
+            : snapshot.revision === previous.snapshot.revision
+              ? previous.open
+              : snapshot.layout === "chat"
+                ? previous.snapshot.layout === "chat" && previous.open
+                : true,
+      }));
+    };
+    const unsubscribe = current.subscribe(sync);
+    sync();
+    return () => {
+      channel.current = null;
+      unsubscribe();
+      current.release();
+    };
+  }, [environmentId, focusedThread, threadId]);
+  if (!focusedThread || !view || view.snapshot.panes.length === 0) return null;
+  const { snapshot, open } = view;
+  const items = snapshot.panes.flatMap((pane) => pane.items);
+  const focused = focusedStagePane(snapshot)?.activeItemId;
+  const item =
+    items.find(({ id }) => id === (!canEdit && localItem ? localItem : focused)) ?? items[0];
+  const setOpen = (next: boolean) => {
+    setView((previous) => (previous ? { ...previous, open: next } : previous));
+  };
+  if (!item) return null;
+  const name = (entry: StageItem) =>
+    entry.kind === "diff"
+      ? (entry.path ?? gt`Diff`)
+      : entry.kind === "html"
+        ? (entry.title ?? gt`HTML page`)
+        : (entry.title ?? entry.path);
+
+  return (
+    <>
+      {!open ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Open Stage`}
+          onPress={() => setOpen(true)}
+          className="mr-3 min-h-9 justify-center self-end rounded-full border border-border bg-sheet px-3"
+        >
+          <Text className="text-xs font-t3-semibold text-foreground">{gt`Stage`}</Text>
+        </Pressable>
+      ) : (
+        <Sheet
+          title={gt`Stage`}
+          fullHeight
+          onClose={() => setOpen(false)}
+          onCloseRequest={() => setOpen(false)}
+        >
+          <View className="min-h-0 flex-1">
+            <View className="shrink-0 border-b border-border">
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerClassName="gap-1 px-3 py-1.5"
+              >
+                {items.map((entry) => (
+                  <Pressable
+                    key={entry.id}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: entry.id === item.id }}
+                    className={cn(
+                      "min-h-9 max-w-48 justify-center rounded-full px-3",
+                      entry.id === item.id && "bg-primary/10",
+                    )}
+                    onPress={() => {
+                      if (canEdit) channel.current?.update(focusStageItem(snapshot, entry.id));
+                      else setLocalItem(entry.id);
+                    }}
+                  >
+                    <Text numberOfLines={1} className="text-xs font-t3-semibold text-foreground">
+                      {name(entry)}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            </View>
+            {item.kind === "file" ? (
+              <StageFile key={item.id} threadRef={threadRef} cwd={cwd} item={item} />
+            ) : item.kind === "html" ? (
+              <StageHtml key={item.id} threadRef={threadRef} item={item} />
+            ) : (
+              <StageReview key={item.id} threadRef={threadRef} item={item} />
+            )}
+          </View>
+        </Sheet>
+      )}
+    </>
+  );
+}

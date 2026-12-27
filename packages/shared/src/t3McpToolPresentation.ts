@@ -95,6 +95,8 @@ export type T3McpToolSummaryAction =
   | "device"
   | "html-preview"
   | "html-render"
+  | "stage-change"
+  | "stage-read"
   | "send-to-user"
   | "feedback"
   | "tool-search";
@@ -511,6 +513,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_send_attachments: tool(["Send", "Sending", "Sent", "attachments"], "attachment-send"),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
+  t3_stage_show: tool(["Show", "Showing", "Showed", "something on the Stage"], "stage-change"),
+  t3_stage_layout: tool(["Arrange", "Arranging", "Arranged", "the Stage"], "stage-change"),
+  t3_stage_close: tool(["Close", "Closing", "Closed", "part of the Stage"], "stage-change"),
+  t3_stage_read: tool(["Read", "Reading", "Read", "the Stage"], "stage-read"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),

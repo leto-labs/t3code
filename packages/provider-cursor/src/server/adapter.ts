@@ -79,6 +79,7 @@ import {
   isProviderNativeImageAttachment,
   providerMessageTextWithAttachmentPaths,
 } from "@t3tools/provider-core/server/attachmentPrompt";
+import { AppNoteLedger, withAppNotes } from "@t3tools/provider-core/server/appNotes";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   makeSubagentChildThread,
@@ -1155,6 +1156,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           readonly backgroundWait: boolean;
           readonly runtime: string | undefined;
         } | null>(null);
+        const appNotes = new AppNoteLedger();
         // Servers the team MCP policy rejected, left out of later turns so they skip the failed start.
         const blockedMcpServers = yield* Ref.make<ReadonlySet<string>>(new Set());
         // Cursor drops a run cancelled before its first checkpoint, so the next message carries its prompt.
@@ -2710,6 +2712,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             case "summary-completed":
               if (update.failed !== true) {
                 context.compacted = true;
+                appNotes.forget();
                 yield* Ref.set(told, {
                   agent: context.run.agentId,
                   orchestration: false,
@@ -2920,6 +2923,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   ...(promptDropped ? { promptDropped: true as const } : {}),
                 },
           );
+          appNotes.settle(input.status === "completed");
           if (input.context.runtimeInstructions !== undefined) {
             const deliveredRuntime =
               input.status === "completed" && !input.context.compacted
@@ -3125,6 +3129,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           return appendCursorInvokedSkills(text, invoked.flat());
         });
         const resolveUserMessage = Effect.fnUntraced(function* (
+          agentId: string,
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           mcpServers: Record<string, McpServerConfig> | undefined,
           hasDeviceTools: boolean,
@@ -3211,11 +3216,13 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           });
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;
+          // Not part of `prompt`, which is the request alone if a later message has to repeat it.
+          const notedText = withAppNotes(appNotes.begin(agentId, turnInput.appContext), userText);
           const text = sendRuntimeInstructions
-            ? userText.length === 0
+            ? notedText.length === 0
               ? runtimeInstructions
-              : `${userText}\n\n${runtimeInstructions}`
-            : userText;
+              : `${notedText}\n\n${runtimeInstructions}`
+            : notedText;
           return {
             message: images.length === 0 ? text : ({ text, images } satisfies SDKUserMessage),
             prompt: userText,
@@ -3321,6 +3328,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                         runtimeInstructions: dropped!.runtimeInstructions,
                       }
                     : yield* resolveUserMessage(
+                        agent.nativeThreadId,
                         turnInput,
                         mcpServers,
                         hasDeviceTools,
@@ -3795,7 +3803,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               const outcome =
                 context.run.steer === undefined
                   ? "revert_to_followup"
-                  : yield* context.run.steer(text);
+                  : yield* context.run.steer(
+                      withAppNotes(appNotes.steer(turnInput.appContext), text),
+                    );
               if (outcome === "complete_delivered") {
                 return;
               }
@@ -3996,6 +4006,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               // The kept turns may predate a compaction, so the instructions are sent again.
               const forgetConversation = (agent: string) =>
                 Effect.all([
+                  Effect.sync(() => appNotes.forget()),
                   Ref.set(told, {
                     agent,
                     orchestration: false,

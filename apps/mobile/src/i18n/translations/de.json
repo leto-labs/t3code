@@ -3416,6 +3416,10 @@
   "0d15945149507ad6": [["count", "plural", { "one": ["Versucht, eine Vorschau für ", ["count"], " HTML-Seite anzuzeigen"], "other": ["Versucht, eine Vorschau für ", ["count"], " HTML-Seiten anzuzeigen"] }]],
   "610a9e5faa8b697b": [["count", "plural", { "one": [["count"], " HTML-Seite gerendert"], "other": [["count"], " HTML-Seiten gerendert"] }]],
   "d3a26798256de86d": [["count", "plural", { "one": ["Versucht, ", ["count"], " HTML-Seite zu rendern"], "other": ["Versucht, ", ["count"], " HTML-Seiten zu rendern"] }]],
+  "6ddfbc5bad8b37c7": [["count", "plural", { "one": ["Stage ", ["count"], "-mal geändert"], "other": ["Stage ", ["count"], "-mal geändert"] }]],
+  "f200311dec130fc5": [["count", "plural", { "one": ["Versucht, die Stage ", ["count"], "-mal zu ändern"], "other": ["Versucht, die Stage ", ["count"], "-mal zu ändern"] }]],
+  "9878ee867a6031f3": [["count", "plural", { "one": ["Stage ", ["count"], "-mal gelesen"], "other": ["Stage ", ["count"], "-mal gelesen"] }]],
+  "a771f0261ca8e7d5": [["count", "plural", { "one": ["Versucht, die Stage ", ["count"], "-mal zu lesen"], "other": ["Versucht, die Stage ", ["count"], "-mal zu lesen"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": [["count"], " Nachricht gesendet"], "other": [["count"], " Nachrichten gesendet"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Versucht, ", ["count"], " Nachricht zu senden"], "other": ["Versucht, ", ["count"], " Nachrichten zu senden"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Threads ", ["count"], "-mal aufgelistet"], "other": ["Threads ", ["count"], "-mal aufgelistet"] }]],
@@ -5417,6 +5421,22 @@
       }
     ]
   ],
+  "333433a9d78d249c": [
+    [
+      "status",
+      "select",
+      { "completed": "Etwas auf der Stage gezeigt", "declined": "Anzeigen auf der Stage abgelehnt", "failed": "Etwas konnte nicht auf der Stage gezeigt werden", "inProgress": "Etwas wird auf der Stage gezeigt", "other": "Etwas wird auf der Stage gezeigt", "stopped": "Anzeigen auf der Stage abgebrochen" }
+    ]
+  ],
+  "cb197fb6d57b3b22": [["status", "select", { "completed": "Stage angeordnet", "declined": "Anordnen der Stage abgelehnt", "failed": "Stage konnte nicht angeordnet werden", "inProgress": "Stage wird angeordnet", "other": "Stage wird angeordnet", "stopped": "Anordnen der Stage abgebrochen" }]],
+  "0731381700c575e7": [
+    [
+      "status",
+      "select",
+      { "completed": "Teil der Stage geschlossen", "declined": "Schließen eines Teils der Stage abgelehnt", "failed": "Teil der Stage konnte nicht geschlossen werden", "inProgress": "Teil der Stage wird geschlossen", "other": "Teil der Stage wird geschlossen", "stopped": "Schließen eines Teils der Stage abgebrochen" }
+    ]
+  ],
+  "4a0da3e8c61e3589": [["status", "select", { "completed": "Stage gelesen", "declined": "Lesen der Stage abgelehnt", "failed": "Stage konnte nicht gelesen werden", "inProgress": "Stage wird gelesen", "other": "Stage wird gelesen", "stopped": "Lesen der Stage abgebrochen" }]],
   "2a97245638df3df5": [
     ["status", "select", { "completed": "HTML-Seite gerendert", "declined": "Rendern einer HTML-Seite abgelehnt", "failed": "HTML-Seite konnte nicht gerendert werden", "inProgress": "HTML-Seite wird gerendert", "other": "HTML-Seite wird gerendert", "stopped": "Rendern einer HTML-Seite abgebrochen" }]
   ],
@@ -7261,6 +7281,13 @@
   "fb66d39aaa1fec32": ["Nebenchat ", ["title"], " öffnen, Genehmigung erforderlich"],
   "3ed6c4abd72e6b31": ["Nebenchat ", ["title"], " öffnen, Eingabe erforderlich"],
   "0393de22f4c75ab3": "Nebenchats",
+  "c126bfbec487e70b": "Datei wird geladen…",
+  "46295aba6cd0ccc2": "HTML-Seite",
+  "9418257628645b8a": "HTML-Seite nicht verfügbar",
+  "c9f20d99449c7346": "HTML-Seite wird geladen…",
+  "40fbe6a49d8e0c2b": "Diff",
+  "36eb03dbe62fb67f": "Bühne öffnen",
+  "667be825b872299d": "Bühne",
   "7f2677966de2725a": ["Workflow ", ["label"], ", ", ["status"]],
   "f59949f88261d67a": "Klappt den Workflow ein",
   "b176915355b94aa1": "Öffnet die aktuelle Phase",

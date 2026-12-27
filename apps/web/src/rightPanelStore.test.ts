@@ -46,6 +46,33 @@ async function reloadRightPanelStore() {
 }
 
 describe("rightPanelStore", () => {
+  it("replaces a file diff's turn in place when opening the same path again", () => {
+    const store = useRightPanelStore.getState();
+    store.applyStage(
+      refA,
+      {
+        threadId: refA.threadId,
+        revision: 0,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        layout: "chat",
+        activePane: 1,
+        panes: [],
+        selection: null,
+      },
+      true,
+    );
+
+    store.openFileDiff(refA, "src/app.ts", RunId.make("run-1"));
+    store.openFile(refA, "src/other.ts");
+    store.openFileDiff(refA, "src/app.ts", RunId.make("run-2"));
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(panel.activeSurfaceId).toBe("diff:src/app.ts");
+    expect(panel.surfaces).toMatchObject([
+      { id: "diff:src/app.ts", stageDiff: { path: "src/app.ts", turnId: "run-2" } },
+      { id: "file:src/other.ts" },
+    ]);
+  });
+
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();
     const unhost = hostRightPanel(refB, refA);

@@ -1,3 +1,4 @@
+import type { StageItem } from "@t3tools/contracts/stage";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
 import {
@@ -50,6 +51,7 @@ const NO_TURN_DIFFS_ATOM = Atom.make<Readonly<Record<number, string>>>({}).pipe(
 
 export function useReviewSections(input: {
   readonly enabled?: boolean;
+  readonly stage?: Extract<StageItem, { kind: "diff" }>;
   readonly environmentId?: EnvironmentId;
   readonly threadId?: ThreadId;
   readonly reviewCache: ReviewCacheForThread;
@@ -145,15 +147,25 @@ export function useReviewSections(input: {
     ...(selectedThreadProject ? { rootName: selectedThreadProject.title } : {}),
     resolve: messages,
   });
-  const selectedSectionId = resolveReviewSelectedSectionId(
-    cachedSections,
-    reviewCache.selectedSectionId,
-    defaultSection,
-  );
+  const stageFileDiff = input.stage?.path !== undefined && input.stage.turnId === undefined;
+  const stageCheckpoint =
+    input.stage?.turnId === undefined
+      ? readyCheckpoints[0]
+      : readyCheckpoints.find(({ runId }) => runId === input.stage?.turnId);
+  const selectedSectionId = input.stage
+    ? stageCheckpoint
+      ? getReviewSectionIdForCheckpoint(stageCheckpoint)
+      : stageFileDiff && gitStatus.data?.isRepo !== false
+        ? "git:branch-range"
+        : input.stage.turnId === undefined
+          ? resolveReviewSelectedSectionId(cachedSections, null, defaultSection)
+          : null
+    : resolveReviewSelectedSectionId(cachedSections, reviewCache.selectedSectionId, defaultSection);
 
   const selectedCheckpoint =
     selectedSectionId === null ? undefined : checkpointBySectionId.get(selectedSectionId);
-  const activeCheckpoint = selectedCheckpoint ?? readyCheckpoints[0] ?? null;
+  const activeCheckpoint =
+    selectedCheckpoint ?? (stageFileDiff ? null : (readyCheckpoints[0] ?? null));
   const activeSectionId = activeCheckpoint
     ? getReviewSectionIdForCheckpoint(activeCheckpoint)
     : null;
@@ -161,7 +173,11 @@ export function useReviewSections(input: {
     environmentId: enabled ? (environmentId ?? null) : null,
     threadId: enabled ? (threadId ?? null) : null,
     fromTurnCount:
-      enabled && activeCheckpoint ? Math.max(0, activeCheckpoint.checkpointTurnCount - 1) : null,
+      enabled && activeCheckpoint
+        ? stageFileDiff
+          ? 0
+          : Math.max(0, activeCheckpoint.checkpointTurnCount - 1)
+        : null,
     toTurnCount: enabled ? (activeCheckpoint?.checkpointTurnCount ?? null) : null,
     ignoreWhitespace: false,
   });
@@ -176,7 +192,7 @@ export function useReviewSections(input: {
       return section.id === activeSectionId
         ? {
             ...section,
-            diff: activeTurnDiffText ?? section.diff,
+            diff: activeTurnDiffText ?? (stageFileDiff ? null : section.diff),
             isLoading: activeTurnDiff.isPending,
           }
         : section;

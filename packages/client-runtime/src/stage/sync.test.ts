@@ -1,0 +1,119 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { StageSnapshot, StageSyncInput } from "@t3tools/contracts/stage";
+import { expect, it, vi } from "vite-plus/test";
+
+import { createStageSyncManager } from "./sync.ts";
+
+const thread = { threadId: ThreadId.make("stage-thread") };
+const stage: StageSnapshot = {
+  ...thread,
+  revision: 8,
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  layout: "split",
+  activePane: 1,
+  panes: [
+    {
+      paneIndex: 1,
+      activeItemId: "file:readme.md",
+      items: [{ id: "file:readme.md", kind: "file", path: "readme.md" }],
+    },
+  ],
+  selection: null,
+};
+
+it("accepts a restarted subscription and ignores a late answer from the previous one", async () => {
+  vi.useFakeTimers();
+  const reply = Promise.withResolvers<StageSnapshot>();
+  const sync = vi
+    .fn<(input: StageSyncInput) => Promise<StageSnapshot>>()
+    .mockReturnValue(reply.promise);
+  const channel = createStageSyncManager(thread, sync, async () => stage);
+  try {
+    channel.receive(thread, stage);
+    channel.update({ layout: "stage" });
+    await vi.runOnlyPendingTimersAsync();
+    expect(sync).toHaveBeenCalledExactlyOnceWith({ ...thread, layout: "stage", baseRevision: 8 });
+
+    const restarted = { ...stage, revision: 0, layout: "chat", panes: [] } as const;
+    channel.receive({ ...thread }, restarted);
+    reply.resolve({ ...stage, revision: 9, layout: "stage" });
+    await reply.promise;
+    expect(channel.getSnapshot()).toEqual(restarted);
+  } finally {
+    channel.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the agent's layout and sends a pending line selection against the new revision", async () => {
+  vi.useFakeTimers();
+  const reply = Promise.withResolvers<StageSnapshot>();
+  const sync = vi
+    .fn<(input: StageSyncInput) => Promise<StageSnapshot>>()
+    .mockReturnValue(reply.promise);
+  const channel = createStageSyncManager(thread, sync, async () => stage);
+  try {
+    channel.receive(thread, stage);
+    channel.update({ layout: "chat" });
+    const selection = { path: "readme.md", startLine: 3, endLine: 5 };
+    channel.update({ selection });
+    const agent = { ...stage, revision: 9, layout: "stage" } as const;
+    channel.receive(thread, agent);
+    await vi.runOnlyPendingTimersAsync();
+    expect(sync).toHaveBeenCalledExactlyOnceWith({ ...thread, selection, baseRevision: 9 });
+    reply.resolve({ ...agent, revision: 10, selection });
+    await reply.promise;
+    expect(channel.getSnapshot()).toMatchObject({ layout: "stage", selection, revision: 10 });
+  } finally {
+    channel.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a local dismissal offline and reconciles on the next subscription", async () => {
+  vi.useFakeTimers();
+  const sync = vi.fn(async (_input: StageSyncInput) => null);
+  const read = vi.fn(async () => stage);
+  const channel = createStageSyncManager(thread, sync, read);
+  try {
+    channel.receive(thread, stage);
+    channel.update({ layout: "chat" });
+    await vi.runOnlyPendingTimersAsync();
+    expect(sync).toHaveBeenCalledExactlyOnceWith({ ...thread, layout: "chat", baseRevision: 8 });
+    expect(read).not.toHaveBeenCalled();
+    expect(channel.getSnapshot()?.layout).toBe("chat");
+
+    channel.receive({ ...thread }, stage);
+    expect(channel.getSnapshot()?.layout).toBe("split");
+  } finally {
+    channel.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("flushes the last queued edit when the thread closes during an in-flight sync", async () => {
+  vi.useFakeTimers();
+  const acknowledged = { ...stage, revision: 9, layout: "stage" } as const;
+  const reply = Promise.withResolvers<StageSnapshot>();
+  const finalRequest = Promise.withResolvers<StageSyncInput>();
+  const sync = vi
+    .fn<(input: StageSyncInput) => Promise<StageSnapshot>>()
+    .mockReturnValueOnce(reply.promise)
+    .mockImplementationOnce(async (input) => {
+      finalRequest.resolve(input);
+      return { ...acknowledged, revision: 10, layout: "chat" };
+    });
+  const channel = createStageSyncManager(thread, sync, async () => stage);
+  try {
+    channel.receive(thread, stage);
+    channel.update({ layout: "stage" });
+    await vi.runOnlyPendingTimersAsync();
+    channel.update({ layout: "chat" });
+    channel.dispose();
+    reply.resolve(acknowledged);
+    expect(await finalRequest.promise).toEqual({ ...thread, layout: "chat", baseRevision: 9 });
+  } finally {
+    channel.dispose();
+    vi.useRealTimers();
+  }
+});

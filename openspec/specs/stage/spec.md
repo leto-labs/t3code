@@ -1,0 +1,192 @@
+# Stage
+
+## Purpose
+
+The Stage is the view beside a thread's chat that the user and the thread's agent share: up
+to three panes with files, diffs and HTML pages. The server owns what it shows, so an agent, a
+voice call and every client change one Stage and see the same one.
+
+## Requirements
+
+### Requirement: one Stage per thread
+
+Each thread MUST have one Stage: a layout, up to three panes, a focused pane and the user's
+selected lines. Panes MUST be numbered from 1 without gaps, and each MUST hold 1 to 12 items.
+The layout is the chat alone, both side by side, or the Stage alone. The server MUST hold the
+Stage in memory only, so a restart empties it. Only a thread that exists MAY hold one. A change of
+layout MUST NOT hide the chat while no pane is open.
+
+#### Scenario: a thread nobody has shown anything on
+
+- **WHEN** a client reads the Stage of a thread for the first time
+- **THEN** it has the chat layout, no panes and revision 0
+
+### Requirement: showing an item
+
+Showing a file, a diff or an HTML page MUST focus it, and MUST open a hidden Stage beside the
+chat. A Stage that fills the screen MUST stay that way. An item MUST be open at most once: one that
+is open already is replaced in place, or moves to the pane that was asked for. "New" MUST
+open the next free pane, or use the third when all are open. A pane that is full MUST drop its
+oldest item.
+
+#### Scenario: a file is shown again with other lines
+
+- **WHEN** an agent shows an open file with a new highlight and names no pane
+- **THEN** the file stays in its pane, is focused, and has the new highlight
+
+#### Scenario: a fourth pane is asked for
+
+- **WHEN** three panes are open and an item is shown in a new pane
+- **THEN** it opens in the third
+
+### Requirement: only the thread's workspace
+
+A path MUST be stored relative to the thread's workspace, whoever sends it. A path that leaves
+the workspace, holds a null byte or is empty MUST be refused, and the Stage MUST stay as it was. An
+absolute path is allowed only inside the workspace.
+
+#### Scenario: an agent names a file elsewhere
+
+- **WHEN** an agent shows `../../etc/passwd`
+- **THEN** the call fails and nothing changes on the Stage
+
+### Requirement: only the thread's own pages
+
+An HTML page MUST open only on the Stage of the thread that `html_render` made it in, whoever asks.
+Threads whose ids look alike MUST NOT count as one. A page that does not exist MUST be refused too.
+
+#### Scenario: an agent names another thread's page
+
+- **WHEN** an agent or a client shows a page that a sibling thread made
+- **THEN** the call fails and nothing changes on the Stage
+
+#### Scenario: a page made in the same turn
+
+- **WHEN** an agent shows a page right after `html_render` returned it
+- **THEN** it opens, though the thread's history does not have it yet
+
+### Requirement: closing
+
+A pane that loses its last item MUST close and the ones after it MUST move up. When the last
+pane closes, the layout MUST go back to the chat. Lines selected in a file that is no longer open
+MUST NOT stay selected.
+
+#### Scenario: the last pane closes
+
+- **WHEN** the only pane is closed while the Stage fills the screen
+- **THEN** the chat is shown again
+
+### Requirement: changes reach clients at once
+
+A subscriber MUST receive the current Stage first and then every change to that thread, in
+order, with a growing revision. An agent's change MUST be sent before its tool call returns, so the
+user sees it while the turn goes on.
+
+#### Scenario: an agent shows a file in the middle of a turn
+
+- **WHEN** `t3_stage_show` returns
+- **THEN** the thread's open clients already have the file
+
+### Requirement: a client's changes
+
+A client MUST be able to send what the user arranged by hand, with the revision they saw. The server
+MUST take the arrangement only when that is its current revision. With any other, or none, it MUST
+leave the arrangement as it is and answer with its own Stage. The user's selection MUST still be
+taken while that file is open. Only the server MUST count revisions, one at a time, and a change that
+changes nothing MUST NOT count.
+
+#### Scenario: the user closes a tab while the agent opens a file
+
+- **WHEN** a client's change is based on an older revision than the agent's
+- **THEN** the agent's file stays open
+- **AND** the client receives the Stage as it is
+
+#### Scenario: the arrangement of a client that is behind names a page that is gone
+
+- **WHEN** a client that is behind sends such an arrangement with a selection in an open file
+- **THEN** the selection is taken, and the arrangement is neither checked nor taken
+
+#### Scenario: a client names a revision the server never gave
+
+- **WHEN** a client sends an arrangement with the highest possible revision
+- **THEN** nothing changes, and the next change still counts one up
+
+### Requirement: changes decided on an earlier Stage
+
+A change that was decided on what the Stage showed MUST be able to name that revision. The server MUST
+then refuse it once the Stage has changed, with nothing able to change in between.
+
+#### Scenario: the Stage changes while a decision is made
+
+- **WHEN** a decision to close the focused pane arrives after another pane took the focus
+- **THEN** nothing closes
+
+### Requirement: agent tools
+
+An agent in a T3 thread MUST be able to show an item, change the layout, close items and
+read the Stage of its own thread. These tools change nothing in the workspace, so plan mode and
+read-only sandboxes MUST allow them. An agent from outside a thread MUST NOT be offered them.
+
+#### Scenario: a thread in plan mode
+
+- **WHEN** an agent in plan mode shows a file
+- **THEN** it opens without asking for approval
+
+### Requirement: the agent knows what is on screen
+
+While the Stage is in view with something open, every turn and every steer of the thread
+MUST carry a short note on its layout, panes, highlighted lines and the user's selection, on every
+provider. The note MUST NOT be part of the message the thread shows. An adapter MAY leave out a note
+only when it is the last one the conversation was given. Without anything in view there MUST be no note.
+
+#### Scenario: the user asks about selected lines
+
+- **WHEN** the user selects lines in an open file and asks "why does this fail?"
+- **THEN** the agent knows the file and the lines
+- **AND** the thread shows only the user's own words
+
+#### Scenario: the user goes back to an earlier view
+
+- **WHEN** the Stage shows the diff, then a file, then the diff again
+- **THEN** the agent is told about the diff again
+
+#### Scenario: nothing is on the Stage
+
+- **WHEN** a turn starts while the Stage is empty or hidden
+- **THEN** its prompt says nothing about the Stage
+
+### Requirement: the Stage fits the client
+
+Web and desktop MUST show up to three panes at 1600 pixels and wider, up to two
+from 980 to 1599 pixels, and one in a sheet below 980 pixels. The focused pane MUST
+stay visible and tabs from other panes MUST remain accessible. The Android app MUST
+display one item at a time in a sheet. The sheet MUST stay closed when a thread first
+opens, until the user taps Stage or a new visible Stage revision arrives. Dismissing it
+MUST leave the shared layout unchanged.
+
+#### Scenario: a narrower window
+
+- **WHEN** a three-pane Stage is resized to a window narrower than 980 pixels
+- **THEN** the focused item is still visible and the other items can be selected in the sheet
+
+#### Scenario: a desktop already has a Stage open
+
+- **WHEN** the user opens that thread on Android
+- **THEN** its chat and Stage action are available
+- **AND** opening and dismissing the Android sheet leaves the desktop pane arrangement intact
+
+### Requirement: source highlights and selections
+
+A source viewer MUST scroll to the first line of the Stage highlight and mark its
+inclusive range. It MUST show a highlight label when one is provided. Web and
+desktop MUST send the user's selected lines back to the shared Stage.
+
+#### Scenario: an agent highlights a range
+
+- **WHEN** the Stage shows a file with lines 12 through 16 and a label
+- **THEN** line 12 is brought into view, lines 12 through 16 are marked, and the label appears above the source
+
+#### Scenario: the user asks about a selection from the composer
+
+- **WHEN** the user selects lines in a file and clicks into the composer
+- **THEN** the selected lines stay on the shared Stage until another selection, Escape, or the file closes

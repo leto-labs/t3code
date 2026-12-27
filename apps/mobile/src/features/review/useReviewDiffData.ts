@@ -161,6 +161,7 @@ export function useReviewDiffData(input: {
   readonly repositoryFilter: { readonly folder: string; readonly folders: string } | null;
   /** A file kept even when test files are hidden, as the one a file link opened. */
   readonly includePath?: string | undefined;
+  readonly onlyPath?: string | undefined;
 }) {
   const { draftMessage, draftContext, selectedSection, threadKey } = input;
   const messages = useMessages();
@@ -199,10 +200,12 @@ export function useReviewDiffData(input: {
   const hideTestFilesPreference = useHideTestFilesPreference();
   const { hideTestFiles } = hideTestFilesPreference;
   const lazyFiles = lazySource?.files;
-  const seedIndices = useMemo(
-    () => shownPatchIndices(lazyFiles ?? [], hideTestFiles, null),
-    [lazyFiles, hideTestFiles],
-  );
+  const { onlyPath } = input;
+  const seedIndices = useMemo(() => {
+    if (onlyPath === undefined) return shownPatchIndices(lazyFiles ?? [], hideTestFiles, null);
+    const index = lazyFiles?.findIndex(({ path }) => path === onlyPath) ?? -1;
+    return index < 0 ? [] : [index];
+  }, [lazyFiles, hideTestFiles, onlyPath]);
   const [requested, setRequested] = useState<{ scope: string; indices: number[] }>({
     scope,
     indices: [],
@@ -267,7 +270,8 @@ export function useReviewDiffData(input: {
       setRequested((current) => {
         const previous = current.scope === scope ? current.indices : [];
         const files = lazyFiles ?? [];
-        const nearby = shownPatchIndices(files, hideTestFiles, index);
+        const nearby =
+          onlyPath === undefined ? shownPatchIndices(files, hideTestFiles, index) : [index];
         const missing = nearby.find(
           (next) => !seedIndices.includes(next) && !previous.includes(next),
         );
@@ -294,6 +298,7 @@ export function useReviewDiffData(input: {
       seedIndices,
       hideTestFiles,
       readsGroups,
+      onlyPath,
     ],
   );
   const parsedDiff = useMemo<ReviewParsedDiff>(() => {
@@ -337,15 +342,18 @@ export function useReviewDiffData(input: {
     );
   }, [inlineReviewComments, selectedSectionId]);
   const { includePath } = input;
-  const shownDiff = useMemo(
-    () => filterPullRequestTestFiles(parsedDiff, hideTestFiles, includePath),
-    [parsedDiff, hideTestFiles, includePath],
-  );
+  const shownDiff = useMemo<ReviewParsedDiff>(() => {
+    if (onlyPath === undefined || parsedDiff.kind !== "files")
+      return filterPullRequestTestFiles(parsedDiff, hideTestFiles, includePath);
+    const files = parsedDiff.files.filter(({ path }) => path === onlyPath);
+    if (files.length === 0) return { kind: "empty" };
+    return { ...parsedDiff, files, fileCount: files.length };
+  }, [parsedDiff, hideTestFiles, includePath, onlyPath]);
   const fileFilter = {
     ...hideTestFilesPreference,
     parsed: shownDiff,
     hiddenCount:
-      parsedDiff.kind === "files" && shownDiff.kind === "files"
+      onlyPath === undefined && parsedDiff.kind === "files" && shownDiff.kind === "files"
         ? parsedDiff.fileCount - shownDiff.fileCount
         : 0,
   };

@@ -1,3 +1,4 @@
+import { Button } from "../ui/button";
 import {
   PanelBottomIcon,
   PanelRightIcon,
@@ -173,14 +174,28 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
 
 export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl({
   maximized,
+  showChat,
   onToggle,
   shortcutLabel,
 }: {
   maximized: boolean;
+  showChat?: boolean;
   onToggle: () => void;
   shortcutLabel: string | null;
 }) {
   const gt = useGT();
+  if (maximized && showChat) {
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={onToggle}
+        className="shrink-0 [-webkit-app-region:no-drag]"
+      >
+        {gt`Show chat`}
+      </Button>
+    );
+  }
   const label = maximized ? gt`Restore panel size` : gt`Maximize panel`;
   const tooltipLabel = shortcutLabel
     ? maximized
@@ -229,6 +244,7 @@ export function WorkspaceTitlebarControls(props: {
   readonly rightPanelOpen: boolean;
   readonly animationsActive: boolean;
   readonly maximized: boolean;
+  readonly showChat?: boolean;
   readonly onToggleMaximized: () => void;
   readonly maximizeShortcutLabel: string | null;
   readonly children: ReactNode;
@@ -282,6 +298,7 @@ export function WorkspaceTitlebarControls(props: {
         >
           <RightPanelMaximizeControl
             maximized={props.maximized}
+            showChat={props.showChat ?? false}
             onToggle={props.onToggleMaximized}
             shortcutLabel={props.maximizeShortcutLabel}
           />

@@ -349,6 +349,10 @@
   "0d15945149507ad6": [["count", "plural", { "one": ["Tentou pré-visualizar ", ["count"], " página HTML"], "other": ["Tentou pré-visualizar ", ["count"], " páginas HTML"] }]],
   "610a9e5faa8b697b": [["count", "plural", { "one": ["Renderizou ", ["count"], " página HTML"], "other": ["Renderizou ", ["count"], " páginas HTML"] }]],
   "d3a26798256de86d": [["count", "plural", { "one": ["Tentou renderizar ", ["count"], " página HTML"], "other": ["Tentou renderizar ", ["count"], " páginas HTML"] }]],
+  "6ddfbc5bad8b37c7": [["count", "plural", { "one": ["Alterou o Stage ", ["count"], " vez"], "other": ["Alterou o Stage ", ["count"], " vezes"] }]],
+  "f200311dec130fc5": [["count", "plural", { "one": ["Tentou alterar o Stage ", ["count"], " vez"], "other": ["Tentou alterar o Stage ", ["count"], " vezes"] }]],
+  "9878ee867a6031f3": [["count", "plural", { "one": ["Leu o Stage ", ["count"], " vez"], "other": ["Leu o Stage ", ["count"], " vezes"] }]],
+  "a771f0261ca8e7d5": [["count", "plural", { "one": ["Tentou ler o Stage ", ["count"], " vez"], "other": ["Tentou ler o Stage ", ["count"], " vezes"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": ["Enviou ", ["count"], " mensagem"], "other": ["Enviou ", ["count"], " mensagens"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Tentou enviar ", ["count"], " mensagem"], "other": ["Tentou enviar ", ["count"], " mensagens"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Listou as threads ", ["count"], " vez"], "other": ["Listou as threads ", ["count"], " vezes"] }]],
@@ -2193,6 +2197,10 @@
       { "completed": "Pré-visualizou uma página HTML", "declined": "Recusou-se a pré-visualizar uma página HTML", "failed": "Falha ao pré-visualizar uma página HTML", "inProgress": "Pré-visualizando uma página HTML", "other": "Pré-visualizando uma página HTML", "stopped": "Parou de pré-visualizar uma página HTML" }
     ]
   ],
+  "333433a9d78d249c": [["status", "select", { "completed": "Mostrou algo no Stage", "declined": "Recusou-se a mostrar algo no Stage", "failed": "Falha ao mostrar algo no Stage", "inProgress": "Mostrando algo no Stage", "other": "Mostrando algo no Stage", "stopped": "Parou de mostrar algo no Stage" }]],
+  "cb197fb6d57b3b22": [["status", "select", { "completed": "Organizou o Stage", "declined": "Recusou-se a organizar o Stage", "failed": "Falha ao organizar o Stage", "inProgress": "Organizando o Stage", "other": "Organizando o Stage", "stopped": "Parou de organizar o Stage" }]],
+  "0731381700c575e7": [["status", "select", { "completed": "Fechou parte do Stage", "declined": "Recusou-se a fechar parte do Stage", "failed": "Falha ao fechar parte do Stage", "inProgress": "Fechando parte do Stage", "other": "Fechando parte do Stage", "stopped": "Parou de fechar parte do Stage" }]],
+  "4a0da3e8c61e3589": [["status", "select", { "completed": "Leu o Stage", "declined": "Recusou-se a ler o Stage", "failed": "Falha ao ler o Stage", "inProgress": "Lendo o Stage", "other": "Lendo o Stage", "stopped": "Parou de ler o Stage" }]],
   "2a97245638df3df5": [
     ["status", "select", { "completed": "Renderizou uma página HTML", "declined": "Recusou-se a renderizar uma página HTML", "failed": "Falha ao renderizar uma página HTML", "inProgress": "Renderizando uma página HTML", "other": "Renderizando uma página HTML", "stopped": "Parou de renderizar uma página HTML" }]
   ],
@@ -3518,6 +3526,7 @@
   "1764defd1d3b1deb": "Dispositivo",
   "c3117cc485d775d5": "Acompanhe um iOS Simulator ou Android Emulator.",
   "e00d3a5841d2ccdc": "Faça uma pergunta paralela enquanto esta thread continua trabalhando.",
+  "46295aba6cd0ccc2": "Página HTML",
   "39727ba5f67a4a40": ["Thread em ", ["label"]],
   "f95dc5670367329e": "precisa de aprovação",
   "89d8a5ccb300286d": "precisa de resposta",
@@ -4437,6 +4446,7 @@
   "cf29d70fe35f9529": "Reverter repositórios também",
   "95021203628e2378": "Reverter arquivos também",
   "c1c9ebabaa960f8c": "Reverter e manter as alterações",
+  "d60365a18b455a3f": "Mover aba para um novo painel do palco",
   "a1aa5adb2216d8b8": ["Aprovação de ", ["title"]],
   "a78c8455ab1af621": "Falha ao enviar a decisão de aprovação.",
   "3c3c80c2618f768d": ["Aprovação necessária de ", { "i": 1, "v": "v" }],
@@ -4864,6 +4874,7 @@
   "c8931991393ed6ef": ["Alternar painel direito (", ["shortcut"], ")"],
   "b2ee4206eda4da66": "Alternar painel direito",
   "43d344f85cc9b2ba": "O painel direito não está disponível",
+  "7f3e5dff6c93e8de": "Mostrar chat",
   "38e8614f6df6aa4e": "Restaurar tamanho do painel",
   "c49793ad30124210": "Maximizar painel",
   "624adfca6a962529": ["Restaurar tamanho do painel (", ["shortcut"], ")"],
@@ -4987,6 +4998,7 @@
   "23fefe40b683dceb": "Dados de acessibilidade",
   "6bf2a0fd092728b2": "Elementos de acessibilidade estruturados foram incluídos, mas não têm nomes nem valores legíveis.",
   "2b3277dfb1df94a4": "O app ou o backend de captura não forneceu dados de acessibilidade verificados.",
+  "3c2fc751f02c2645": "Redimensionar painéis do palco",
   "89052811c1c99cf6": "ocioso",
   "912e2ec7f0916961": "pendente",
   "ee09132fd00f7052": "em execução",

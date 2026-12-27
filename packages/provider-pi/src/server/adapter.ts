@@ -58,6 +58,7 @@ import {
   promptSuggestionSource,
   PROMPT_SUGGESTION_INSTRUCTION,
 } from "@t3tools/provider-core/server/promptSuggestion";
+import { AppNoteLedger, withAppNotes, type AppNotes } from "@t3tools/provider-core/server/appNotes";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import {
   extractStreamedToolField,
@@ -739,6 +740,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       // Pi rejects every prompt while it compacts, including compaction an
       // extension starts after the turn settled. Hold prompts until it ends.
       let nativeCompacting = false;
+      const appNotes = new AppNoteLedger();
       // Whether T3's extension may hold a prepared summary. Extension commands run even
       // mid-compaction, so clears wait for compaction_end, which clears any summary: the
       // scheduler forgets its copy on every compaction, and a failed one leaves it installed.
@@ -2325,6 +2327,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         const tokenUsage = readUsage ? yield* readTokenUsage(turn, completedAt) : undefined;
         const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
         const status = interrupted ? "interrupted" : failure !== null ? "failed" : "completed";
+        appNotes.settle(status === "completed");
         yield* emit({
           type: "provider_turn.updated",
           driver: PI_PROVIDER,
@@ -3185,6 +3188,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               }
               if (event["type"] === "compaction_end") {
                 nativeCompacting = false;
+                appNotes.forget();
                 if (preparedMayBeInstalled) {
                   yield* handPreparedCompaction(undefined).pipe(
                     Effect.ignore,
@@ -4213,6 +4217,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       const resolvePromptPayload = Effect.fnUntraced(function* (
         text: string,
         attachments: ReadonlyArray<ChatAttachment>,
+        notes: () => AppNotes,
       ) {
         const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
         const message = yield* providerMessageTextWithAttachmentPaths({
@@ -4233,7 +4238,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             });
           }
         }
-        return { message, images };
+        // Pi runs a command only when it opens the prompt, so its notes wait for the next one.
+        const opensWithCommand = message.trimStart().startsWith("/");
+        return { message: opensWithCommand ? message : withAppNotes(notes(), message), images };
       });
 
       const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
@@ -4377,7 +4384,15 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               : parsePiCompactCommand(turnInput.message.text);
             const payload =
               !continuation && compactCommand === null
-                ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
+                ? yield* resolvePromptPayload(
+                    turnInput.message.text,
+                    turnInput.message.attachments,
+                    () =>
+                      appNotes.begin(
+                        state.providerThread.nativeThreadRef?.nativeId ?? "",
+                        turnInput.appContext,
+                      ),
+                  )
                 : null;
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
@@ -4551,6 +4566,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 ? yield* resolvePromptPayload(
                     steerInput.message.text,
                     steerInput.message.attachments,
+                    () => appNotes.steer(steerInput.appContext),
                   )
                 : null;
             // prompt with steer atomically queues or starts; fire-and-forget under the permit avoids dialog deadlocks.
@@ -4869,6 +4885,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                     ProviderAdapter.ProviderAdapterProtocolError
                   >();
                   rollbackBarrier = barrier;
+                  appNotes.forget();
                   return barrier;
                 }),
               ),

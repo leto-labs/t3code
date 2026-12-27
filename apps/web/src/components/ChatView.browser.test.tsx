@@ -1,3 +1,5 @@
+import { useDiffPanelStore } from "~/diffPanelStore";
+import type { StageSnapshot, StageSyncInput } from "@t3tools/contracts/stage";
 import {
   scopeProjectRef,
   scopeThreadRef,
@@ -569,6 +571,95 @@ it.each(["new", "existing"] as const)(
     launch.release();
   },
 );
+
+it("shows an agent's Stage panes, folding the overflow into tabs on a phone", async () => {
+  const thread = threadWithHistory("thread-shared-stage", 1);
+  using _environment = installFakeEnvironment([thread]);
+  const stage: StageSnapshot = {
+    threadId: thread.id,
+    revision: 4,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    layout: "split",
+    activePane: 3,
+    panes: ([1, 2, 3] as const).map((paneIndex) => {
+      const artifactId = `page-${paneIndex}`;
+      const id = `html:${artifactId}`;
+      return {
+        paneIndex,
+        activeItemId: id,
+        items: [{ id, kind: "html", artifactId, title: `Stage page ${paneIndex}` }],
+      };
+    }),
+    selection: null,
+  };
+  using _stage = answerRpc(WS_METHODS.subscribeStage, () => Stream.succeed(stage));
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1650, 900);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect
+    .element(screen.getByRole("button", { name: "Stage page 3", exact: true }))
+    .toBeVisible();
+  expect(document.querySelectorAll("[data-stage-pane-split] > section")).toHaveLength(3);
+  await page.viewport(1280, 900);
+  await vi.waitFor(() =>
+    expect(document.querySelectorAll("[data-stage-pane-split] > section")).toHaveLength(2),
+  );
+  await page.viewport(650, 860);
+  await expect.element(screen.getByRole("dialog", { name: "Workspace panel" })).toBeVisible();
+  expect(document.querySelectorAll("[data-stage-pane-split] > section")).toHaveLength(1);
+  await expect
+    .element(screen.getByRole("button", { name: "Stage page 1", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Stage page 3", exact: true }))
+    .toBeVisible();
+});
+
+it("keeps a plain Stage diff unscoped when switching back to its tab", async () => {
+  const thread = threadWithHistory("thread-stage-diff-tab", 1);
+  using _environment = installFakeEnvironment([thread]);
+  const stage: StageSnapshot = {
+    threadId: thread.id,
+    revision: 1,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    layout: "split",
+    activePane: 1,
+    panes: [
+      {
+        paneIndex: 1,
+        activeItemId: "html:diagram",
+        items: [
+          { id: "diff", kind: "diff" },
+          { id: "html:diagram", kind: "html", artifactId: "diagram", title: "Diagram" },
+        ],
+      },
+    ],
+    selection: null,
+  };
+  using _stage = answerRpc(WS_METHODS.subscribeStage, () => Stream.succeed(stage));
+  const sync = vi.fn((input: StageSyncInput) =>
+    Effect.succeed({
+      ...stage,
+      revision: 2,
+      panes: input.panes ?? stage.panes,
+    }),
+  );
+  using _sync = answerRpc(WS_METHODS.stageSync, sync);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(screen.getByRole("button", { name: "Diagram", exact: true })).toBeVisible();
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  act(() => useDiffPanelStore.getState().selectTurn(ref, RunId.make("local-turn")));
+  await screen.getByRole("button", { name: "Diff", exact: true }).click();
+
+  await vi.waitFor(() => {
+    const pane = sync.mock.lastCall?.[0].panes?.[0];
+    expect(pane?.activeItemId).toBe("diff");
+    expect(pane?.items.find(({ id }) => id === "diff")).toEqual({ id: "diff", kind: "diff" });
+  });
+});
 
 it("a file picked after the phone composer collapses still attaches", async () => {
   const thread = threadWithHistory("thread-40993", 1);

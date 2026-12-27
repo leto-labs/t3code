@@ -79,9 +79,14 @@ export function usePreviewPanelInlineSize(
 }
 
 function getPreviewPanelMaxWidth(viewportWidth: number, containerWidth?: number): number {
-  const fractionCap = Math.floor(viewportWidth * PREVIEW_PANEL_MAX_WIDTH_FRACTION);
+  const ultrawide = viewportWidth >= 1600;
+  const fractionCap = Math.floor(
+    viewportWidth * (ultrawide ? 0.82 : PREVIEW_PANEL_MAX_WIDTH_FRACTION),
+  );
   const containerCap =
-    containerWidth === undefined ? Infinity : Math.floor(containerWidth) - SIBLING_COLUMN_MIN_WIDTH;
+    containerWidth === undefined
+      ? Infinity
+      : Math.floor(containerWidth) - (ultrawide ? 320 : SIBLING_COLUMN_MIN_WIDTH);
   // Keep max >= min; an inverted clamp would overwrite the saved width on drag end.
   return Math.max(PREVIEW_PANEL_MIN_WIDTH, Math.min(fractionCap, containerCap));
 }

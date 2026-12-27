@@ -859,6 +859,42 @@ describe("CopilotAdapter", () => {
       ),
     );
 
+    it.effect(
+      "tells the agent what the app shows, once, and keeps the user's words on display",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const sent: Array<CopilotMessageOptions> = [];
+            const { copilot, thread } = yield* open({
+              onSend: (session, message) => {
+                sent.push(message);
+                if (sent.length === 1) session.reply(message, "ok");
+                else session.readPrompt(message);
+              },
+            });
+            const diff = { key: "t3_stage", text: "Pane 1: the diff" };
+            const file = { key: "t3_stage", text: "Pane 1: a.ts" };
+            yield* (yield* thread.startTurn("Fix it", { appContext: [diff] })).awaitTerminal();
+            const second = yield* thread.startTurn("And test it", { appContext: [diff] });
+            yield* second.steer("Only this one", { appContext: [file] });
+            copilot.session.say("Done");
+            copilot.session.idle();
+            yield* second.awaitTerminal();
+            assert.deepEqual(
+              sent.map(({ prompt, displayPrompt }) => [prompt, displayPrompt]),
+              [
+                ["<external_t3_stage>Pane 1: the diff</external_t3_stage>\n\nFix it", "Fix it"],
+                ["And test it", undefined],
+                [
+                  "<external_t3_stage>Pane 1: a.ts</external_t3_stage>\n\nOnly this one",
+                  "Only this one",
+                ],
+              ],
+            );
+          }),
+        ),
+    );
+
     it.effect("sends a mentioned skill's instructions with the prompt", () =>
       Effect.scoped(
         Effect.gen(function* () {

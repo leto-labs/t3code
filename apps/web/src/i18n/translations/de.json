@@ -349,6 +349,10 @@
   "0d15945149507ad6": [["count", "plural", { "one": ["Versucht, eine Vorschau für ", ["count"], " HTML-Seite anzuzeigen"], "other": ["Versucht, eine Vorschau für ", ["count"], " HTML-Seiten anzuzeigen"] }]],
   "610a9e5faa8b697b": [["count", "plural", { "one": [["count"], " HTML-Seite gerendert"], "other": [["count"], " HTML-Seiten gerendert"] }]],
   "d3a26798256de86d": [["count", "plural", { "one": ["Versucht, ", ["count"], " HTML-Seite zu rendern"], "other": ["Versucht, ", ["count"], " HTML-Seiten zu rendern"] }]],
+  "6ddfbc5bad8b37c7": [["count", "plural", { "one": ["Stage ", ["count"], "-mal geändert"], "other": ["Stage ", ["count"], "-mal geändert"] }]],
+  "f200311dec130fc5": [["count", "plural", { "one": ["Versucht, die Stage ", ["count"], "-mal zu ändern"], "other": ["Versucht, die Stage ", ["count"], "-mal zu ändern"] }]],
+  "9878ee867a6031f3": [["count", "plural", { "one": ["Stage ", ["count"], "-mal gelesen"], "other": ["Stage ", ["count"], "-mal gelesen"] }]],
+  "a771f0261ca8e7d5": [["count", "plural", { "one": ["Versucht, die Stage ", ["count"], "-mal zu lesen"], "other": ["Versucht, die Stage ", ["count"], "-mal zu lesen"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": [["count"], " Nachricht gesendet"], "other": [["count"], " Nachrichten gesendet"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Versucht, ", ["count"], " Nachricht zu senden"], "other": ["Versucht, ", ["count"], " Nachrichten zu senden"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Threads ", ["count"], "-mal aufgelistet"], "other": ["Threads ", ["count"], "-mal aufgelistet"] }]],
@@ -2341,6 +2345,22 @@
       }
     ]
   ],
+  "333433a9d78d249c": [
+    [
+      "status",
+      "select",
+      { "completed": "Etwas auf der Stage gezeigt", "declined": "Anzeigen auf der Stage abgelehnt", "failed": "Etwas konnte nicht auf der Stage gezeigt werden", "inProgress": "Etwas wird auf der Stage gezeigt", "other": "Etwas wird auf der Stage gezeigt", "stopped": "Anzeigen auf der Stage abgebrochen" }
+    ]
+  ],
+  "cb197fb6d57b3b22": [["status", "select", { "completed": "Stage angeordnet", "declined": "Anordnen der Stage abgelehnt", "failed": "Stage konnte nicht angeordnet werden", "inProgress": "Stage wird angeordnet", "other": "Stage wird angeordnet", "stopped": "Anordnen der Stage abgebrochen" }]],
+  "0731381700c575e7": [
+    [
+      "status",
+      "select",
+      { "completed": "Teil der Stage geschlossen", "declined": "Schließen eines Teils der Stage abgelehnt", "failed": "Teil der Stage konnte nicht geschlossen werden", "inProgress": "Teil der Stage wird geschlossen", "other": "Teil der Stage wird geschlossen", "stopped": "Schließen eines Teils der Stage abgebrochen" }
+    ]
+  ],
+  "4a0da3e8c61e3589": [["status", "select", { "completed": "Stage gelesen", "declined": "Lesen der Stage abgelehnt", "failed": "Stage konnte nicht gelesen werden", "inProgress": "Stage wird gelesen", "other": "Stage wird gelesen", "stopped": "Lesen der Stage abgebrochen" }]],
   "2a97245638df3df5": [
     ["status", "select", { "completed": "HTML-Seite gerendert", "declined": "Rendern einer HTML-Seite abgelehnt", "failed": "HTML-Seite konnte nicht gerendert werden", "inProgress": "HTML-Seite wird gerendert", "other": "HTML-Seite wird gerendert", "stopped": "Rendern einer HTML-Seite abgebrochen" }]
   ],
@@ -3722,6 +3742,7 @@
   "1764defd1d3b1deb": "Gerät",
   "c3117cc485d775d5": "Einen iOS-Simulator oder Android-Emulator ansehen.",
   "e00d3a5841d2ccdc": "Stelle eine Nebenfrage, während dieser Thread weiterarbeitet.",
+  "46295aba6cd0ccc2": "HTML-Seite",
   "39727ba5f67a4a40": ["Thread auf ", ["label"]],
   "f95dc5670367329e": "Genehmigung nötig",
   "89d8a5ccb300286d": "Eingabe nötig",
@@ -4643,6 +4664,7 @@
   "cf29d70fe35f9529": "Auch Repositorys zurücksetzen",
   "95021203628e2378": "Auch Dateien zurücksetzen",
   "c1c9ebabaa960f8c": "Zurücksetzen und Änderungen behalten",
+  "d60365a18b455a3f": "Tab in einen neuen Bühnenbereich verschieben",
   "a1aa5adb2216d8b8": ["Genehmigung von ", ["title"]],
   "a78c8455ab1af621": "Die Genehmigungsentscheidung konnte nicht übermittelt werden.",
   "3c3c80c2618f768d": ["Genehmigung nötig für ", { "i": 1, "v": "v" }],
@@ -5070,6 +5092,7 @@
   "c8931991393ed6ef": ["Rechtes Panel umschalten (", ["shortcut"], ")"],
   "b2ee4206eda4da66": "Rechtes Panel umschalten",
   "43d344f85cc9b2ba": "Rechtes Panel ist nicht verfügbar",
+  "7f3e5dff6c93e8de": "Chat anzeigen",
   "38e8614f6df6aa4e": "Panelgröße wiederherstellen",
   "c49793ad30124210": "Panel maximieren",
   "624adfca6a962529": ["Panelgröße wiederherstellen (", ["shortcut"], ")"],
@@ -5193,6 +5216,7 @@
   "23fefe40b683dceb": "Barrierefreiheitsdaten",
   "6bf2a0fd092728b2": "Strukturierte Barrierefreiheitselemente wurden einbezogen, haben aber keine lesbaren Namen oder Werte.",
   "2b3277dfb1df94a4": "Die App oder das Aufnahme-Backend hat keine verifizierten Barrierefreiheitsdaten geliefert.",
+  "3c2fc751f02c2645": "Bühnenbereiche skalieren",
   "89052811c1c99cf6": "inaktiv",
   "912e2ec7f0916961": "ausstehend",
   "ee09132fd00f7052": "läuft",

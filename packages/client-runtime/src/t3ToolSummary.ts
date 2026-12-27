@@ -1136,6 +1136,52 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "stage-change": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Changed the Stage ${{ count }} time`,
+                other: part`Changed the Stage ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to change the Stage ${{ count }} time`,
+                other: part`Tried to change the Stage ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "stage-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Read the Stage ${{ count }} time`,
+                other: part`Read the Stage ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to read the Stage ${{ count }} time`,
+                other: part`Tried to read the Stage ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "send-to-user": {
       const count = selected.length;
       label = done

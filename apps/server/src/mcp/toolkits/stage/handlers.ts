@@ -1,0 +1,106 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { StageSnapshot } from "@t3tools/contracts/stage";
+import * as Effect from "effect/Effect";
+
+import * as StageService from "../../../stage/StageService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import { StageToolkit } from "./tools.ts";
+
+const summarize = ({ layout, activePane, panes }: StageSnapshot) => ({
+  layout,
+  activePane,
+  panes: panes.map(({ paneIndex, activeItemId, items }) => ({
+    pane: paneIndex,
+    active: activeItemId,
+    items: items.map(({ id }) => id),
+  })),
+});
+
+const invalid = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+/** Runs on the caller's own Stage, which has pushed the change to clients once this returns. */
+const change = Effect.fn("StageToolkit.change")(
+  function* (
+    tool: string,
+    run: (
+      stage: StageService.StageService["Service"],
+      threadId: StageSnapshot["threadId"],
+    ) => Effect.Effect<StageSnapshot, StageService.StageError | OrchestratorMcpFailure>,
+  ) {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const { thread } = yield* McpInvocationContext.requireThreadScope(scope, tool);
+    const stage = yield* StageService.StageService;
+    return summarize(yield* run(stage, thread.threadId));
+  },
+  Effect.mapError((error) =>
+    error._tag === "OrchestratorMcpFailure"
+      ? error
+      : new OrchestratorMcpFailure({
+          code:
+            error._tag === "StageThreadNotFoundError"
+              ? "thread_not_found"
+              : error._tag === "StageThreadReadError"
+                ? "orchestration_error"
+                : "invalid_request",
+          message: error.message,
+        }),
+  ),
+);
+
+export const layer = McpToolAccess.toLayer(StageToolkit, {
+  t3_stage_show: McpToolAccess.actsAsCaller(
+    ({ kind, path, startLine, endLine, label, turnId, artifactId, title, pane, layout }) =>
+      change("t3_stage_show", (stage, threadId) => {
+        const where = { pane, layout };
+        switch (kind) {
+          case "file":
+            return path === undefined
+              ? Effect.fail(invalid("A file needs a `path`."))
+              : stage.show(threadId, { kind, path, startLine, endLine, label, title, ...where });
+          case "diff":
+            return stage.show(threadId, { kind, path, turnId, ...where });
+          case "html":
+            return artifactId === undefined
+              ? Effect.fail(invalid("An html page needs the `artifactId` html_render returned."))
+              : stage.show(threadId, { kind, artifactId, title, ...where });
+        }
+      }),
+  ),
+  t3_stage_layout: McpToolAccess.actsAsCaller(({ layout, pane, swapPanes }) =>
+    change("t3_stage_layout", (stage, threadId) => {
+      const [first, second] = swapPanes ?? [];
+      return layout === undefined && pane === undefined && first === undefined
+        ? Effect.fail(invalid("Give `layout`, `pane`, or `swapPanes`."))
+        : stage.setLayout(threadId, {
+            layout,
+            activePane: pane,
+            ...(first === undefined || second === undefined ? {} : { swapPanes: [first, second] }),
+          });
+    }),
+  ),
+  t3_stage_close: McpToolAccess.actsAsCaller(({ pane, path, all }) =>
+    change("t3_stage_close", (stage, threadId) => {
+      // Some models send `all: false` along with what they mean.
+      const targets = [
+        ...(pane === undefined ? [] : [{ paneIndex: pane }]),
+        ...(path === undefined ? [] : [{ path }]),
+        ...(all === true ? [{ all }] : []),
+      ];
+      const [target] = targets;
+      return target === undefined || targets.length > 1
+        ? Effect.fail(invalid("Give exactly one of `pane`, `path`, or `all: true`."))
+        : stage.close(threadId, target);
+    }),
+  ),
+  t3_stage_read: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_stage_read");
+      const stage = yield* StageService.StageService;
+      const { layout, activePane, panes, selection } = yield* stage.get(thread.threadId);
+      return { layout, activePane, panes, selection };
+    }),
+  ),
+});

@@ -103,7 +103,7 @@ import {
   unseenAppNotes,
   type AppNotes,
   type DeliveredAppNotes,
-} from "./appNotes.ts";
+} from "@t3tools/provider-core/server/appNotes";
 import { openCodeCommandFailed, openCodeToolOutput, openCodeToolTurnItem } from "./toolItems.ts";
 
 export const OPENCODE_PROVIDER = ProviderDriverKind.make("opencode");

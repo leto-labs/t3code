@@ -1958,6 +1958,74 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Show\nShowing\nShowed\nsomething on the Stage",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Showing something on the Stage",
+            completed: "Showed something on the Stage",
+            failed: "Failed to show something on the Stage",
+            declined: "Declined to show something on the Stage",
+            stopped: "Stopped showing something on the Stage",
+            other: "Showing something on the Stage",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Arrange\nArranging\nArranged\nthe Stage",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Arranging the Stage",
+            completed: "Arranged the Stage",
+            failed: "Failed to arrange the Stage",
+            declined: "Declined to arrange the Stage",
+            stopped: "Stopped arranging the Stage",
+            other: "Arranging the Stage",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Close\nClosing\nClosed\npart of the Stage",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Closing part of the Stage",
+            completed: "Closed part of the Stage",
+            failed: "Failed to close part of the Stage",
+            declined: "Declined to close part of the Stage",
+            stopped: "Stopped closing part of the Stage",
+            other: "Closing part of the Stage",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Read\nReading\nRead\nthe Stage",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Reading the Stage",
+            completed: "Read the Stage",
+            failed: "Failed to read the Stage",
+            declined: "Declined to read the Stage",
+            stopped: "Stopped reading the Stage",
+            other: "Reading the Stage",
+          },
+        )}`,
+    },
+  ],
+  [
     "Render\nRendering\nRendered\nan HTML page",
     {
       detail: ({ status }: { status: string }) =>

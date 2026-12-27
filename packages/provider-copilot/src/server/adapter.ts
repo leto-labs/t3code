@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { parseElicitationForm } from "@t3tools/provider-acp/server/elicitationForm";
+import { AppNoteLedger, withAppNotes, type AppNotes } from "@t3tools/provider-core/server/appNotes";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import {
   makeProviderFailure,
@@ -289,6 +290,7 @@ interface ThreadState {
   /** Work T3 gave up on is still winding down; its output belongs to no run. */
   discarding: "reply" | "reply-and-idle" | null;
   readonly droppedSteers: Set<string>;
+  readonly appNotes: AppNoteLedger;
   readonly agents: Map<string, CopilotSubagent>;
   /** Copilot can give a finished agent more work under the same id. */
   readonly finishedAgents: Map<string, CopilotSubagent>;
@@ -929,6 +931,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         failure?: OrchestrationV2ProviderFailure,
       ) {
         if (state.turn !== turn) return;
+        state.appNotes.settle(status === "completed");
         yield* cancelTurnRequests(turn);
         if (status !== "completed") {
           yield* settleAgents(state, "interrupted", turn.lane, turn.preserveBackgroundAgents);
@@ -1544,6 +1547,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             if (compaction === undefined) return;
             turn.compaction = undefined;
             const { success, outcome } = event.data;
+            if (success) state.appNotes.forget();
             return yield* projection.emitCompaction(
               turn.lane,
               compaction,
@@ -2488,6 +2492,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             wake: null,
             discarding: null,
             droppedSteers: new Set(),
+            appNotes: new AppNoteLedger(),
             agents: new Map(),
             finishedAgents: new Map(),
             agentTurns: new Map(),
@@ -2541,6 +2546,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
       const resolveMessage = Effect.fnUntraced(function* (
         session: CopilotSessionHandle,
         message: ProviderAdapter.ProviderAdapterTurnMessage,
+        notes: AppNotes,
       ) {
         const text = yield* expandCommands(session, message.text);
         const prompt = yield* providerMessageTextWithAttachmentPaths({
@@ -2562,9 +2568,12 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         if (prompt.trim().length === 0) {
           return yield* protocolError("A GitHub Copilot turn needs text or attachments");
         }
+        // Copilot's own history shows what the user wrote.
+        const displayPrompt =
+          text !== message.text ? message.text : notes.length > 0 ? prompt : undefined;
         return {
-          prompt,
-          ...(text === message.text ? {} : { displayPrompt: message.text }),
+          prompt: withAppNotes(notes, prompt),
+          ...(displayPrompt === undefined ? {} : { displayPrompt }),
           ...(attachments.length === 0 ? {} : { attachments }),
         } satisfies CopilotMessageOptions;
       });
@@ -2600,6 +2609,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             : yield* resolveMessage(
                 session,
                 turnInput.resume === true ? { ...message, text: RESUME_PROMPT } : message,
+                state.appNotes.begin(state.nativeId, turnInput.appContext),
               );
         const { wake } = state;
         // Only stored events can be rewound to, so an ephemeral one cannot name the turn.
@@ -2924,6 +2934,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 const turn = state?.turn;
                 const session = state?.session;
                 if (
+                  state === undefined ||
                   turn == null ||
                   session == null ||
                   turn.providerTurnId !== steer.providerTurnId ||
@@ -2939,7 +2950,11 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                   });
                 }
                 const { messageId } = steer.message;
-                const prompt = yield* resolveMessage(session, steer.message);
+                const prompt = yield* resolveMessage(
+                  session,
+                  steer.message,
+                  state.appNotes.steer(steer.appContext),
+                );
                 turn.unreadSteers.add(messageId);
                 yield* copilotCall("session.steer", () =>
                   session.send({ ...prompt, mode: "immediate", clientTurnId: messageId }),
@@ -3204,6 +3219,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                             : target.providerTurn,
                         );
                   if (eventId !== undefined) {
+                    state.appNotes.forget();
                     yield* copilotCall("history.truncate", () => session.truncate(eventId));
                   }
                 }

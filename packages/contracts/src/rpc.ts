@@ -540,10 +540,13 @@ import {
   SourceControlSignInPrompt,
   SourceControlSignInResult,
 } from "./sourceControl.ts";
+import { StageRpcError, StageSnapshot, StageSyncInput, StageThreadInput } from "./stage.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
+  stageGet: "stage.get",
+  stageSync: "stage.sync",
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -814,6 +817,7 @@ export const WS_METHODS = {
   subscribeVcsBranch: "subscribeVcsBranch",
   vcsRefreshBranch: "vcs.refreshBranch",
   subscribeWorktreeSetup: "subscribeWorktreeSetup",
+  subscribeStage: "subscribeStage",
   worktreeSetupCancel: "worktreeSetup.cancel",
   subscribeTerminalMetadata: "subscribeTerminalMetadata",
   subscribePreviewEvents: "subscribePreviewEvents",
@@ -2100,6 +2104,25 @@ const WsVcsRefreshBranchRpc = Rpc.make(WS_METHODS.vcsRefreshBranch, {
   error: Schema.Union([GitManagerServiceError, EnvironmentAuthorizationError]),
 });
 
+const StageRpcFailure = Schema.Union([StageRpcError, EnvironmentAuthorizationError]);
+const WsStageGetRpc = Rpc.make(WS_METHODS.stageGet, {
+  payload: StageThreadInput,
+  success: StageSnapshot,
+  error: EnvironmentAuthorizationError,
+});
+/** Starts with the current snapshot, then sends every change. */
+const WsSubscribeStageRpc = Rpc.make(WS_METHODS.subscribeStage, {
+  payload: StageThreadInput,
+  success: StageSnapshot,
+  stream: true,
+  error: EnvironmentAuthorizationError,
+});
+const WsStageSyncRpc = Rpc.make(WS_METHODS.stageSync, {
+  payload: StageSyncInput,
+  success: StageSnapshot,
+  error: StageRpcFailure,
+});
+
 const WsSubscribeVcsStatusRpc = Rpc.make(WS_METHODS.subscribeVcsStatus, {
   payload: VcsStatusSubscriptionInput,
   success: VcsStatusStreamEvent,
@@ -3016,6 +3039,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpGatewaySignInStartRpc,
   WsMcpGatewaySignInCompleteRpc,
   WsMcpGatewaySignOutRpc,
+  WsStageGetRpc,
+  WsStageSyncRpc,
+  WsSubscribeStageRpc,
   WsSubscribeVcsStatusRpc,
   WsSubscribeVcsBranchRpc,
   WsVcsRefreshBranchRpc,

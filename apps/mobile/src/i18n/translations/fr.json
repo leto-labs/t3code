@@ -3388,6 +3388,10 @@
   "0d15945149507ad6": [["count", "plural", { "one": ["Tentative d’aperçu de ", ["count"], " page HTML"], "other": ["Tentative d’aperçu de ", ["count"], " pages HTML"] }]],
   "610a9e5faa8b697b": [["count", "plural", { "one": [["count"], " page HTML rendue"], "other": [["count"], " pages HTML rendues"] }]],
   "d3a26798256de86d": [["count", "plural", { "one": ["Tentative de rendu de ", ["count"], " page HTML"], "other": ["Tentative de rendu de ", ["count"], " pages HTML"] }]],
+  "6ddfbc5bad8b37c7": [["count", "plural", { "one": ["Stage modifié ", ["count"], " fois"], "other": ["Stage modifié ", ["count"], " fois"] }]],
+  "f200311dec130fc5": [["count", "plural", { "one": ["Tentative de modifier le Stage ", ["count"], " fois"], "other": ["Tentative de modifier le Stage ", ["count"], " fois"] }]],
+  "9878ee867a6031f3": [["count", "plural", { "one": ["Stage lu ", ["count"], " fois"], "other": ["Stage lu ", ["count"], " fois"] }]],
+  "a771f0261ca8e7d5": [["count", "plural", { "one": ["Tentative de lire le Stage ", ["count"], " fois"], "other": ["Tentative de lire le Stage ", ["count"], " fois"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": [["count"], " message envoyé"], "other": [["count"], " messages envoyés"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Tentative d’envoi de ", ["count"], " message"], "other": ["Tentative d’envoi de ", ["count"], " messages"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Fils listés ", ["count"], " fois"], "other": ["Fils listés ", ["count"], " fois"] }]],
@@ -5305,6 +5309,29 @@
   "e94470fd5a59f0d7": [
     ["status", "select", { "completed": "Aperçu d’une page HTML affiché", "declined": "Refus de prévisualiser une page HTML", "failed": "Impossible de prévisualiser une page HTML", "inProgress": "Aperçu d’une page HTML", "other": "Aperçu d’une page HTML", "stopped": "Arrêt de l’aperçu d’une page HTML" }]
   ],
+  "333433a9d78d249c": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Élément affiché sur le Stage",
+        "declined": "Refus d’afficher un élément sur le Stage",
+        "failed": "Impossible d’afficher un élément sur le Stage",
+        "inProgress": "Affichage d’un élément sur le Stage",
+        "other": "Affichage d’un élément sur le Stage",
+        "stopped": "Arrêt de l’affichage d’un élément sur le Stage"
+      }
+    ]
+  ],
+  "cb197fb6d57b3b22": [["status", "select", { "completed": "Stage organisé", "declined": "Refus d’organiser le Stage", "failed": "Impossible d’organiser le Stage", "inProgress": "Organisation du Stage", "other": "Organisation du Stage", "stopped": "Arrêt de l’organisation du Stage" }]],
+  "0731381700c575e7": [
+    [
+      "status",
+      "select",
+      { "completed": "Partie du Stage fermée", "declined": "Refus de fermer une partie du Stage", "failed": "Impossible de fermer une partie du Stage", "inProgress": "Fermeture d’une partie du Stage", "other": "Fermeture d’une partie du Stage", "stopped": "Arrêt de la fermeture d’une partie du Stage" }
+    ]
+  ],
+  "4a0da3e8c61e3589": [["status", "select", { "completed": "Stage lu", "declined": "Refus de lire le Stage", "failed": "Impossible de lire le Stage", "inProgress": "Lecture du Stage", "other": "Lecture du Stage", "stopped": "Arrêt de la lecture du Stage" }]],
   "2a97245638df3df5": [["status", "select", { "completed": "Page HTML rendue", "declined": "Refus de rendre une page HTML", "failed": "Impossible de rendre une page HTML", "inProgress": "Rendu d’une page HTML", "other": "Rendu d’une page HTML", "stopped": "Arrêt du rendu d’une page HTML" }]],
   "cee760b7b971a842": [["status", "select", { "completed": "Message envoyé", "declined": "Refus d’envoyer un message", "failed": "Impossible d’envoyer un message", "inProgress": "Envoi d’un message", "other": "Envoi d’un message", "stopped": "Arrêt de l’envoi d’un message" }]],
   "e9425ec49c42b470": "Réflexion",
@@ -7129,6 +7156,13 @@
   "fb66d39aaa1fec32": ["Ouvrir la discussion annexe ", ["title"], ", approbation requise"],
   "3ed6c4abd72e6b31": ["Ouvrir la discussion annexe ", ["title"], ", réponse requise"],
   "0393de22f4c75ab3": "Discussions annexes",
+  "c126bfbec487e70b": "Chargement du fichier…",
+  "46295aba6cd0ccc2": "Page HTML",
+  "9418257628645b8a": "Page HTML indisponible",
+  "c9f20d99449c7346": "Chargement de la page HTML…",
+  "40fbe6a49d8e0c2b": "Différences",
+  "36eb03dbe62fb67f": "Ouvrir la scène",
+  "667be825b872299d": "Scène",
   "7f2677966de2725a": ["Workflow ", ["label"], ", ", ["status"]],
   "f59949f88261d67a": "Réduit le workflow",
   "b176915355b94aa1": "Ouvre la phase actuelle",

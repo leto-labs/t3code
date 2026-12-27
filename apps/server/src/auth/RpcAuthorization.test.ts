@@ -117,6 +117,13 @@ describe("RPC authorization scopes", () => {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
   });
+
+  it("lets read-only clients watch a thread's Stage but not change it", () => {
+    for (const method of [WS_METHODS.stageGet, WS_METHODS.subscribeStage]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
+    expect(requiredScopeForRpcMethod(WS_METHODS.stageSync)).toBe(AuthOrchestrationOperateScope);
+  });
 });
 
 it("requires operate permission for host retry while preserving read-only listing", () => {

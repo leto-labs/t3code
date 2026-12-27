@@ -349,6 +349,10 @@
   "0d15945149507ad6": [["count", "plural", { "one": ["Tentative d’aperçu de ", ["count"], " page HTML"], "other": ["Tentative d’aperçu de ", ["count"], " pages HTML"] }]],
   "610a9e5faa8b697b": [["count", "plural", { "one": [["count"], " page HTML rendue"], "other": [["count"], " pages HTML rendues"] }]],
   "d3a26798256de86d": [["count", "plural", { "one": ["Tentative de rendu de ", ["count"], " page HTML"], "other": ["Tentative de rendu de ", ["count"], " pages HTML"] }]],
+  "6ddfbc5bad8b37c7": [["count", "plural", { "one": ["Stage modifié ", ["count"], " fois"], "other": ["Stage modifié ", ["count"], " fois"] }]],
+  "f200311dec130fc5": [["count", "plural", { "one": ["Tentative de modifier le Stage ", ["count"], " fois"], "other": ["Tentative de modifier le Stage ", ["count"], " fois"] }]],
+  "9878ee867a6031f3": [["count", "plural", { "one": ["Stage lu ", ["count"], " fois"], "other": ["Stage lu ", ["count"], " fois"] }]],
+  "a771f0261ca8e7d5": [["count", "plural", { "one": ["Tentative de lire le Stage ", ["count"], " fois"], "other": ["Tentative de lire le Stage ", ["count"], " fois"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": [["count"], " message envoyé"], "other": [["count"], " messages envoyés"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Tentative d’envoi de ", ["count"], " message"], "other": ["Tentative d’envoi de ", ["count"], " messages"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Fils listés ", ["count"], " fois"], "other": ["Fils listés ", ["count"], " fois"] }]],
@@ -2257,6 +2261,29 @@
   "e94470fd5a59f0d7": [
     ["status", "select", { "completed": "Aperçu d’une page HTML affiché", "declined": "Refus de prévisualiser une page HTML", "failed": "Impossible de prévisualiser une page HTML", "inProgress": "Aperçu d’une page HTML", "other": "Aperçu d’une page HTML", "stopped": "Arrêt de l’aperçu d’une page HTML" }]
   ],
+  "333433a9d78d249c": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Élément affiché sur le Stage",
+        "declined": "Refus d’afficher un élément sur le Stage",
+        "failed": "Impossible d’afficher un élément sur le Stage",
+        "inProgress": "Affichage d’un élément sur le Stage",
+        "other": "Affichage d’un élément sur le Stage",
+        "stopped": "Arrêt de l’affichage d’un élément sur le Stage"
+      }
+    ]
+  ],
+  "cb197fb6d57b3b22": [["status", "select", { "completed": "Stage organisé", "declined": "Refus d’organiser le Stage", "failed": "Impossible d’organiser le Stage", "inProgress": "Organisation du Stage", "other": "Organisation du Stage", "stopped": "Arrêt de l’organisation du Stage" }]],
+  "0731381700c575e7": [
+    [
+      "status",
+      "select",
+      { "completed": "Partie du Stage fermée", "declined": "Refus de fermer une partie du Stage", "failed": "Impossible de fermer une partie du Stage", "inProgress": "Fermeture d’une partie du Stage", "other": "Fermeture d’une partie du Stage", "stopped": "Arrêt de la fermeture d’une partie du Stage" }
+    ]
+  ],
+  "4a0da3e8c61e3589": [["status", "select", { "completed": "Stage lu", "declined": "Refus de lire le Stage", "failed": "Impossible de lire le Stage", "inProgress": "Lecture du Stage", "other": "Lecture du Stage", "stopped": "Arrêt de la lecture du Stage" }]],
   "2a97245638df3df5": [["status", "select", { "completed": "Page HTML rendue", "declined": "Refus de rendre une page HTML", "failed": "Impossible de rendre une page HTML", "inProgress": "Rendu d’une page HTML", "other": "Rendu d’une page HTML", "stopped": "Arrêt du rendu d’une page HTML" }]],
   "cee760b7b971a842": [["status", "select", { "completed": "Message envoyé", "declined": "Refus d’envoyer un message", "failed": "Impossible d’envoyer un message", "inProgress": "Envoi d’un message", "other": "Envoi d’un message", "stopped": "Arrêt de l’envoi d’un message" }]],
   "946012c2d263ccd3": "Réflexion",
@@ -3580,6 +3607,7 @@
   "1764defd1d3b1deb": "Appareil",
   "c3117cc485d775d5": "Regardez un simulateur iOS ou un émulateur Android.",
   "e00d3a5841d2ccdc": "Posez une question annexe pendant que ce fil continue de travailler.",
+  "46295aba6cd0ccc2": "Page HTML",
   "39727ba5f67a4a40": ["Fil sur ", ["label"]],
   "f95dc5670367329e": "approbation requise",
   "89d8a5ccb300286d": "réponse requise",
@@ -4504,6 +4532,7 @@
   "cf29d70fe35f9529": "Annuler aussi les dépôts",
   "95021203628e2378": "Annuler aussi les fichiers",
   "c1c9ebabaa960f8c": "Revenir en arrière en gardant les modifications",
+  "d60365a18b455a3f": "Déplacer l’onglet vers un nouveau volet de la scène",
   "a1aa5adb2216d8b8": ["Approbation de ", ["title"]],
   "a78c8455ab1af621": "Échec de l’envoi de la décision d’approbation.",
   "3c3c80c2618f768d": ["Approbation requise par ", { "i": 1, "v": "v" }],
@@ -4931,6 +4960,7 @@
   "c8931991393ed6ef": ["Afficher/masquer le panneau de droite (", ["shortcut"], ")"],
   "b2ee4206eda4da66": "Afficher/masquer le panneau de droite",
   "43d344f85cc9b2ba": "Le panneau de droite est indisponible",
+  "7f3e5dff6c93e8de": "Afficher le chat",
   "38e8614f6df6aa4e": "Rétablir la taille du panneau",
   "c49793ad30124210": "Agrandir le panneau",
   "624adfca6a962529": ["Rétablir la taille du panneau (", ["shortcut"], ")"],
@@ -5054,6 +5084,7 @@
   "23fefe40b683dceb": "Données d’accessibilité",
   "6bf2a0fd092728b2": "Des éléments d’accessibilité structurés ont été inclus, mais ils n’ont aucun nom ni aucune valeur lisible.",
   "2b3277dfb1df94a4": "L’app ou le backend de capture n’a pas fourni de données d’accessibilité vérifiées.",
+  "3c2fc751f02c2645": "Redimensionner les volets de la scène",
   "89052811c1c99cf6": "inactif",
   "912e2ec7f0916961": "en attente",
   "ee09132fd00f7052": "en cours",

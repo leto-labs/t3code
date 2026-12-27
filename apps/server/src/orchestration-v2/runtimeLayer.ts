@@ -76,6 +76,7 @@ import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import * as StageService from "../stage/StageService.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -174,6 +175,8 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
       DelegateLaunches.layer,
       McpAppModelContext.layer,
       PreviewAgentActivity.layer,
+      // By memoization, the one Stage that MCP tools and clients change.
+      StageService.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
       ThreadViewers.layer,
@@ -204,7 +207,12 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
 
 const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
   Layer.provide(
-    Layer.mergeAll(layerEventSink, McpAppModelContext.layer, layerProviderSessionManagerProvided),
+    Layer.mergeAll(
+      layerEventSink,
+      McpAppModelContext.layer,
+      StageService.layer,
+      layerProviderSessionManagerProvided,
+    ),
   ),
 );
 const layerRuntimeRequestServiceProvided = RuntimeRequestService.layer.pipe(
@@ -415,6 +423,7 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
  */
 export const layerCore = Layer.mergeAll(
   DelegateLaunches.layer,
+  StageService.layer,
   BackgroundCompactionService.layer,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,

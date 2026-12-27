@@ -5,7 +5,7 @@ interface FileEditorDismissalOptions {
   };
   isBlocked: () => boolean;
   isIgnoredTarget?: (event: PointerEvent) => boolean;
-  onDismiss: () => void;
+  onDismiss: (reason: "escape" | "outside") => void;
 }
 
 export function clearFileEditorNativeSelection(root: HTMLElement | null): void {
@@ -23,12 +23,11 @@ export function clearFileEditorNativeSelection(root: HTMLElement | null): void {
   if (node && (root.contains(node) || shadowRoot?.contains(node))) selection.removeAllRanges();
 }
 
-function dismissFileEditorInteraction({
-  root,
-  editor,
-  onDismiss,
-}: Pick<FileEditorDismissalOptions, "root" | "editor" | "onDismiss">): void {
-  onDismiss();
+function dismissFileEditorInteraction(
+  { root, editor, onDismiss }: Pick<FileEditorDismissalOptions, "root" | "editor" | "onDismiss">,
+  reason: "escape" | "outside",
+): void {
+  onDismiss(reason);
   editor.setSelections([]);
 
   const file = root.querySelector<HTMLElement>("diffs-container");
@@ -54,14 +53,14 @@ export function installFileEditorDismissal({
 }: FileEditorDismissalOptions): () => void {
   const handlePointerDown = (event: PointerEvent) => {
     if (isBlocked() || event.composedPath().includes(root) || isIgnoredTarget?.(event)) return;
-    dismissFileEditorInteraction({ root, editor, onDismiss });
+    dismissFileEditorInteraction({ root, editor, onDismiss }, "outside");
   };
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || isBlocked() || !isFileEditorFocused(root)) return;
     event.stopImmediatePropagation();
     if (event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    dismissFileEditorInteraction({ root, editor, onDismiss });
+    dismissFileEditorInteraction({ root, editor, onDismiss }, "escape");
     // The blur leaves focus on the page, where the file dialog hears no keys.
     root.closest<HTMLElement>('[data-slot="dialog-popup"]')?.focus({ preventScroll: true });
   };

@@ -80,6 +80,7 @@ import {
   providerMessageTextWithAttachmentPaths,
   isProviderNativeImageAttachment,
 } from "@t3tools/provider-core/server/attachmentPrompt";
+import { AppNoteLedger, appNotesText, type AppNotes } from "@t3tools/provider-core/server/appNotes";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
@@ -262,6 +263,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       // Only idle host failures can be retried on this runtime.
       let relaunchable = false;
       let nativeSessionId: string | undefined;
+      const appNotes = new AppNoteLedger();
       let thread: OrchestrationV2ProviderThread | undefined;
       let hasT3Mcp = false;
       let hasBrowserTools = false;
@@ -951,6 +953,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       ) {
         if (active !== turn || seenTerminals.has(turn.nativeId)) return;
         seenTerminals.add(turn.nativeId);
+        appNotes.settle(status === "completed");
         const completedAt = yield* DateTime.now;
         for (const item of turn.items.values()) {
           const running = itemStatus(item) === "running";
@@ -1432,6 +1435,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             }
             if (method === "item/started" && MODEL_OUTPUT_KINDS.has(item.kind))
               yield* settleRetries(turn, "completed");
+            if (item.kind === "compaction" && item.status === "completed") appNotes.forget();
             turn.items.set(item.itemId, item);
             turn.dirty.delete(item.itemId);
             yield* publishItem(turn, item);
@@ -1995,6 +1999,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       });
       const prompt = Effect.fnUntraced(function* (
         message: ProviderAdapter.ProviderAdapterTurnMessage,
+        notes: AppNotes,
       ) {
         const parts: SendUserTurnOptions<unknown>["input"] = [];
         const text = yield* providerMessageTextWithAttachmentPaths({
@@ -2018,7 +2023,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             });
           }
         if (!parts.length) return yield* protocolError("Muse needs text or an image");
-        return parts;
+        return notes.length === 0
+          ? parts
+          : [{ type: "text" as const, text: appNotesText(notes) }, ...parts];
       });
       const validateThread = (candidate: OrchestrationV2ProviderThread) =>
         thread !== undefined &&
@@ -2058,7 +2065,13 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           turnInput.message.creationSource === "provider";
         const adopted = continuation ? wake : undefined;
         const effort = continuation ? undefined : yield* selectionEffort(turnInput.modelSelection);
-        const parts = compact || continuation ? [] : yield* prompt(turnInput.message);
+        const parts =
+          compact || continuation
+            ? []
+            : yield* prompt(
+                turnInput.message,
+                appNotes.begin(nativeSessionId ?? "", turnInput.appContext),
+              );
         const targetModel = continuation
           ? undefined
           : yield* resolveModel(turnInput.modelSelection);
@@ -2309,7 +2322,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               turn.compact
             )
               return yield* protocolError("This Muse turn cannot be steered");
-            const parts = yield* prompt(args.message);
+            const parts = yield* prompt(args.message, appNotes.steer(args.appContext));
             const result = yield* request("turn/steer", {
               expectedTurnId: turn.nativeId,
               input: parts,

@@ -3388,6 +3388,10 @@
   "0d15945149507ad6": [["count", "plural", { "one": ["Tentou pré-visualizar ", ["count"], " página HTML"], "other": ["Tentou pré-visualizar ", ["count"], " páginas HTML"] }]],
   "610a9e5faa8b697b": [["count", "plural", { "one": ["Renderizou ", ["count"], " página HTML"], "other": ["Renderizou ", ["count"], " páginas HTML"] }]],
   "d3a26798256de86d": [["count", "plural", { "one": ["Tentou renderizar ", ["count"], " página HTML"], "other": ["Tentou renderizar ", ["count"], " páginas HTML"] }]],
+  "6ddfbc5bad8b37c7": [["count", "plural", { "one": ["Alterou o Stage ", ["count"], " vez"], "other": ["Alterou o Stage ", ["count"], " vezes"] }]],
+  "f200311dec130fc5": [["count", "plural", { "one": ["Tentou alterar o Stage ", ["count"], " vez"], "other": ["Tentou alterar o Stage ", ["count"], " vezes"] }]],
+  "9878ee867a6031f3": [["count", "plural", { "one": ["Leu o Stage ", ["count"], " vez"], "other": ["Leu o Stage ", ["count"], " vezes"] }]],
+  "a771f0261ca8e7d5": [["count", "plural", { "one": ["Tentou ler o Stage ", ["count"], " vez"], "other": ["Tentou ler o Stage ", ["count"], " vezes"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": ["Enviou ", ["count"], " mensagem"], "other": ["Enviou ", ["count"], " mensagens"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Tentou enviar ", ["count"], " mensagem"], "other": ["Tentou enviar ", ["count"], " mensagens"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Listou as threads ", ["count"], " vez"], "other": ["Listou as threads ", ["count"], " vezes"] }]],
@@ -5241,6 +5245,10 @@
       { "completed": "Pré-visualizou uma página HTML", "declined": "Recusou-se a pré-visualizar uma página HTML", "failed": "Falha ao pré-visualizar uma página HTML", "inProgress": "Pré-visualizando uma página HTML", "other": "Pré-visualizando uma página HTML", "stopped": "Parou de pré-visualizar uma página HTML" }
     ]
   ],
+  "333433a9d78d249c": [["status", "select", { "completed": "Mostrou algo no Stage", "declined": "Recusou-se a mostrar algo no Stage", "failed": "Falha ao mostrar algo no Stage", "inProgress": "Mostrando algo no Stage", "other": "Mostrando algo no Stage", "stopped": "Parou de mostrar algo no Stage" }]],
+  "cb197fb6d57b3b22": [["status", "select", { "completed": "Organizou o Stage", "declined": "Recusou-se a organizar o Stage", "failed": "Falha ao organizar o Stage", "inProgress": "Organizando o Stage", "other": "Organizando o Stage", "stopped": "Parou de organizar o Stage" }]],
+  "0731381700c575e7": [["status", "select", { "completed": "Fechou parte do Stage", "declined": "Recusou-se a fechar parte do Stage", "failed": "Falha ao fechar parte do Stage", "inProgress": "Fechando parte do Stage", "other": "Fechando parte do Stage", "stopped": "Parou de fechar parte do Stage" }]],
+  "4a0da3e8c61e3589": [["status", "select", { "completed": "Leu o Stage", "declined": "Recusou-se a ler o Stage", "failed": "Falha ao ler o Stage", "inProgress": "Lendo o Stage", "other": "Lendo o Stage", "stopped": "Parou de ler o Stage" }]],
   "2a97245638df3df5": [
     ["status", "select", { "completed": "Renderizou uma página HTML", "declined": "Recusou-se a renderizar uma página HTML", "failed": "Falha ao renderizar uma página HTML", "inProgress": "Renderizando uma página HTML", "other": "Renderizando uma página HTML", "stopped": "Parou de renderizar uma página HTML" }]
   ],
@@ -7067,6 +7075,13 @@
   "fb66d39aaa1fec32": ["Abrir chat paralelo ", ["title"], ", precisa de aprovação"],
   "3ed6c4abd72e6b31": ["Abrir chat paralelo ", ["title"], ", precisa de resposta"],
   "0393de22f4c75ab3": "Chats paralelos",
+  "c126bfbec487e70b": "Carregando arquivo…",
+  "46295aba6cd0ccc2": "Página HTML",
+  "9418257628645b8a": "Página HTML indisponível",
+  "c9f20d99449c7346": "Carregando página HTML…",
+  "40fbe6a49d8e0c2b": "Alterações",
+  "36eb03dbe62fb67f": "Abrir palco",
+  "667be825b872299d": "Palco",
   "7f2677966de2725a": ["Workflow ", ["label"], ", ", ["status"]],
   "f59949f88261d67a": "Recolhe o workflow",
   "b176915355b94aa1": "Abre a fase atual",

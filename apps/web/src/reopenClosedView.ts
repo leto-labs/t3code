@@ -145,6 +145,14 @@ function reopenPanelTab(
         }
       }
       break;
+    case "html":
+      panels.openStageHtml(ref, surface);
+      break;
+    case "diff":
+      if (surface.stageDiff?.path)
+        panels.openFileDiff(ref, surface.stageDiff.path, surface.stageDiff.turnId);
+      else panels.open(ref, "diff");
+      break;
     case "files": {
       const rootAlreadyExists = selectThreadRightPanelState(
         panels.byThreadKey,

@@ -348,6 +348,10 @@
   "0d15945149507ad6": [["count", "plural", { "other": [["count"], " 件の HTML ページをプレビューしようとしました"] }]],
   "610a9e5faa8b697b": [["count", "plural", { "other": [["count"], " 件の HTML ページをレンダリングしました"] }]],
   "d3a26798256de86d": [["count", "plural", { "other": [["count"], " 件の HTML ページをレンダリングしようとしました"] }]],
+  "6ddfbc5bad8b37c7": [["count", "plural", { "other": ["Stage を ", ["count"], " 回変更しました"] }]],
+  "f200311dec130fc5": [["count", "plural", { "other": ["Stage を ", ["count"], " 回変更しようとしました"] }]],
+  "9878ee867a6031f3": [["count", "plural", { "other": ["Stage を ", ["count"], " 回読み取りました"] }]],
+  "a771f0261ca8e7d5": [["count", "plural", { "other": ["Stage を ", ["count"], " 回読み取ろうとしました"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "other": [["count"], " 件のメッセージを送信しました"] }]],
   "d614e1263207ab30": [["count", "plural", { "other": [["count"], " 件のメッセージを送信しようとしました"] }]],
   "8c1d2bab52241228": [["count", "plural", { "other": ["スレッドを ", ["count"], " 回一覧表示しました"] }]],
@@ -2258,6 +2262,12 @@
       { "completed": "HTML ページをプレビューしました", "declined": "HTML ページのプレビューは拒否されました", "failed": "HTML ページをプレビューできませんでした", "inProgress": "HTML ページをプレビューしています", "other": "HTML ページをプレビューしています", "stopped": "HTML ページのプレビューを中止しました" }
     ]
   ],
+  "333433a9d78d249c": [["status", "select", { "completed": "Stage に表示しました", "declined": "Stage への表示は拒否されました", "failed": "Stage に表示できませんでした", "inProgress": "Stage に表示しています", "other": "Stage に表示しています", "stopped": "Stage への表示を中止しました" }]],
+  "cb197fb6d57b3b22": [["status", "select", { "completed": "Stage を整えました", "declined": "Stage の配置変更は拒否されました", "failed": "Stage を整えられませんでした", "inProgress": "Stage を整えています", "other": "Stage を整えています", "stopped": "Stage の配置変更を中止しました" }]],
+  "0731381700c575e7": [
+    ["status", "select", { "completed": "Stage の一部を閉じました", "declined": "Stage の一部を閉じる操作は拒否されました", "failed": "Stage の一部を閉じられませんでした", "inProgress": "Stage の一部を閉じています", "other": "Stage の一部を閉じています", "stopped": "Stage の一部を閉じる操作を中止しました" }]
+  ],
+  "4a0da3e8c61e3589": [["status", "select", { "completed": "Stage を読み取りました", "declined": "Stage の読み取りは拒否されました", "failed": "Stage を読み取れませんでした", "inProgress": "Stage を読み取っています", "other": "Stage を読み取っています", "stopped": "Stage の読み取りを中止しました" }]],
   "2a97245638df3df5": [
     [
       "status",
@@ -3664,6 +3674,7 @@
   "1764defd1d3b1deb": "デバイス",
   "c3117cc485d775d5": "iOS シミュレーターまたは Android エミュレーターを表示します。",
   "e00d3a5841d2ccdc": "このスレッドの作業を続けたまま、別の質問をします。",
+  "46295aba6cd0ccc2": "HTML ページ",
   "39727ba5f67a4a40": [["label"], " のスレッド"],
   "f95dc5670367329e": "承認が必要",
   "89d8a5ccb300286d": "入力が必要",
@@ -4547,6 +4558,7 @@
   "cf29d70fe35f9529": "リポジトリも元に戻す",
   "95021203628e2378": "ファイルも元に戻す",
   "c1c9ebabaa960f8c": "巻き戻して変更を保持",
+  "d60365a18b455a3f": "タブを新しいステージペインに移動",
   "a1aa5adb2216d8b8": [["title"], " からの承認"],
   "a78c8455ab1af621": "承認の判断を送信できませんでした。",
   "3c3c80c2618f768d": [{ "i": 1, "v": "v" }, " からの承認が必要です"],
@@ -4974,6 +4986,7 @@
   "c8931991393ed6ef": ["右パネルの切り替え (", ["shortcut"], ")"],
   "b2ee4206eda4da66": "右パネルの切り替え",
   "43d344f85cc9b2ba": "右パネルを利用できません",
+  "7f3e5dff6c93e8de": "チャットを表示",
   "38e8614f6df6aa4e": "パネルのサイズを戻す",
   "c49793ad30124210": "パネルを最大化",
   "624adfca6a962529": ["パネルのサイズを戻す (", ["shortcut"], ")"],
@@ -5097,6 +5110,7 @@
   "23fefe40b683dceb": "アクセシビリティデータ",
   "6bf2a0fd092728b2": "構造化されたアクセシビリティ要素は含まれていますが、読み取り可能な名前や値がありません。",
   "2b3277dfb1df94a4": "アプリまたはキャプチャのバックエンドから、検証済みのアクセシビリティデータが提供されませんでした。",
+  "3c2fc751f02c2645": "ステージのペインのサイズを変更",
   "89052811c1c99cf6": "アイドル",
   "912e2ec7f0916961": "保留中",
   "ee09132fd00f7052": "実行中",

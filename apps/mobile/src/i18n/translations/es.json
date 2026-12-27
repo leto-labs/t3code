@@ -3388,6 +3388,10 @@
   "0d15945149507ad6": [["count", "plural", { "one": ["Intentó previsualizar ", ["count"], " página HTML"], "other": ["Intentó previsualizar ", ["count"], " páginas HTML"] }]],
   "610a9e5faa8b697b": [["count", "plural", { "one": ["Renderizó ", ["count"], " página HTML"], "other": ["Renderizó ", ["count"], " páginas HTML"] }]],
   "d3a26798256de86d": [["count", "plural", { "one": ["Intentó renderizar ", ["count"], " página HTML"], "other": ["Intentó renderizar ", ["count"], " páginas HTML"] }]],
+  "6ddfbc5bad8b37c7": [["count", "plural", { "one": ["Cambió el Stage ", ["count"], " vez"], "other": ["Cambió el Stage ", ["count"], " veces"] }]],
+  "f200311dec130fc5": [["count", "plural", { "one": ["Intentó cambiar el Stage ", ["count"], " vez"], "other": ["Intentó cambiar el Stage ", ["count"], " veces"] }]],
+  "9878ee867a6031f3": [["count", "plural", { "one": ["Leyó el Stage ", ["count"], " vez"], "other": ["Leyó el Stage ", ["count"], " veces"] }]],
+  "a771f0261ca8e7d5": [["count", "plural", { "one": ["Intentó leer el Stage ", ["count"], " vez"], "other": ["Intentó leer el Stage ", ["count"], " veces"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": ["Envió ", ["count"], " mensaje"], "other": ["Envió ", ["count"], " mensajes"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Intentó enviar ", ["count"], " mensaje"], "other": ["Intentó enviar ", ["count"], " mensajes"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Listó hilos ", ["count"], " vez"], "other": ["Listó hilos ", ["count"], " veces"] }]],
@@ -5277,6 +5281,12 @@
       { "completed": "Previsualizó una página HTML", "declined": "Se rechazó previsualizar una página HTML", "failed": "No se pudo previsualizar una página HTML", "inProgress": "Previsualizando una página HTML", "other": "Previsualizando una página HTML", "stopped": "Se dejó de previsualizar una página HTML" }
     ]
   ],
+  "333433a9d78d249c": [
+    ["status", "select", { "completed": "Mostró algo en el Stage", "declined": "Se rechazó mostrar algo en el Stage", "failed": "No se pudo mostrar algo en el Stage", "inProgress": "Mostrando algo en el Stage", "other": "Mostrando algo en el Stage", "stopped": "Se dejó de mostrar algo en el Stage" }]
+  ],
+  "cb197fb6d57b3b22": [["status", "select", { "completed": "Organizó el Stage", "declined": "Se rechazó organizar el Stage", "failed": "No se pudo organizar el Stage", "inProgress": "Organizando el Stage", "other": "Organizando el Stage", "stopped": "Se dejó de organizar el Stage" }]],
+  "0731381700c575e7": [["status", "select", { "completed": "Cerró parte del Stage", "declined": "Se rechazó cerrar parte del Stage", "failed": "No se pudo cerrar parte del Stage", "inProgress": "Cerrando parte del Stage", "other": "Cerrando parte del Stage", "stopped": "Se dejó de cerrar parte del Stage" }]],
+  "4a0da3e8c61e3589": [["status", "select", { "completed": "Leyó el Stage", "declined": "Se rechazó leer el Stage", "failed": "No se pudo leer el Stage", "inProgress": "Leyendo el Stage", "other": "Leyendo el Stage", "stopped": "Se dejó de leer el Stage" }]],
   "2a97245638df3df5": [
     ["status", "select", { "completed": "Renderizó una página HTML", "declined": "Se rechazó renderizar una página HTML", "failed": "No se pudo renderizar una página HTML", "inProgress": "Renderizando una página HTML", "other": "Renderizando una página HTML", "stopped": "Se dejó de renderizar una página HTML" }]
   ],
@@ -7101,6 +7111,13 @@
   "fb66d39aaa1fec32": ["Abrir el chat lateral ", ["title"], ", necesita aprobación"],
   "3ed6c4abd72e6b31": ["Abrir el chat lateral ", ["title"], ", necesita una respuesta"],
   "0393de22f4c75ab3": "Chats laterales",
+  "c126bfbec487e70b": "Cargando archivo…",
+  "46295aba6cd0ccc2": "Página HTML",
+  "9418257628645b8a": "Página HTML no disponible",
+  "c9f20d99449c7346": "Cargando página HTML…",
+  "40fbe6a49d8e0c2b": "Cambios",
+  "36eb03dbe62fb67f": "Abrir escenario",
+  "667be825b872299d": "Escenario",
   "7f2677966de2725a": ["Flujo de trabajo ", ["label"], ", ", ["status"]],
   "f59949f88261d67a": "Contrae el flujo de trabajo",
   "b176915355b94aa1": "Abre la fase actual",

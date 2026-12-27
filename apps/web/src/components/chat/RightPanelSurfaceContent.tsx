@@ -1,3 +1,4 @@
+import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { useGT } from "gt-react";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { EditorId } from "@t3tools/contracts/editor";
@@ -231,6 +232,8 @@ function FilePanel(
       relativePath={surface.kind === "file" ? surface.relativePath : null}
       {...(attachment ? { attachment } : {})}
       keptDocumentPaths={props.keptDocumentPaths}
+      highlight={surface.kind === "file" ? surface.highlight : undefined}
+      reportStageSelection={surface.kind === "file" && !attachment}
       revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
       revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
       onOpenFile={files.onOpenFile}
@@ -275,11 +278,34 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           surface={surface}
         />
       );
+    case "html":
+      return (
+        <div className="min-h-0 flex-1 overflow-auto p-2">
+          <HtmlRenderFrame
+            key={surface.artifactId}
+            threadRef={threadRef}
+            environmentId={props.environmentId}
+            htmlRender={{
+              attachmentId: surface.artifactId,
+              title: surface.title ?? gt`HTML page`,
+              height: 600,
+            }}
+          />
+        </div>
+      );
     case "diff":
       return (
         <Suspense fallback={null}>
           <DiffPanel
-            key={scopedThreadKey(threadRef)}
+            key={`${scopedThreadKey(threadRef)}:${surface.id}`}
+            stageDiff={surface.stageDiff}
+            useLocalDiffScope={surface.useLocalDiffScope ?? false}
+            onStageScopeChange={
+              surface.stageDiff
+                ? (turnId) =>
+                    useRightPanelStore.getState().setStageDiffTurn(threadRef, surface.id, turnId)
+                : undefined
+            }
             mode="embedded"
             threadRef={props.serverThreadRef}
             composerDraftTarget={props.composerDraftTarget}

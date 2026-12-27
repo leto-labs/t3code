@@ -126,6 +126,7 @@ export function FileSelectionToolbar({
   watchKeyboard = false,
   toolbarElementRef,
   resolveSelection,
+  onRangeChange,
   onQuote,
   onComment,
 }: {
@@ -135,6 +136,7 @@ export function FileSelectionToolbar({
   readonly watchKeyboard?: boolean;
   readonly toolbarElementRef?: RefObject<HTMLDivElement | null>;
   readonly resolveSelection: () => ResolvedFileSelection | null;
+  readonly onRangeChange?: ((range: FileLineSelectionRange | null) => void) | undefined;
   readonly onQuote: (range: FileLineSelectionRange) => void;
   readonly onComment?: (range: FileLineSelectionRange) => void;
 }) {
@@ -157,6 +159,9 @@ export function FileSelectionToolbar({
   const selection = isStale ? null : (activeSelection?.value ?? null);
 
   const readSelection = useEffectEvent(() => resolveSelection());
+  const reportRange = useEffectEvent((range: FileLineSelectionRange | null) =>
+    onRangeChange?.(range),
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the toolbar DOM node and places it beside the selection before paint
   useLayoutEffect(() => {
@@ -180,6 +185,7 @@ export function FileSelectionToolbar({
     const clear = () => setActiveSelection(null);
     const update = () => {
       const next = readSelection();
+      if (next) reportRange(next.range);
       setActiveSelection(next ? { container, resetKey, value: next } : null);
     };
     const actions = observeSelectionActions({
@@ -189,6 +195,7 @@ export function FileSelectionToolbar({
       immediateMultiClick: true,
       onSelection: update,
       onDismiss: clear,
+      onEscape: () => reportRange(null),
     });
     actionsRef.current = actions;
 
@@ -196,11 +203,7 @@ export function FileSelectionToolbar({
     const onKeySelection = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (toolbarRef.current?.contains(event.target as Node)) return;
-      if (event.key === "Escape") {
-        actions.cancel();
-        clear();
-        return;
-      }
+      if (event.key === "Escape") return;
       actions.selectionChanged();
     };
     if (watchKeyboard) {

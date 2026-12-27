@@ -27,6 +27,8 @@
     "./xml-document": "./src/xmlDocument.ts",
     "./zip/bounded-zip": "./src/zip/boundedZip.ts",
     "./zip/directory": "./src/zip/zipDirectory.ts",
+    "./stage": "./src/stage/stage.ts",
+    "./state/stage": "./src/stage/environment.ts",
     "./zip/error": "./src/zip/zipError.ts",
     "./zip/error-messages": "./src/zip/zipErrorMessages.ts",
     "./zip/tree": "./src/zip/zipTree.ts",

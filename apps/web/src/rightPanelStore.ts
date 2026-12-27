@@ -1,3 +1,5 @@
+import { matchesStageArrangement } from "@t3tools/client-runtime/stage";
+import type { StageHighlight, StageItem, StageSnapshot } from "@t3tools/contracts/stage";
 import {
   parseScopedThreadKey,
   scopedThreadKey,
@@ -22,6 +24,7 @@ import type { ChatFileAttachment } from "./types";
 
 const RIGHT_PANEL_KINDS = [
   "diff",
+  "html",
   "files",
   "file",
   "preview",
@@ -60,7 +63,13 @@ export type RightPanelSurface =
       activeTerminalId: string;
       splitDirection?: "horizontal" | "vertical";
     }
-  | { id: "diff"; kind: "diff" }
+  | {
+      id: "diff" | `diff:${string}`;
+      kind: "diff";
+      stageDiff?: Extract<StageItem, { kind: "diff" }>;
+      useLocalDiffScope?: true;
+    }
+  | { id: `html:${string}`; kind: "html"; artifactId: string; title?: string }
   | {
       id: "files";
       kind: "files";
@@ -72,6 +81,8 @@ export type RightPanelSurface =
       kind: "file";
       relativePath: string;
       revealLine: number | null;
+      highlight?: StageHighlight;
+      title?: string;
       revealRequestId: number;
       tabMode?: "preview";
       attachment?: ChatFileAttachment;
@@ -168,6 +179,7 @@ const isPullRequestsPanelKey = (threadKey: string) =>
 
 export interface ThreadRightPanelState {
   isOpen: boolean;
+  stage?: StageSnapshot;
   activeSurfaceId: string | null;
   surfaces: RightPanelSurface[];
   dismissedDeviceSurfaceIds?: string[];
@@ -214,8 +226,21 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
+      | "file"
+      | "html"
+      | "terminal"
+      | "pull-request"
+      | "issue"
+      | "thread"
+      | "linked-thread"
+      | "workflow-run"
     >,
+  ) => void;
+  setStageDiffTurn: (ref: ScopedThreadRef, surfaceId: string, turnId: RunId | undefined) => void;
+  openFileDiff: (ref: ScopedThreadRef, path: string, turnId?: RunId) => void;
+  openStageHtml: (
+    ref: ScopedThreadRef,
+    surface: Extract<RightPanelSurface, { kind: "html" }>,
   ) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
@@ -313,6 +338,7 @@ interface RightPanelStoreState {
   ) => void;
   show: (ref: ScopedThreadRef) => void;
   close: (ref: ScopedThreadRef) => void;
+  applyStage: (ref: ScopedThreadRef, stage: StageSnapshot, followFocus: boolean) => void;
   setMaximized: (ref: ScopedThreadRef, maximized: boolean) => void;
   toggleVisibility: (ref: ScopedThreadRef, inPopout?: boolean) => void;
   setThreadPanelOpen: (
@@ -344,6 +370,7 @@ const singletonSurface = (
   kind: Exclude<
     RightPanelKind,
     | "file"
+    | "html"
     | "preview"
     | "terminal"
     | "pull-request"
@@ -402,6 +429,58 @@ const fileSurface = (
   revealRequestId,
   ...(tabMode === "preview" ? { tabMode: "preview" } : {}),
 });
+
+function stageSurface(item: StageItem, existing: RightPanelSurface | undefined): RightPanelSurface {
+  switch (item.kind) {
+    case "file": {
+      const current = existing?.kind === "file" ? existing : undefined;
+      const unchanged =
+        current && JSON.stringify(current.highlight) === JSON.stringify(item.highlight);
+      const revealRequestId = unchanged ? current.revealRequestId : nextFileRevealRequestId();
+      const {
+        highlight: _highlight,
+        title: _title,
+        ...surface
+      } = current ?? fileSurface(item.path, null, revealRequestId);
+      return {
+        ...surface,
+        revealLine: item.highlight?.startLine ?? null,
+        revealRequestId,
+        ...(item.highlight ? { highlight: item.highlight } : {}),
+        ...(item.title ? { title: item.title } : {}),
+      };
+    }
+    case "diff":
+      return {
+        id: item.path === undefined ? "diff" : `diff:${item.path}`,
+        kind: "diff",
+        ...(item.path !== undefined || item.turnId !== undefined ? { stageDiff: item } : {}),
+        ...(existing?.kind === "diff" &&
+        existing.useLocalDiffScope &&
+        existing.stageDiff?.path === item.path &&
+        existing.stageDiff?.turnId === item.turnId
+          ? { useLocalDiffScope: true }
+          : {}),
+      };
+    case "html":
+      return {
+        id: `html:${item.artifactId}`,
+        kind: "html",
+        artifactId: item.artifactId,
+        ...(item.title ? { title: item.title } : {}),
+      };
+  }
+}
+
+function persistThreadPanel({ stage, ...panel }: ThreadRightPanelState): ThreadRightPanelState {
+  if (!stage) return { ...panel, surfaces: panel.surfaces.map(withoutReveal) };
+  const sharedIds = new Set(stage.panes.flatMap(({ items }) => items.map(({ id }) => id)));
+  const surfaces = panel.surfaces.filter(({ id }) => !sharedIds.has(id)).map(withoutReveal);
+  if (panel.activeSurfaceId !== null && sharedIds.has(panel.activeSurfaceId)) {
+    return { ...panel, isOpen: false, surfaces, activeSurfaceId: surfaces.at(-1)?.id ?? null };
+  }
+  return { ...panel, surfaces };
+}
 
 const attachmentSurface = (attachment: ChatFileAttachment): RightPanelSurface => ({
   id: `attachment:${attachment.id}`,
@@ -527,6 +606,27 @@ const upsertSurface = (
   activeSurfaceId: activate ? surface.id : current.activeSurfaceId,
 });
 
+const openDiffSurface = (
+  current: ThreadRightPanelState,
+  surface: Extract<RightPanelSurface, { kind: "diff" }>,
+): ThreadRightPanelState =>
+  upsertSurface(
+    {
+      ...current,
+      surfaces: current.surfaces.map((entry) => (entry.id === surface.id ? surface : entry)),
+    },
+    surface,
+  );
+
+const hasLocalPanelState = (panel: ThreadRightPanelState): boolean =>
+  panel.isOpen ||
+  panel.activeSurfaceId !== null ||
+  panel.surfaces.length > 0 ||
+  Boolean(panel.dismissedDeviceSurfaceIds?.length) ||
+  panel.proactiveDiffTurnId !== undefined ||
+  panel.proactiveSubagentsKey !== undefined ||
+  panel.proactivePullRequestsKey !== undefined;
+
 const updateThreadStateMap = (
   byThreadKey: Record<string, ThreadRightPanelState>,
   threadKey: string,
@@ -534,15 +634,7 @@ const updateThreadStateMap = (
 ): Record<string, ThreadRightPanelState> => {
   const current = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
   const next = updater(current);
-  if (
-    !next.isOpen &&
-    next.activeSurfaceId === null &&
-    next.surfaces.length === 0 &&
-    !next.dismissedDeviceSurfaceIds?.length &&
-    next.proactiveDiffTurnId === undefined &&
-    next.proactiveSubagentsKey === undefined &&
-    next.proactivePullRequestsKey === undefined
-  ) {
+  if (!next.stage && !hasLocalPanelState(next)) {
     if (!(threadKey in byThreadKey)) return byThreadKey;
     const { [threadKey]: _removed, ...rest } = byThreadKey;
     return rest;
@@ -1183,6 +1275,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               const existing = current.surfaces.find((surface) => surface.kind === "preview");
               return upsertSurface(current, existing ?? browserSurface(null));
             }
+            if (kind === "diff") return openDiffSurface(current, { id: "diff", kind });
             return upsertSurface(current, singletonSurface(kind));
           }),
         ),
@@ -1373,6 +1466,53 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
+      openStageHtml: (ref, surface) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => upsertSurface(current, surface)),
+        ),
+      setStageDiffTurn: (ref, surfaceId, turnId) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => ({
+            ...current,
+            surfaces: current.surfaces.map((surface) => {
+              if (surface.id !== surfaceId || surface.kind !== "diff" || !surface.stageDiff)
+                return surface;
+              const { path } = surface.stageDiff;
+              return {
+                id: surface.id,
+                kind: "diff",
+                ...(path !== undefined || turnId !== undefined
+                  ? {
+                      stageDiff: {
+                        id: surface.id,
+                        kind: "diff",
+                        ...(path === undefined ? {} : { path }),
+                        ...(turnId === undefined ? {} : { turnId }),
+                      },
+                    }
+                  : {}),
+                ...(path !== undefined && turnId === undefined ? { useLocalDiffScope: true } : {}),
+              };
+            }),
+          })),
+        ),
+      openFileDiff: (ref, path, turnId) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) =>
+            current.stage
+              ? openDiffSurface(current, {
+                  id: `diff:${path}`,
+                  kind: "diff",
+                  stageDiff: {
+                    id: `diff:${path}`,
+                    kind: "diff",
+                    path,
+                    ...(turnId ? { turnId } : {}),
+                  },
+                })
+              : openDiffSurface(current, { id: "diff", kind: "diff" }),
+          ),
+        ),
       openFile: (ref, requestedPath, line, tabMode = "kept") =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
@@ -1679,10 +1819,14 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         if (workspaceAvailable) return;
         const state = get();
         const next = automaticUpdate(state, scopedThreadKey(ref), (current) => {
+          const stageIds = new Set(
+            current.stage?.panes.flatMap(({ items }) => items.map(({ id }) => id)),
+          );
           const surfaces = current.surfaces.filter(
             (surface) =>
-              surface.kind !== "files" &&
-              (surface.kind !== "file" || surface.attachment !== undefined),
+              stageIds.has(surface.id) ||
+              (surface.kind !== "files" &&
+                (surface.kind !== "file" || surface.attachment !== undefined)),
           );
           if (surfaces.length === current.surfaces.length) return current;
           const activeStillExists = surfaces.some(
@@ -1747,6 +1891,51 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           userAction(state, scopedThreadKey(ref), (current) =>
             current.isOpen ? { ...current, isOpen: false } : current,
           ),
+        ),
+      applyStage: (ref, stage, followFocus) =>
+        set((state) =>
+          automaticUpdate(state, scopedThreadKey(ref), (current) => {
+            const previous = current.stage;
+            if (previous && matchesStageArrangement(previous, stage)) return current;
+            const oldItems = previous?.panes.flatMap(({ items }) => items) ?? [];
+            const items = stage.panes.flatMap((pane) => pane.items);
+            const stagedIds = new Set([...oldItems, ...items].map(({ id }) => id));
+            const staged = items.map((item) =>
+              stageSurface(
+                item,
+                current.surfaces.find(({ id }) => id === item.id),
+              ),
+            );
+            let index = 0;
+            const surfaces = current.surfaces.flatMap((surface) => {
+              if (!stagedIds.has(surface.id)) return [surface];
+              const next = staged[index++];
+              return next ? [next] : [];
+            });
+            surfaces.push(...staged.slice(index));
+            const selected = stage.panes[stage.activePane - 1]?.activeItemId;
+            const stillOpen = surfaces.some(({ id }) => id === current.activeSurfaceId);
+            const activeSurfaceId =
+              (followFocus ? selected : undefined) ??
+              (stillOpen ? current.activeSurfaceId : (selected ?? surfaces.at(-1)?.id ?? null));
+            const followsLayout =
+              followFocus &&
+              (stage.layout !== "chat" ||
+                items.length > 0 ||
+                oldItems.length > 0 ||
+                (previous !== undefined && previous.layout !== "chat"));
+            const { maximized: _maximized, ...rest } = current;
+            return {
+              ...rest,
+              stage,
+              surfaces,
+              activeSurfaceId,
+              isOpen: followsLayout ? stage.layout !== "chat" : current.isOpen,
+              ...((followsLayout ? stage.layout === "stage" : current.maximized)
+                ? { maximized: true }
+                : {}),
+            };
+          }),
         ),
       setMaximized: (ref, maximized) =>
         set((state) =>
@@ -1831,16 +2020,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       storage: rightPanelStorage,
       partialize: (state) => ({
         byThreadKey: Object.fromEntries(
-          Object.entries(state.byThreadKey).flatMap(([threadKey, threadState]) =>
-            isPullRequestsPanelKey(threadKey)
-              ? []
-              : [
-                  [
-                    threadKey,
-                    { ...threadState, surfaces: threadState.surfaces.map(withoutReveal) },
-                  ],
-                ],
-          ),
+          Object.entries(state.byThreadKey).flatMap(([threadKey, threadState]) => {
+            if (isPullRequestsPanelKey(threadKey)) return [];
+            const panel = persistThreadPanel(threadState);
+            return hasLocalPanelState(panel) ? [[threadKey, panel]] : [];
+          }),
         ),
         threadPanelVisibilityByThreadKey: Object.fromEntries(
           Object.entries(state.threadPanelVisibilityByThreadKey).flatMap(

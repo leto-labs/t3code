@@ -1,3 +1,5 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { StageItem } from "@t3tools/contracts/stage";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -490,6 +492,24 @@ type ReviewSheetProps = StaticScreenProps<{
 }>;
 
 export function ReviewSheet(props: ReviewSheetProps) {
+  return <ReviewContent {...props.route.params} />;
+}
+
+export function StageReview({
+  threadRef,
+  item,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly item: Extract<StageItem, { kind: "diff" }>;
+}) {
+  return <ReviewContent {...threadRef} stageItem={item} />;
+}
+
+function ReviewContent(
+  props: ReviewSheetProps["route"]["params"] & {
+    readonly stageItem?: Extract<StageItem, { kind: "diff" }>;
+  },
+) {
   const gt = useGT();
   const reduceMotion = useReduceMotionEnabled();
   const { nativeReviewDiffStyle } = useAppearanceCodeSurface();
@@ -503,15 +523,18 @@ export function ReviewSheet(props: ReviewSheetProps) {
     threadId,
     turnCount: initialTurnCount,
     path: initialPath,
-  } = props.route.params;
+    stageItem,
+  } = props;
   const environment = useEnvironmentPresentation(environmentId);
   const retryEnvironment = useRetryEnvironment();
   const isEnvironmentReady = environment.presentation?.connection.phase === "connected";
   const { draftMessage, draftContext } = useThreadDraftForThread({ environmentId, threadId });
   const reviewCache = useReviewCacheForThread({ environmentId, threadId });
   const { selectedThreadCwd } = useSelectedThreadWorktree();
-  const topContentInset = useContentTopInset();
-  const bottomContentInset = useSheetContentBottomInset();
+  const headerInset = useContentTopInset();
+  const sheetInset = useSheetContentBottomInset();
+  const topContentInset = stageItem ? 0 : headerInset;
+  const bottomContentInset = stageItem ? 0 : sheetInset;
 
   const {
     error,
@@ -525,6 +548,7 @@ export function ReviewSheet(props: ReviewSheetProps) {
     environmentId,
     threadId,
     reviewCache,
+    ...(stageItem ? { stage: stageItem } : {}),
   });
   useReviewDiffPrewarming({
     threadKey: reviewCache.threadKey,
@@ -542,11 +566,12 @@ export function ReviewSheet(props: ReviewSheetProps) {
       : null;
   // A file link's Open diff names a file of one turn; it stays shown even as a hidden test file.
   const initialFilePath =
-    initialTurnCount !== undefined &&
+    stageItem?.path ??
+    (initialTurnCount !== undefined &&
     selectedSection?.id ===
       getReviewSectionIdForCheckpoint({ checkpointTurnCount: initialTurnCount })
       ? initialPath
-      : undefined;
+      : undefined);
   const {
     headerDiffSummary,
     nativeReviewDiffData,
@@ -565,6 +590,7 @@ export function ReviewSheet(props: ReviewSheetProps) {
     draftMessage,
     draftContext,
     includePath: initialFilePath,
+    onlyPath: stageItem?.path,
     repositoryFilter:
       selectedRepository === null || repositoryGroups === undefined
         ? null
@@ -831,190 +857,191 @@ export function ReviewSheet(props: ReviewSheetProps) {
     .join(" · ");
   const headerTitleText = selectedSection?.title ?? gt`Review changes`;
 
+  const content = (
+    <View className="flex-1 bg-sheet">
+      {showConnectionNotice ? (
+        <View className="flex-1" style={{ paddingTop: topContentInset }}>
+          <EnvironmentConnectionNotice
+            environmentLabel={
+              environment.presentation?.entry.target.label ??
+              gt({ context: "fallback name for a server" })`Environment`
+            }
+            connection={
+              environment.presentation?.connection ?? {
+                phase: "available",
+                error: null,
+                traceId: null,
+              }
+            }
+            resource="review"
+            onRetry={handleRetryEnvironment}
+          />
+        </View>
+      ) : selectedSection &&
+        parsedDiff.kind === "files" &&
+        NativeReviewDiffView &&
+        !allFilesHidden ? (
+        <View
+          className="flex-1"
+          style={{
+            backgroundColor: nativeBridge.theme.background,
+          }}
+        >
+          <View
+            className="min-w-0 flex-1"
+            style={listHeader ? { paddingTop: topContentInset } : undefined}
+          >
+            {listHeader}
+            <View className="min-w-0 flex-1" collapsable={false}>
+              {/* oxlint-disable-next-line react/static-components -- The resolver returns a cached native component with stable identity. */}
+              <NativeReviewDiffView
+                collapsable={false}
+                testID="review-native-diff-view"
+                loadingFallback={
+                  <View style={contentStatusContainerStyle}>
+                    <ContentStatus loading detail={gt`Loading diff…`} />
+                  </View>
+                }
+                refreshing={isPullRefreshing || isSelectedSectionPending || areFilePatchesPending}
+                onPullToRefresh={() => void handlePullToRefresh()}
+                style={StyleSheet.absoluteFill}
+                appearanceScheme={selectedTheme}
+                collapsedFileIdsJson={nativeBridge.collapsedFileIdsJson}
+                collapsedCommentIdsJson={nativeBridge.collapsedCommentIdsJson}
+                contentResetKey={`${reviewCache.threadKey}:${reviewContentKey}`}
+                initialFileId={initialFileId ?? ""}
+                contentWidth={NATIVE_REVIEW_DIFF_CONTENT_WIDTH}
+                contentInsetTop={listHeader ? 0 : topContentInset}
+                contentInsetBottom={effectiveBottomContentInset}
+                nativeViewRef={nativeReviewDiffViewRef}
+                rowHeight={nativeReviewDiffStyle.rowHeight}
+                rowsJson={nativeBridge.rowsJson}
+                selectedRowIdsJson={nativeBridge.selectedRowIdsJson}
+                styleJson={nativeBridge.styleJson}
+                themeJson={nativeBridge.themeJson}
+                tokensPatchJson={nativeBridge.tokensPatchJson}
+                tokensResetKey={nativeBridge.tokensResetKey}
+                viewedFileIdsJson={nativeBridge.viewedFileIdsJson}
+                onDebug={handleNativeDebug}
+                onPressLine={commentSelection.onPressLine}
+                onVisibleFileChange={handleVisibleFileChange}
+                onToggleComment={nativeBridge.onToggleComment}
+                onToggleFile={handleNativeToggleFile}
+                onToggleViewedFile={handleNativeToggleViewedFile}
+              />
+            </View>
+          </View>
+        </View>
+      ) : (
+        <ScrollView
+          key={fallbackScrollViewKey}
+          contentContainerStyle={
+            parsedDiff.kind === "empty" || !selectedSection
+              ? contentStatusContainerStyle
+              : undefined
+          }
+          contentInsetAdjustmentBehavior="never"
+          contentInset={{ top: topContentInset, bottom: effectiveBottomContentInset }}
+          contentOffset={{ x: 0, y: -topContentInset }}
+          automaticallyAdjustsScrollIndicatorInsets={false}
+          scrollIndicatorInsets={{ top: topContentInset, bottom: effectiveBottomContentInset }}
+          showsVerticalScrollIndicator={false}
+          className="flex-1"
+          refreshControl={
+            // Fallback and empty states need refresh controls; only Android has an explicit refresh menu.
+            // While "Loading diff…" shows, a second spinner above it would push it down.
+            <RefreshControl
+              refreshing={isPullRefreshing || (isRefreshing && !isFallbackLoadingStatus)}
+              onRefresh={() => void handlePullToRefresh()}
+            />
+          }
+        >
+          {listHeader}
+          {!selectedSection ? (
+            error ? null : (
+              <ContentStatus
+                title={gt`No review diffs`}
+                detail={gt`This thread has no ready turn diffs and the worktree diff is empty.`}
+              />
+            )
+          ) : error && selectedSection.diff === null ? null : isFallbackLoadingStatus ? (
+            <ContentStatus loading detail={gt`Loading diff…`} />
+          ) : parsedDiff.kind === "empty" ? (
+            <ContentStatus
+              title={gt`No changes`}
+              detail={selectedSection.subtitle ?? gt`This diff is empty.`}
+            />
+          ) : parsedDiff.kind === "raw" ? (
+            <ContentBand spacing="roomy">
+              <Text className="text-xs leading-normal text-foreground-muted">
+                {parsedDiff.reason}
+              </Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} bounces={false}>
+                <Text selectable className="font-mono text-xs leading-relaxed text-foreground">
+                  {parsedDiff.text}
+                </Text>
+              </ScrollView>
+            </ContentBand>
+          ) : parsedDiff.kind === "files" && !allFilesHidden ? (
+            <ContentBand spacing="roomy">
+              <Text className="text-xs leading-normal text-foreground-muted">
+                <T>Native diff view unavailable. Showing the raw patch.</T>
+              </Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} bounces={false}>
+                <Text selectable className="font-mono text-xs leading-relaxed text-foreground">
+                  {selectedSection?.diff ?? ""}
+                </Text>
+              </ScrollView>
+            </ContentBand>
+          ) : null}
+        </ScrollView>
+      )}
+      <ReviewSelectionActionBar
+        bottomInset={insets.bottom}
+        action={commentSelection.selectionAction}
+        onClear={commentSelection.clearSelection}
+      />
+      {quotedToastCount > 0 ? (
+        <View
+          pointerEvents="none"
+          className="absolute inset-x-6 z-50"
+          style={{ bottom: insets.bottom + 12 }}
+        >
+          <Toast message={gt`Quoted in draft`} singleLine />
+        </View>
+      ) : null}
+    </View>
+  );
   return (
     <>
-      {showChangedFilesPane ? (
+      {!stageItem && showChangedFilesPane ? (
         <Inspector
           revealKey={`${environmentId}:${threadId}`}
           content={{ active: "changes", panes: [{ key: "changes", render: renderInspector }] }}
         />
       ) : null}
-      <ReviewHeader
-        environmentId={environmentId}
-        threadId={threadId}
-        title={headerTitleText}
-        subtitle={headerSubtitle}
-        androidSubtitle={androidHeaderSubtitle}
-        selectedThreadCwd={selectedThreadCwd}
-        sectionMenu={sectionMenu}
-        selectedSection={selectedSection}
-        showSectionToolbar={showSectionToolbar}
-        showChangedFilesToggle={showChangedFilesToggle}
-        selectedRepositoryKey={selectedRepository?.key ?? null}
-        onSelectRepository={handleSelectRepository}
-        fileFilter={fileFilter}
-        onRefresh={handlePullToRefresh}
-        onSelectSection={selectSection}
-        onReturnToThread={handleReturnToThread}
-      />
+      {stageItem ? null : (
+        <ReviewHeader
+          environmentId={environmentId}
+          threadId={threadId}
+          title={headerTitleText}
+          subtitle={headerSubtitle}
+          androidSubtitle={androidHeaderSubtitle}
+          selectedThreadCwd={selectedThreadCwd}
+          sectionMenu={sectionMenu}
+          selectedSection={selectedSection}
+          showSectionToolbar={showSectionToolbar}
+          showChangedFilesToggle={showChangedFilesToggle}
+          selectedRepositoryKey={selectedRepository?.key ?? null}
+          onSelectRepository={handleSelectRepository}
+          fileFilter={fileFilter}
+          onRefresh={handlePullToRefresh}
+          onSelectSection={selectSection}
+          onReturnToThread={handleReturnToThread}
+        />
+      )}
 
-      <ScreenContent>
-        <View className="flex-1 bg-sheet">
-          {showConnectionNotice ? (
-            <View className="flex-1" style={{ paddingTop: topContentInset }}>
-              <EnvironmentConnectionNotice
-                environmentLabel={
-                  environment.presentation?.entry.target.label ??
-                  gt({ context: "fallback name for a server" })`Environment`
-                }
-                connection={
-                  environment.presentation?.connection ?? {
-                    phase: "available",
-                    error: null,
-                    traceId: null,
-                  }
-                }
-                resource="review"
-                onRetry={handleRetryEnvironment}
-              />
-            </View>
-          ) : selectedSection &&
-            parsedDiff.kind === "files" &&
-            NativeReviewDiffView &&
-            !allFilesHidden ? (
-            <View
-              className="flex-1"
-              style={{
-                backgroundColor: nativeBridge.theme.background,
-              }}
-            >
-              <View
-                className="min-w-0 flex-1"
-                style={listHeader ? { paddingTop: topContentInset } : undefined}
-              >
-                {listHeader}
-                <View className="min-w-0 flex-1" collapsable={false}>
-                  {/* oxlint-disable-next-line react/static-components -- The resolver returns a cached native component with stable identity. */}
-                  <NativeReviewDiffView
-                    collapsable={false}
-                    testID="review-native-diff-view"
-                    loadingFallback={
-                      <View style={contentStatusContainerStyle}>
-                        <ContentStatus loading detail={gt`Loading diff…`} />
-                      </View>
-                    }
-                    refreshing={
-                      isPullRefreshing || isSelectedSectionPending || areFilePatchesPending
-                    }
-                    onPullToRefresh={() => void handlePullToRefresh()}
-                    style={StyleSheet.absoluteFill}
-                    appearanceScheme={selectedTheme}
-                    collapsedFileIdsJson={nativeBridge.collapsedFileIdsJson}
-                    collapsedCommentIdsJson={nativeBridge.collapsedCommentIdsJson}
-                    contentResetKey={`${reviewCache.threadKey}:${reviewContentKey}`}
-                    initialFileId={initialFileId ?? ""}
-                    contentWidth={NATIVE_REVIEW_DIFF_CONTENT_WIDTH}
-                    contentInsetTop={listHeader ? 0 : topContentInset}
-                    contentInsetBottom={effectiveBottomContentInset}
-                    nativeViewRef={nativeReviewDiffViewRef}
-                    rowHeight={nativeReviewDiffStyle.rowHeight}
-                    rowsJson={nativeBridge.rowsJson}
-                    selectedRowIdsJson={nativeBridge.selectedRowIdsJson}
-                    styleJson={nativeBridge.styleJson}
-                    themeJson={nativeBridge.themeJson}
-                    tokensPatchJson={nativeBridge.tokensPatchJson}
-                    tokensResetKey={nativeBridge.tokensResetKey}
-                    viewedFileIdsJson={nativeBridge.viewedFileIdsJson}
-                    onDebug={handleNativeDebug}
-                    onPressLine={commentSelection.onPressLine}
-                    onVisibleFileChange={handleVisibleFileChange}
-                    onToggleComment={nativeBridge.onToggleComment}
-                    onToggleFile={handleNativeToggleFile}
-                    onToggleViewedFile={handleNativeToggleViewedFile}
-                  />
-                </View>
-              </View>
-            </View>
-          ) : (
-            <ScrollView
-              key={fallbackScrollViewKey}
-              contentContainerStyle={
-                parsedDiff.kind === "empty" || !selectedSection
-                  ? contentStatusContainerStyle
-                  : undefined
-              }
-              contentInsetAdjustmentBehavior="never"
-              contentInset={{ top: topContentInset, bottom: effectiveBottomContentInset }}
-              contentOffset={{ x: 0, y: -topContentInset }}
-              automaticallyAdjustsScrollIndicatorInsets={false}
-              scrollIndicatorInsets={{ top: topContentInset, bottom: effectiveBottomContentInset }}
-              showsVerticalScrollIndicator={false}
-              className="flex-1"
-              refreshControl={
-                // Fallback and empty states need refresh controls; only Android has an explicit refresh menu.
-                // While "Loading diff…" shows, a second spinner above it would push it down.
-                <RefreshControl
-                  refreshing={isPullRefreshing || (isRefreshing && !isFallbackLoadingStatus)}
-                  onRefresh={() => void handlePullToRefresh()}
-                />
-              }
-            >
-              {listHeader}
-              {!selectedSection ? (
-                error ? null : (
-                  <ContentStatus
-                    title={gt`No review diffs`}
-                    detail={gt`This thread has no ready turn diffs and the worktree diff is empty.`}
-                  />
-                )
-              ) : error && selectedSection.diff === null ? null : isFallbackLoadingStatus ? (
-                <ContentStatus loading detail={gt`Loading diff…`} />
-              ) : parsedDiff.kind === "empty" ? (
-                <ContentStatus
-                  title={gt`No changes`}
-                  detail={selectedSection.subtitle ?? gt`This diff is empty.`}
-                />
-              ) : parsedDiff.kind === "raw" ? (
-                <ContentBand spacing="roomy">
-                  <Text className="text-xs leading-normal text-foreground-muted">
-                    {parsedDiff.reason}
-                  </Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} bounces={false}>
-                    <Text selectable className="font-mono text-xs leading-relaxed text-foreground">
-                      {parsedDiff.text}
-                    </Text>
-                  </ScrollView>
-                </ContentBand>
-              ) : parsedDiff.kind === "files" && !allFilesHidden ? (
-                <ContentBand spacing="roomy">
-                  <Text className="text-xs leading-normal text-foreground-muted">
-                    <T>Native diff view unavailable. Showing the raw patch.</T>
-                  </Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} bounces={false}>
-                    <Text selectable className="font-mono text-xs leading-relaxed text-foreground">
-                      {selectedSection?.diff ?? ""}
-                    </Text>
-                  </ScrollView>
-                </ContentBand>
-              ) : null}
-            </ScrollView>
-          )}
-          <ReviewSelectionActionBar
-            bottomInset={insets.bottom}
-            action={commentSelection.selectionAction}
-            onClear={commentSelection.clearSelection}
-          />
-          {quotedToastCount > 0 ? (
-            <View
-              pointerEvents="none"
-              className="absolute inset-x-6 z-50"
-              style={{ bottom: insets.bottom + 12 }}
-            >
-              <Toast message={gt`Quoted in draft`} singleLine />
-            </View>
-          ) : null}
-        </View>
-      </ScreenContent>
+      {stageItem ? content : <ScreenContent>{content}</ScreenContent>}
     </>
   );
 }

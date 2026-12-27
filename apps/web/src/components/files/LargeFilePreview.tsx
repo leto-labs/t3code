@@ -9,6 +9,7 @@ import {
   useEffectEvent,
   useImperativeHandle,
   type RefObject,
+  type ComponentProps,
 } from "react";
 
 import { ChunkedMarkdown } from "./ChunkedMarkdown";
@@ -44,6 +45,7 @@ export default function LargeFilePreview(props: {
   readonly revealLine: number | null;
   readonly revealRequestId: number;
   readonly wordWrap: boolean;
+  readonly onRangeChange?: ComponentProps<typeof SourceFilePreview>["onRangeChange"];
   readonly onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
 }) {
   const plain = props.delimiter !== null || props.sizeBytes > FULL_TEXT_MAX_BYTES;
@@ -82,6 +84,7 @@ function FullTextPreview(props: Parameters<typeof LargeFilePreview>[0]) {
           onPostRender={props.onPostRender?.(file.done)}
           wordWrap={props.wordWrap}
           tokenizeMaxLength={highlight ? Number.POSITIVE_INFINITY : 0}
+          onRangeChange={props.onRangeChange}
           {...(props.onQuoteSelection ? { onQuoteSelection: props.onQuoteSelection } : {})}
         />
       )}

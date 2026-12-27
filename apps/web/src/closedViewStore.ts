@@ -60,7 +60,14 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
   const surface = view.surface;
   if (!surface || typeof surface.id !== "string") return false;
   switch (surface.kind) {
+    case "html":
+      return typeof surface.artifactId === "string" && surface.id === `html:${surface.artifactId}`;
     case "diff":
+      return (
+        surface.id === "diff" ||
+        (typeof surface.stageDiff?.path === "string" &&
+          surface.id === `diff:${surface.stageDiff.path}`)
+      );
     case "files":
     case "pull-requests":
     case "subagents":

@@ -876,6 +876,37 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
+  it.effect("tells the agent what the app shows, once, and keeps the user's words on display", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { thread } = yield* openMuse(fake);
+      const diff = { key: "t3_stage", text: "Pane 1: the diff" };
+      const file = { key: "t3_stage", text: "Pane 1: a.ts" };
+      const texts = (input: unknown) =>
+        (input as ReadonlyArray<{ readonly text: string }>).map(({ text }) => text);
+      const first = yield* thread.startTurn("Fix it", { appContext: [diff] });
+      const started = yield* fake.takeCall("turn/start");
+      // The runtime instructions go first.
+      assert.deepEqual(texts(started.params.input).slice(1), [
+        "<external_t3_stage>Pane 1: the diff</external_t3_stage>",
+        "Fix it",
+      ]);
+      assert.equal(started.params.displayText, "Fix it");
+      yield* fake.emit("turn/completed", { turnId: started.commandId, terminal: "completed" });
+      yield* first.awaitTerminal();
+
+      const second = yield* thread.startTurn("And test it", { appContext: [diff] });
+      const { params } = yield* fake.takeCall("turn/start");
+      assert.deepEqual(texts(params.input).slice(1), ["And test it"]);
+      yield* second.awaitStarted();
+      yield* second.steer("Only this one", { appContext: [file] });
+      assert.deepEqual(texts((yield* fake.takeCall("turn/steer")).params.input), [
+        "<external_t3_stage>Pane 1: a.ts</external_t3_stage>",
+        "Only this one",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
   it.effect("steers only the active native turn and waits for confirmed interruption", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();

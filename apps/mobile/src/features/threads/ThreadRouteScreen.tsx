@@ -1,3 +1,5 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { ThreadStage } from "./ThreadStage";
 import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import { resolveThreadParent } from "@t3tools/client-runtime/state/models";
 import * as Dialog from "../../components/ui/Dialog";
@@ -710,6 +712,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 
 function ThreadRouteHeader(
   props: Omit<ComponentProps<typeof ThreadHeader>, "subtitle"> & {
+    readonly stageRef: ScopedThreadRef | null;
+    readonly stageCwd: string | null;
     readonly project: EnvironmentProject | null;
     readonly statusLabel: string | null;
     readonly statusAccent: boolean;
@@ -720,8 +724,16 @@ function ThreadRouteHeader(
   const m = useMessages();
   const projects = useProjects();
   const projectGroupingSettings = useMobileProjectGroupingSettings();
-  const { project, statusLabel, statusAccent, environmentLabel, originLabel, ...headerProps } =
-    props;
+  const {
+    project,
+    statusLabel,
+    statusAccent,
+    environmentLabel,
+    originLabel,
+    stageRef,
+    stageCwd,
+    ...headerProps
+  } = props;
   const projectTitle = project
     ? (scratchProjectDefaultLabel(project, m) ??
       resolveProjectDisplayTitle(project, projects, projectGroupingSettings))
@@ -729,11 +741,20 @@ function ThreadRouteHeader(
   const subtitle =
     statusLabel ?? [projectTitle, environmentLabel, originLabel].filter(Boolean).join(" · ");
   return (
-    <ThreadHeader
-      {...headerProps}
-      subtitle={subtitle}
-      subtitleAccent={statusLabel !== null && statusAccent}
-    />
+    <>
+      <ThreadHeader
+        {...headerProps}
+        subtitle={subtitle}
+        subtitleAccent={statusLabel !== null && statusAccent}
+      />
+      {stageRef ? (
+        <ThreadStage
+          key={scopedThreadKey(stageRef.environmentId, stageRef.threadId)}
+          threadRef={stageRef}
+          cwd={stageCwd}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -1670,6 +1691,8 @@ function ThreadRouteContent(
         header={
           props.inspectorPresentation ? null : (
             <ThreadRouteHeader
+              stageRef={selectedThreadDetailRef}
+              stageCwd={selectedThreadCwd}
               {...(selectedThreadListed ? { thread: selectedThread } : {})}
               title={selectedThread.title}
               project={selectedThreadProject}

@@ -110,6 +110,7 @@ export function observeSelectionActions({
   immediateMultiClick = false,
   onSelection,
   onDismiss,
+  onEscape,
 }: {
   element: HTMLElement;
   getActionElement?: () => HTMLElement | null;
@@ -122,6 +123,7 @@ export function observeSelectionActions({
   /** `release` is where a single-click mouse or pen drag let go; null for every other selection. */
   onSelection: (release: SelectionPoint | null) => void;
   onDismiss: (reason: "interaction" | "cancel") => void;
+  onEscape?: () => void;
 }) {
   const document = element.ownerDocument;
   const view = document.defaultView!;
@@ -218,6 +220,7 @@ export function observeSelectionActions({
         event.stopPropagation();
       }
       dismiss();
+      onEscape?.();
     } else if (!pointerDown) {
       cancelPending();
       gestureActive = false;

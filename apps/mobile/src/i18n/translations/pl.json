@@ -3500,6 +3500,10 @@
   ],
   "610a9e5faa8b697b": [["count", "plural", { "few": ["Wyrenderowano ", ["count"], " strony HTML"], "many": ["Wyrenderowano ", ["count"], " stron HTML"], "one": ["Wyrenderowano ", ["count"], " stronę HTML"], "other": ["Wyrenderowano ", ["count"], " stron HTML"] }]],
   "d3a26798256de86d": [["count", "plural", { "few": ["Próbowano wyrenderować ", ["count"], " strony HTML"], "many": ["Próbowano wyrenderować ", ["count"], " stron HTML"], "one": ["Próbowano wyrenderować ", ["count"], " stronę HTML"], "other": ["Próbowano wyrenderować ", ["count"], " stron HTML"] }]],
+  "6ddfbc5bad8b37c7": [["count", "plural", { "few": ["Zmieniono Stage ", ["count"], " razy"], "many": ["Zmieniono Stage ", ["count"], " razy"], "one": ["Zmieniono Stage ", ["count"], " raz"], "other": ["Zmieniono Stage ", ["count"], " razy"] }]],
+  "f200311dec130fc5": [["count", "plural", { "few": ["Próbowano zmienić Stage ", ["count"], " razy"], "many": ["Próbowano zmienić Stage ", ["count"], " razy"], "one": ["Próbowano zmienić Stage ", ["count"], " raz"], "other": ["Próbowano zmienić Stage ", ["count"], " razy"] }]],
+  "9878ee867a6031f3": [["count", "plural", { "few": ["Odczytano Stage ", ["count"], " razy"], "many": ["Odczytano Stage ", ["count"], " razy"], "one": ["Odczytano Stage ", ["count"], " raz"], "other": ["Odczytano Stage ", ["count"], " razy"] }]],
+  "a771f0261ca8e7d5": [["count", "plural", { "few": ["Próbowano odczytać Stage ", ["count"], " razy"], "many": ["Próbowano odczytać Stage ", ["count"], " razy"], "one": ["Próbowano odczytać Stage ", ["count"], " raz"], "other": ["Próbowano odczytać Stage ", ["count"], " razy"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "few": ["Wysłano ", ["count"], " wiadomości"], "many": ["Wysłano ", ["count"], " wiadomości"], "one": ["Wysłano ", ["count"], " wiadomość"], "other": ["Wysłano ", ["count"], " wiadomości"] }]],
   "d614e1263207ab30": [["count", "plural", { "few": ["Próbowano wysłać ", ["count"], " wiadomości"], "many": ["Próbowano wysłać ", ["count"], " wiadomości"], "one": ["Próbowano wysłać ", ["count"], " wiadomość"], "other": ["Próbowano wysłać ", ["count"], " wiadomości"] }]],
   "8c1d2bab52241228": [["count", "plural", { "few": ["Wypisano wątki ", ["count"], " razy"], "many": ["Wypisano wątki ", ["count"], " razy"], "one": ["Wypisano wątki ", ["count"], " raz"], "other": ["Wypisano wątki ", ["count"], " razy"] }]],
@@ -5656,6 +5660,10 @@
       }
     ]
   ],
+  "333433a9d78d249c": [["status", "select", { "completed": "Pokazano coś na Stage", "declined": "Odrzucono pokazywanie na Stage", "failed": "Nie udało się pokazać czegoś na Stage", "inProgress": "Pokazywanie na Stage", "other": "Pokazywanie na Stage", "stopped": "Zatrzymano pokazywanie na Stage" }]],
+  "cb197fb6d57b3b22": [["status", "select", { "completed": "Ułożono Stage", "declined": "Odrzucono układanie Stage", "failed": "Nie udało się ułożyć Stage", "inProgress": "Układanie Stage", "other": "Układanie Stage", "stopped": "Zatrzymano układanie Stage" }]],
+  "0731381700c575e7": [["status", "select", { "completed": "Zamknięto część Stage", "declined": "Odrzucono zamykanie części Stage", "failed": "Nie udało się zamknąć części Stage", "inProgress": "Zamykanie części Stage", "other": "Zamykanie części Stage", "stopped": "Zatrzymano zamykanie części Stage" }]],
+  "4a0da3e8c61e3589": [["status", "select", { "completed": "Przeczytano Stage", "declined": "Odrzucono czytanie Stage", "failed": "Nie udało się przeczytać Stage", "inProgress": "Czytanie Stage", "other": "Czytanie Stage", "stopped": "Zatrzymano czytanie Stage" }]],
   "2a97245638df3df5": [
     ["status", "select", { "completed": "Wyrenderowano stronę HTML", "declined": "Odmówiono renderowania strony HTML", "failed": "Nie udało się wyrenderować strony HTML", "inProgress": "Renderowanie strony HTML", "other": "Renderowanie strony HTML", "stopped": "Zatrzymano renderowanie strony HTML" }]
   ],
@@ -7572,6 +7580,13 @@
   "fb66d39aaa1fec32": ["Otwórz czat boczny ", ["title"], ", wymaga zatwierdzenia"],
   "3ed6c4abd72e6b31": ["Otwórz czat boczny ", ["title"], ", wymaga danych"],
   "0393de22f4c75ab3": "Czaty boczne",
+  "c126bfbec487e70b": "Ładowanie pliku…",
+  "46295aba6cd0ccc2": "Strona HTML",
+  "9418257628645b8a": "Strona HTML niedostępna",
+  "c9f20d99449c7346": "Ładowanie strony HTML…",
+  "40fbe6a49d8e0c2b": "Różnice",
+  "36eb03dbe62fb67f": "Otwórz scenę",
+  "667be825b872299d": "Scena",
   "7f2677966de2725a": ["Workflow ", ["label"], ", ", ["status"]],
   "f59949f88261d67a": "Zwija workflow",
   "b176915355b94aa1": "Otwiera bieżącą fazę",

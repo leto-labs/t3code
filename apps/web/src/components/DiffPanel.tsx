@@ -1,3 +1,4 @@
+import type { StageItem } from "@t3tools/contracts/stage";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -146,6 +147,7 @@ import {
   threadChangedRepositories,
   threadGitRepositories,
   turnDiffSections,
+  turnHasChanges,
   type TurnDiffSection,
 } from "@t3tools/client-runtime/state/thread-repositories";
 import { useOpenLink } from "../browser/useOpenLink";
@@ -271,6 +273,9 @@ function useRetainedScopedValue<T>(
 
 interface DiffPanelProps {
   mode?: DiffPanelMode;
+  stageDiff?: Extract<StageItem, { kind: "diff" }> | undefined;
+  useLocalDiffScope?: boolean;
+  onStageScopeChange?: ((turnId: RunId | undefined) => void) | undefined;
   /**
    * The thread whose checkout is diffed; null for a new thread, whose draft names it. The chat
    * passes its own thread: the route names the main window's, and a thread pop-out is off it.
@@ -283,6 +288,9 @@ interface DiffPanelProps {
 
 export default function DiffPanel({
   mode = "inline",
+  stageDiff,
+  useLocalDiffScope,
+  onStageScopeChange,
   threadRef,
   composerDraftTarget,
   workspaceMutationId,
@@ -462,7 +470,15 @@ export default function DiffPanel({
   const rememberedBaseRef = useDiffPanelStore((state) =>
     selectThreadBranchBaseRef(state, panelThreadRef),
   );
-  const diffSelection: DiffPanelSelection =
+  const stageFileDiff =
+    stageDiff?.path !== undefined && stageDiff.turnId === undefined && !useLocalDiffScope;
+  const stageCheckpoint = stageFileDiff
+    ? orderedTurnDiffSummaries.find(
+        (summary) => summary.status === "ready" || turnHasChanges(summary),
+      )
+    : undefined;
+  const stageTurnId = stageDiff?.turnId ?? stageCheckpoint?.runId;
+  const localDiffSelection: DiffPanelSelection =
     latestTurn !== undefined &&
     (storedDiffSelection.kind === "latest-turn" ||
       (turnDiffsOnly &&
@@ -472,6 +488,23 @@ export default function DiffPanel({
       : storedDiffSelection.kind === "latest-turn"
         ? { kind: "branch", baseRef: rememberedBaseRef }
         : storedDiffSelection;
+  const diffSelection: DiffPanelSelection =
+    stageTurnId !== undefined
+      ? {
+          kind: "turn",
+          turnId: stageTurnId,
+          filePath: stageDiff?.path ?? null,
+          revealRequestId: 0,
+          ...(!stageFileDiff &&
+          storedDiffSelection.kind === "turn" &&
+          storedDiffSelection.turnId === stageTurnId &&
+          storedDiffSelection.repository !== undefined
+            ? { repository: storedDiffSelection.repository }
+            : {}),
+        }
+      : stageFileDiff
+        ? { kind: "branch", baseRef: rememberedBaseRef }
+        : localDiffSelection;
   const toolCallSelection = diffSelection.kind === "tool-call" ? diffSelection : null;
   // Turn and git diffs name files from the repository root; a tool call's diff names them as
   // its provider recorded them, absolute or relative to the workspace.
@@ -550,19 +583,22 @@ export default function DiffPanel({
     diffSelection.kind === "branch" || diffSelection.kind === "commit"
       ? diffSelection.baseRef
       : null;
-  const selectedFilePath = diffSelection.kind === "turn" ? (diffSelection.filePath ?? null) : null;
+  const selectedFilePath =
+    stageDiff?.path ?? (diffSelection.kind === "turn" ? diffSelection.filePath : null);
   const selectedFileRevealRequestId =
     diffSelection.kind === "turn" ? diffSelection.revealRequestId : 0;
   const selectedTurn =
     selectedRunId === null
       ? undefined
       : (orderedTurnDiffSummaries.find((summary) => summary.runId === selectedRunId) ??
-        orderedTurnDiffSummaries[0]);
+        (stageDiff?.turnId === undefined ? orderedTurnDiffSummaries[0] : undefined));
   const selectedCheckpointTurnCount = selectedTurn?.checkpointTurnCount;
   const reviewSectionId = toolCallSelection
     ? `tool-call:${toolCallSelection.threadId}:${toolCallSelection.itemId}`
     : selectedTurn
-      ? `turn:${selectedTurn.runId}`
+      ? stageFileDiff
+        ? "thread"
+        : `turn:${selectedTurn.runId}`
       : selectedCommitSha !== null
         ? `commit:${selectedCommitSha}`
         : selectedGitScope;
@@ -573,7 +609,7 @@ export default function DiffPanel({
   const selectedCheckpointRange =
     typeof selectedCheckpointTurnCount === "number"
       ? {
-          fromTurnCount: Math.max(0, selectedCheckpointTurnCount - 1),
+          fromTurnCount: stageFileDiff ? 0 : Math.max(0, selectedCheckpointTurnCount - 1),
           toTurnCount: selectedCheckpointTurnCount,
         }
       : null;
@@ -725,18 +761,22 @@ export default function DiffPanel({
   const selectedTurnLabel = gt`Turn ${{ count: selectedCheckpointTurnCount ?? "?" }}`;
   const selectedScopeLabel = toolCallSelection
     ? gt`Tool call`
-    : selectedRunId === null
-      ? selectedCommitSha !== null
-        ? (selectedCommitSubject ?? gt({ context: "a git commit" })`Commit`)
-        : selectedGitScopeLabel
-      : selectedTurn?.runId === latestTurn?.runId
-        ? gt`Latest turn`
-        : selectedTurnLabel;
+    : stageFileDiff
+      ? gt`Changes`
+      : selectedRunId === null
+        ? selectedCommitSha !== null
+          ? (selectedCommitSubject ?? gt({ context: "a git commit" })`Commit`)
+          : selectedGitScopeLabel
+        : selectedTurn?.runId === latestTurn?.runId
+          ? gt`Latest turn`
+          : selectedTurnLabel;
   const reviewSectionTitle = toolCallSelection
     ? gt`Tool call`
-    : selectedTurn
-      ? selectedTurnLabel
-      : selectedGitScopeLabel;
+    : stageFileDiff
+      ? selectedScopeLabel
+      : selectedTurn
+        ? selectedTurnLabel
+        : selectedGitScopeLabel;
   const headerCommitSha = selectedRunId === null ? selectedCommitSha : null;
   // The project's remote is the thread folder's; another repository's commits are not on it.
   const commitLinkIdentity =
@@ -1015,6 +1055,7 @@ export default function DiffPanel({
   // Hiding is display-only: lazy loading indexes into the full list. A requested file stays visible.
   const isFileShown = (file: FileDiffMetadata) => {
     const path = resolveFileDiffPath(file);
+    if (stageDiff?.path !== undefined) return path === stageDiff.path;
     return !hideTestFiles || path === selectedFilePath || !isTestChangedFile(path);
   };
   const shownFileEntries = renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
@@ -1300,15 +1341,16 @@ export default function DiffPanel({
     selectBranchBaseRef(null);
     if (selectedGitScope === "unstaged") selectGitScope("unstaged");
   };
-  const selectedTurnValue = selectedTurn ? `turn:${selectedTurn.runId}` : "";
+  const selectedTurnValue = selectedTurn && !stageFileDiff ? `turn:${selectedTurn.runId}` : "";
   const selectedCommitValue = selectedCommitSha !== null ? `commit:${selectedCommitSha}` : "";
-  const selectedScopeValue = toolCallSelection
-    ? ""
-    : selectedRunId === null
-      ? selectedCommitValue || selectedGitScope
-      : selectedTurn?.runId === latestTurn?.runId
-        ? "latest"
-        : selectedTurnValue;
+  const selectedScopeValue =
+    toolCallSelection || (stageFileDiff && selectedTurn)
+      ? ""
+      : selectedRunId === null
+        ? selectedCommitValue || selectedGitScope
+        : selectedTurn?.runId === latestTurn?.runId
+          ? "latest"
+          : selectedTurnValue;
   const selectRepository = (key: string) => {
     if (!threadRef || !selectedTurn) return;
     useDiffPanelStore
@@ -1338,11 +1380,17 @@ export default function DiffPanel({
       const turn = orderedTurnDiffSummaries.find((summary) => `turn:${summary.runId}` === value);
       if (turn) selectTurn(turn.runId);
     }
+    const selected = panelThreadRef
+      ? selectThreadDiffPanelSelection(useDiffPanelStore.getState(), panelThreadRef)
+      : undefined;
+    onStageScopeChange?.(selected?.kind === "turn" ? selected.turnId : undefined);
   };
 
   // Two pickers leave no room for these in a phone-width panel, where a split view cannot fit anyway.
-  const narrowHeaderHidden =
-    repositorySections.length > 0 ? "@max-[30rem]/diff-header:hidden" : undefined;
+  const showTurnRepositoryPicker = !stageFileDiff && repositorySections.length > 0;
+  const narrowHeaderHidden = showTurnRepositoryPicker
+    ? "@max-[30rem]/diff-header:hidden"
+    : undefined;
   const headerRow = (
     <>
       <div className="@container/diff-refs flex min-w-0 flex-1 items-center gap-3 [-webkit-app-region:no-drag]">
@@ -1357,7 +1405,7 @@ export default function DiffPanel({
             className={cn(
               "max-w-full",
               headerCommitSha !== null && "min-w-0 shrink",
-              repositorySections.length > 0 && "min-w-14 shrink",
+              showTurnRepositoryPicker && "min-w-14 shrink",
             )}
             aria-label={gt`Diff scope: ${{ scope: selectedScopeLabel }}`}
             data-workspace-focus-default
@@ -1596,7 +1644,7 @@ export default function DiffPanel({
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        {repositorySections.length > 0 && (
+        {showTurnRepositoryPicker && (
           <DropdownMenu>
             <DropdownMenuTrigger
               render={<Button size="xs" variant="ghost-muted" />}

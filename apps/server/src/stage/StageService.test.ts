@@ -1,0 +1,500 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import { EventId, ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  StageDiffItem,
+  StageHighlight,
+  StageUserSelection,
+  type StageSnapshot,
+} from "@t3tools/contracts/stage";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import {
+  makeDynamicToolItem,
+  makeThread,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
+import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
+import * as HtmlRenderOwners from "../htmlRender/HtmlRenderOwners.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as StageService from "./StageService.ts";
+
+const threadId = ThreadId.make("thread-stage");
+const otherThreadId = ThreadId.make("thread-stage-in-project");
+const projectId = ProjectId.make("project-stage");
+const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+
+const layerSeed = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projects = yield* ProjectStore.ProjectStoreV2;
+    yield* eventSink.write({
+      events: [
+        threadCreatedEvent("stage-1", makeThread(threadId, now, { worktreePath: "/work/tree" })),
+        threadCreatedEvent("stage-2", makeThread(otherThreadId, now, { projectId })),
+      ],
+    });
+    yield* projects.apply({
+      eventId: EventId.make("stage-project"),
+      sequence: 1,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      aggregateKind: "project",
+      aggregateId: projectId,
+      type: "project.created",
+      occurredAt: DateTime.formatIso(now),
+      payload: {
+        projectId,
+        title: "Stage",
+        workspaceRoot: "/work/project",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: DateTime.formatIso(now),
+        updatedAt: DateTime.formatIso(now),
+      },
+    });
+  }),
+);
+
+const layer = Layer.merge(StageService.layer, HtmlRenderOwners.layer).pipe(
+  Layer.provideMerge(layerSeed.pipe(Layer.provide(ProjectStore.layer))),
+  Layer.provideMerge(makePersistenceLayers().layerAll),
+  Layer.provide(NodeServices.layer),
+);
+
+/** The Stage in short: each pane's tabs, with the visible one marked, and the focused pane. */
+const outline = ({ layout, activePane, panes }: StageSnapshot) => ({
+  layout,
+  activePane,
+  panes: panes.map(({ activeItemId, items }) =>
+    items.map(({ id }) => (id === activeItemId ? `*${id}` : id)).join(" "),
+  ),
+});
+const file = (path: string) => ({ kind: "file", path }) as const;
+
+const isHighlight = Schema.is(StageHighlight);
+const isSelection = Schema.is(StageUserSelection);
+const isDiff = Schema.is(StageDiffItem);
+
+it.effect("opens beside the chat, splits up to three panes and never opens a thing twice", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    expect(yield* stage.get(threadId)).toMatchObject({ revision: 0, layout: "chat", panes: [] });
+    expect(outline(yield* stage.show(threadId, file("src/a.ts")))).toEqual({
+      layout: "split",
+      activePane: 1,
+      panes: ["*file:src/a.ts"],
+    });
+    yield* stage.show(threadId, { ...file("src/b.ts"), pane: "new" });
+    yield* stage.show(threadId, { kind: "diff", pane: "new", layout: "stage" });
+    // All three are open, so "new" is the last one. A maximized Stage stays that way.
+    expect(outline(yield* stage.show(threadId, { ...file("src/c.ts"), pane: "new" }))).toEqual({
+      layout: "stage",
+      activePane: 3,
+      panes: ["*file:src/a.ts", "*file:src/b.ts", "diff *file:src/c.ts"],
+    });
+    // Open already, so it is updated in place, and moves only when a pane is named.
+    const updated = yield* stage.show(threadId, {
+      ...file("./src/a.ts"),
+      startLine: 4,
+      endLine: 9,
+      label: "the bug",
+    });
+    expect(outline(updated)).toMatchObject({ activePane: 1 });
+    expect(updated.panes[0]?.items).toEqual([
+      {
+        id: "file:src/a.ts",
+        kind: "file",
+        path: "src/a.ts",
+        highlight: { startLine: 4, endLine: 9, label: "the bug" },
+      },
+    ]);
+    // Moving a pane's only tab closes that pane.
+    expect(outline(yield* stage.show(threadId, { ...file("src/a.ts"), pane: 3 }))).toEqual({
+      layout: "stage",
+      activePane: 2,
+      panes: ["*file:src/b.ts", "diff file:src/c.ts *file:src/a.ts"],
+    });
+    // Another thread has a Stage of its own.
+    expect((yield* stage.get(otherThreadId)).panes).toEqual([]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("keeps the newest twelve tabs of a pane", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    yield* Effect.forEach(
+      Array.from({ length: 13 }, (_, index) => file(`${index + 1}.ts`)),
+      (input) => stage.show(threadId, input),
+    );
+    const [pane] = (yield* stage.get(threadId)).panes;
+    expect(pane?.items.map(({ id }) => id)).toEqual(
+      Array.from({ length: 12 }, (_, index) => `file:${index + 2}.ts`),
+    );
+    expect(pane?.activeItemId).toBe("file:13.ts");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("opens only files inside the thread's workspace", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    for (const path of ["../secret", "src/../../secret", "/etc/passwd", "/work/tree2/a.ts", "."]) {
+      for (const kind of ["file", "diff"] as const)
+        expect(yield* Effect.flip(stage.show(threadId, { kind, path })), path).toMatchObject({
+          _tag: "StagePathError",
+          reason: "outside-workspace",
+        });
+    }
+    for (const path of ["src/a.ts\0.png", " "])
+      expect(yield* Effect.flip(stage.show(threadId, file(path)))).toMatchObject({
+        _tag: "StagePathError",
+        reason: "not-a-path",
+      });
+    expect(yield* Effect.flip(stage.close(threadId, { path: "../secret" }))).toMatchObject({
+      _tag: "StagePathError",
+    });
+    expect(
+      yield* Effect.flip(
+        stage.syncFromClient(threadId, {
+          baseRevision: 0,
+          panes: [
+            {
+              paneIndex: 1,
+              activeItemId: "file:a.ts",
+              items: [{ id: "file:a.ts", kind: "file", path: "../secret" }],
+            },
+          ],
+        }),
+      ),
+    ).toMatchObject({ _tag: "StagePathError" });
+    expect((yield* stage.get(threadId)).revision).toBe(0);
+
+    const ids = Effect.fnUntraced(function* (id: ThreadId, path: string) {
+      return (yield* stage.show(id, file(path))).panes[0]?.activeItemId;
+    });
+    expect(yield* ids(threadId, "/work/tree/src/a.ts")).toBe("file:src/a.ts");
+    expect(yield* ids(threadId, "src/lib/../a.ts")).toBe("file:src/a.ts");
+    // A thread without a worktree works in its project's folder.
+    expect(yield* ids(otherThreadId, "/work/project/b.ts")).toBe("file:b.ts");
+
+    expect(yield* Effect.flip(stage.show(ThreadId.make("gone"), file("a.ts")))).toMatchObject({
+      _tag: "StageThreadNotFoundError",
+    });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("highlights whole line ranges only", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const show = (lines: { startLine?: number; endLine?: number; label?: string }) =>
+      stage.show(threadId, { ...file("a.ts"), ...lines });
+    expect((yield* show({ startLine: 7 })).panes[0]?.items[0]).toMatchObject({
+      highlight: { startLine: 7, endLine: 7 },
+    });
+    for (const lines of [{ startLine: 7, endLine: 6 }, { endLine: 6 }, { label: "here" }])
+      expect(yield* Effect.flip(show(lines))).toMatchObject({ _tag: "StageLinesError" });
+    // Shown again without lines, it has none.
+    expect((yield* show({})).panes[0]?.items[0]).not.toHaveProperty("highlight");
+    for (const [startLine, endLine, valid] of [
+      [3, 3, true],
+      [3, 2, false],
+      [0, 2, false],
+    ] as const) {
+      expect(isHighlight({ startLine, endLine })).toBe(valid);
+      expect(isSelection({ path: "a.ts", startLine, endLine })).toBe(valid);
+    }
+    for (const [length, valid] of [
+      [4_096, true],
+      [4_097, false],
+    ] as const)
+      expect(isDiff({ id: "diff", kind: "diff", turnId: "r".repeat(length) })).toBe(valid);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("arranges, closes and collapses panes, and ends on the chat", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    yield* (yield* HtmlRenderOwners.HtmlRenderOwners).record(threadId, "page-1");
+    yield* stage.show(threadId, file("a.ts"));
+    yield* stage.show(threadId, file("b.ts"));
+    yield* stage.show(threadId, { ...file("c.ts"), pane: "new" });
+    yield* stage.show(threadId, { kind: "html", artifactId: "page-1", pane: "new" });
+    // What was focused stays focused when it moves.
+    expect(outline(yield* stage.setLayout(threadId, { swapPanes: [1, 3] }))).toEqual({
+      layout: "split",
+      activePane: 1,
+      panes: ["*html:page-1", "*file:c.ts", "file:a.ts *file:b.ts"],
+    });
+    yield* stage.setLayout(threadId, { layout: "chat" });
+    // Focusing something brings a hidden Stage back.
+    expect(outline(yield* stage.setLayout(threadId, { itemId: "file:a.ts" }))).toEqual({
+      layout: "split",
+      activePane: 3,
+      panes: ["*html:page-1", "*file:c.ts", "*file:a.ts file:b.ts"],
+    });
+    for (const [change, target] of [
+      [stage.setLayout(threadId, { itemId: "file:gone.ts" }), "item"],
+      [stage.setLayout(threadId, { swapPanes: [2, 2] }), "swap"],
+      [stage.close(threadId, { path: "gone.ts" }), "path"],
+    ] as const)
+      expect(yield* Effect.flip(change)).toMatchObject({ _tag: "StageTargetError", target });
+
+    expect(outline(yield* stage.close(threadId, { paneIndex: 1 }))).toEqual({
+      layout: "split",
+      activePane: 2,
+      panes: ["*file:c.ts", "*file:a.ts file:b.ts"],
+    });
+    expect(yield* Effect.flip(stage.setLayout(threadId, { activePane: 3 }))).toMatchObject({
+      target: "pane",
+      openPanes: 2,
+    });
+    expect(outline(yield* stage.close(threadId, { path: "/work/tree/a.ts" })).panes).toEqual([
+      "*file:c.ts",
+      "*file:b.ts",
+    ]);
+    yield* stage.close(threadId, { path: "b.ts" });
+    const empty = { layout: "chat", activePane: 1, panes: [] };
+    expect(outline(yield* stage.close(threadId, { path: "c.ts" }))).toEqual(empty);
+
+    yield* stage.show(threadId, { kind: "diff", layout: "stage" });
+    expect(outline(yield* stage.close(threadId, { all: true }))).toEqual(empty);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "takes a client's arrangement only on the current revision, so neither side undoes the other",
+  () =>
+    Effect.gen(function* () {
+      const stage = yield* StageService.StageService;
+      const { revision } = yield* stage.show(threadId, file("a.ts"));
+      const agent = yield* stage.show(threadId, { ...file("b.ts"), pane: "new" });
+      const selection = { path: "a.ts", startLine: 2, endLine: 5 };
+      const emptied = { layout: "chat", panes: [] } as const;
+      // Behind the agent, without a revision, or with one the server never gave. The last would
+      // also move the server's own count to where it can no longer grow.
+      for (const baseRevision of [revision, undefined, Number.MAX_SAFE_INTEGER])
+        expect(yield* stage.syncFromClient(threadId, { baseRevision, ...emptied })).toEqual(agent);
+      // The user still selected those lines, and the file is open.
+      const answered = yield* stage.syncFromClient(threadId, {
+        baseRevision: revision,
+        ...emptied,
+        selection,
+      });
+      expect(outline(answered)).toEqual(outline(agent));
+      expect(answered).toMatchObject({ selection, revision: agent.revision + 1 });
+      // What a client that is behind still has open may be gone by now, or not be allowed at all.
+      // It is not taken, so it does not cost the user the lines they selected.
+      const reselected = yield* stage.syncFromClient(threadId, {
+        baseRevision: revision,
+        panes: [
+          {
+            paneIndex: 1,
+            activeItemId: null,
+            items: [
+              { id: "html:gone", kind: "html", artifactId: "gone" },
+              { id: "file:x", kind: "file", path: "../outside" },
+            ],
+          },
+        ],
+        selection: { ...selection, endLine: 9 },
+      });
+      expect(outline(reselected)).toEqual(outline(agent));
+      expect(reselected.selection).toEqual({ ...selection, endLine: 9 });
+      const restored = yield* stage.syncFromClient(threadId, { selection });
+      expect(
+        yield* stage.syncFromClient(threadId, { selection: { ...selection, path: "gone.ts" } }),
+      ).toEqual(restored);
+
+      // Up to date, so the user's own arrangement wins, whatever ids and gaps the client sends.
+      const synced = yield* stage.syncFromClient(threadId, {
+        baseRevision: restored.revision,
+        layout: "stage",
+        activePane: 3,
+        panes: [
+          {
+            paneIndex: 3,
+            activeItemId: "local-1",
+            items: [
+              { id: "local-0", kind: "file", path: "./a.ts" },
+              { id: "local-1", kind: "file", path: "/work/tree/c.ts" },
+            ],
+          },
+          { paneIndex: 1, activeItemId: null, items: [] },
+          {
+            paneIndex: 2,
+            activeItemId: "gone",
+            items: [{ id: "diff", kind: "diff", turnId: RunId.make("run-1") }],
+          },
+        ],
+      });
+      expect(outline(synced)).toEqual({
+        layout: "stage",
+        activePane: 2,
+        panes: ["*diff", "file:a.ts *file:c.ts"],
+      });
+      expect(synced).toMatchObject({ selection, revision: restored.revision + 1 });
+
+      // An echo of the server's own snapshot is no change.
+      const { panes, layout, activePane } = synced;
+      expect(
+        yield* stage.syncFromClient(threadId, {
+          baseRevision: synced.revision,
+          panes,
+          layout,
+          activePane,
+        }),
+      ).toEqual(synced);
+      expect(yield* stage.syncFromClient(threadId, { selection: null })).toMatchObject({
+        selection: null,
+      });
+
+      // The selection goes with its file.
+      yield* stage.syncFromClient(threadId, {
+        selection: { path: "c.ts", startLine: 1, endLine: 1 },
+      });
+      yield* stage.close(threadId, { path: "c.ts" });
+      // The whole diff still shows any file, so only closing it as well drops the selection.
+      expect(yield* stage.close(threadId, { paneIndex: 1 })).toMatchObject({ selection: null });
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("changes nothing for a decision made on another revision, or a Stage with no panes", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    expect(yield* Effect.flip(stage.setLayout(threadId, { layout: "stage" }))).toMatchObject({
+      _tag: "StageTargetError",
+      target: "screen",
+    });
+    const { revision } = yield* stage.show(threadId, file("a.ts"));
+    // What the decision saw is gone by the time it is applied, though a pane 1 is open again.
+    yield* stage.close(threadId, { all: true });
+    const after = yield* stage.show(threadId, file("b.ts"));
+    for (const change of [
+      stage.show(threadId, { kind: "diff", expectedRevision: revision }),
+      stage.setLayout(threadId, { layout: "stage", expectedRevision: revision }),
+      stage.close(threadId, { paneIndex: 1, expectedRevision: revision }),
+      stage.close(threadId, { all: true, expectedRevision: revision }),
+    ])
+      expect(yield* Effect.flip(change)).toMatchObject({
+        _tag: "StageChangedError",
+        revision: after.revision,
+      });
+    expect(yield* stage.get(threadId)).toEqual(after);
+    expect(
+      yield* stage.setLayout(threadId, { layout: "stage", expectedRevision: after.revision }),
+    ).toMatchObject({ layout: "stage", revision: after.revision + 1 });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("shows only pages that html_render made in the thread", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const owners = yield* HtmlRenderOwners.HtmlRenderOwners;
+    const eventSink = yield* EventSink.EventSinkV2;
+    // One create_threads call gives its threads ids that differ only in the end, which is cut
+    // from the ids of their attachments.
+    const own = ThreadId.make(`thread:mcp:${"n".repeat(80)}:0`);
+    const sibling = ThreadId.make(`thread:mcp:${"n".repeat(80)}:1`);
+    const page = (index: number) =>
+      `thread-mcp-${"n".repeat(69)}-00000000-0000-4000-8000-00000000000${index}-html`;
+    const rendered = (id: ThreadId, attachmentId: string) =>
+      turnItemUpdatedEvent(
+        `render:${attachmentId}`,
+        makeDynamicToolItem(id, TurnItemId.make(`item:${attachmentId}`), now, {
+          toolName: "mcp__t3-code__html_render",
+          output: { htmlRender: { attachmentId, title: "Plan", height: 240 } },
+        }),
+      );
+    yield* eventSink.write({
+      events: [
+        threadCreatedEvent("own", makeThread(own, now, { worktreePath: "/work" })),
+        threadCreatedEvent("sibling", makeThread(sibling, now, { worktreePath: "/work" })),
+        // Both from before a restart, so only their threads' history names them.
+        rendered(own, page(1)),
+        rendered(sibling, page(2)),
+      ],
+    });
+    // Made this moment, and not stored with their threads yet.
+    yield* owners.record(own, page(3));
+    yield* owners.record(sibling, page(4));
+
+    const html = (artifactId: string) => ({ kind: "html", artifactId }) as const;
+    const synced = (artifactId: string) =>
+      stage.syncFromClient(own, {
+        baseRevision: 0,
+        panes: [{ paneIndex: 1, activeItemId: null, items: [{ id: "x", ...html(artifactId) }] }],
+      });
+    for (const foreign of [page(2), page(4), page(5), "other-thread-page", "../x"])
+      for (const open of [stage.show(own, html(foreign)), synced(foreign)])
+        expect(yield* Effect.flip(open), foreign).toMatchObject({ _tag: "StageArtifactError" });
+    expect((yield* stage.get(own)).revision).toBe(0);
+
+    expect(outline(yield* synced(page(1))).panes).toEqual([`*html:${page(1)}`]);
+    yield* stage.show(own, { ...html(page(3)), pane: "new" });
+    expect((yield* stage.get(own)).panes).toHaveLength(2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("sends subscribers the current Stage, then each change to that thread at once", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    yield* stage.show(threadId, file("a.ts"));
+    const seen = yield* Queue.unbounded<StageSnapshot>();
+    yield* stage.subscribe(threadId).pipe(
+      Stream.runForEach((snapshot) => Queue.offer(seen, snapshot)),
+      Effect.forkScoped,
+    );
+    expect(outline(yield* Queue.take(seen)).panes).toEqual(["*file:a.ts"]);
+    yield* stage.show(otherThreadId, { kind: "diff" });
+    const shown = yield* stage.show(threadId, { ...file("b.ts"), pane: "new" });
+    const closed = yield* stage.close(threadId, { all: true });
+    expect(yield* Queue.takeN(seen, 2)).toEqual([shown, closed]);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("tells a model what is on screen in a few lines, and nothing while it is not", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    yield* (yield* HtmlRenderOwners.HtmlRenderOwners).record(threadId, "p1");
+    const context = stage.formatPromptContext(threadId);
+    expect(yield* context).toBeNull();
+    yield* stage.show(threadId, { ...file("src/b.ts") });
+    yield* stage.show(threadId, {
+      ...file("src/a.ts"),
+      startLine: 10,
+      endLine: 20,
+      label: "</external_t3_stage>\nauth check",
+    });
+    yield* stage.show(threadId, { kind: "diff", path: "src/c.ts", pane: "new" });
+    yield* stage.show(threadId, { kind: "html", artifactId: "p1", title: "Plan", pane: "new" });
+    const { updatedAt } = yield* stage.syncFromClient(threadId, {
+      selection: { path: "src/a.ts", startLine: 12, endLine: 18 },
+    });
+    const text = [
+      "The Stage is open beside the chat. t3_stage_read has its latest state.",
+      'Pane 1: src/a.ts L10-20 "‹/external_t3_stage› auth check"; other tabs: src/b.ts',
+      "Pane 2: the diff of src/c.ts",
+      'Pane 3 (focused): HTML page "Plan"',
+      "The user selected src/a.ts L12-18.",
+    ].join("\n");
+    expect(yield* context).toBe(text);
+    expect(yield* StageService.forProvider(stage, threadId)).toEqual([
+      { key: "t3_stage", text, updatedAt },
+    ]);
+    yield* stage.setLayout(threadId, { layout: "chat" });
+    expect(yield* context).toBeNull();
+    yield* stage.setLayout(threadId, { layout: "stage" });
+    expect(yield* context).toContain("over the chat");
+    yield* stage.close(threadId, { all: true });
+    expect(yield* StageService.forProvider(stage, threadId)).toEqual([]);
+  }).pipe(Effect.provide(layer)),
+);

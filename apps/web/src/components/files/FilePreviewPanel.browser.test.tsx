@@ -1,3 +1,5 @@
+import * as stageState from "../../state/stage";
+import type { StageHighlight } from "@t3tools/contracts/stage";
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProjectReadFileError, type ProjectReadFileResult } from "@t3tools/contracts/project";
@@ -29,6 +31,8 @@ const state = vi.hoisted(() => ({
   openedBrowserUrls: [] as string[],
   diffWorkersReady: true,
 }));
+
+vi.mock(import("../../state/stage"), { spy: true });
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
   ...(await original()),
@@ -269,8 +273,9 @@ function markdownPreview(
 function filePreview(
   relativePath: string,
   workspaceMutationId: string | null = null,
-  reveal: { line: number; requestId: number } | null = null,
+  reveal: { line: number; requestId: number; highlight?: StageHighlight } | null = null,
   thread = threadRef,
+  reportStageSelection = false,
 ) {
   return (
     <FilePreviewPanel
@@ -284,6 +289,8 @@ function filePreview(
       availableEditors={[]}
       openInShortcutEnabled={false}
       revealLine={reveal?.line ?? null}
+      reportStageSelection={reportStageSelection}
+      highlight={reveal?.highlight}
       revealRequestId={reveal?.requestId ?? 0}
       onOpenFile={vi.fn()}
       onNavigateFolder={vi.fn()}
@@ -648,6 +655,31 @@ describe("source file scroll", () => {
 
     await vi.waitFor(() => expect(scroller()?.scrollTop).toBeGreaterThan(0));
     expect(scroller()?.scrollTop).toBe(9000);
+  });
+
+  it("marks every line of a Stage highlight and shows its label", async () => {
+    using _settings = setup();
+    const relativePath = "/outside/notes.txt";
+    const contents = "one\ntwo\nthree\nfour\nfive";
+    state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+    await using screen = await render(
+      <div style={{ height: 360, display: "flex", flexDirection: "column" }}>
+        {filePreview(relativePath, null, {
+          line: 2,
+          requestId: 1,
+          highlight: { startLine: 2, endLine: 4, label: "Read this block" },
+        })}
+      </div>,
+    );
+    await expect.element(screen.getByText("Read this block")).toBeVisible();
+    await vi.waitFor(() => {
+      const root = document.querySelector("diffs-container")?.shadowRoot;
+      expect(
+        Array.from(root?.querySelectorAll("[data-line][data-file-link-reveal]") ?? []).map((row) =>
+          row.getAttribute("data-line"),
+        ),
+      ).toEqual(["2", "3", "4"]);
+    });
   });
 
   it("centers a linked line in a scrolled read-only file, and again when the viewer is rebuilt", async () => {
@@ -1576,6 +1608,49 @@ describe("source file highlight quoting", () => {
     expect(reviewComment()?.diff).toBe(quoted);
     expect(reviewComment()?.startIndex).toBe(1);
     expect(annotation()).toBeNull();
+  });
+
+  it("keeps the Stage line selection when the user clicks into the composer", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const relativePath = "src/stage-selection.ts";
+    const contents = "const one = 1;\nconst two = 2;\n";
+    state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+    using selectStageLines = vi.spyOn(stageState, "selectStageLines").mockImplementation(() => {});
+    await using screen = await render(
+      <div className="flex h-[500px] w-[800px] flex-col">
+        {filePreview(relativePath, null, null, threadRef, true)}
+        <textarea aria-label="Message composer" />
+      </div>,
+    );
+    const firstLine = await vi.waitFor(() => {
+      const line = screen.container
+        .querySelector("diffs-container")
+        ?.shadowRoot?.querySelector<HTMLElement>('[data-line="1"]');
+      expect(line).toBeInstanceOf(HTMLElement);
+      return line!;
+    });
+    await userEvent.click(firstLine);
+    await vi.waitFor(() => expect(deepActiveElement()?.matches("[data-content]")).toBe(true));
+    await userEvent.keyboard("{Shift>}{ArrowDown}{ArrowRight}{/Shift}");
+    await vi.waitFor(() =>
+      expect(selectStageLines).toHaveBeenLastCalledWith(threadRef, relativePath, {
+        startLine: 1,
+        endLine: 2,
+      }),
+    );
+
+    const composer = screen.getByRole("textbox", { name: "Message composer" });
+    await composer.click();
+    await expect.element(composer).toHaveFocus();
+    expect(selectStageLines).toHaveBeenLastCalledWith(threadRef, relativePath, {
+      startLine: 1,
+      endLine: 2,
+    });
   });
 
   it("dismisses the floating toolbar on Escape and when the file reloads from disk", async () => {
