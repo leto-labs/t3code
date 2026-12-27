@@ -5150,7 +5150,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const workspaceVoicePill =
     props.liveVoiceOverlayHost && liveVoiceCall && liveVoiceTarget
       ? createPortal(
-          <div className="pointer-events-none absolute inset-x-0 bottom-5 z-40 flex justify-center">
+          <div
+            data-live-voice-dock
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center py-1"
+          >
             <div className="pointer-events-auto flex items-center gap-1 rounded-full border bg-background p-1 shadow-lg">
               <LiveVoicePill
                 target={liveVoiceTarget}

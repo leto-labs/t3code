@@ -625,7 +625,8 @@ export function resolveT3McpToolDefinition(
   if (
     name === "t3_thread_configure" &&
     fields &&
-    (fields.modelSelection ?? asSummaryInput(fields.args)?.modelSelection) === undefined
+    (fields.modelSelection ?? asSummaryInput(fields.args)?.modelSelection) === undefined &&
+    (fields.options ?? asSummaryInput(fields.args)?.options) === undefined
   ) {
     return T3_MCP_TOOLS.t3_thread_configuration!;
   }

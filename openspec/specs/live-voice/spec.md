@@ -77,8 +77,8 @@ ranking, the call MUST run on that one.
 
 ### Requirement: a call beside the thread's agent
 
-When a call's account is not the thread's own, it MUST have a provider session of its
-own. That session never runs a turn, so it MAY use a pool's account directly. It MUST NOT
+Every call MUST have a provider session of its own, even on the thread's account.
+That session never runs a turn, so it MAY use a pool's account directly. It MUST NOT
 receive, replace or revoke the credentials the thread's agent uses for T3's tools, and a
 server that agent left running MUST NOT keep it open. The call MUST go on when the thread
 changes provider.
@@ -93,6 +93,38 @@ changes provider.
 
 - **WHEN** a handoff moves the thread to another provider
 - **THEN** the call goes on
+
+### Requirement: changing the text agent by voice
+
+The thread agent MUST be able to use `t3_thread_configure` to change the provider, model,
+reasoning effort or speed tier for subsequent turns. Selections MUST respect project and
+caller permissions and the provider's available catalog. An options-only change MUST keep
+unrelated supported selections. The result MUST name the resolved selection and identify the current
+turn when the change waits for it to finish. The call and the current turn MUST continue.
+
+#### Scenario: a spoken request changes reasoning effort
+
+- **WHEN** the user asks for low reasoning on a model that supports it
+- **THEN** the agent can confirm the requested preset and when it takes effect
+- **AND** after the turn completes the composer and subsequent handoffs use low reasoning
+- **AND** handoffs use the change even while the call's client is suspended
+
+#### Scenario: the agent changes provider before a turn fails
+
+- **WHEN** a provider switch is queued and another option is requested
+- **THEN** reading the configuration shows both pending changes
+- **AND** the changes apply once the thread is idle, even if the turn failed or was interrupted
+
+#### Scenario: the provider cannot offer the requested speed
+
+- **WHEN** the agent asks for a tier the model does not advertise
+- **THEN** the tool refuses the change and leaves the previous selection in place
+
+#### Scenario: the user changes the model before the turn ends
+
+- **WHEN** a queued agent change would overwrite a newer selection made in the composer
+- **THEN** the newer selection wins
+- **AND** a handoff still awaiting Decisions uses the newer selection
 
 ### Requirement: settings
 
@@ -160,18 +192,17 @@ reconnect, and the call's state MUST name it.
 
 ### Requirement: call controls
 
-The composer MUST offer a call right before the dictation microphone, in the same quiet
-style. While a call exists, its controls MUST take the place of dictation's in the composer:
-Hold while live, a labeled Resume while held, and End. Its state MUST float above the
-composer in the capsule dictation uses: connecting, live with the microphone's level, or on
-hold. Work the call handed over MUST show only as the thread's own turn. The level MUST be
-drawn only when a sample changes it.
+The composer MUST offer Call just before the dictation microphone in the same quiet style.
+During a call, Hold and End MUST replace dictation. The capsule above the composer MUST
+show connection state or microphone level. A held call MUST have one On hold button that
+resumes it, including on Android. Handoffs MUST appear only as the thread's own turns.
+The level MUST redraw only when a sample changes it.
 
 #### Scenario: a call is held
 
 - **WHEN** the user holds a call
-- **THEN** the capsule says the call is on hold
-- **AND** the composer shows a labeled button that resumes it
+- **THEN** the On hold capsule itself resumes the call
+- **AND** there is no separate Resume button
 
 #### Scenario: a handoff runs
 
@@ -275,6 +306,7 @@ Web and desktop MUST keep the active call controls visible when the Stage fills 
 
 - **WHEN** the user maximizes the Stage during an active call
 - **THEN** the waveform and the Hold and End controls remain reachable
+- **AND** the last line of code can scroll fully above the controls
 
 ### Requirement: transcripts
 
@@ -641,6 +673,38 @@ request MUST also go to the agent when it may ask for more than the Stage, even 
 
 - **WHEN** the agent opens a file while OpenAI decides on "close that"
 - **THEN** nothing closes and the thread's agent gets the request
+
+### Requirement: handoff diagnostics
+
+The server MUST log one `live_voice.handoff.routed` event at INFO per distinct spoken
+handoff. It MUST correlate the handoff, thread and dispatched turn, report whether Decisions
+was enabled, its outcome and latency, the recognized action, confidence, probability of
+needing the agent and any fallback reason, and record the actual route and elapsed times
+to decision, Stage application and agent dispatch. An unused step MUST have no duration.
+
+#### Scenario: routing times out
+
+- **WHEN** Decisions exceeds its deadline
+- **THEN** the routing event reports timeout, agent_only and the dispatched turn
+- **AND** it reports no Stage application time
+
+#### Scenario: the call drops after the Stage moves
+
+- **WHEN** a request moves the Stage and starts a turn whose result is delivered on rejoin
+- **THEN** one routing event reports both and one completion event reports the answer
+
+### Requirement: speech acknowledgement diagnostics
+
+A result MUST produce a correlated `live_voice.handoff.completed` event at INFO with the
+outcome and the answering turn's duration, provider, model, effort and service tier when available.
+Elapsed time to speech acknowledgement MUST be reported only after the provider confirms
+every piece. Neither event MAY contain transcripts, prompts, item paths, credentials,
+raw provider responses or errors.
+
+#### Scenario: a spoken result is only partially acknowledged
+
+- **WHEN** the provider takes the first piece but rejects a later piece
+- **THEN** the completion event has no speech acknowledgement latency
 
 ### Requirement: the key for decisions
 

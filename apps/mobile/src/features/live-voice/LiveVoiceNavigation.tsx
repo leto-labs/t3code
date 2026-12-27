@@ -76,21 +76,30 @@ function LiveVoicePill({
       ? gt`Ending call`
       : view.state === "starting" || view.reconnecting
         ? gt`Connecting`
-        : view.state === "held"
-          ? gt`On hold`
-          : null;
+        : null;
   return (
     <View className="bg-background px-3 pb-1" style={{ paddingTop: top + 4 }}>
       <View className="flex-row items-center gap-2 rounded-full border border-border-subtle bg-subtle px-2">
-        {status === null ? (
+        {view.state === "held" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLiveRegion="polite"
+            accessibilityLabel={`${gt`On hold`}. ${gt`Resume call`}`}
+            className="min-h-11 shrink-0 flex-row items-center gap-1.5 rounded-full px-2 active:bg-subtle-strong"
+            onPress={() => void call.setHeld(false)}
+          >
+            <SymbolView
+              name="play.fill"
+              size={16}
+              tintColorClassName="accent-icon"
+              type="monochrome"
+            />
+            <AppText className="text-sm font-t3-medium text-foreground">{gt`On hold`}</AppText>
+          </Pressable>
+        ) : status === null ? (
           <CallWaveform call={call} />
         ) : (
-          <SymbolView
-            name={view.state === "held" ? "pause.fill" : "phone"}
-            size={18}
-            tintColorClassName="accent-icon"
-            type="monochrome"
-          />
+          <SymbolView name="phone" size={18} tintColorClassName="accent-icon" type="monochrome" />
         )}
         <View className="min-w-0 flex-1 pl-1" accessibilityLiveRegion="polite">
           {status ? (
@@ -103,11 +112,11 @@ function LiveVoicePill({
             {account === undefined ? null : ` · ${resolveProviderInstanceDisplayName(account)}`}
           </AppText>
         </View>
-        {view.state === "active" || view.state === "held" ? (
+        {view.state === "active" ? (
           <CallAction
-            icon={view.state === "held" ? "play.fill" : "pause.fill"}
-            label={view.state === "held" ? gt`Resume call` : gt`Hold call`}
-            onPress={() => void call.setHeld(view.state === "active")}
+            icon="pause.fill"
+            label={gt`Hold call`}
+            onPress={() => void call.setHeld(true)}
           />
         ) : null}
         <CallAction icon="phone.down" label={gt`End call`} end onPress={() => void endCall()} />

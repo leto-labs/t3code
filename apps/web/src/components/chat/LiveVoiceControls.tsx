@@ -1,7 +1,7 @@
 import type { LiveVoiceCallView, LiveVoiceTarget } from "@t3tools/client-runtime/live-voice";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
-import { MicIcon, PauseIcon, PhoneIcon, PhoneOffIcon } from "lucide-react";
+import { PlayIcon, PauseIcon, PhoneIcon, PhoneOffIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import { memo, useEffect, type ReactNode } from "react";
 
@@ -12,6 +12,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { VOICE_LEVEL_PILL_METER } from "./VoiceInputPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
+import "./LiveVoiceControls.css";
 import { VoiceLevelPill } from "./VoiceLevelPill";
 
 function VoiceButton(props: {
@@ -117,7 +118,7 @@ function CallLevel({ target }: { readonly target: LiveVoiceTarget }) {
   );
 }
 
-/** A call's state, in the capsule dictation uses. Its controls sit in the composer. */
+/** The held capsule itself resumes the call. */
 export function LiveVoicePill(props: {
   readonly target: LiveVoiceTarget;
   readonly call: LiveVoiceCallView;
@@ -128,7 +129,49 @@ export function LiveVoicePill(props: {
   const { target, call, account } = props;
   if (call.state === "stopping") return null;
   const connecting = call.state === "starting" || call.reconnecting;
-  const held = !connecting && call.state === "held";
+  const held = call.state === "held";
+  const holdStatus = held ? (
+    <>
+      {gt`On hold`}
+      {connecting ? <> · {gt({ context: "voice call status" })`Connecting`}</> : null}
+    </>
+  ) : null;
+  const announcement = (
+    <span className="sr-only" role="status">
+      {holdStatus}
+    </span>
+  );
+  if (held) {
+    return (
+      <>
+        {announcement}
+        <SharedTooltipTrigger
+          render={
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm-pill"
+              aria-label={gt`Resume call`}
+              aria-description={gt`On hold`}
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={() => liveVoiceCalls.setHeld(target, false)}
+              className="pointer-events-auto shrink-0"
+            />
+          }
+          label={
+            <>
+              <div>{gt({ context: "verb, resumes a voice call on hold" })`Resume`}</div>
+              <div>{gt`Turns your microphone and speaker back on`}</div>
+              {account === null ? null : <div>{gt`Calling on ${{ account }}`}</div>}
+            </>
+          }
+        >
+          {connecting ? <Spinner aria-hidden size="sm" tone="muted" /> : <PlayIcon aria-hidden />}
+          {holdStatus}
+        </SharedTooltipTrigger>
+      </>
+    );
+  }
   const pill = (
     <VoiceLevelPill
       role="group"
@@ -136,33 +179,30 @@ export function LiveVoicePill(props: {
       className="pointer-events-auto max-w-full gap-1.5 px-3"
     >
       {connecting ? (
-        <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
-      ) : held ? (
-        <PauseIcon aria-hidden className="size-3.5 shrink-0 text-warning-foreground" />
+        <>
+          <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
+          <span role="status" className="truncate text-sm text-muted-foreground">
+            {gt({ context: "voice call status" })`Connecting`}
+          </span>
+        </>
       ) : (
         <CallLevel target={target} />
       )}
-      {connecting || held ? (
-        <span
-          role="status"
-          className={cn(
-            "truncate text-sm",
-            held ? "font-medium text-warning-foreground" : "text-muted-foreground",
-          )}
-        >
-          {connecting ? gt({ context: "voice call status" })`Connecting` : gt`On hold`}
-        </span>
-      ) : null}
     </VoiceLevelPill>
   );
-  return account === null ? (
-    pill
-  ) : (
-    <SharedTooltipTrigger render={pill} label={gt`Calling on ${{ account }}`} />
+  return (
+    <>
+      {announcement}
+      {account === null ? (
+        pill
+      ) : (
+        <SharedTooltipTrigger render={pill} label={gt`Calling on ${{ account }}`} />
+      )}
+    </>
   );
 }
 
-/** Hold or Resume, and End, where dictation has its Stop. */
+/** Hold and End, where dictation has its Stop. */
 export function LiveVoiceCallControls(props: {
   readonly target: LiveVoiceTarget;
   readonly call: LiveVoiceCallView;
@@ -171,25 +211,7 @@ export function LiveVoiceCallControls(props: {
   const { target, call } = props;
   return (
     <>
-      {call.state === "held" ? (
-        <SharedTooltipTrigger
-          render={
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm-pill"
-              aria-label={gt`Resume call`}
-              onPointerDown={(event) => event.preventDefault()}
-              onClick={() => liveVoiceCalls.setHeld(target, false)}
-              className="shrink-0"
-            />
-          }
-          label={gt`Turns your microphone and speaker back on`}
-        >
-          <MicIcon aria-hidden />
-          {gt({ context: "verb, resumes a voice call on hold" })`Resume`}
-        </SharedTooltipTrigger>
-      ) : call.state === "active" ? (
+      {call.state === "active" ? (
         <VoiceButton
           label={gt`Hold call`}
           hint={gt`Mutes your microphone and speaker`}

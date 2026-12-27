@@ -20,6 +20,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
+  OrchestratorMcpTargetOptions,
   clampedPositiveInt,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
@@ -39,7 +40,9 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as Project from "../../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
@@ -195,19 +198,34 @@ const threadConfiguration = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  sequence: Schema.optional(NonNegativeInt),
+  appliesAfterRunId: Schema.optional(RunId),
 });
+// The persisted selection decoder drops malformed legacy options. A write must reject them.
+const validSelectionOptions = Schema.is(
+  Schema.Struct({
+    options: Schema.optional(Schema.NullOr(Schema.toEncoded(OrchestratorMcpTargetOptions))),
+  }),
+);
+const requestedSelection = Schema.toEncoded(OrchestratorMcpModelSelection)
+  .check(Schema.makeFilter((value) => validSelectionOptions(value) || "Invalid model options."))
+  .pipe(Schema.decodeTo(OrchestratorMcpModelSelection));
+
 const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   ...commandTool,
   description:
-    "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`.",
+    "Read or change the text agent for future turns, including during Live Voice. Omit threadId for this thread. Pass options alone to change reasoning effort or speed tier, or modelSelection to replace provider, model and options. Use exact ids from orchestrator_capabilities. Permission modes and the call stay unchanged. Confirm the returned selection and say when it applies.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
-    modelSelection: Schema.optional(OrchestratorMcpModelSelection),
+    modelSelection: Schema.optional(requestedSelection),
+    options: Schema.optional(OrchestratorMcpTargetOptions),
   }),
-  success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
+  success: threadConfiguration,
   dependencies: [
     ...commandTool.dependencies,
+    Project.ProjectService,
+    ProviderAdapterRegistry.ProviderAdapterRegistryV2,
     ProviderRegistry.ProviderRegistry,
     ServerSettings.ServerSettingsService,
   ],
