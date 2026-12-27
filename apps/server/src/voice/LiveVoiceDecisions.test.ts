@@ -152,11 +152,16 @@ it.effect("a request that only moves the Stage needs no agent", () =>
     yield* stage.show(threadId, { kind: "diff", pane: "new" });
     upstream.reply = () =>
       Effect.succeed(Response.json(answers("focus_item:file:src/a.ts", 0.9, 0.24)));
-    const decision = yield* decide("Go back to a dot t s");
+    const { decision, details } = yield* decide("Go back to a dot t s");
+    expect(details).toMatchObject({
+      selectedAction: "focus_item",
+      actionConfidence: 0.9,
+      needsAgentProbability: 0.24,
+    });
     expect(decision).toMatchObject({ needsAgent: false, confirmation: "Showing a.ts." });
     // Deciding alone moves nothing.
     expect((yield* stage.get(threadId)).activePane).toBe(2);
-    expect(yield* decision!.apply).toBe(true);
+    yield* decision!.apply;
     expect((yield* stage.get(threadId)).activePane).toBe(1);
 
     expect(sent).toHaveLength(1);
@@ -202,9 +207,9 @@ it.effect.each([
     const { stage, upstream, decide } = yield* makeHarness({});
     yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
     upstream.reply = () => Effect.succeed(Response.json(answers(choice, 0.7, 0.25)));
-    const decision = yield* decide("Do that and run the tests");
+    const { decision } = yield* decide("Do that and run the tests");
     expect(decision?.needsAgent).toBe(true);
-    expect(yield* decision!.apply).toBe(true);
+    yield* decision!.apply;
     expect(yield* stage.get(threadId)).toMatchObject(expected);
   }).pipe(Effect.scoped),
 );
@@ -214,12 +219,15 @@ it.effect("an empty Stage never covers the chat, so the agent finds something to
     const { stage, upstream, decide, body } = yield* makeHarness({});
     for (const choice of ["layout_stage", "layout_split", "close_active_pane", "close_all_panes"]) {
       upstream.reply = () => Effect.succeed(Response.json(answers(choice, 1, 0)));
-      expect(yield* (yield* decide("Maximize the code"))!.apply, choice).toBe(false);
+      expect(
+        (yield* Effect.flip((yield* decide("Maximize the code")).decision!.apply))._tag,
+        choice,
+      ).toBe("StageTargetError");
     }
     expect(body().input).toContain("Nothing is open on the stage.");
     expect((yield* stage.get(threadId)).revision).toBe(0);
     upstream.reply = () => Effect.succeed(Response.json(answers("open_diff", 1, 0)));
-    expect(yield* (yield* decide("Show me the diff"))!.apply).toBe(true);
+    yield* (yield* decide("Show me the diff")).decision!.apply;
   }).pipe(Effect.scoped),
 );
 
@@ -287,11 +295,13 @@ it.effect.each<readonly [string, () => Response | null]>([
     };
     const deciding = yield* decide("Private request").pipe(Effect.forkScoped);
     yield* TestClock.adjust("1500 millis");
-    expect(yield* Fiber.join(deciding)).toBeNull();
+    const { decision, details } = yield* Fiber.join(deciding);
+    expect(decision).toBeNull();
+    expect(details.skipReason).toBeTruthy();
     expect(sent).toHaveLength(1);
     expect((yield* stage.get(threadId)).revision).toBe(revision);
     for (const secret of [KEY, "Private request", "secret upstream text"])
-      expect(logged.join()).not.toContain(secret);
+      expect(JSON.stringify({ logged, details })).not.toContain(secret);
   }).pipe(Effect.scoped),
 );
 
@@ -305,7 +315,13 @@ it.effect.each([
 ] as const)("asks OpenAI nothing while %s", ([, settings]) =>
   Effect.gen(function* () {
     const { sent, vault, decide } = yield* makeHarness({ settings });
-    expect(yield* decide("Maximize the code")).toBeNull();
+    const { decision, details } = yield* decide("Maximize the code");
+    expect(decision).toBeNull();
+    expect(details).toMatchObject({
+      decisionsStatus: "liveVoiceDecisionsEnabled" in settings ? "skipped" : "disabled",
+      skipReason: "liveVoiceDecisionsEnabled" in settings ? "no_api_key" : "disabled",
+      decisionsLatencyMs: null,
+    });
     expect(sent).toEqual([]);
     expect(vault.reads).toBe(0);
   }).pipe(Effect.scoped),
@@ -327,7 +343,11 @@ it.effect("reads a key from its vault for each request, so a rotated one works a
     vault.read = Effect.never;
     const deciding = yield* decide("Maximize the code").pipe(Effect.forkScoped);
     yield* TestClock.adjust("1500 millis");
-    expect(yield* Fiber.join(deciding)).toBeNull();
+    expect((yield* Fiber.join(deciding)).details).toMatchObject({
+      decisionsStatus: "timeout",
+      decisionsLatencyMs: 1500,
+      skipReason: "timeout",
+    });
     expect(sent).toHaveLength(2);
   }).pipe(Effect.scoped),
 );
@@ -347,10 +367,10 @@ it.effect("does nothing once the Stage has changed since the user spoke", () =>
       "focus_item:diff",
     ]) {
       upstream.reply = () => Effect.succeed(Response.json(answers(choice, 1, 0)));
-      const decision = yield* decide("Close that one");
+      const { decision } = yield* decide("Close that one");
       // The agent opens a file while OpenAI decides, so another pane has the focus now.
       const after = yield* stage.show(threadId, { kind: "file", path: "src/b.ts", pane: 1 });
-      expect(yield* decision!.apply, choice).toBe(false);
+      expect((yield* Effect.flip(decision!.apply))._tag, choice).toBe("StageChangedError");
       expect(yield* stage.get(threadId), choice).toEqual(after);
     }
   }).pipe(Effect.scoped),
@@ -377,7 +397,9 @@ it.effect("stops reading an answer that is too long, whatever length it claims",
             { headers: { "content-length": "2" } },
           ),
       );
-    expect(yield* decide("Maximize the code")).toBeNull();
+    const { decision, details } = yield* decide("Maximize the code");
+    expect(decision).toBeNull();
+    expect(details).toMatchObject({ decisionsStatus: "error", skipReason: "answer" });
     expect(cancelled).toBe(true);
     expect(read).toBeLessThan(10);
   }).pipe(Effect.scoped),

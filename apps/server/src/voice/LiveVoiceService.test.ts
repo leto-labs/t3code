@@ -37,6 +37,7 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -71,7 +72,7 @@ import * as LiveVoiceService from "./LiveVoiceService.ts";
 const threadId = ThreadId.make("thread-voice");
 const projectId = ProjectId.make("project-voice");
 const nativeThreadId = "native:codex:thread-voice";
-const voiceSessionId = ProviderSessionId.make(`live-voice:${threadId}`);
+const voiceSessionId = ProviderSessionId.make(`live-voice:${threadId}:codex`);
 
 const handoffConfig = (
   instanceId: string,
@@ -120,6 +121,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
       | "reads late",
     /** Runs once, right after the call's start has read the thread's recent messages. */
     afterHistoryRead: undefined as Effect.Effect<void> | undefined,
+    beforeDispatch: Effect.void,
     /** Fails reads of a single steer's row until `failed` reaches `until`. */
     steerReads: { failed: 0, until: 0 },
   };
@@ -435,6 +437,8 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
           Effect.map(ThreadManagementService.ThreadManagementService, (threads) =>
             ThreadManagementService.ThreadManagementService.of({
               ...threads,
+              sendToThread: (input) =>
+                script.beforeDispatch.pipe(Effect.andThen(threads.sendToThread(input))),
               getThreadRecords: (id, fields, filter) =>
                 threads.getThreadRecords(id, fields, filter).pipe(
                   Effect.tap(() => {
@@ -1239,6 +1243,58 @@ it.effect(
     }).pipe(Effect.scoped),
 );
 
+const handoffLogger = () => {
+  const logged: Array<unknown> = [];
+  const logging = Logger.layer([
+    Logger.make(({ message }) => {
+      if (Array.isArray(message) && String(message[0]).startsWith("live_voice.handoff."))
+        logged.push(message);
+    }),
+  ]);
+  return { logged, logging };
+};
+
+it.effect.each(["timeout", "error", "closed", "failed"] as const)(
+  "logs handoff routing when dispatch or delivery ends with %s",
+  (status) =>
+    Effect.gen(function* () {
+      const { service, ask, script, holdTurns } = yield* makeHarness;
+      const { events } = yield* collect(service);
+      const { logged, logging } = handoffLogger();
+      const dispatching = yield* Deferred.make<void>();
+      if (status === "closed")
+        script.beforeDispatch = Deferred.succeed(dispatching, undefined).pipe(
+          Effect.andThen(Effect.never),
+        );
+      if (status === "error") script.beforeDispatch = Effect.die("private error");
+      if (status === "failed") script.endings.set("private prompt", "failed");
+      const release = status === "timeout" ? yield* holdTurns : Effect.void;
+      yield* service.start({ ...attempt, offerSdp }).pipe(Effect.provide(logging));
+      yield* ask("handoff-1", "private prompt");
+      if (status === "closed") {
+        yield* Deferred.await(dispatching);
+        yield* service.stop(attempt);
+      } else {
+        if (status === "timeout") {
+          yield* takeUntil(events, (e) => e.type === "handoff" && e.phase === "working");
+          yield* TestClock.adjust("31 minutes");
+        }
+        yield* handoffResult(events);
+      }
+      yield* release;
+      assert.deepEqual(
+        logged.map((row) => (Array.isArray(row) ? row[0] : null)),
+        status === "closed"
+          ? ["live_voice.handoff.routed"]
+          : ["live_voice.handoff.routed", "live_voice.handoff.completed"],
+      );
+      const serialized = JSON.stringify(logged);
+      assert.notInclude(serialized, "private");
+      assert.notInclude(serialized, "handoffToDecisionsMs");
+      if (status !== "closed") assert.include(serialized, `"status":"${status}"`);
+    }).pipe(Effect.scoped),
+);
+
 it.effect("a request that also needs the agent moves the Stage once and shows the agent", () =>
   Effect.gen(function* () {
     const { service, stage, decide, ask, appended, sent, holdTurns, emit, openai, eventSink } =
@@ -1247,7 +1303,8 @@ it.effect("a request that also needs the agent moves the Stage once and shows th
     yield* stage.show(threadId, { kind: "diff" });
     yield* stage.show(threadId, { kind: "html", artifactId: "p1", title: "Plan", pane: "new" });
     yield* decide("focus_pane_1", 0.25);
-    yield* service.start({ ...attempt, offerSdp });
+    const { logged, logging } = handoffLogger();
+    yield* service.start({ ...attempt, offerSdp }).pipe(Effect.provide(logging));
     const release = yield* holdTurns;
     yield* ask("handoff-1", "Go to the diff and run the tests");
     yield* eventSink.stream({ threadId, eventType: "provider-turn.updated" }).pipe(
@@ -1262,7 +1319,7 @@ it.effect("a request that also needs the agent moves the Stage once and shows th
     yield* stage.setLayout(threadId, { activePane: 2 });
     yield* emit({ type: "closed", threadId: nativeThreadId, reason: "transport_closed" });
     yield* takeUntil(events, (event) => event.type === "status" && event.status === "closed");
-    yield* service.start({ ...secondAttempt, offerSdp });
+    yield* service.start({ ...secondAttempt, offerSdp }).pipe(Effect.provide(logging));
     yield* release;
     assert.equal(yield* handoffResult(events), "The tests pass.");
     assert.include((yield* Queue.take(appended)).text, "The tests pass.");
@@ -1270,6 +1327,42 @@ it.effect("a request that also needs the agent moves the Stage once and shows th
     assert.equal(openai.asked, 1);
 
     assert.lengthOf(sent, 1);
+    assert.deepEqual(logged, [
+      [
+        "live_voice.handoff.routed",
+        {
+          threadId,
+          handoffId: "handoff-1",
+          turnId: sent[0]!.runId,
+          route: "both",
+          decisionsEnabled: true,
+          decisionsStatus: "ok",
+          decisionsLatencyMs: 0,
+          selectedAction: "focus_pane_1",
+          actionConfidence: 0.95,
+          needsAgentProbability: 0.25,
+          skipReason: null,
+          handoffToDecisionsMs: 0,
+          handoffToStageApplyMs: 0,
+          handoffToAgentDispatchMs: 0,
+        },
+      ],
+      [
+        "live_voice.handoff.completed",
+        {
+          threadId,
+          handoffId: "handoff-1",
+          turnId: sent[0]!.runId,
+          status: "ok",
+          provider: "codex",
+          model: "codex-model",
+          effort: null,
+          serviceTier: "standard",
+          agentTurnMs: 0,
+          handoffToSpeechAckMs: 0,
+        },
+      ],
+    ]);
     // The agent reads what is on screen beside the prompt, which stays the user's own words.
     assert.equal(sent[0]!.message.text, "Go to the diff and run the tests");
     assert.deepEqual(
@@ -1737,7 +1830,6 @@ it.effect.each([
         ? { providerInstanceId: ProviderInstanceId.make(scenario.named) }
         : {}),
     });
-    const separate = seat !== (threadOn as string) || pool !== false;
     assert.deepEqual(
       opened.map(({ modelSelection, providerSessionId, turnless }) => ({
         seat: modelSelection.instanceId as string,
@@ -1748,8 +1840,8 @@ it.effect.each([
       [
         {
           seat,
-          providerSessionId: separate ? `live-voice:${threadId}:${seat}` : `live-voice:${threadId}`,
-          turnless: separate ? true : undefined,
+          providerSessionId: `live-voice:${threadId}:${seat}`,
+          turnless: true,
         },
       ],
     );
@@ -1963,9 +2055,62 @@ it.effect("asks Codex for a realtime model only when one is chosen", () =>
   }).pipe(Effect.scoped),
 );
 
+it.effect(
+  "a composer pick during Decisions wins over an earlier agent change and its own handoffs",
+  () =>
+    Effect.gen(function* () {
+      const { service, decide, openai, orchestrator, ask, sent } = yield* makeHarness;
+      const { events } = yield* collect(service);
+      const initial = handoffConfig("codex", "approval-required");
+      yield* service.start({ ...attempt, offerSdp, handoffConfig: initial });
+      yield* orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("mcp:effort"),
+        threadId,
+        modelSelection: {
+          ...initial.modelSelection,
+          options: [{ id: "reasoningEffort", value: "low" }],
+        },
+      });
+      yield* decide("none", 1);
+      const { reply } = openai;
+      const picked = handoffConfig("claude", "approval-required");
+      openai.reply = () =>
+        service
+          .configure({ threadId, handoffConfig: picked })
+          .pipe(Effect.orDie, Effect.andThen(reply()));
+      yield* ask("draft1", "First");
+      yield* handoffResult(events);
+      openai.reply = reply;
+      yield* ask("draft2", "Second");
+      yield* handoffResult(events);
+      assert.deepEqual(
+        sent.map((turn) => turn.modelSelection),
+        [picked.modelSelection, picked.modelSelection],
+      );
+
+      // A newer change back to the same saved value must also supersede a draft.
+      yield* service.configure({ threadId, handoffConfig: initial });
+      for (const [index, modelSelection] of [
+        initial.modelSelection,
+        picked.modelSelection,
+      ].entries()) {
+        yield* orchestrator.dispatch({
+          type: "provider.switch",
+          threadId,
+          commandId: CommandId.make(`mcp:change-${index}`),
+          modelSelection,
+        });
+      }
+      yield* ask("draft3", "Third");
+      yield* handoffResult(events);
+      assert.deepEqual(sent[2]?.modelSelection, picked.modelSelection);
+    }).pipe(Effect.scoped),
+);
+
 it.effect("the next handoff uses the provider and permissions configured during the call", () =>
   Effect.gen(function* () {
-    const { service, ask, sent, orchestrator } = yield* makeHarness;
+    const { service, ask, sent, orchestrator, counts } = yield* makeHarness;
     const { events } = yield* collect(service);
     yield* service.start({
       ...attempt,
@@ -1992,6 +2137,21 @@ it.effect("the next handoff uses the provider and permissions configured during 
     );
     const { thread } = yield* orchestrator.getThreadProjection(threadId);
     assert.equal(thread.runtimeMode, "full-access");
+    // No composer is listening to echo the MCP change back to the call.
+    const modelSelection = {
+      ...handoffConfig("codex", "full-access").modelSelection,
+      options: [{ id: "reasoningEffort", value: "low" }],
+    };
+    yield* orchestrator.dispatch({
+      type: "provider.switch",
+      threadId,
+      commandId: CommandId.make("mcp:switch"),
+      modelSelection,
+    });
+    yield* handoff("handoff-3");
+    assert.deepEqual(sent[2]?.modelSelection, modelSelection);
+    assert.equal(counts.starts, 1);
+    assert.equal(counts.stops, 0);
   }).pipe(Effect.scoped),
 );
 
@@ -2534,7 +2694,8 @@ it.effect.each(["drops", "refuses"] as const)(
       const { service, type, holdTurns, appended, script, ask } = yield* makeHarness;
       script.steer = steer;
       const { events } = yield* collect(service);
-      yield* service.start({ ...attempt, offerSdp });
+      const { logged, logging } = handoffLogger();
+      yield* service.start({ ...attempt, offerSdp }).pipe(Effect.provide(logging));
       const release = yield* holdTurns;
       yield* type("Run the tests", "running");
       yield* ask("handoff-1", "And lint");
@@ -2542,6 +2703,7 @@ it.effect.each(["drops", "refuses"] as const)(
         yield* asTimePasses("100 millis", handoffResult(events)),
         "T3 did not get to that request",
       );
+      assert.include(JSON.stringify(logged), '"status":"cancelled"');
       yield* release;
       assert.deepEqual((yield* takeContext(appended)).map(partsOf), [turn("Run the tests")]);
     }).pipe(Effect.scoped),

@@ -1,5 +1,6 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { StageItem, StageSnapshot } from "@t3tools/contracts/stage";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -41,32 +42,54 @@ class LiveVoiceDecisionError extends Schema.TaggedError<LiveVoiceDecisionError>(
   }
 }
 
-export interface LiveVoiceDecision {
-  /**
-   * Moves the Stage, if it is still as it was when OpenAI was asked. False when it is not, so the
-   * agent has to see to the request.
-   */
-  readonly apply: Effect.Effect<boolean>;
+interface LiveVoiceDecision {
+  readonly apply: Effect.Effect<void, StageService.StageError>;
   /** What the call says once it has moved. */
   readonly confirmation: string;
   /** Whether the request also asks for something only the agent can do. */
   readonly needsAgent: boolean;
 }
 
+export interface DecisionDetails {
+  readonly decisionsEnabled: boolean;
+  readonly decisionsStatus: "ok" | "timeout" | "error" | "skipped" | "disabled";
+  readonly decisionsLatencyMs: number | null;
+  readonly selectedAction: string | null;
+  readonly actionConfidence: number | null;
+  readonly needsAgentProbability: number | null;
+  readonly skipReason: string | null;
+}
+
+interface DecisionResult {
+  readonly details: DecisionDetails;
+  readonly decision: LiveVoiceDecision | null;
+}
+
 export class LiveVoiceDecisions extends Context.Service<
   LiveVoiceDecisions,
   {
-    /**
-     * Whether a spoken request only moves the Stage, which then needs no agent. Null leaves all of
-     * it to the agent: when it asks for something else, when OpenAI is unsure, late or fails, and,
-     * without asking OpenAI, while the setting is off or no OpenAI key is saved.
-     */
-    readonly decide: (
-      threadId: ThreadId,
-      request: string,
-    ) => Effect.Effect<LiveVoiceDecision | null>;
+    readonly decide: (threadId: ThreadId, request: string) => Effect.Effect<DecisionResult>;
   }
 >()("t3/voice/LiveVoiceDecisions") {}
+
+function fallback(
+  status: Exclude<DecisionDetails["decisionsStatus"], "ok">,
+  skipReason: string,
+  latency: number | null = null,
+): DecisionResult {
+  return {
+    decision: null,
+    details: {
+      decisionsEnabled: status !== "disabled",
+      decisionsStatus: status,
+      decisionsLatencyMs: latency,
+      selectedAction: null,
+      actionConfidence: null,
+      needsAgentProbability: null,
+      skipReason,
+    },
+  };
+}
 
 interface ViewportChoice {
   readonly value: string;
@@ -296,53 +319,63 @@ const make = Effect.gen(function* () {
             (cause) => new LiveVoiceDecisionError({ threadId, reason: "settings", cause }),
           ),
         );
-      if (!liveVoiceDecisionsEnabled || !cloudSpeechCredentials.openai) return null;
+      if (!liveVoiceDecisionsEnabled) return fallback("disabled", "disabled");
+      if (!cloudSpeechCredentials.openai) return fallback("skipped", "no_api_key");
       const shown = yield* stage.get(threadId);
       const choices = viewportChoices(stage, shown);
-      const { action, agent } = yield* ask(threadId, decisionRequest(shown, choices, request)).pipe(
+      const started = yield* Clock.currentTimeMillis;
+      const response = yield* ask(threadId, decisionRequest(shown, choices, request)).pipe(
         Effect.timeoutOrElse({
           duration: DECISION_TIMEOUT,
           orElse: () => Effect.fail(new LiveVoiceDecisionError({ threadId, reason: "timeout" })),
         }),
+        Effect.result,
       );
+      const latency = (yield* Clock.currentTimeMillis) - started;
+      if (response._tag === "Failure") {
+        const { reason } = response.failure;
+        return fallback(reason === "timeout" ? "timeout" : "error", reason, latency);
+      }
+      const { action, agent } = response.success;
       const chosen = choices.find(({ value }) => value === action.choice);
-      const sure = action.confidence >= MIN_ACTION_CONFIDENCE;
-      yield* Effect.logDebug("OpenAI decided on a spoken request.", {
-        threadId,
-        confidence: action.confidence,
-        agentProbability: agent.probability,
-        moves: chosen !== undefined && sure,
-      });
-      if (chosen === undefined || !sure) return null;
+      // Item ids contain paths. Never forward an unrecognized upstream string to logs.
+      const selectedAction = chosen?.value.startsWith("focus_item:")
+        ? "focus_item"
+        : (chosen?.value ?? (action.choice === "none" ? "none" : null));
+      const skipReason =
+        chosen === undefined
+          ? selectedAction === "none"
+            ? "no_action"
+            : "unknown_action"
+          : action.confidence < MIN_ACTION_CONFIDENCE
+            ? "below_threshold"
+            : null;
       return {
-        confirmation: chosen.confirmation,
-        needsAgent: agent.probability >= AGENT_PROBABILITY,
-        apply: chosen.apply.pipe(
-          Effect.as(true),
-          Effect.catch((error) =>
-            Effect.logInfo("The Stage could not move as a spoken request asked.", {
-              threadId,
-              error: error._tag,
-            }).pipe(Effect.as(false)),
-          ),
-        ),
+        details: {
+          decisionsEnabled: true,
+          decisionsStatus: "ok" as const,
+          decisionsLatencyMs: latency,
+          selectedAction,
+          actionConfidence: action.confidence,
+          needsAgentProbability: agent.probability,
+          skipReason,
+        },
+        decision:
+          chosen === undefined || skipReason !== null
+            ? null
+            : {
+                confirmation: chosen.confirmation,
+                needsAgent: agent.probability >= AGENT_PROBABILITY,
+                apply: Effect.asVoid(chosen.apply),
+              },
       };
     },
-    (effect, threadId) =>
+    (effect) =>
       effect.pipe(
         Effect.catchTags({
-          LiveVoiceDecisionError: ({ reason, status }) =>
-            Effect.logInfo("The agent gets a spoken request that OpenAI did not decide on.", {
-              threadId,
-              reason,
-              status,
-            }).pipe(Effect.as(null)),
+          LiveVoiceDecisionError: ({ reason }) => Effect.succeed(fallback("error", reason)),
         }),
-        Effect.catchDefect(() =>
-          Effect.logWarning("Deciding on a spoken request failed.", { threadId }).pipe(
-            Effect.as(null),
-          ),
-        ),
+        Effect.catchDefect(() => Effect.succeed(fallback("error", "error"))),
       ),
   );
 

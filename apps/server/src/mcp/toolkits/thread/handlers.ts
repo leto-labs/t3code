@@ -16,7 +16,6 @@ import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -28,18 +27,15 @@ import {
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
-import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
-import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import { makeThreadConfiguration } from "./threadConfiguration.ts";
 import { ThreadToolkit } from "./tools.ts";
-import * as ServerSettings from "../../../serverSettings.ts";
-import { requireOutsideAutoPool } from "../../OrchestratorMcpService.ts";
 import { isApprovalRequestKind } from "../../../orchestration-v2/delegatedTaskQuestionWake.ts";
 
 function cutQueuedText(text: string, limit: number) {
@@ -203,7 +199,9 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
-export const layer = McpToolAccess.toLayer(ThreadToolkit, {
+const handlers = (
+  configure: Effect.Success<typeof makeThreadConfiguration>,
+): McpToolAccess.Handlers<typeof ThreadToolkit.tools> => ({
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
@@ -317,51 +315,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
   ),
   t3_thread_configure: McpToolAccess.either(
-    (input) => input.modelSelection === undefined,
-    McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        const {
-          projection: { thread },
-        } = yield* readThread(input.threadId);
-        return {
-          threadId: thread.id,
-          modelSelection: thread.modelSelection,
-          runtimeMode: thread.runtimeMode,
-          interactionMode: thread.interactionMode,
-        };
-      }),
-    ),
-    writesThread((input) =>
-      Effect.gen(function* () {
-        const modelSelection = yield* required(input.modelSelection, "modelSelection");
-        const settings = yield* ServerSettings.ServerSettingsService.pipe(
-          Effect.flatMap((service) => service.getSettings),
-          Effect.mapError(unavailable),
-        );
-        yield* requireOutsideAutoPool(settings.providerInstances, modelSelection.instanceId);
-        const {
-          threads,
-          projection: { thread },
-        } = yield* readThread(input.threadId);
-        const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
-        yield* refuseAgentModePick({
-          callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
-          picked: modelSelection.options,
-          descriptors: providerOptionDescriptors(
-            providers.find((provider) => provider.instanceId === modelSelection.instanceId),
-          ),
-          held:
-            thread.modelSelection.instanceId === modelSelection.instanceId
-              ? thread.modelSelection.options
-              : undefined,
-        });
-        const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
-        const result = yield* threads
-          .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })
-          .pipe(Effect.mapError(dispatchFailure));
-        return { sequence: result.sequence };
-      }),
-    ),
+    (input) => input.modelSelection === undefined && input.options === undefined,
+    McpToolAccess.reads(configure),
+    writesThread(configure),
   ),
   t3_pending_request: McpToolAccess.either(
     (input) => input.action !== "respond",
@@ -637,3 +593,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     }),
   ),
 });
+
+export const layer = McpToolAccess.toLayer(
+  ThreadToolkit,
+  Effect.map(makeThreadConfiguration, handlers),
+);

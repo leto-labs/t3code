@@ -8,7 +8,9 @@ Press the phone button beside the microphone in the composer. It works on any th
 
 What you both say is saved in the thread once. When you ask for work, your words become the message the agent answers, with the model and permissions the composer shows. The call tells you the result, even while your phone is locked. In a phone's browser that works as long as the phone keeps the call itself alive. The Android app keeps it going, see [On Android](#on-android).
 
-**Hold** mutes your microphone and the call’s audio while keeping it connected. **Resume** restores both and continues from that moment. Starting a second call on the same environment holds the first one.
+**Hold** mutes your microphone and the call’s audio while keeping it connected. Press **On hold** to restore both. Starting a second call on the same environment holds the first one.
+
+You can ask the thread’s agent to change its model, provider, reasoning effort or speed during a call. For example, say “Switch the text agent to low reasoning.” The agent can confirm the selection and when it takes effect. The call stays connected.
 
 If a call drops, press **Call** on the same thread. T3 tries to recover the previous call and read any result you missed.
 
@@ -16,7 +18,7 @@ If a call drops, press **Call** on the same thread. T3 tries to recover the prev
 
 A call goes on when you lock the phone or switch to another app. Its notification has **Hold**, **Resume** and **End call**, also on the lock screen, and a bar at the top of T3 Code shows the call from every screen. Swiping T3 Code away from your recent apps ends the call.
 
-When a phone call or another app takes the audio, the call goes on hold until you press **Resume**. If it disconnects, open its thread and press **Call** again.
+When a phone call or another app takes the audio, the call goes on hold until you press **On hold** in the app or **Resume** in the notification. If it disconnects, open its thread and press **Call** again.
 
 A few things differ from web and desktop:
 
