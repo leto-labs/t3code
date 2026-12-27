@@ -467,15 +467,19 @@ it.layer(layerTest)("CodexDriver", (it) => {
         detail: expect.stringContaining("reserved for the codex_auto Auto pool. Select codex_auto"),
       };
       expect(validation).toMatchObject(reserved);
-      const opened = yield* instance.orchestrationAdapter
-        .openSession({
-          threadId: ThreadId.make("pool-member-thread"),
-          providerSessionId: ProviderSessionId.make("pool-member-session"),
-          modelSelection: selection,
-          runtimePolicy: { cwd: null, runtimeMode: "full-access", interactionMode: "default" },
-        })
-        .pipe(Effect.flip);
+      const session = {
+        threadId: ThreadId.make("pool-member-thread"),
+        providerSessionId: ProviderSessionId.make("pool-member-session"),
+        modelSelection: selection,
+        runtimePolicy: { cwd: null, runtimeMode: "full-access", interactionMode: "default" },
+      } as const;
+      const opened = yield* instance.orchestrationAdapter.openSession(session).pipe(Effect.flip);
       expect(opened).toMatchObject({ cause: reserved });
+      // A live call runs no turns, so it gets as far as starting Codex.
+      const call = yield* instance.orchestrationAdapter
+        .openSession({ ...session, turnless: true })
+        .pipe(Effect.exit);
+      expect(String(call)).not.toContain("reserved for the codex_auto Auto pool");
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn), Effect.scoped),
   );
 

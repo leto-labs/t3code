@@ -830,6 +830,55 @@ describe("buildThreadFeed", () => {
     expect(feed).toMatchObject([{ type: "message", message: { text: "Done" } }]);
   });
 
+  it("shows a request once that an older server saved twice, before or after a run took it", () => {
+    const spoken = { ...userMessage(), messageId: MessageId.make("voice:call:1"), text: "Lint" };
+    const copy: OrchestrationV2TurnItem = {
+      ...spoken,
+      ...base("item-copy", "2026-06-20T00:00:02.000Z", 1),
+      messageId: MessageId.make("voice-handoff:thread:item"),
+      creationSource: "server",
+    };
+    const adopted: OrchestrationV2TurnItem = {
+      ...spoken,
+      ...base("voice:call:1", "2026-06-20T00:00:02.000Z", 1),
+      messageId: MessageId.make("withdrawn:voice:call:1"),
+      status: "cancelled",
+      text: "",
+    };
+    for (const repeated of [copy, adopted])
+      expect(buildThreadFeed([projected(repeated, 0), projected(spoken, 1)])).toMatchObject([
+        { type: "message", message: { text: "Lint" } },
+      ]);
+  });
+
+  it("keeps a prompt an older server wrote until the thread also shows that it was said", () => {
+    const prompt: OrchestrationV2TurnItem = {
+      ...userMessage(),
+      ...base("item-copy", "2026-06-20T00:00:02.000Z", 1),
+      messageId: MessageId.make("voice-handoff:thread:item"),
+      creationSource: "server",
+      text: "run the tests",
+    };
+    const spoken = (time: string, text: string) => ({
+      ...userMessage(),
+      ...base(`said-${time}`, `2026-06-20T00:${time}.000Z`, 2),
+      messageId: MessageId.make(`voice:call:${time}`),
+      text,
+    });
+    const texts = (...items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+      buildThreadFeed(items.map((item, index) => projected(item, index))).map((entry) =>
+        entry.type === "message" ? entry.message.text : entry.type,
+      );
+    expect(texts(prompt)).toEqual(["run the tests"]);
+    expect(texts(prompt, spoken("00:03", "Then lint"))).toEqual(["run the tests", "Then lint"]);
+    // The same words much later are another request.
+    expect(texts(prompt, spoken("30:00", "Run the tests."))).toHaveLength(2);
+    // Codex often handed over only the end of it. The feed before is reused for this one.
+    expect(texts(prompt, spoken("00:03", "Please run the tests."))).toEqual([
+      "Please run the tests.",
+    ]);
+  });
+
   it("times a run from its own rows when the prompt above it is another run's", () => {
     // After a jump leaves a gap, the rows below it can start mid-run, under an older prompt.
     const later = RunId.make("run-2");

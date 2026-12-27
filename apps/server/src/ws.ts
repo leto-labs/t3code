@@ -387,6 +387,8 @@ import {
 } from "@t3tools/shared/usageLimits";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
+import * as LiveVoiceAccounts from "./voice/LiveVoiceAccounts.ts";
+import * as LiveVoiceService from "./voice/LiveVoiceService.ts";
 import * as StageService from "./stage/StageService.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
@@ -1446,6 +1448,17 @@ const TERMINAL_WS_RPC_TAGS = [
 ] as const;
 export const TerminalWsRpcGroup = pickServerWsRpcGroup(TERMINAL_WS_RPC_TAGS);
 
+const LIVE_VOICE_WS_RPC_TAGS = [
+  WS_METHODS.liveVoicePrepare,
+  WS_METHODS.liveVoiceConfigure,
+  WS_METHODS.liveVoiceStart,
+  WS_METHODS.liveVoiceStop,
+  WS_METHODS.liveVoiceSendText,
+  WS_METHODS.liveVoiceAccountVoices,
+  WS_METHODS.liveVoiceSubscribe,
+] as const;
+const LiveVoiceWsRpcGroup = pickServerWsRpcGroup(LIVE_VOICE_WS_RPC_TAGS);
+
 const STAGE_WS_RPC_TAGS = [
   WS_METHODS.stageGet,
   WS_METHODS.stageSync,
@@ -1461,6 +1474,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
   ...TERMINAL_WS_RPC_TAGS,
+  ...LIVE_VOICE_WS_RPC_TAGS,
   ...STAGE_WS_RPC_TAGS,
 ]);
 type ExtractedWsRpcTag =
@@ -1471,6 +1485,7 @@ type ExtractedWsRpcTag =
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
   | (typeof TERMINAL_WS_RPC_TAGS)[number]
+  | (typeof LIVE_VOICE_WS_RPC_TAGS)[number]
   | (typeof STAGE_WS_RPC_TAGS)[number];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
@@ -3609,6 +3624,22 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
+const layerLiveVoiceWsRpc = LiveVoiceWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const liveVoice = yield* LiveVoiceService.LiveVoiceService;
+    const accounts = yield* LiveVoiceAccounts.LiveVoiceAccounts;
+    return LiveVoiceWsRpcGroup.of({
+      [WS_METHODS.liveVoicePrepare]: liveVoice.prepare,
+      [WS_METHODS.liveVoiceConfigure]: liveVoice.configure,
+      [WS_METHODS.liveVoiceStart]: liveVoice.start,
+      [WS_METHODS.liveVoiceStop]: liveVoice.stop,
+      [WS_METHODS.liveVoiceSendText]: liveVoice.sendText,
+      [WS_METHODS.liveVoiceAccountVoices]: accounts.voices,
+      [WS_METHODS.liveVoiceSubscribe]: () => liveVoice.subscribe,
+    });
+  }),
+);
+
 const layerStageWsRpc = StageWsRpcGroup.toLayer(
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
@@ -3647,6 +3678,7 @@ const layerWsRpc = (
     }),
     layerVcsStatusAndWorkspaceWsRpc,
     layerTerminalWsRpc,
+    layerLiveVoiceWsRpc,
     layerStageWsRpc,
     Layer.effectContext(
       Effect.gen(function* () {

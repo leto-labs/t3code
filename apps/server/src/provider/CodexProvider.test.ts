@@ -13,6 +13,8 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
+import type * as CodexClient from "effect-codex-app-server/client";
+import * as CodexErrors from "effect-codex-app-server/errors";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
@@ -23,9 +25,37 @@ import {
   codexSupportedRuntimeModes,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
+  readCodexSavedVoice,
 } from "./CodexProvider.ts";
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
+
+it.effect("names the voice a ChatGPT account has saved, and none for another sign-in", () =>
+  Effect.gen(function* () {
+    const read = (answer: Effect.Effect<unknown, CodexErrors.CodexAppServerError>) =>
+      readCodexSavedVoice({
+        request: () => answer,
+      } as unknown as CodexClient.CodexAppServerClient["Service"]);
+    const voices = [
+      { voice: "cove", name: "Cove", description: "Composed and direct" },
+      { voice: "maple", name: "Maple", description: null },
+    ];
+    const saved = (selected: string) => read(Effect.succeed({ selected, voices }));
+    assert.deepEqual(yield* saved("cove"), {
+      id: "cove",
+      name: "Cove",
+      description: "Composed and direct",
+    });
+    assert.deepEqual(yield* saved("maple"), { id: "maple", name: "Maple" });
+    // ChatGPT can retire a voice an account still has selected.
+    assert.deepEqual(yield* saved("retired"), { id: "retired", name: "retired" });
+
+    const refused = (message: string) =>
+      read(Effect.fail(CodexErrors.CodexAppServerRequestError.internalError(message)));
+    assert.isNull(yield* refused("ChatGPT authentication required for voice settings"));
+    assert.match((yield* Effect.flip(refused("bad gateway"))).message, /bad gateway/);
+  }),
+);
 
 function makeFakeCodexAppServers(sound = false) {
   const helpers: Array<{

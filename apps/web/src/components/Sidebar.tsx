@@ -176,6 +176,8 @@ import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/pro
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
+import { useLiveVoiceCalls } from "../state/liveVoice";
+import { liveVoiceKey } from "@t3tools/client-runtime/live-voice";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import {
   readEnvironmentScope,
@@ -234,6 +236,7 @@ import {
   useThreadJumpHintsVisible,
   type SidebarListItem,
   type SidebarSection,
+  promoteLiveCallThreads,
 } from "./Sidebar.logic";
 import {
   createSidebarCollisionDetection,
@@ -613,8 +616,14 @@ function useSidebarThreads(input: {
     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
-  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
-    partition;
+  const liveVoiceCalls = useLiveVoiceCalls();
+  const hasLiveCall = (thread: SidebarThreadSummary) =>
+    liveVoiceCalls.has(liveVoiceKey(thread.environmentId, thread.id));
+  const pinnedThreads = partition.pinnedThreads;
+  const activeThreads = promoteLiveCallThreads(partition.activeThreads, hasLiveCall);
+  const workingThreads = promoteLiveCallThreads(partition.workingThreads, hasLiveCall);
+  const snoozedThreads = promoteLiveCallThreads(partition.snoozedThreads, hasLiveCall);
+  const settledThreads = promoteLiveCallThreads(partition.settledThreads, hasLiveCall);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -697,6 +706,10 @@ function useSidebarThreads(input: {
   return {
     ...partition,
     workingShelfEnabled,
+    activeThreads,
+    workingThreads,
+    snoozedThreads,
+    settledThreads,
     threads,
     searchableThreads:
       optimisticDrop === null

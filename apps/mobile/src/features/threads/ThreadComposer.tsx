@@ -154,6 +154,12 @@ import {
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { rawAudioChoiceAtom } from "../voice-input/VoiceInputProvider";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
+import { ComposerLiveVoiceButton } from "../live-voice/ComposerLiveVoiceButton";
+import {
+  liveVoiceBlocksDictation,
+  supportsLiveVoice,
+  useMobileLiveVoiceHandoffConfig,
+} from "../live-voice/liveVoice";
 import { attachVoiceRecording } from "../voice-input/rawAudio";
 import { hasEnvironmentVoiceCapture } from "../voice-input/voiceDestination";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
@@ -385,6 +391,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       states: uploadStates,
     });
   const currentModelSelection = props.selectedThread.modelSelection;
+  const liveVoiceHandoffConfig = {
+    modelSelection: currentModelSelection,
+    runtimeMode: props.selectedThread.runtimeMode,
+    interactionMode: props.selectedThread.interactionMode,
+  };
+  useMobileLiveVoiceHandoffConfig(
+    { environmentId: props.environmentId, threadId: props.selectedThread.id },
+    liveVoiceHandoffConfig,
+  );
   const workspaceConfig = serverConfigForCwd(props.serverConfig, props.projectCwd);
   const modelUnavailable =
     props.connectionState === "connected" &&
@@ -599,7 +614,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onChangeSelection: composerMenu.onSelectionChange,
   });
   const startVoiceInput = () => {
-    if (showingAudioHint.current) return;
+    if (showingAudioHint.current || liveVoiceBlocksDictation()) return;
     if (!acceptsAudio || rawAudioEnabled !== undefined) return voiceInput.start();
     showingAudioHint.current = true;
     const dismiss = () => {
@@ -624,7 +639,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           text: gt`Start dictation`,
           onPress: () => {
             dismiss();
-            voiceInput.start();
+            if (!liveVoiceBlocksDictation()) voiceInput.start();
           },
         },
       ],
@@ -1366,6 +1381,22 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   onStop={voiceInput.stop}
                   onCancel={voiceInput.cancel}
                 />
+                {supportsLiveVoice && !props.isDraft && props.serverConfig ? (
+                  <ComposerLiveVoiceButton
+                    environmentId={props.environmentId}
+                    threadId={props.selectedThread.id}
+                    projectId={props.selectedThread.projectId}
+                    title={props.selectedThread.title}
+                    config={props.serverConfig}
+                    handoffConfig={liveVoiceHandoffConfig}
+                    disabled={
+                      composerLocked ||
+                      !props.canOperateThread ||
+                      props.connectionState !== "connected"
+                    }
+                    large={usesLargeControls}
+                  />
+                ) : null}
                 {showStopAction && !dictationOwnsSend ? (
                   <ComposerActionButton
                     size={usesLargeControls ? "large" : "regular"}

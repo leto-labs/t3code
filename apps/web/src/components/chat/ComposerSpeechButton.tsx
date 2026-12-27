@@ -6,7 +6,8 @@ import { useEffect, useEffectEvent, type PointerEvent } from "react";
 
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
-import { VOICE_LEVEL_PILL_METER, VOICE_LEVEL_PILL_SURFACE, VoiceInputPill } from "./VoiceInputPill";
+import { VOICE_LEVEL_PILL_METER, VoiceInputPill } from "./VoiceInputPill";
+import { VoiceLevelPill } from "./VoiceLevelPill";
 import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { useVoiceTranscriptionDestination } from "~/speech/useEnvironmentSpeechInput";
@@ -292,16 +293,9 @@ export function ComposerDictationLevel(props: {
 
 export function ComposerDictationLevelPill(props: { ownerKey: string; live: boolean }) {
   return (
-    <div
-      className={cn(
-        VOICE_LEVEL_PILL_SURFACE,
-        "flex h-8 items-center rounded-full px-0.75",
-        // Rises into place from the composer below it.
-        "origin-bottom transition-[opacity,translate,scale] duration-260 ease-out starting:translate-y-[3px] starting:scale-94 starting:opacity-0 motion-reduce:transition-none",
-      )}
-    >
+    <VoiceLevelPill>
       <ComposerDictationLevel size="pill" ownerKey={props.ownerKey} live={props.live} />
-    </div>
+    </VoiceLevelPill>
   );
 }
 

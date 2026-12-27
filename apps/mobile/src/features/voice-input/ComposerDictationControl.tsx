@@ -26,6 +26,7 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { cn } from "../../lib/cn";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
+import { useLiveVoiceBlocksDictation } from "../live-voice/liveVoice";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import { voiceInputAtom } from "./VoiceInputProvider";
 
@@ -291,6 +292,7 @@ export function ComposerDictationButton(props: {
 }) {
   const gt = useGT();
   const navigation = useNavigation();
+  const liveVoiceActive = useLiveVoiceBlocksDictation();
   const phase = props.state.phase;
   if (!props.isAvailable) {
     if (phase !== "error" || props.state.errorCode === "no-speech") return null;
@@ -324,7 +326,7 @@ export function ComposerDictationButton(props: {
                 ? gt`Raw audio`
                 : gt`Start dictation`
       }
-      disabled={busy || (!recording && props.disabled)}
+      disabled={busy || (!recording && (props.disabled || liveVoiceActive))}
       icon={recording ? "stop.fill" : "mic"}
       loading={busy}
       onCancel={busy || recording ? props.onCancel : undefined}

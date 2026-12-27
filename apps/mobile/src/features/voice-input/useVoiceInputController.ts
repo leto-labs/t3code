@@ -10,6 +10,7 @@ import type { ComposerEditorSelection } from "../../components/ComposerEditor";
 import { rootNavigationRef } from "../../lib/rootNavigation";
 import { isNewTaskDraftKey } from "../../state/new-task-draft-key";
 import { selectedIssueKeyOf } from "../issues/issueParams";
+import { liveVoiceBlocksDictation } from "../live-voice/liveVoice";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useGlobalVoiceInput, voiceInputAvailableAtom } from "./VoiceInputProvider";
 import { prewarmVoiceDestination, voicePrewarmConnectionAtom } from "./voiceDestination";
@@ -63,6 +64,7 @@ export function useVoiceInputController(input: {
       !ownerKey ||
       ownerKey !== input.ownerKey ||
       captured.disabled ||
+      liveVoiceBlocksDictation() ||
       captured.hidden ||
       !session.getSnapshot().focusedOwners.has(ownerKey)
     )

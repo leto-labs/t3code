@@ -304,6 +304,12 @@ export interface ProviderSessionManagerV2Shape {
     ProviderAdapter.ProviderAdapterError | ProviderAdapterRegistry.ProviderAdapterRegistryV2Error
   >;
   readonly shutdown: Effect.Effect<void>;
+  /** Holds the session open and its thread loaded until the scope closes, like a running turn. */
+  readonly keepAlive: (input: {
+    readonly providerSessionId: ProviderSessionId;
+    readonly providerThreadId: ProviderThreadId;
+    readonly key: string;
+  }) => Effect.Effect<void, never, Scope.Scope>;
   readonly open: (input: {
     readonly threadId: ThreadId;
     readonly autoPoolThreadClass?: ProviderAdapter.ProviderAdapterOpenSessionInput["autoPoolThreadClass"];
@@ -317,6 +323,11 @@ export interface ProviderSessionManagerV2Shape {
     readonly initialNativeThreadId?: string;
     readonly requireExistingSession?: boolean;
     readonly initialProviderItemIdentityVersion?: 2;
+    /**
+     * Opens a session beside the thread's own one that never runs a turn, such as a live call on
+     * another provider. The thread's tool credential, claim and process scope stay with its own.
+     */
+    readonly turnless?: true;
   }) => Effect.Effect<
     ProviderAdapter.ProviderAdapterSessionRuntime,
     ProviderSessionManagerV2Error,
@@ -422,6 +433,7 @@ interface LiveSessionEntry {
   readonly reviewProfile: ManagedReviewExecutionProfile | undefined;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
+  readonly turnless: boolean;
   readonly supportsMultipleProviderThreads: boolean;
   readonly viewedIdlePolicy: ProviderAdapter.ViewedIdlePolicy | undefined;
   readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
@@ -453,6 +465,15 @@ interface IdleThreadUnload {
   readonly generation: number;
   readonly fiber: Fiber.Fiber<void, never> | null;
 }
+
+/** An open session of the thread keeps its credential, except one that has no use for it. */
+const holdsMcpCredential = (
+  entry: LiveSessionEntry,
+  threadId: ThreadId,
+  credentialId: string | undefined,
+) =>
+  (!entry.turnless && entry.attachedThreadIds.has(threadId)) ||
+  (credentialId !== undefined && entry.mcpCredentialIdByThread.get(threadId) === credentialId);
 
 function managedReviewRuntimePolicy(
   policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
@@ -865,6 +886,10 @@ export const layerWithOptions = (
         readonly mcpCredentialId: string | undefined;
         readonly issued: boolean;
       }
+      const NO_MCP_CREDENTIAL: PreparedMcpCredential = {
+        mcpCredentialId: undefined,
+        issued: false,
+      };
       /** ACP and OpenCode consume credentials during openSession; reserve them against revocation until publication. */
       const mcpCredentialReservations = new Map<string, number>();
       const mcpReservationKey = (threadId: ThreadId, mcpCredentialId: string) =>
@@ -2183,8 +2208,7 @@ export const layerWithOptions = (
                           Array.from(current.values()).some(
                             (other) =>
                               other !== entry &&
-                              (other.attachedThreadIds.has(threadId) ||
-                                other.mcpCredentialIdByThread.get(threadId) === mcpCredentialId),
+                              holdsMcpCredential(other, threadId, mcpCredentialId),
                           );
                         return heldElsewhere
                           ? Effect.void
@@ -2234,9 +2258,11 @@ export const layerWithOptions = (
             hasPendingRuntimeWork && probedRuntime.backgroundTasksEndWithProcess === true;
           // Closing a session stops its agent scope and descendant tracker, which would kill a
           // dev server the agent started while its thread is still active.
-          const hasListeningAgentServer = runtimeProcessBound
-            ? false
-            : yield* hasListeningAgentServerFor(entry.attachedThreadIds);
+          // A turnless session started none of the thread's servers, so none of them needs it.
+          const hasListeningAgentServer =
+            runtimeProcessBound || entry.turnless
+              ? false
+              : yield* hasListeningAgentServerFor(entry.attachedThreadIds);
           const hasPendingWork =
             hasPendingRuntimeWork ||
             hasListeningAgentServer ||
@@ -2547,15 +2573,18 @@ export const layerWithOptions = (
             if (attached !== undefined) {
               yield* cancelIdleFiber(attached.idleFiber);
               const session = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
-              const prepared = yield* withActivityError(
-                input.providerSessionId,
-                prepareMcpSession(
-                  input.threadId,
-                  input.providerInstanceId,
-                  session?.identityAssertionsEnabled === true,
-                  session?.reviewProfile,
-                ),
-              );
+              const prepared =
+                session?.turnless === true
+                  ? NO_MCP_CREDENTIAL
+                  : yield* withActivityError(
+                      input.providerSessionId,
+                      prepareMcpSession(
+                        input.threadId,
+                        input.providerInstanceId,
+                        session?.identityAssertionsEnabled === true,
+                        session?.reviewProfile,
+                      ),
+                    );
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
                 const mcpCredentialId = prepared.mcpCredentialId;
@@ -2608,10 +2637,7 @@ export const layerWithOptions = (
                               Array.from(current.values()).some(
                                 (other) =>
                                   other.runtime !== attachedRuntime &&
-                                  (other.attachedThreadIds.has(input.threadId) ||
-                                    (mcpCredentialId !== undefined &&
-                                      other.mcpCredentialIdByThread.get(input.threadId) ===
-                                        mcpCredentialId)),
+                                  holdsMcpCredential(other, input.threadId, mcpCredentialId),
                               );
                             if (heldElsewhere) return Effect.void;
                             if (issued) return clearMcpSession(input.threadId, mcpCredentialId);
@@ -2677,6 +2703,19 @@ export const layerWithOptions = (
         runOrdinal: number,
         runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
       ) =>
+        releaseBusyKey(
+          providerSessionId,
+          providerThreadId,
+          busyTurnKey(providerThreadId, runOrdinal),
+          runtime,
+        );
+
+      const releaseBusyKey = (
+        providerSessionId: ProviderSessionId,
+        providerThreadId: ProviderThreadId,
+        turnKey: string,
+        runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
+      ) =>
         withActivityError(
           providerSessionId,
           Effect.gen(function* () {
@@ -2687,7 +2726,7 @@ export const layerWithOptions = (
                 return [false, current] as const;
               }
               const busyTurns = new Set(entry.busyTurns);
-              busyTurns.delete(busyTurnKey(providerThreadId, runOrdinal));
+              busyTurns.delete(turnKey);
               const updated = new Map(current);
               updated.set(key, {
                 ...entry,
@@ -2963,6 +3002,7 @@ export const layerWithOptions = (
               if (
                 hasPendingWork ||
                 (input.archiveOnly !== true &&
+                  !entry.turnless &&
                   (yield* hasListeningAgentServerFor(new Set([input.threadId]))))
               ) {
                 return "retry" as const;
@@ -4164,6 +4204,28 @@ export const layerWithOptions = (
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
           yield* checkDriver(input, live?.runtime.driver ?? (yield* lookupAdapter(input)).driver);
         }),
+        keepAlive: (input) => {
+          const turnKey = `${busyTurnPrefix(input.providerThreadId)}${input.key}`;
+          return Effect.acquireRelease(
+            Ref.get(sessions).pipe(
+              Effect.map((current) => current.get(sessionKey(input.providerSessionId))?.runtime),
+              Effect.tap((runtime) =>
+                runtime === undefined
+                  ? Effect.void
+                  : markBusy(input.providerSessionId, turnKey, runtime).pipe(Effect.ignore),
+              ),
+            ),
+            (runtime) =>
+              runtime === undefined
+                ? Effect.void
+                : releaseBusyKey(
+                    input.providerSessionId,
+                    input.providerThreadId,
+                    turnKey,
+                    runtime,
+                  ).pipe(Effect.ignore),
+          ).pipe(Effect.asVoid);
+        },
         open: (input) =>
           sessionOpen.withLock(
             input.providerSessionId,
@@ -4336,8 +4398,9 @@ export const layerWithOptions = (
                   "This provider does not support managed launch process credentials.",
                 );
               }
+              const turnless = input.turnless === true;
               const claimEnvironment =
-                reviewProfile === undefined && appThread !== null
+                reviewProfile === undefined && appThread !== null && !turnless
                   ? yield* issueClaimProcessEnvironment(appThread)
                   : {};
               const reviewRuntimePolicy =
@@ -4348,12 +4411,14 @@ export const layerWithOptions = (
                 reviewProfile === undefined &&
                 identityAssertionsEnabled &&
                 adapter.supportsClaimProcessEnvironment === true;
-              const prepared = yield* prepareMcpSession(
-                input.threadId,
-                input.modelSelection.instanceId,
-                sessionIdentityAssertionsEnabled,
-                reviewProfile,
-              ).pipe(Effect.mapError(openError));
+              const prepared = turnless
+                ? NO_MCP_CREDENTIAL
+                : yield* prepareMcpSession(
+                    input.threadId,
+                    input.modelSelection.instanceId,
+                    sessionIdentityAssertionsEnabled,
+                    reviewProfile,
+                  ).pipe(Effect.mapError(openError));
               const { mcpCredentialId } = prepared;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {
@@ -4371,7 +4436,7 @@ export const layerWithOptions = (
               // Added before the adapter's finalizers so it runs after them: the pump drains shutdown events first.
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
-              yield* agentScope.clear(input.threadId);
+              if (!turnless) yield* agentScope.clear(input.threadId);
               const viewedIdlePolicy = adapter.viewedIdlePolicy?.();
               const requestIdleRelease =
                 adapter.requiresInstallationWhileRunning || adapter.superseded !== undefined
@@ -4397,6 +4462,7 @@ export const layerWithOptions = (
                       : { autoPoolThreadClass: input.autoPoolThreadClass }),
                     ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
                     providerSessionId: input.providerSessionId,
+                    ...(turnless ? { turnless } : {}),
                     modelSelection: input.modelSelection,
                     runtimePolicy: reviewRuntimePolicy ?? input.runtimePolicy,
                     initialTurnAllowsPromptSuggestions:
@@ -4480,6 +4546,7 @@ export const layerWithOptions = (
                 loadedProviderThreadKeyByThread: new Map(),
                 identityAssertionsEnabled: sessionIdentityAssertionsEnabled,
                 reviewProfile,
+                turnless,
                 mcpCredentialIdByThread:
                   mcpCredentialId === undefined
                     ? new Map()
@@ -4851,8 +4918,7 @@ export const layerWithOptions = (
                   Array.from(updated.entries()).some(
                     ([otherKey, other]) =>
                       otherKey !== key &&
-                      (other.attachedThreadIds.has(input.threadId) ||
-                        other.mcpCredentialIdByThread.get(input.threadId) === detachedCredential),
+                      holdsMcpCredential(other, input.threadId, detachedCredential),
                   ));
               return [
                 Option.some({

@@ -237,7 +237,7 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
     }),
   );
 
-  it.effect("decodes every realtime timeline item with its fields spelled either way", () =>
+  it.effect("decodes every realtime timeline item, with its fields spelled either way", () =>
     Effect.gen(function* () {
       const { stdio, input } = yield* makeInMemoryStdio();
       const warnings: Array<unknown> = [];
@@ -251,6 +251,12 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
         ),
       );
       const session = { id: "item-1", realtimeSessionId: "session-1" };
+      const handedOff = {
+        ...session,
+        inputItemId: "item-2",
+        input: "Run the tests",
+        sourceEventIds: ["event-1"],
+      };
       const items = [
         { ...session, type: "realtimeSessionStarted" },
         { ...session, type: "transcriptSegment", role: "user", text: " Hello" },
@@ -266,13 +272,40 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
           presentation,
         })),
         {
+          ...handedOff,
+          type: "turnInputAccepted",
+          handoffId: "item_1",
+          turnId: "turn-1",
+          mode: "start",
+        },
+        { ...handedOff, type: "sessionInputSaved", reason: "sessionEnd" },
+        { ...session, type: "realtimeSessionClosed", outcome: "ended", observedAtMs: 1 },
+        // As Codex's own schema has it, which a later release may follow.
+        {
           ...session,
           type: "bemItemPromoted",
           turn_id: "turn-1",
           item_id: "call_1",
           presentation: { type: "wholeItem" },
         },
-        { ...session, type: "realtimeSessionClosed", outcome: "ended" },
+        {
+          ...session,
+          type: "turnInputAccepted",
+          handoff_id: "item_1",
+          turn_id: "turn-1",
+          mode: "steer",
+          input_item_id: "item-2",
+          input: "Run the tests",
+          source_event_ids: ["event-1"],
+        },
+        {
+          ...session,
+          type: "sessionInputSaved",
+          reason: "chunk",
+          input_item_id: "item-2",
+          input: "Run the tests",
+          source_event_ids: ["event-1"],
+        },
       ];
       const delivered = yield* Queue.unbounded<unknown>();
       for (const method of [
