@@ -56,6 +56,10 @@ export interface ProviderAdapterRegistryV2Shape {
     },
     ProviderAdapterRegistryV2Error
   >;
+  /** The instance's last status check: whether it is installed, signed in and working. */
+  readonly getSnapshot?: (
+    instanceId: ProviderInstanceId,
+  ) => Effect.Effect<ServerProvider | undefined>;
 }
 
 export class ProviderAdapterRegistryV2 extends Context.Service<
@@ -156,6 +160,10 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
           Effect.map((available) => available.map((instance) => instance.instanceId)),
         );
       }),
+      getSnapshot: Effect.fn("ProviderAdapterRegistryV2.getSnapshot")(function* (instanceId) {
+        const instance = yield* instances.getInstance(instanceId);
+        return instance === undefined ? undefined : yield* instance.snapshot.getSnapshot;
+      }),
       getMetadata: Effect.fn("ProviderAdapterRegistry.getMetadata")(function* (instanceId) {
         const instance = yield* instances.getInstance(instanceId);
         if (instance === undefined) {
@@ -218,11 +226,17 @@ function makeRegistry(
 
 export function layerFromAdapters(
   adapters: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>,
-  options?: { readonly continuationKeys?: Readonly<Record<string, string>> },
+  options?: {
+    readonly continuationKeys?: Readonly<Record<string, string>>;
+    readonly getSnapshot?: NonNullable<ProviderAdapterRegistryV2Shape["getSnapshot"]>;
+  },
 ): Layer.Layer<ProviderAdapterRegistryV2> {
   return Layer.succeed(
     ProviderAdapterRegistryV2,
-    ProviderAdapterRegistryV2.of(makeRegistry(adapters, options?.continuationKeys)),
+    ProviderAdapterRegistryV2.of({
+      ...makeRegistry(adapters, options?.continuationKeys),
+      ...(options?.getSnapshot === undefined ? {} : { getSnapshot: options.getSnapshot }),
+    }),
   );
 }
 

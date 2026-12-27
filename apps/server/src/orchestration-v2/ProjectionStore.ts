@@ -458,7 +458,7 @@ export type HandoffHistoryItem =
 
 export type ProviderSwitchHistoryItem =
   | HandoffHistoryItem
-  | { readonly id: TurnItemId; readonly skipped: true };
+  | { readonly id: TurnItemId; readonly ordinal: number; readonly skipped: true };
 
 const HANDOFF_HISTORY_ITEM_TYPES = [
   "user_message",
@@ -9079,7 +9079,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       ordinal: key.ordinal,
                       unread: true,
                     }
-                  : { id, skipped: true },
+                  : { id, ordinal: key.ordinal, skipped: true },
               ),
             );
           },

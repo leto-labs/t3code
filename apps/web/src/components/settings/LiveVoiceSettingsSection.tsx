@@ -1,0 +1,301 @@
+import {
+  liveVoiceAccountAudit,
+  liveVoiceAccounts,
+  liveVoiceSavedVoiceLabel,
+} from "@t3tools/client-runtime/live-voice-accounts";
+import {
+  isCustomLiveVoiceModel,
+  LIVE_VOICE_MODELS,
+  type LiveVoiceAccountVoice,
+} from "@t3tools/contracts/liveVoice";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { T, useGT, useMessages } from "gt-react";
+import { useState } from "react";
+
+import { useEnvironmentProvidersIgnoringCheckedAt } from "../../state/environments";
+import { liveVoiceEnvironment, useLiveVoiceCalls } from "../../state/liveVoice";
+import { useEnvironmentQuery } from "../../state/query";
+import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { RefreshIcon } from "../ui/refresh-icon";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Spinner } from "../ui/spinner";
+import { Switch } from "../ui/switch";
+import { useSettingsScope } from "./SettingsScopeContext";
+import { useSearchableSetting } from "./settingsSearch";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
+import {
+  useScopedSettings,
+  useScopedSettingsMixed,
+  useUpdateScopedSettings,
+} from "./useScopedSettings";
+
+const AUTOMATIC = "automatic";
+const CODEX_DEFAULT = "codex-default";
+const CUSTOM = "custom";
+const NO_ACCOUNTS: ReadonlyArray<LiveVoiceAccountVoice> = [];
+
+/** Nothing in a call can change the voice, so this shows where it comes from. */
+function AccountVoiceRow() {
+  const gt = useGT();
+  const m = useMessages();
+  const setting = useSearchableSetting();
+  const { environment } = useSettingsScope();
+  const settings = useScopedSettings();
+  const calls = useLiveVoiceCalls();
+  const names = useCodexAccountNames();
+  // The server answers from a recent read unless asked again.
+  const [fresh, setFresh] = useState(false);
+  const saved = useEnvironmentQuery(
+    environment === null
+      ? null
+      : liveVoiceEnvironment.accountVoices({
+          environmentId: environment.environmentId,
+          input: fresh ? { fresh } : {},
+        }),
+  );
+  const { accounts, differ, listed } = liveVoiceAccountAudit(
+    saved.data?.accounts ?? NO_ACCOUNTS,
+    settings,
+  );
+  const [first] = accounts;
+  const inUse = new Set(Array.from(calls.values(), ({ providerInstanceId }) => providerInstanceId));
+  return (
+    <SettingsRow
+      {...setting("live-voice-account-voice")}
+      description={gt`Who you hear on a call. Codex uses the voice saved in ChatGPT for the account the call runs on, so change it there.`}
+      control={
+        <div className="flex min-w-0 items-center gap-1.5 text-sm">
+          {environment === null ? null : saved.isPending && accounts.length === 0 ? (
+            <Spinner aria-label={gt`Checking voices`} size="sm" tone="muted" />
+          ) : differ ? (
+            <Badge variant="warning">
+              <T>Accounts differ</T>
+            </Badge>
+          ) : first === undefined ? (
+            <span className="text-muted-foreground">
+              {saved.error === null ? gt`No Codex account` : gt`Could not read the voice`}
+            </span>
+          ) : listed ? null : (
+            <span className="truncate">
+              {accounts.length > 1 && first.voice !== null
+                ? gt`${{ voice: first.voice.name }} on all ${{ count: accounts.length }} accounts`
+                : liveVoiceSavedVoiceLabel(first, m)}
+            </span>
+          )}
+          {environment === null ? null : (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={gt`Check voices again`}
+                  disabled={saved.isPending}
+                  onClick={() => (fresh ? saved.refresh() : setFresh(true))}
+                />
+              }
+              label={gt`Check voices again`}
+            >
+              <RefreshIcon refreshing={saved.isPending} />
+            </SharedTooltipTrigger>
+          )}
+        </div>
+      }
+    >
+      {listed ? (
+        <div className="flex flex-col gap-2 pt-2 pb-3.5">
+          {differ ? (
+            <p className="text-xs text-muted-foreground">
+              <T>
+                The voice changes with the account T3 picks. Choose the same one on each account in
+                ChatGPT to always hear it.
+              </T>
+            </p>
+          ) : null}
+          <dl aria-label={gt`Voice by account`} className="flex flex-col gap-1 text-sm">
+            {accounts.map((account) => (
+              <div
+                key={account.providerInstanceId}
+                className="flex items-baseline justify-between gap-3"
+              >
+                <dt className="min-w-0 truncate text-muted-foreground">
+                  {names.get(account.providerInstanceId) ?? account.providerInstanceId}
+                  {inUse.has(account.providerInstanceId) ? ` · ${gt`On a call`}` : null}
+                </dt>
+                <dd className="shrink-0">{liveVoiceSavedVoiceLabel(account, m)}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ) : null}
+    </SettingsRow>
+  );
+}
+
+function useCodexAccounts() {
+  const { environment } = useSettingsScope();
+  const settings = useScopedSettings();
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
+  const providers =
+    (environment?.serverConfig
+      ? providersByEnvironment.get(environment.environmentId)
+      : undefined) ?? EMPTY_SERVER_PROVIDERS;
+  return liveVoiceAccounts(providers, settings, null);
+}
+
+const useCodexAccountNames = (): ReadonlyMap<string, string> =>
+  new Map(useCodexAccounts().map(({ displayName, instanceId }) => [instanceId, displayName]));
+
+function AccountRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const mixed = useScopedSettingsMixed(["liveVoiceProviderInstanceId"]);
+  const updateSettings = useUpdateScopedSettings();
+  const accounts = useCodexAccounts();
+  const pool = accounts.find((account) => account.pool);
+  const automatic = pool ? gt`Automatic (${{ pool: pool.displayName }})` : gt`Automatic`;
+  const chosen = settings.liveVoiceProviderInstanceId;
+  const chosenLabel =
+    chosen === null
+      ? automatic
+      : (accounts.find((account) => account.instanceId === chosen)?.displayName ??
+        gt`${{ account: chosen }} (unavailable)`);
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["liveVoiceProviderInstanceId"]}
+      mixed={mixed}
+      {...setting("live-voice-account")}
+      description={gt`The Codex account calls run on, whatever provider the thread uses. An Auto pool picks its least used account.`}
+      control={
+        <Select
+          value={mixed ? null : (chosen ?? AUTOMATIC)}
+          onValueChange={(value) => {
+            if (value === null) return;
+            updateSettings({
+              liveVoiceProviderInstanceId:
+                value === AUTOMATIC ? null : ProviderInstanceId.make(value),
+            });
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt`Call account`}>
+            <SelectValue>{mixed ? gt`Mixed` : chosenLabel}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem value={AUTOMATIC}>{automatic}</SelectItem>
+            {accounts.map((account) => (
+              <SelectItem key={account.instanceId} value={account.instanceId}>
+                {account.displayName}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+function RequestedModelRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const model = useScopedSettings((settings) => settings.liveVoiceModel);
+  const mixed = useScopedSettingsMixed(["liveVoiceModel"]);
+  const updateSettings = useUpdateScopedSettings();
+  const [typing, setTyping] = useState(false);
+  const custom = typing || isCustomLiveVoiceModel(model);
+  const customLabel = gt({ context: "option to type a model name" })`Custom`;
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["liveVoiceModel"]}
+      mixed={mixed}
+      {...setting("live-voice-model")}
+      description={gt`The model T3 asks Codex to talk with. Codex does not report which one it uses. Work the call hands over runs on the thread's own model.`}
+      control={
+        <div className="flex w-full min-w-0 flex-col gap-2 @min-[32rem]/settings-row:w-48">
+          <Select
+            value={mixed ? null : custom ? CUSTOM : (model ?? CODEX_DEFAULT)}
+            onValueChange={(value) => {
+              if (value === null) return;
+              setTyping(value === CUSTOM);
+              if (value !== CUSTOM)
+                updateSettings({ liveVoiceModel: value === CODEX_DEFAULT ? null : value });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Requested model`}>
+              <SelectValue>
+                {mixed ? gt`Mixed` : custom ? customLabel : (model ?? gt`Codex default`)}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value={CODEX_DEFAULT}>
+                <T>Codex default</T>
+              </SelectItem>
+              {LIVE_VOICE_MODELS.map((preset) => (
+                <SelectItem key={preset} value={preset}>
+                  {preset}
+                </SelectItem>
+              ))}
+              <SelectItem value={CUSTOM}>{customLabel}</SelectItem>
+            </SelectPopup>
+          </Select>
+          {custom && !mixed ? (
+            <Input
+              key={model}
+              defaultValue={isCustomLiveVoiceModel(model) ? (model ?? "") : ""}
+              autoFocus={typing}
+              maxLength={200}
+              placeholder={gt`Model name`}
+              aria-label={gt`Custom requested model`}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+              onBlur={(event) => {
+                const next = event.target.value.trim() || null;
+                setTyping(false);
+                if (next !== model) updateSettings({ liveVoiceModel: next });
+              }}
+            />
+          ) : null}
+        </div>
+      }
+    />
+  );
+}
+
+/** Realtime calls on a thread, beside the dictation and read aloud settings. */
+export function LiveVoiceSettingsSection() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const enabled = useScopedSettings((settings) => settings.liveVoiceEnabled);
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsSection id="live-voice" title={gt`Live voice`}>
+      <SettingsRow
+        serverScoped
+        settingKeys={["liveVoiceEnabled"]}
+        {...setting("live-voice-enabled")}
+        description={gt`Talk with Codex on any thread. Adds a call button beside the composer's microphone.`}
+        control={
+          <Switch
+            aria-label={gt`Enable live voice`}
+            checked={enabled}
+            onCheckedChange={(checked) => updateSettings({ liveVoiceEnabled: checked })}
+          />
+        }
+      />
+      {enabled ? (
+        <>
+          <AccountRow />
+          <AccountVoiceRow />
+          <RequestedModelRow />
+        </>
+      ) : null}
+    </SettingsSection>
+  );
+}

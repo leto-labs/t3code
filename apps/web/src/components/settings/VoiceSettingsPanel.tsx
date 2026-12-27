@@ -1,4 +1,5 @@
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
+import { LiveVoiceSettingsSection } from "./LiveVoiceSettingsSection";
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -1577,6 +1578,13 @@ export function VoiceSettingsPanel() {
         "speech-post-processing-model":
           cleanupEnabled && settingsScope ? undefined : "speech-post-processing",
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
+        ...(settingsScope?.target?.settings.liveVoiceEnabled === false
+          ? {
+              "live-voice-account-voice": "live-voice-enabled",
+              "live-voice-account": "live-voice-enabled",
+              "live-voice-model": "live-voice-enabled",
+            }
+          : {}),
       }}
     >
       <SettingsSection id="voice-transcription" title={gt`Transcription`}>
@@ -2109,6 +2117,7 @@ export function VoiceSettingsPanel() {
           ) : null}
         </AdvancedSettings>
       </SettingsSection>
+      {settingsScope !== null ? <LiveVoiceSettingsSection /> : null}
       <ReadAloudSettingsSection />
     </SettingsPageContainer>
   );

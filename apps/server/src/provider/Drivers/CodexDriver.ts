@@ -44,6 +44,7 @@ import {
   makePendingCodexProvider,
   makeCodexSkillsProbe,
   probeCodexUsageLimits,
+  readCodexSavedVoice,
   shouldRefreshCodexProviderOnInterval,
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
@@ -94,6 +95,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("codex");
+const SAVED_VOICE_TIMEOUT = "15 seconds";
 const CODEX_STANDALONE_HOME_PATTERN = /^(.*)\/packages\/standalone\//is;
 
 function codexStandaloneHome(commandPath: string): string | null {
@@ -367,6 +369,29 @@ export const CodexDriver: ProviderDriver<
       codexSettings: effectiveConfig,
       environment: processEnv,
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+    const readSavedVoice = codexHelper
+      .withClient(
+        {
+          binaryPath: effectiveConfig.binaryPath,
+          homePath: effectiveConfig.homePath,
+          launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+          environment: processEnv,
+        },
+        ({ client }) => readCodexSavedVoice(client),
+      )
+      .pipe(
+        Effect.timeout(SAVED_VOICE_TIMEOUT),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.mapError(
+          (cause) =>
+            new ProviderDriverError({
+              driver: DRIVER_KIND,
+              instanceId,
+              detail: "Codex could not read this account's voice.",
+              cause,
+            }),
+        ),
+      );
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<CodexSettings>>({
       resolveMaintenance,
@@ -586,6 +611,7 @@ export const CodexDriver: ProviderDriver<
       snapshot,
       snapshotForCwd,
       consumeResetCredit,
+      readSavedVoice,
       auth,
       invalidateCaches: codexHelper.invalidateAll,
       // On Windows the idle helper locks the executable the updater must replace.

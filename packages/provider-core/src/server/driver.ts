@@ -5,6 +5,7 @@ import type {
   AcpRegistryOperationError,
   AcpRegistrySetProviderInput,
 } from "@t3tools/contracts/acpRegistry";
+import type { LiveVoiceSavedVoice } from "@t3tools/contracts/liveVoice";
 import type {
   ProviderDriverKind,
   ResolvedProviderInstanceEnvironment,
@@ -79,6 +80,8 @@ export interface ProviderInstance {
   readonly consumeResetCredit?: (
     creditId: string | undefined,
   ) => Effect.Effect<ProviderConsumeResetCreditOutcome, ProviderDriverError>;
+  /** The voice the signed-in account speaks with on live calls. Null without a ChatGPT sign-in. */
+  readonly readSavedVoice?: Effect.Effect<LiveVoiceSavedVoice | null, ProviderDriverError>;
   readonly orchestrationAdapter: ProviderAdapter.ProviderAdapter["Service"];
   readonly textGeneration: ProviderTextGeneration;
   /** Its text generation can investigate a checkout read-only, which review guides need. */

@@ -24,6 +24,7 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
 } from "@t3tools/contracts/chatAttachment";
 import { threadIssueKeysEqual } from "@t3tools/contracts/issue";
+import { isLiveVoiceMessageId, isLiveVoiceSpeechItem } from "@t3tools/contracts/liveVoice";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -694,6 +695,27 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
     messageId: MessageId,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
+  /**
+   * For each steer among these items, whether the turn it sits on took it: `pending` until its
+   * delivery settles and the agent reads it. An item cannot tell on its own, because it reads
+   * `completed` for a steer the provider refused too.
+   */
+  readonly getSteerDeliveries: (
+    threadId: ThreadId,
+    turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+  ) => Effect.Effect<
+    ReadonlyMap<MessageId, "pending" | "read" | "undelivered">,
+    OrchestratorProjectionError
+  >;
+  /**
+   * Marks a steer that `runId` will never take and that is not sent again. Its delivery is pruned
+   * in time, and its row would then read as taken.
+   */
+  readonly failSteer: (
+    threadId: ThreadId,
+    messageId: MessageId,
+    runId: RunId,
+  ) => Effect.Effect<void, OrchestratorProjectionError>;
   /** Wait for all in-flight steers, or one message and the checkpoint blocking its requeue. */
   readonly awaitActiveSteerDelivery: (
     threadId: ThreadId,
@@ -1030,6 +1052,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "voice.transcript.append":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -4637,6 +4660,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       cause: `This thread's worktree could not be created, so it will not run in the project's own checkout. Launch a new thread to try again. ${failure}`,
     });
   });
+
+  const isSteer = (
+    item: OrchestrationV2TurnItem,
+  ): item is Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> =>
+    item.type === "user_message" &&
+    (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer");
 
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
@@ -11007,9 +11036,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
     const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
     const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
+    const readRunlessItems = readHandoffItems(command.threadId, [null]).pipe(
+      // Speech this message moves into its run is the prompt, not context for it.
+      Effect.map((items) =>
+        items.filter(
+          (item) =>
+            !("messageId" in item) ||
+            (item.messageId !== command.messageId && item.status !== "cancelled"),
+        ),
+      ),
+    );
     const legacyImportItems =
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
-        ? yield* readHandoffItems(command.threadId, [null])
+        ? yield* readRunlessItems
         : [];
     const isProviderSwitch =
       activeProviderThread !== undefined &&
@@ -11804,26 +11843,65 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (providerSwitchCoveredRuns.length > 0 || pendingForkTransfer === undefined)
         ? yield* readInheritedItems(projection.thread)
         : [];
-    const hasProviderSwitchHistory =
-      providerSwitchCoveredRuns.length > 0 || providerSwitchInheritedItems.length > 0;
-    const providerSwitchFromProviderInstanceId =
-      providerSwitchCoveredRuns.length > 0
-        ? latestHandoffRun?.providerInstanceId
-        : activeProviderThread?.providerInstanceId;
-    const providerSwitchItems = !hasProviderSwitchHistory
-      ? []
-      : [
-          ...providerSwitchInheritedItems,
-          ...(latestCompletedRun !== undefined && providerSwitchNeedsFullContext
+    const voiceSourceInstanceId =
+      latestHandoffRun?.providerInstanceId ??
+      activeProviderThread?.providerInstanceId ??
+      (projection.runs.length === 0
+        ? (projection.providerSessions.at(-1)?.providerInstanceId ??
+          projection.thread.providerInstanceId)
+        : undefined);
+    const voiceBoundaryRun = providerSwitchNeedsFullContext
+      ? projection.runs.find((run) => run.ordinal === contextBoundary)
+      : targetLastCompletedRun;
+    // Runless transcripts are outside the covered runs but belong in the handoff's chronology.
+    const providerSwitchVoiceItems =
+      freshContext ||
+      canResumeAcrossInstances ||
+      (!isProviderSwitch && activeProviderThread !== undefined) ||
+      voiceSourceInstanceId === undefined ||
+      voiceSourceInstanceId === modelSelection.instanceId
+        ? []
+        : (projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
             ? legacyImportItems
-            : []),
-          ...(providerSwitchCoveredRuns.length === 0
-            ? []
-            : yield* readProviderSwitchItems(
-                command.threadId,
-                providerSwitchCoveredRuns.map((run) => run.id),
-              )),
-        ];
+            : yield* readRunlessItems
+          ).filter(
+            (item) =>
+              isLiveVoiceSpeechItem(item) &&
+              (voiceBoundaryRun === undefined ||
+                (item.startedAt !== null &&
+                  DateTime.isGreaterThan(item.startedAt, voiceBoundaryRun.requestedAt))),
+          );
+    const providerSwitchItems =
+      providerSwitchCoveredRuns.length === 0
+        ? []
+        : yield* readProviderSwitchItems(
+            command.threadId,
+            providerSwitchCoveredRuns.map((run) => run.id),
+          );
+    const hasProviderSwitchHistory =
+      providerSwitchCoveredRuns.length > 0 ||
+      providerSwitchInheritedItems.length > 0 ||
+      providerSwitchVoiceItems.length > 0;
+    const providerSwitchFromProviderInstanceId =
+      providerSwitchVoiceItems.length > 0
+        ? voiceSourceInstanceId
+        : providerSwitchCoveredRuns.length > 0
+          ? latestHandoffRun?.providerInstanceId
+          : activeProviderThread?.providerInstanceId;
+    const providerSwitchIncludesVoice = providerSwitchVoiceItems.length > 0;
+    const providerSwitchHandoffItems = [
+      ...providerSwitchInheritedItems,
+      ...(latestCompletedRun !== undefined && providerSwitchNeedsFullContext
+        ? providerSwitchIncludesVoice
+          ? legacyImportItems.filter((item) => !isLiveVoiceSpeechItem(item))
+          : legacyImportItems
+        : []),
+      ...(providerSwitchVoiceItems.length === 0
+        ? providerSwitchItems
+        : [...providerSwitchItems, ...providerSwitchVoiceItems].toSorted(
+            (left, right) => left.ordinal - right.ordinal,
+          )),
+    ];
     const providerSwitchTransferId =
       !hasProviderSwitchHistory || providerSwitchFromProviderInstanceId === undefined
         ? null
@@ -11878,7 +11956,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               strategy: providerSwitchNeedsFullContext
                 ? "full_thread_summary"
                 : "delta_since_target_last_seen",
-              items: providerSwitchItems,
+              items: providerSwitchHandoffItems,
               runs: projection.runs,
               createdAt: now,
             })
@@ -11892,19 +11970,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   }),
               ),
             );
+    const legacyRecoveryItems = providerSwitchIncludesVoice
+      ? legacyImportItems.filter((item) => !isLiveVoiceSpeechItem(item))
+      : legacyImportItems;
     const legacyImportRecoveryHandoff =
       isProviderSwitch &&
       !canResumeAcrossInstances &&
       ensuredProviderThread.nativeThreadRef === null &&
       latestCompletedRun === undefined &&
-      legacyImportItems.length > 0
+      legacyRecoveryItems.length > 0
         ? yield* contextHandoffService
             .prepareLegacyImport({
               threadId: command.threadId,
               targetRunId: runId,
               toProviderThreadId: ensuredProviderThread.id,
               toProviderInstanceId: modelSelection.instanceId,
-              items: legacyImportItems,
+              items: legacyRecoveryItems,
               createdAt: now,
             })
             .pipe(mapDispatchError(command))
@@ -14611,6 +14692,125 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     },
   );
+
+  // Runless rows: they belong to the conversation without starting or joining a run. A handoff's
+  // `message.dispatch` can later take the same message, and with it this row, into a run.
+  const dispatchVoiceTranscriptAppend = Effect.fn("orchestrationV2.dispatch.voiceTranscriptAppend")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "voice.transcript.append" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const projection = yield* projectionStore
+        .getThreadRecords(command.threadId, ["messages"], { messageIds: [command.messageId] })
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const [saved] = projection.messages;
+      if (saved !== undefined && saved.runId !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "A run already took what was said.",
+        });
+      }
+      const now = yield* DateTime.now;
+      const saidAt = saved?.createdAt ?? now;
+      const user = command.role === "user";
+      const creation = user
+        ? ({ createdBy: "user", creationSource: "web" } as const)
+        : ({ createdBy: "agent", creationSource: "provider" } as const);
+      const base = {
+        // The id a run's prompt has, so a handoff moves this row instead of adding another.
+        id: user
+          ? idAllocator.derive.userTurnItem({ messageId: command.messageId })
+          : TurnItemId.make(command.messageId),
+        threadId: command.threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: "completed",
+        title: user ? "Voice input" : "Voice response",
+        startedAt: saidAt,
+        completedAt: now,
+        updatedAt: now,
+        messageId: command.messageId,
+        text: command.text,
+      } as const;
+      const turnItem: OrchestrationV2TurnItem = user
+        ? { ...base, ...creation, type: "user_message", inputIntent: "turn_start", attachments: [] }
+        : { ...base, type: "assistant_message", streaming: false };
+      const emitEvent = emit(events, command);
+      const providerInstanceId = projection.thread.modelSelection.instanceId;
+      yield* emitEvent({
+        type: "message.updated",
+        threadId: command.threadId,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...creation,
+          id: command.messageId,
+          threadId: command.threadId,
+          runId: null,
+          nodeId: null,
+          role: command.role,
+          text: command.text,
+          attachments: [],
+          streaming: false,
+          createdAt: saidAt,
+          updatedAt: now,
+        },
+      });
+      yield* emitEvent({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        providerInstanceId,
+        occurredAt: now,
+        payload: turnItem,
+      });
+    },
+  );
+
+  /**
+   * Speech used to be saved in a row named after the message alone. When a run takes such a message,
+   * its prompt gets a row of its own, and the old one would show the same words again.
+   */
+  const withdrawAdoptedSpeechRow = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    if (!isLiveVoiceMessageId(command.messageId)) return;
+    const row = yield* projectionStore.getTurnItem({
+      threadId: command.threadId,
+      itemId: TurnItemId.make(command.messageId),
+    });
+    if (row?.type !== "user_message" || !isLiveVoiceSpeechItem(row)) return;
+    const now = yield* DateTime.now;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "turn-item.updated",
+      threadId: command.threadId,
+      occurredAt: now,
+      payload: {
+        ...row,
+        // The message belongs to the prompt's row now, and reads by message must find that one.
+        messageId: MessageId.make(`withdrawn:${row.messageId}`),
+        status: "cancelled",
+        text: "",
+        updatedAt: now,
+      },
+    });
+  });
 
   const dispatchRuntimeRequestRespond = Effect.fn("Orchestrator.dispatchRuntimeRequestRespond")(
     function* (
@@ -20722,6 +20922,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
+        yield* withdrawAdoptedSpeechRow(dispatched, events).pipe(mapDispatchError(command));
         yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
         break;
       }
@@ -21016,6 +21217,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
+        break;
+      case "voice.transcript.append":
+        yield* dispatchVoiceTranscriptAppend(command, events);
         break;
       default:
         return yield* dispatchUnsupported(command);
@@ -22835,6 +23039,73 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           itemId: idAllocator.derive.userTurnItem({ messageId }),
         });
         return item !== null && isUnreadSteer(item);
+      },
+      (effect, threadId) =>
+        effect.pipe(
+          Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+        ),
+    ),
+    getSteerDeliveries: Effect.fn("Orchestrator.getSteerDeliveries")(
+      function* (threadId: ThreadId, turnItems: ReadonlyArray<OrchestrationV2TurnItem>) {
+        const steers = turnItems.flatMap((item) => (isSteer(item) ? [item] : []));
+        if (steers.length === 0) return new Map();
+        const attempts = yield* effectOutbox.steerAttempts(
+          threadId,
+          steers.map((item) => item.messageId),
+        );
+        return new Map(
+          steers.map((item) => {
+            // Only an attempt on the item's own turn counts. A message refused by an earlier turn
+            // can since have started this one, which leaves no steer to deliver.
+            const attempt = attempts.findLast(
+              (candidate) =>
+                candidate.messageId === item.messageId &&
+                candidate.providerTurnId === item.providerTurnId,
+            );
+            const settled =
+              attempt === undefined ||
+              (attempt.status !== "pending" && attempt.status !== "running");
+            const refused =
+              item.status === "cancelled" ||
+              item.status === "failed" ||
+              (attempt !== undefined &&
+                settled &&
+                (attempt.status !== "succeeded" || attempt.requeued));
+            return [
+              item.messageId,
+              refused ? "undelivered" : settled && item.status === "completed" ? "read" : "pending",
+            ] as const;
+          }),
+        );
+      },
+      (effect, threadId) =>
+        effect.pipe(
+          Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+        ),
+    ),
+    failSteer: Effect.fn("Orchestrator.failSteer")(
+      function (threadId: ThreadId, messageId: MessageId, runId: RunId) {
+        return threadDispatch.withLock(
+          threadId,
+          Effect.gen(function* () {
+            const item = yield* projectionStore.getTurnItem({
+              threadId,
+              itemId: idAllocator.derive.userTurnItem({ messageId }),
+            });
+            if (item === null || !isSteer(item) || item.runId !== runId) return;
+            const now = yield* DateTime.now;
+            yield* writeSystemEvents([
+              {
+                type: "turn-item.updated",
+                threadId,
+                runId,
+                ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+                occurredAt: now,
+                payload: { ...item, status: "failed", completedAt: now, updatedAt: now },
+              },
+            ]);
+          }),
+        );
       },
       (effect, threadId) =>
         effect.pipe(

@@ -50,6 +50,8 @@ export class OrchestrationEffectExecutionError extends Schema.TaggedError<Orches
     effectId: Schema.String,
     effectType: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    /** Trying again cannot help and nothing waits for it, so this attempt was the last. */
+    abandon: Schema.optional(Schema.Literal(true)),
   },
 ) {}
 
@@ -78,6 +80,11 @@ const ownsStartingRun = (request: EffectOutbox.OrchestrationEffectV2["request"])
   request.type === "provider-turn.start" ||
   request.type === "provider-turn.restart" ||
   (request.type === "provider-session.detach" && request.handoffRunId !== undefined);
+
+const isAbandoned = (cause: Cause.Cause<unknown>) =>
+  Cause.findErrorOption(cause).pipe(
+    Option.exists((error) => isOrchestrationEffectExecutionError(error) && error.abandon === true),
+  );
 
 const cannotSettleRun = (cause: Cause.Cause<unknown>) =>
   Cause.findErrorOption(cause).pipe(
@@ -440,7 +447,9 @@ export const layerExecutor: Layer.Layer<
                     yield* threads
                       .dispatch({
                         type: "message.dispatch",
-                        commandId: CommandId.make(`command:steer-follow-up:${effect.id}`),
+                        commandId: CommandId.make(
+                          `${EffectOutbox.STEER_FOLLOW_UP_COMMAND_PREFIX}${effect.id}`,
+                        ),
                         threadId: effect.threadId,
                         messageId: message.id,
                         steerFollowUpOfRunId: run.id,
@@ -483,6 +492,8 @@ export const layerExecutor: Layer.Layer<
                       })
                       .pipe(
                         // A disabled instance cannot retry this completed turn; its result stands.
+                        // The steer still failed. Its row says so for as long as the thread exists,
+                        // because this effect is pruned.
                         Effect.catchTags({
                           ThreadManagementProviderInstanceDisabledError: (disabledError) =>
                             Effect.logInfo(
@@ -493,18 +504,52 @@ export const layerExecutor: Layer.Layer<
                                 projectId: disabledError.projectId,
                                 instanceId: disabledError.instanceId,
                               },
+                            ).pipe(
+                              // Only the row is tried again. Its failure must not escape, or the worker
+                              // would call the provider again and could end this as failed.
+                              Effect.andThen(
+                                threads.failSteer(effect.threadId, message.id, run.id).pipe(
+                                  Effect.retry({
+                                    times: 3,
+                                    schedule: Schedule.exponential("50 millis"),
+                                  }),
+                                  Effect.catchCauseIf(
+                                    (cause) => !Cause.hasInterruptsOnly(cause),
+                                    (cause) =>
+                                      Effect.logWarning(
+                                        "orchestration-v2.effect-worker.steer-failure-not-recorded",
+                                        {
+                                          threadId: effect.threadId,
+                                          messageId: message.id,
+                                          cause,
+                                        },
+                                      ),
+                                  ),
+                                ),
+                              ),
+                              Effect.andThen(
+                                Effect.fail(
+                                  new OrchestrationEffectExecutionError({
+                                    effectId: effect.id,
+                                    effectType: effect.request.type,
+                                    cause: disabledError,
+                                    abandon: true,
+                                  }),
+                                ),
+                              ),
                             ),
                         }),
                       );
                   }),
                 ),
-                Effect.mapError(
-                  (cause) =>
-                    new OrchestrationEffectExecutionError({
-                      effectId: effect.id,
-                      effectType: effect.request.type,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  isOrchestrationEffectExecutionError(cause)
+                    ? cause
+                    : new OrchestrationEffectExecutionError({
+                        effectId: effect.id,
+                        effectType: effect.request.type,
+                        cause,
+                      }),
                 ),
               );
           case "provider-turn.restart": {
@@ -959,6 +1004,7 @@ export const layerWithOptions = (
       const terminalizeClaim = (
         effect: EffectOutbox.OrchestrationEffectV2,
         cause: Cause.Cause<unknown>,
+        abandoned = false,
       ) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.void;
         return outbox
@@ -966,6 +1012,7 @@ export const layerWithOptions = (
             effectId: effect.id,
             workerId,
             error: `Worker failed to settle a process-bound effect after execution started: ${Cause.pretty(cause)}`,
+            abandoned,
           })
           .pipe(
             retryWhileLocked,
@@ -1090,7 +1137,10 @@ export const layerWithOptions = (
 
           const error = Cause.pretty(exit.cause);
           const nonRetryable = isNonRetryableProviderTurnControlFailure(effect.request.type, error);
-          if (effect.request.type !== "provider-runtime.continue") {
+          const abandoned = isAbandoned(exit.cause);
+          if (abandoned) {
+            // The executor has already logged why.
+          } else if (effect.request.type !== "provider-runtime.continue") {
             yield* Effect.logWarning("Orchestration effect execution failed", {
               effectId: effect.id,
               effectType: effect.request.type,
@@ -1114,11 +1164,12 @@ export const layerWithOptions = (
             ? yield* outbox
                 .succeed({ effectId: effect.id, workerId })
                 .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
-            : effect.attemptCount >= maxAttempts &&
-                (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause))
+            : abandoned ||
+                (effect.attemptCount >= maxAttempts &&
+                  (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause)))
               ? yield* outbox
-                  .fail({ effectId: effect.id, workerId, error })
-                  .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
+                  .fail({ effectId: effect.id, workerId, error, abandoned })
+                  .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause, abandoned)))
               : yield* outbox
                   .retry({
                     effectId: effect.id,

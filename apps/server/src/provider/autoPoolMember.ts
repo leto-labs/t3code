@@ -16,7 +16,10 @@ import * as Effect from "effect/Effect";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-/** Pool members serve Auto through their own adapter copy; direct selection would race its routing. */
+/**
+ * Pool members serve Auto through their own adapter copy; direct selection would race its routing.
+ * A session that runs no turns has nothing to route.
+ */
 export const reserveAutoPoolMember = Effect.fn("reserveAutoPoolMember")(function* (
   adapter: ProviderAdapter.ProviderAdapter["Service"],
   instanceId: ProviderInstanceId,
@@ -51,17 +54,19 @@ export const reserveAutoPoolMember = Effect.fn("reserveAutoPoolMember")(function
         Effect.andThen(adapter.validateModelSelection?.(selection, projectId) ?? Effect.void),
       ),
     openSession: (session) =>
-      ensureDirect.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderAdapter.ProviderAdapterOpenSessionError({
-              driver,
-              providerSessionId: session.providerSessionId,
-              cause,
-            }),
-        ),
-        Effect.andThen(adapter.openSession(session)),
-      ),
+      session.turnless === true
+        ? adapter.openSession(session)
+        : ensureDirect.pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterOpenSessionError({
+                  driver,
+                  providerSessionId: session.providerSessionId,
+                  cause,
+                }),
+            ),
+            Effect.andThen(adapter.openSession(session)),
+          ),
   } satisfies ProviderAdapter.ProviderAdapter["Service"];
 });
 

@@ -1,0 +1,204 @@
+package expo.modules.t3livevoice
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import expo.modules.kotlin.Promise
+import java.nio.ByteBuffer
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.DataChannel
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.audio.JavaAudioDeviceModule
+
+internal class LiveVoicePeer(
+  context: Context,
+  private val emit: (String) -> Unit,
+) : AutoCloseable {
+  private val main = Handler(Looper.getMainLooper())
+  private val factory: PeerConnectionFactory
+  private var peer: PeerConnection? = null
+  private var source: AudioSource? = null
+  private var track: AudioTrack? = null
+  private var channel: DataChannel? = null
+  private val pending = ArrayDeque<String>()
+  private var gathering: Promise? = null
+  private var negotiation: Promise? = null
+  private var closed = false
+  private val gatheringTimeout = Runnable(::finishGathering)
+  private val reconnectTimeout = Runnable { emit("failed") }
+
+  init {
+    PeerConnectionFactory.initialize(
+      PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions(),
+    )
+    val audio = JavaAudioDeviceModule.builder(context).createAudioDeviceModule()
+    try {
+      factory = PeerConnectionFactory.builder().setAudioDeviceModule(audio).createPeerConnectionFactory()
+    } finally {
+      audio.release()
+    }
+  }
+
+  private val observer = object : PeerConnection.Observer {
+    override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
+      main.post {
+        if (closed) return@post
+        main.removeCallbacks(reconnectTimeout)
+        when (state) {
+          PeerConnection.PeerConnectionState.CONNECTED -> emit("connected")
+          PeerConnection.PeerConnectionState.DISCONNECTED -> {
+            emit("reconnecting")
+            main.postDelayed(reconnectTimeout, 8_000)
+          }
+          PeerConnection.PeerConnectionState.FAILED -> emit("failed")
+          else -> Unit
+        }
+      }
+    }
+
+    override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
+      if (state == PeerConnection.IceGatheringState.COMPLETE) main.post(::finishGathering)
+    }
+
+    override fun onDataChannel(incoming: DataChannel) {
+      main.post {
+        if (closed || incoming.label() != "oai-events") incoming.dispose()
+        else attachChannel(incoming)
+      }
+    }
+
+    override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
+    override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) = Unit
+    override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+    override fun onIceCandidate(candidate: IceCandidate) = Unit
+    override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
+    override fun onAddStream(stream: MediaStream) = Unit
+    override fun onRemoveStream(stream: MediaStream) = Unit
+    override fun onRenegotiationNeeded() = Unit
+  }
+
+  fun createOffer(held: Boolean, promise: Promise) {
+    val config = PeerConnection.RTCConfiguration(
+      listOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()),
+    )
+    val connection = checkNotNull(factory.createPeerConnection(config, observer))
+    peer = connection
+    val audioSource = factory.createAudioSource(MediaConstraints())
+    source = audioSource
+    val audioTrack = factory.createAudioTrack("t3-live-voice", audioSource)
+    track = audioTrack
+    setHeld(held)
+    connection.addTrack(audioTrack, listOf("t3-live-voice"))
+    attachChannel(checkNotNull(connection.createDataChannel("oai-events", DataChannel.Init())))
+    connection.createOffer(sdpObserver(promise), MediaConstraints())
+  }
+
+  private fun sdpObserver(promise: Promise): SdpObserver {
+    negotiation = promise
+    return object : SdpObserver {
+      private fun finish(result: String?, error: String?) {
+        main.post {
+          if (negotiation !== promise) return@post
+          negotiation = null
+          if (error == null) promise.resolve(result)
+          else promise.reject("ERR_LIVE_VOICE_SDP", error, null)
+        }
+      }
+
+      override fun onCreateSuccess(description: SessionDescription) = finish(description.description, null)
+      override fun onSetSuccess() = finish(null, null)
+      override fun onCreateFailure(error: String) = finish(null, error)
+      override fun onSetFailure(error: String) = finish(null, error)
+    }
+  }
+
+  fun setLocalDescription(sdp: String, promise: Promise) {
+    checkNotNull(peer).setLocalDescription(
+      sdpObserver(promise), SessionDescription(SessionDescription.Type.OFFER, sdp),
+    )
+  }
+
+  fun setRemoteDescription(sdp: String, promise: Promise) {
+    checkNotNull(peer).setRemoteDescription(
+      sdpObserver(promise), SessionDescription(SessionDescription.Type.ANSWER, sdp),
+    )
+  }
+
+  fun gatherLocalDescription(promise: Promise) {
+    gathering = promise
+    if (peer?.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE) finishGathering()
+    else main.postDelayed(gatheringTimeout, 2_500)
+  }
+
+  private fun finishGathering() {
+    val promise = gathering ?: return
+    gathering = null
+    main.removeCallbacks(gatheringTimeout)
+    promise.resolve(peer?.localDescription?.description)
+  }
+
+  private fun attachChannel(next: DataChannel) {
+    releaseChannel()
+    channel = next
+    next.registerObserver(object : DataChannel.Observer {
+      override fun onStateChange() { main.post(::flush) }
+      override fun onBufferedAmountChange(amount: Long) { main.post(::flush) }
+      override fun onMessage(buffer: DataChannel.Buffer) = Unit
+    })
+    flush()
+  }
+
+  private fun releaseChannel() {
+    channel?.let {
+      it.unregisterObserver()
+      it.close()
+      it.dispose()
+    }
+    channel = null
+  }
+
+  fun send(message: String) {
+    pending.addLast(message)
+    flush()
+  }
+
+  private fun flush() {
+    val current = channel ?: return
+    while (current.state() == DataChannel.State.OPEN && pending.isNotEmpty()) {
+      val bytes = pending.first().toByteArray(Charsets.UTF_8)
+      if (!current.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))) return
+      pending.removeFirst()
+    }
+  }
+
+  fun setHeld(held: Boolean) {
+    track?.setEnabled(!held)
+    peer?.setAudioRecording(!held)
+    peer?.setAudioPlayout(!held)
+  }
+
+  override fun close() {
+    if (closed) return
+    closed = true
+    main.removeCallbacks(gatheringTimeout)
+    main.removeCallbacks(reconnectTimeout)
+    gathering?.reject("ERR_LIVE_VOICE_ENDED", "The call ended.", null)
+    negotiation?.reject("ERR_LIVE_VOICE_ENDED", "The call ended.", null)
+    gathering = null
+    negotiation = null
+    pending.clear()
+    releaseChannel()
+    peer?.dispose()
+    peer = null
+    track?.dispose()
+    source?.dispose()
+    factory.dispose()
+  }
+}
