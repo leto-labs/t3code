@@ -5,7 +5,12 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
-import { fitsLiveVoiceText, LIVE_VOICE_TEXT_MAX_BYTES } from "@t3tools/shared/liveVoiceText";
+import {
+  fitsLiveVoiceText,
+  LIVE_VOICE_FRAME_MAX_BYTES,
+  LIVE_VOICE_TEXT_MAX_BYTES,
+  splitLiveVoiceText,
+} from "@t3tools/shared/liveVoiceText";
 
 import { contextBoundaryOrdinal } from "../orchestration-v2/contextBoundary.ts";
 
@@ -192,8 +197,80 @@ const REQUEST_REMINDER_MAX_BYTES = 120;
  * A handoff's result as text the server adds to a call. Codex lets only the client's own connection
  * say which handoff a result is for, so here the text has to.
  */
-export const describeResult = (request: string, result: string): string =>
-  `About the user's request “${clip(request.trim(), REQUEST_REMINDER_MAX_BYTES)}”: ${result}`;
+export const describeResult = (request: string, result: string, otherThread?: string): string =>
+  `${otherThread === undefined ? "About" : `From the other thread ${nameAloud(otherThread)}, about`} the user's request “${clip(request.trim(), REQUEST_REMINDER_MAX_BYTES)}”: ${result}`;
+
+const NAME_MAX_BYTES = 100;
+const nameAloud = (name: string): string =>
+  `“${clip(name.replace(/\s+/g, " ").trim(), NAME_MAX_BYTES) || "Untitled"}”`;
+
+const SNAPSHOT_MESSAGES = 6;
+const SNAPSHOT_REQUEST_MAX_BYTES = 240;
+const SNAPSHOT_ANSWER_MAX_BYTES = 480;
+const SNAPSHOT_STAGE_MAX_BYTES = 480;
+
+export interface LiveVoiceThreadSnapshot {
+  /** Each says what it is, because Codex can take any one of them as something to answer. */
+  readonly pieces: ReadonlyArray<string>;
+  /** The conversation in it. */
+  readonly messages: ReadonlyArray<LiveVoiceContextMessage>;
+}
+
+/**
+ * What a call needs to know to go on with a thread, small enough to add while someone talks.
+ * Codex cannot take back what a call was told before, so the text has to replace it.
+ */
+export function describeThread(input: {
+  readonly change: "switched" | "refreshed";
+  readonly title: string;
+  readonly project: string | null;
+  readonly conversation: ReadonlyArray<LiveVoiceContextMessage>;
+  /** What its agent is doing right now. */
+  readonly working: string | undefined;
+  readonly stage: { readonly layout: "chat" | "split" | "stage"; readonly open: readonly string[] };
+}): LiveVoiceThreadSnapshot {
+  const { stage } = input;
+  const messages = input.conversation.slice(-SNAPSHOT_MESSAGES);
+  const name = `${nameAloud(input.title)}${input.project === null ? "" : `, project ${nameAloud(input.project)}`}`;
+  const oneLine = (text: string, maxBytes: number) =>
+    clip(text.replace(/\s+/g, " ").trim(), maxBytes);
+  const lines = [
+    input.change === "switched"
+      ? `This call moved to another thread. Active thread now: ${name}. This snapshot replaces what you knew of earlier threads: new requests are about this one, and are handed to it.`
+      : `Fresh snapshot of the active thread: ${name}. It replaces what you knew of it before.`,
+    ...(input.working === undefined
+      ? []
+      : [`Its agent is working on: ${oneLine(input.working, SNAPSHOT_REQUEST_MAX_BYTES)}`]),
+    ...(messages.length === 0
+      ? ["Nothing has been settled in it yet."]
+      : [
+          "Latest in it, oldest first:",
+          ...messages.map(({ role, text }) =>
+            role === "user"
+              ? `Request: ${oneLine(text, SNAPSHOT_REQUEST_MAX_BYTES)}`
+              : `Answer: ${oneLine(text, SNAPSHOT_ANSWER_MAX_BYTES)}`,
+          ),
+        ]),
+    stage.open.length === 0
+      ? "Nothing is open on its Stage."
+      : `${stage.layout === "chat" ? "Open on its hidden Stage" : "On its Stage"}: ${clip(stage.open.join(" "), SNAPSHOT_STAGE_MAX_BYTES)}`,
+  ];
+  const label = (at: number, of: number) =>
+    `[Context only, ${at}/${of}: do not read aloud, answer, or delegate.]\n`;
+  const room = LIVE_VOICE_FRAME_MAX_BYTES - utf8.encode(label(99, 99)).byteLength;
+  const texts: Array<string> = [];
+  for (const line of lines.flatMap((line) => splitLiveVoiceText(line, room))) {
+    const last = texts.at(-1);
+    const longer = `${last}\n${line}`;
+    if (last !== undefined && utf8.encode(longer).byteLength <= room)
+      texts[texts.length - 1] = longer;
+    else texts.push(line);
+  }
+  return {
+    pieces: texts.map((text, index) => `${label(index + 1, texts.length)}${text}`),
+    messages,
+  };
+}
 
 const IMAGE_SUMMARY_MAX_BYTES = 600;
 

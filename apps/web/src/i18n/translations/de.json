@@ -353,6 +353,8 @@
   "f200311dec130fc5": [["count", "plural", { "one": ["Versucht, die Stage ", ["count"], "-mal zu ändern"], "other": ["Versucht, die Stage ", ["count"], "-mal zu ändern"] }]],
   "9878ee867a6031f3": [["count", "plural", { "one": ["Stage ", ["count"], "-mal gelesen"], "other": ["Stage ", ["count"], "-mal gelesen"] }]],
   "a771f0261ca8e7d5": [["count", "plural", { "one": ["Versucht, die Stage ", ["count"], "-mal zu lesen"], "other": ["Versucht, die Stage ", ["count"], "-mal zu lesen"] }]],
+  "09fa91621038c44e": [["count", "plural", { "one": ["Sprachanruf ", ["count"], "-mal aktualisiert"], "other": ["Sprachanruf ", ["count"], "-mal aktualisiert"] }]],
+  "08a0da8e64a3e109": [["count", "plural", { "one": ["Versucht, den Sprachanruf ", ["count"], "-mal zu aktualisieren"], "other": ["Versucht, den Sprachanruf ", ["count"], "-mal zu aktualisieren"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": [["count"], " Nachricht gesendet"], "other": [["count"], " Nachrichten gesendet"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Versucht, ", ["count"], " Nachricht zu senden"], "other": ["Versucht, ", ["count"], " Nachrichten zu senden"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Threads ", ["count"], "-mal aufgelistet"], "other": ["Threads ", ["count"], "-mal aufgelistet"] }]],
@@ -2361,6 +2363,34 @@
     ]
   ],
   "4a0da3e8c61e3589": [["status", "select", { "completed": "Stage gelesen", "declined": "Lesen der Stage abgelehnt", "failed": "Stage konnte nicht gelesen werden", "inProgress": "Stage wird gelesen", "other": "Stage wird gelesen", "stopped": "Lesen der Stage abgebrochen" }]],
+  "cbe23271d5b8843d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Thread des Sprachanrufs gewechselt",
+        "declined": "Wechsel des Threads des Sprachanrufs abgelehnt",
+        "failed": "Thread des Sprachanrufs konnte nicht gewechselt werden",
+        "inProgress": "Thread des Sprachanrufs wird gewechselt",
+        "other": "Thread des Sprachanrufs wird gewechselt",
+        "stopped": "Wechsel des Threads des Sprachanrufs abgebrochen"
+      }
+    ]
+  ],
+  "8ed0c33a1daa968b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Kontext des Sprachanrufs aktualisiert",
+        "declined": "Aktualisierung des Kontexts des Sprachanrufs abgelehnt",
+        "failed": "Kontext des Sprachanrufs konnte nicht aktualisiert werden",
+        "inProgress": "Kontext des Sprachanrufs wird aktualisiert",
+        "other": "Kontext des Sprachanrufs wird aktualisiert",
+        "stopped": "Aktualisierung des Kontexts des Sprachanrufs abgebrochen"
+      }
+    ]
+  ],
   "2a97245638df3df5": [
     ["status", "select", { "completed": "HTML-Seite gerendert", "declined": "Rendern einer HTML-Seite abgelehnt", "failed": "HTML-Seite konnte nicht gerendert werden", "inProgress": "HTML-Seite wird gerendert", "other": "HTML-Seite wird gerendert", "stopped": "Rendern einer HTML-Seite abgebrochen" }]
   ],

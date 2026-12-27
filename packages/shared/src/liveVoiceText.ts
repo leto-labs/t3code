@@ -37,15 +37,18 @@ export function fitsLiveVoiceText(text: string): boolean {
   return bytes <= LIVE_VOICE_TEXT_MAX_BYTES && estimateTokens(text, bytes) <= MAX_TOKENS;
 }
 
-const FRAME_MAX_BYTES = 500;
+export const LIVE_VOICE_FRAME_MAX_BYTES = 500;
 
 /**
  * Splits text for frames sent straight to the call, which refuses a frame over 500 tokens. A token
  * is at least a byte, so 500 bytes are always safe. Codex splits what it sends itself the same way.
  */
-export function splitLiveVoiceText(text: string): ReadonlyArray<string> {
+export function splitLiveVoiceText(
+  text: string,
+  maxBytes = LIVE_VOICE_FRAME_MAX_BYTES,
+): ReadonlyArray<string> {
   const pieces: Array<string> = [];
-  const buffer = new Uint8Array(FRAME_MAX_BYTES);
+  const buffer = new Uint8Array(maxBytes);
   for (let start = 0; start < text.length;) {
     // Stops before a character that does not fit, so no piece ends inside one.
     const { read } = utf8.encodeInto(text.slice(start), buffer);

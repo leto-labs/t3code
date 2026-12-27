@@ -3381,6 +3381,8 @@
   "f200311dec130fc5": [["count", "plural", { "other": ["Stage 변경 ", ["count"], "회 시도함"] }]],
   "9878ee867a6031f3": [["count", "plural", { "other": ["Stage ", ["count"], "회 읽음"] }]],
   "a771f0261ca8e7d5": [["count", "plural", { "other": ["Stage 읽기 ", ["count"], "회 시도함"] }]],
+  "09fa91621038c44e": [["count", "plural", { "other": ["음성 통화 ", ["count"], "회 업데이트함"] }]],
+  "08a0da8e64a3e109": [["count", "plural", { "other": ["음성 통화 업데이트 ", ["count"], "회 시도함"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "other": ["메시지 ", ["count"], "개를 보냄"] }]],
   "d614e1263207ab30": [["count", "plural", { "other": ["메시지 ", ["count"], "개 보내기 시도함"] }]],
   "8c1d2bab52241228": [["count", "plural", { "other": ["스레드 목록 ", ["count"], "회 조회함"] }]],
@@ -4635,6 +4637,10 @@
   "cb197fb6d57b3b22": [["status", "select", { "completed": "Stage 정렬 완료", "declined": "Stage 정렬 거부됨", "failed": "Stage 정렬 실패", "inProgress": "Stage 정렬 중", "other": "Stage 정렬 중", "stopped": "Stage 정렬 중지됨" }]],
   "0731381700c575e7": [["status", "select", { "completed": "Stage 일부 닫기 완료", "declined": "Stage 일부 닫기 거부됨", "failed": "Stage 일부 닫기 실패", "inProgress": "Stage 일부 닫기 중", "other": "Stage 일부 닫기 중", "stopped": "Stage 일부 닫기 중지됨" }]],
   "4a0da3e8c61e3589": [["status", "select", { "completed": "Stage 읽기 완료", "declined": "Stage 읽기 거부됨", "failed": "Stage 읽기 실패", "inProgress": "Stage 읽기 중", "other": "Stage 읽기 중", "stopped": "Stage 읽기 중지됨" }]],
+  "cbe23271d5b8843d": [["status", "select", { "completed": "음성 통화 스레드 전환 완료", "declined": "음성 통화 스레드 전환 거부됨", "failed": "음성 통화 스레드 전환 실패", "inProgress": "음성 통화 스레드 전환 중", "other": "음성 통화 스레드 전환 중", "stopped": "음성 통화 스레드 전환 중지됨" }]],
+  "8ed0c33a1daa968b": [
+    ["status", "select", { "completed": "음성 통화 컨텍스트 새로고침 완료", "declined": "음성 통화 컨텍스트 새로고침 거부됨", "failed": "음성 통화 컨텍스트 새로고침 실패", "inProgress": "음성 통화 컨텍스트 새로고침 중", "other": "음성 통화 컨텍스트 새로고침 중", "stopped": "음성 통화 컨텍스트 새로고침 중지됨" }]
+  ],
   "2a97245638df3df5": [["status", "select", { "completed": "HTML 페이지 렌더링 완료", "declined": "HTML 페이지 렌더링 거부됨", "failed": "HTML 페이지 렌더링 실패", "inProgress": "HTML 페이지 렌더링 중", "other": "HTML 페이지 렌더링 중", "stopped": "HTML 페이지 렌더링 중지됨" }]],
   "cee760b7b971a842": [["status", "select", { "completed": "메시지 보내기 완료", "declined": "메시지 보내기 거부됨", "failed": "메시지 보내기 실패", "inProgress": "메시지 보내기 중", "other": "메시지 보내기 중", "stopped": "메시지 보내기 중지됨" }]],
   "e9425ec49c42b470": "생각",

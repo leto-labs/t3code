@@ -3386,6 +3386,8 @@
   "f200311dec130fc5": [["count", "plural", { "one": ["Försökte ändra Stage ", ["count"], " gång"], "other": ["Försökte ändra Stage ", ["count"], " gånger"] }]],
   "9878ee867a6031f3": [["count", "plural", { "one": ["Läste Stage ", ["count"], " gång"], "other": ["Läste Stage ", ["count"], " gånger"] }]],
   "a771f0261ca8e7d5": [["count", "plural", { "one": ["Försökte läsa Stage ", ["count"], " gång"], "other": ["Försökte läsa Stage ", ["count"], " gånger"] }]],
+  "09fa91621038c44e": [["count", "plural", { "one": ["Uppdaterade röstsamtalet ", ["count"], " gång"], "other": ["Uppdaterade röstsamtalet ", ["count"], " gånger"] }]],
+  "08a0da8e64a3e109": [["count", "plural", { "one": ["Försökte uppdatera röstsamtalet ", ["count"], " gång"], "other": ["Försökte uppdatera röstsamtalet ", ["count"], " gånger"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": ["Skickade ", ["count"], " meddelande"], "other": ["Skickade ", ["count"], " meddelanden"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Försökte skicka ", ["count"], " meddelande"], "other": ["Försökte skicka ", ["count"], " meddelanden"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Listade trådar ", ["count"], " gång"], "other": ["Listade trådar ", ["count"], " gånger"] }]],
@@ -5061,6 +5063,21 @@
   "cb197fb6d57b3b22": [["status", "select", { "completed": "Ordnade Stage", "declined": "Avböjde att ordna Stage", "failed": "Kunde inte ordna Stage", "inProgress": "Ordnar Stage", "other": "Ordnar Stage", "stopped": "Slutade ordna Stage" }]],
   "0731381700c575e7": [["status", "select", { "completed": "Stängde en del av Stage", "declined": "Avböjde att stänga en del av Stage", "failed": "Kunde inte stänga en del av Stage", "inProgress": "Stänger en del av Stage", "other": "Stänger en del av Stage", "stopped": "Slutade stänga en del av Stage" }]],
   "4a0da3e8c61e3589": [["status", "select", { "completed": "Läste Stage", "declined": "Avböjde att läsa Stage", "failed": "Kunde inte läsa Stage", "inProgress": "Läser Stage", "other": "Läser Stage", "stopped": "Slutade läsa Stage" }]],
+  "cbe23271d5b8843d": [["status", "select", { "completed": "Bytte röstsamtalets tråd", "declined": "Avböjde att byta röstsamtalets tråd", "failed": "Kunde inte byta röstsamtalets tråd", "inProgress": "Byter röstsamtalets tråd", "other": "Byter röstsamtalets tråd", "stopped": "Slutade byta röstsamtalets tråd" }]],
+  "8ed0c33a1daa968b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Uppdaterade röstsamtalets kontext",
+        "declined": "Avböjde att uppdatera röstsamtalets kontext",
+        "failed": "Kunde inte uppdatera röstsamtalets kontext",
+        "inProgress": "Uppdaterar röstsamtalets kontext",
+        "other": "Uppdaterar röstsamtalets kontext",
+        "stopped": "Slutade uppdatera röstsamtalets kontext"
+      }
+    ]
+  ],
   "2a97245638df3df5": [["status", "select", { "completed": "Renderade en HTML-sida", "declined": "Avböjde att rendera en HTML-sida", "failed": "Kunde inte rendera en HTML-sida", "inProgress": "Renderar en HTML-sida", "other": "Renderar en HTML-sida", "stopped": "Slutade rendera en HTML-sida" }]],
   "cee760b7b971a842": [["status", "select", { "completed": "Skickade ett meddelande", "declined": "Avböjde att skicka ett meddelande", "failed": "Kunde inte skicka ett meddelande", "inProgress": "Skickar ett meddelande", "other": "Skickar ett meddelande", "stopped": "Slutade skicka ett meddelande" }]],
   "e9425ec49c42b470": "Tanke",

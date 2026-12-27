@@ -55,6 +55,7 @@ import { cdp, commands, page, userEvent } from "vite-plus/test/browser";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import appStyles from "~/index.css?inline";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -1124,10 +1125,19 @@ it("shows a call's state above the composer and its controls in it", async () =>
   expect(end).toHaveBeenCalledExactlyOnceWith(call.target);
 });
 
+/** Lays the app out as users see it. The other tests here need no styles. */
+function applyAppStyles() {
+  const style = document.createElement("style");
+  style.textContent = appStyles;
+  document.head.append(style);
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
 it("keeps live call controls in reach while the Stage fills the workspace", async () => {
   const thread = threadWithHistory("thread-voice-stage", 1);
   using _environment = installFakeEnvironment([thread]);
   using call = fakeLiveVoiceCall(thread.id);
+  using _styles = applyAppStyles();
   const stage: StageSnapshot = {
     threadId: thread.id,
     revision: 3,
@@ -1167,10 +1177,16 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
     const panel = document.querySelector(
       '[data-preview-panel-maximized="true"] [data-right-panel-surface-content]',
     )!;
+    const { bottom, left, right } = panel.getBoundingClientRect();
     const dock = pill.element().closest("[data-live-voice-dock]")!;
-    expect(panel.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-      dock.getBoundingClientRect().top,
-    );
+    const controls = dock.firstElementChild!.getBoundingClientRect();
+    // The controls float over the panes, which keep the whole height and stay in reach beside them.
+    expect(bottom).toBeCloseTo(dock.parentElement!.getBoundingClientRect().bottom, 0);
+    expect(controls.bottom).toBeLessThanOrEqual(bottom);
+    expect((controls.left + controls.right) / 2).toBeCloseTo((left + right) / 2, 0);
+    const beside = [controls.left - 8, controls.right + 8];
+    for (const x of beside)
+      expect(panel.contains(document.elementFromPoint(x, controls.top + 4))).toBe(true);
   });
   await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeEnabled();
   await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();

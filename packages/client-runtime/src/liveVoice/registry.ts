@@ -96,6 +96,14 @@ export function reduceLiveVoiceEvent(
       ),
     };
   }
+  if (event.type === "switched") {
+    const calls = new Map(state.calls);
+    const moved = calls.get(event.fromThreadId);
+    if (moved?.callId !== event.callId) return state;
+    calls.delete(event.fromThreadId);
+    // The phrases were said in the other thread, which keeps them.
+    return { ...state, calls: calls.set(event.threadId, { ...moved, phrases: [] }) };
+  }
   const previous = state.calls.get(event.threadId);
   const same = previous?.callId === event.callId ? previous : undefined;
   const base: LiveVoiceServerCall = same ?? {
@@ -160,6 +168,12 @@ export interface LiveVoiceCallView {
   readonly reconnecting: boolean;
 }
 
+/** The server moved a call of this client to another thread. */
+export interface LiveVoiceMove extends LiveVoiceTarget {
+  /** False while the call is on hold or being ended: whoever did that is busy elsewhere. */
+  readonly show: boolean;
+}
+
 export interface LiveVoiceStartRequest extends LiveVoiceTarget {
   readonly handoffConfig?: LiveVoiceHandoffConfig;
   /** Creates a draft's thread through the same launch as its first message. */
@@ -202,8 +216,11 @@ export interface LiveVoicePlatform<Stream> {
   readonly reportDropped: (target: LiveVoiceTarget, error: string | undefined) => void;
 }
 
-interface Entry<Stream> extends LiveVoiceTarget {
-  readonly key: string;
+interface Entry<Stream> {
+  readonly environmentId: EnvironmentId;
+  /** Changes, with the key, when the server moves the call to another thread. */
+  threadId: ThreadId;
+  key: string;
   readonly call: LiveVoiceCall<Stream>;
   state: LiveVoiceCallView["state"];
   callId: string | null;
@@ -243,6 +260,7 @@ export function createLiveVoiceRegistry<Stream>(
   const serverStates = new Map<EnvironmentId, LiveVoiceServerState>();
   const linkDown = new Set<EnvironmentId>();
   const listeners = new Set<() => void>();
+  const moveListeners = new Set<(move: LiveVoiceMove) => void>();
   const levelListeners = new Map<string, Set<() => void>>();
   /** Attempt ids of typed messages that failed, by their thread and text. */
   const unconfirmedTexts = new Map<string, string>();
@@ -292,7 +310,8 @@ export function createLiveVoiceRegistry<Stream>(
   /** The meter runs only for the call that has the microphone. */
   const syncMeter = (entry: Entry<Stream>) => {
     const stream = entry.call.mediaStream;
-    const metering = entry.state === "active" && stream !== undefined && entries.has(entry.key);
+    const metering =
+      entry.state === "active" && stream !== undefined && entries.get(entry.key) === entry;
     if (metering && entry.stopMeter === null) {
       entry.stopMeter = platform.startMeter(stream, (level) => addLevel(entry, level));
     } else if (!metering && entry.stopMeter !== null) {
@@ -306,6 +325,11 @@ export function createLiveVoiceRegistry<Stream>(
   const remove = (entry: Entry<Stream>) => {
     if (entries.get(entry.key) !== entry) return;
     entries.delete(entry.key);
+    discard(entry);
+  };
+
+  /** Ends what is left of a call that is no longer one of the entries. */
+  const discard = (entry: Entry<Stream>) => {
     syncMeter(entry);
     entry.call.close();
     const environmentHasCalls = Array.from(entries.values()).some(
@@ -379,16 +403,63 @@ export function createLiveVoiceRegistry<Stream>(
     const target = { environmentId: entry.environmentId, threadId: entry.threadId };
     void platform.configure(target, config).then(
       () => {
+        if (entry.configuring !== update) return;
         entry.sentConfig = key;
         entry.configuring = null;
         sendConfig(entry);
       },
       () => {
+        if (entry.configuring !== update) return;
         entry.sentConfig = null;
         entry.configuring = null;
         if (update.retryOnFailure || JSON.stringify(entry.handoffConfig) !== key) sendConfig(entry);
       },
     );
+  };
+
+  /**
+   * Follows the calls that the server moved, whose audio and hold state stay as they are. Several can
+   * have moved while this client was away, one to where another one was, so all leave before any
+   * arrives.
+   */
+  const relocate = (environmentId: EnvironmentId) => {
+    const state = serverStates.get(environmentId);
+    if (state?.synced !== true) return;
+    const moves = Array.from(entries.values()).flatMap((entry) => {
+      const { callId } = entry;
+      if (entry.environmentId !== environmentId || callId === null) return [];
+      if (state.calls.get(entry.threadId)?.callId === callId) return [];
+      // A reconnect's snapshot only shows where the call is by now.
+      const [to] = Array.from(state.calls).find(([, call]) => call.callId === callId) ?? [];
+      return to === undefined ? [] : [{ entry, to, from: entry.key }];
+    });
+    if (moves.length === 0) return;
+    for (const { to } of moves) {
+      const there = entries.get(liveVoiceKey(environmentId, to));
+      // Its own call has ended, since another one is there now.
+      if (there?.seen === true && !moves.some(({ entry }) => entry === there)) remove(there);
+    }
+    for (const { from } of moves) entries.delete(from);
+    const arrived = moves.filter(({ entry, to }) => {
+      const key = liveVoiceKey(environmentId, to);
+      // This client is just starting a call there, which replaces the one that moved.
+      if (entries.has(key)) return false;
+      entry.threadId = to;
+      entry.key = key;
+      // The settings were the other thread's. This one's composer sends its own once it shows.
+      entry.handoffConfig = undefined;
+      entry.sentConfig = null;
+      entry.configuring = null;
+      entries.set(key, entry);
+      return true;
+    });
+    for (const move of moves) if (!arrived.includes(move)) discard(move.entry);
+    for (const { entry, from, to } of arrived) {
+      for (const listener of levelListeners.get(from) ?? []) listener();
+      notifyLevel(entry);
+      const show = entry.state !== "held" && entry.state !== "stopping";
+      for (const listener of moveListeners) listener({ environmentId, threadId: to, show });
+    }
   };
 
   const reconcile = (entry: Entry<Stream>) => {
@@ -418,6 +489,7 @@ export function createLiveVoiceRegistry<Stream>(
         environmentId,
         (state) => {
           serverStates.set(environmentId, state);
+          relocate(environmentId);
           for (const entry of Array.from(entries.values())) {
             if (entry.environmentId === environmentId) reconcile(entry);
           }
@@ -537,7 +609,7 @@ export function createLiveVoiceRegistry<Stream>(
       if (endedByUser) return;
       throw error;
     }
-    if (entries.get(key) !== entry) return;
+    if (entries.get(entry.key) !== entry) return;
     dropped.delete(key);
     // Another call may have taken focus while this one connected.
     const foreground = !Array.from(entries.values()).some(
@@ -550,8 +622,11 @@ export function createLiveVoiceRegistry<Stream>(
       hold(entry);
       publish();
     }
+    // A recovered call goes on where the lost one was by then.
+    relocate(entry.environmentId);
     sendConfig(entry);
     reconcile(entry);
+    publish();
   };
 
   return {
@@ -591,6 +666,10 @@ export function createLiveVoiceRegistry<Stream>(
     subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    subscribeMoves: (listener: (move: LiveVoiceMove) => void): (() => void) => {
+      moveListeners.add(listener);
+      return () => moveListeners.delete(listener);
     },
     /** The server's view of an owned call, for its live phrases and handoff progress. */
     serverCall: (target: LiveVoiceTarget): LiveVoiceServerCall | undefined =>

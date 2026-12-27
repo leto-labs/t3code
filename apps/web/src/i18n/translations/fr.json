@@ -353,6 +353,8 @@
   "f200311dec130fc5": [["count", "plural", { "one": ["Tentative de modifier le Stage ", ["count"], " fois"], "other": ["Tentative de modifier le Stage ", ["count"], " fois"] }]],
   "9878ee867a6031f3": [["count", "plural", { "one": ["Stage lu ", ["count"], " fois"], "other": ["Stage lu ", ["count"], " fois"] }]],
   "a771f0261ca8e7d5": [["count", "plural", { "one": ["Tentative de lire le Stage ", ["count"], " fois"], "other": ["Tentative de lire le Stage ", ["count"], " fois"] }]],
+  "09fa91621038c44e": [["count", "plural", { "one": ["Appel vocal mis à jour ", ["count"], " fois"], "other": ["Appel vocal mis à jour ", ["count"], " fois"] }]],
+  "08a0da8e64a3e109": [["count", "plural", { "one": ["Tentative de mise à jour de l’appel vocal ", ["count"], " fois"], "other": ["Tentative de mise à jour de l’appel vocal ", ["count"], " fois"] }]],
   "2fdb19ea67ff5c1b": [["count", "plural", { "one": [["count"], " message envoyé"], "other": [["count"], " messages envoyés"] }]],
   "d614e1263207ab30": [["count", "plural", { "one": ["Tentative d’envoi de ", ["count"], " message"], "other": ["Tentative d’envoi de ", ["count"], " messages"] }]],
   "8c1d2bab52241228": [["count", "plural", { "one": ["Fils listés ", ["count"], " fois"], "other": ["Fils listés ", ["count"], " fois"] }]],
@@ -2284,6 +2286,34 @@
     ]
   ],
   "4a0da3e8c61e3589": [["status", "select", { "completed": "Stage lu", "declined": "Refus de lire le Stage", "failed": "Impossible de lire le Stage", "inProgress": "Lecture du Stage", "other": "Lecture du Stage", "stopped": "Arrêt de la lecture du Stage" }]],
+  "cbe23271d5b8843d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Fil de l’appel vocal changé",
+        "declined": "Refus de changer le fil de l’appel vocal",
+        "failed": "Impossible de changer le fil de l’appel vocal",
+        "inProgress": "Changement du fil de l’appel vocal",
+        "other": "Changement du fil de l’appel vocal",
+        "stopped": "Arrêt du changement du fil de l’appel vocal"
+      }
+    ]
+  ],
+  "8ed0c33a1daa968b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Contexte de l’appel vocal actualisé",
+        "declined": "Refus d’actualiser le contexte de l’appel vocal",
+        "failed": "Impossible d’actualiser le contexte de l’appel vocal",
+        "inProgress": "Actualisation du contexte de l’appel vocal",
+        "other": "Actualisation du contexte de l’appel vocal",
+        "stopped": "Arrêt de l’actualisation du contexte de l’appel vocal"
+      }
+    ]
+  ],
   "2a97245638df3df5": [["status", "select", { "completed": "Page HTML rendue", "declined": "Refus de rendre une page HTML", "failed": "Impossible de rendre une page HTML", "inProgress": "Rendu d’une page HTML", "other": "Rendu d’une page HTML", "stopped": "Arrêt du rendu d’une page HTML" }]],
   "cee760b7b971a842": [["status", "select", { "completed": "Message envoyé", "declined": "Refus d’envoyer un message", "failed": "Impossible d’envoyer un message", "inProgress": "Envoi d’un message", "other": "Envoi d’un message", "stopped": "Arrêt de l’envoi d’un message" }]],
   "946012c2d263ccd3": "Réflexion",

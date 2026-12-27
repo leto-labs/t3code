@@ -11,7 +11,8 @@ check-ins.
 
 ### Requirement: one canonical thread
 
-Starting voice MUST use the selected T3 thread. On a new draft, T3 MUST create
+Starting voice MUST use the selected T3 thread. A call MUST be on one thread at a time, and MAY move
+to another. On a new draft, T3 MUST create
 the thread through the same launch path as the first text send, including
 workspace, worktree, and setup preparation, without a placeholder text turn.
 
@@ -223,6 +224,123 @@ while a call is live. A stale native thread MUST be recreated before retrying.
   handoff results
 - **AND** the call continues without renegotiating media
 
+### Requirement: moving a call to another thread
+
+A user MUST be able to move a live call to any thread of the environment that is not archived, in any
+project, by asking for it on the call. The media connection and the provider's call MUST stay as they
+are. The server MUST decide which thread a call is on and tell clients. The client that owns the call
+MUST move its indicator there and show that thread, or only move the indicator while the call is held
+or being ended. Speech MUST be saved in the thread the call is on when it is said.
+
+#### Scenario: the user switches projects by voice
+
+- **WHEN** the user is on a call on a core thread and says "Switch to the Markets RS thread"
+- **THEN** the same call goes on with the Markets RS thread, without a gap in its audio
+- **AND** the client shows that thread and its Stage
+- **AND** the next request runs there with that thread's own settings, until its composer picks others
+
+#### Scenario: the client was suspended while the call moved
+
+- **WHEN** a client reconnects after its call has moved
+- **THEN** it finds the call on its new thread and follows it, rather than reporting a drop
+
+#### Scenario: several calls moved meanwhile
+
+- **WHEN** a client reconnects after one call moved to where another one of its calls had been
+- **THEN** it follows both, and ends neither
+
+#### Scenario: the client ends the call before it learns of the move
+
+- **WHEN** a client stops a call by the thread it was on before
+- **THEN** the call ends
+
+#### Scenario: the previous thread is archived
+
+- **WHEN** the thread a call has left is settled or archived
+- **THEN** the call goes on
+
+### Requirement: a turn acts on the call that asked for it
+
+An agent's request to move a call or refresh its context MUST act on the call that asked for the
+agent's turn, wherever that call is by then. It MUST NOT act on another call that has started on the
+turn's thread since, and MUST be refused when the call that asked has ended or when several calls asked
+for the turn. In a turn that no call asked for, it MUST act on the call on the turn's thread. A client
+MUST name its call by id.
+
+#### Scenario: a second call starts on the thread the first one left
+
+- **WHEN** a call has left a thread, its earlier request there asks for another move, and a second call
+  is on that thread by then
+- **THEN** the first call moves and the second one stays
+
+#### Scenario: the call that asked has ended
+
+- **WHEN** a call ends while its request runs and a new call starts on the thread
+- **THEN** the turn can neither move nor refresh the new call, which still says the turn's result
+
+### Requirement: only a clear name moves a call
+
+A thread MAY be named by its id, or by words from its title or its project's name as someone would say
+them. When the words fit several threads equally, or fit only in part, the server MUST NOT move the call
+and MUST return the best few candidates with their projects, so that the user can be asked. Settled
+threads MUST NOT count when an open one fits, nor the call's own thread when another that counts fits.
+
+#### Scenario: a project has several threads
+
+- **WHEN** the user names a project with two open threads
+- **THEN** the call stays where it is
+- **AND** the user is asked which of the two they mean
+
+### Requirement: a thread that can take the call
+
+The server MUST refuse to move a call to a thread that has a call of its own, or that is archived or
+deleted by the time the call would move. Moving a call to one thread twice at once MUST move it once.
+
+#### Scenario: another call is on that thread
+
+- **WHEN** the named thread is on a call on another device
+- **THEN** both calls stay as they are
+
+#### Scenario: the same move is asked for twice
+
+- **WHEN** two requests move a call to the same thread at once
+- **THEN** it moves once and gets one snapshot
+
+### Requirement: context after a move
+
+When a call moves, the server MUST give it a compact snapshot of the new thread: its title and
+project, what its agent is doing, its latest settled conversation, and its Stage. The snapshot MUST say
+that it replaces what the call knew of earlier threads. It MUST go in pieces of at most 500 bytes that
+each say they are only context. The result MUST tell whether the provider took all of it. Typed turns and
+check-ins of the thread the call left MUST NOT reach the call anymore.
+
+#### Scenario: a turn completes in the previous thread
+
+- **WHEN** a typed turn completes in a thread the call has left
+- **THEN** the call hears nothing about it
+
+### Requirement: work the call left behind
+
+A handoff MUST stay with the thread it was made on, with the settings picked there, also when the call
+moves while it runs. Its result MUST reach the call wherever it is by then, and MUST name the thread it
+comes from when that is another one, whether the server or the client delivers it.
+
+#### Scenario: the previous thread finishes after the move
+
+- **WHEN** a request handed to one thread completes after the call has moved to another
+- **THEN** the call says the result and the title of the thread it is from
+
+### Requirement: refreshing a call's context
+
+A user MUST be able to have a live call told anew what its thread is about, by asking for it on the
+call. The snapshot MUST be the one a move gives, and MUST say that it replaces what the call knew of the
+thread. The audio MUST NOT be interrupted.
+
+#### Scenario: a long call has lost track
+
+- **WHEN** the user says "Refresh context from this thread"
+- **THEN** the call gets the thread's latest conversation and Stage while it goes on
+
 ### Requirement: startup context
 
 A call MUST start with the thread's most recent settled conversation, oldest
@@ -300,13 +418,16 @@ directions immediately. The client MUST NOT record or replay audio heard on hold
 An active call MUST show a waveform without a Live label. The client MUST show
 Connecting during setup or reconnection, and On hold when the call is held. An
 occupied seat in Live Voice settings MUST show an accessible green status dot.
-Web and desktop MUST keep the active call controls visible when the Stage fills the workspace.
+Web and desktop MUST keep the active call controls visible when the Stage fills the workspace, in a
+compact pill that floats at the bottom center. The pill MUST NOT take height from the panes, and
+what is beside it MUST stay clickable and scrollable.
 
 #### Scenario: maximizing the Stage during a call
 
 - **WHEN** the user maximizes the Stage during an active call
 - **THEN** the waveform and the Hold and End controls remain reachable
-- **AND** the last line of code can scroll fully above the controls
+- **AND** the panes reach the bottom of the workspace
+- **AND** a click beside the pill reaches the code there
 
 ### Requirement: transcripts
 
@@ -738,8 +859,9 @@ result: when this one drops before it was said or shortly after.
 Sending a message MUST NOT hold a live call. Plain text typed while a call is live MUST be
 saved as a runless thread row and given to the call as something to answer, without a note
 that keeps it silent. A message the call did not take MUST NOT be saved and MUST return to the
-composer. A message sent again after its outcome was lost MUST be saved and said once, also when
-another call has replaced the one that took it.
+composer, also when the call moved to another thread before it could take it. A message sent again
+after its outcome was lost MUST be saved and said once, also when another call has replaced the one
+that took it.
 
 #### Scenario: user types during a call
 
@@ -843,6 +965,22 @@ active call on another device. A call ended by the user MUST clear its recovery 
 
 - **WHEN** the user picks stricter permissions in the composer after a call dropped, and calls again
 - **THEN** the new call hands over with the stricter permissions
+
+### Requirement: recovering a call that moved
+
+A call that had moved MUST be recovered on the thread it moved to, also by a client that missed the
+move, and MUST NOT leave a second call behind.
+
+#### Scenario: a client that missed the move calls again
+
+- **WHEN** a call moved while its client was away, and the user presses Call on the thread it left
+- **THEN** the new call replaces the lost one on the thread it had moved to
+- **AND** the client shows that thread
+
+#### Scenario: the thread it moved to is on another call
+
+- **WHEN** the user rejoins such a call while another call is on the thread it had moved to
+- **THEN** the server refuses, and starts no call on the thread the lost one left
 
 ### Requirement: calls on Android outlive the screen
 
