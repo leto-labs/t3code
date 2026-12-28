@@ -1,14 +1,20 @@
+import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg, type M } from "gt-react";
 import { type EnvironmentId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   createLiveVoiceRegistry,
   liveVoiceKey,
   type LiveVoiceCallView,
+  type LiveVoicePhrase,
   type LiveVoicePlatform,
-  type LiveVoiceServerCall,
   type LiveVoiceStartRequest,
+  type StreamingVoicePlatform,
 } from "@t3tools/client-runtime/live-voice";
+import { chosenLiveVoiceEngine } from "@t3tools/client-runtime/live-voice-accounts";
+import { getEnvironmentStreamingVoiceUrl } from "@t3tools/client-runtime/live-voice-streaming";
 import { createLiveVoiceEnvironmentAtoms } from "@t3tools/client-runtime/state/live-voice";
 import { READ_ALOUD_LEVEL_INTERVAL_MS, smoothReadAloudLevel } from "@t3tools/shared/read-aloud";
 import {
@@ -19,6 +25,7 @@ import {
 import type { AnyRouter } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
@@ -32,9 +39,17 @@ import {
   prepareConnectedChime,
   sampleLevel,
 } from "../speech/liveVoicePeer";
+import { runEnvironmentSpeech } from "../speech/runEnvironmentSpeech";
+import {
+  createStreamingVoiceAudio,
+  prepareStreamingVoiceOutput,
+  STREAMING_VOICE_MICROPHONE,
+} from "../speech/streamingVoiceAudio";
 import { buildThreadRouteParams } from "../threadRoutes";
 import type { ChatMessage } from "../types";
 import { environmentPresentations } from "./presentation";
+import { serverEnvironment } from "./server";
+import { readPreparedConnection } from "./session";
 
 export const liveVoiceEnvironment = createLiveVoiceEnvironmentAtoms(connectionAtomRuntime);
 
@@ -52,10 +67,7 @@ export function liveVoiceErrorMessage(error: unknown, m: M): string {
     if (error.name === "NotReadableError")
       return m(msg("The microphone is in use by another app."));
   }
-  if (typeof error === "object" && error !== null && "message" in error) {
-    return String(error.message);
-  }
-  return m(msg("Live voice could not start."));
+  return errorDisplayMessage(error, m) ?? m(msg("Live voice could not start."));
 }
 
 /** The gain dictation's meter uses, so both draw one voice at one height. */
@@ -63,12 +75,83 @@ const METER_GAIN = 4;
 
 const chimes = new WeakMap<MediaStream, ConnectedChime>();
 
+const requireSecureContext = () => {
+  if (!navigator.mediaDevices?.getUserMedia)
+    throw new Error("Microphone capture needs a secure (HTTPS) connection to T3.");
+};
+
+const liveVoiceEngineAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const config = get(serverEnvironment.configValueAtom(environmentId));
+    return config === null
+      ? "codex_live"
+      : chosenLiveVoiceEngine(config.settings, config.environment.capabilities);
+  }),
+);
+
+/** The engine the next call in this environment runs on. */
+export const useLiveVoiceEngine = (environmentId: EnvironmentId) =>
+  useAtomValue(liveVoiceEngineAtom(environmentId));
+
+const showDropped = async (describe: (m: M) => string | undefined) => {
+  const m = await getMessages();
+  const description = describe(m);
+  toastManager.add({
+    type: "error",
+    title: m(msg("The voice call dropped")),
+    ...(description === undefined ? {} : { description }),
+  });
+};
+
+const streaming: StreamingVoicePlatform<MediaStream> = {
+  isChosen: (environmentId) =>
+    appAtomRegistry.get(liveVoiceEngineAtom(environmentId)) === "streaming",
+  openDevices: () => {
+    requireSecureContext();
+    const output = prepareStreamingVoiceOutput();
+    const chime = prepareConnectedChime();
+    return {
+      microphone: navigator.mediaDevices
+        .getUserMedia({ audio: STREAMING_VOICE_MICROPHONE })
+        .then((stream) => ({ tracks: stream.getAudioTracks(), stream })),
+      createAudio: (stream, events, onFailed) =>
+        createStreamingVoiceAudio(stream, events, {
+          output,
+          onFailed: (error) => {
+            console.warn("The audio of a voice call failed.", error);
+            onFailed();
+          },
+        }),
+      onConnected: (isAudible) => void chime?.play(isAudible),
+      close: () => {
+        output.close();
+        chime?.close();
+      },
+    };
+  },
+  getUrl: async (environmentId, signal) => {
+    const prepared = readPreparedConnection(environmentId);
+    if (prepared === null) throw new Error("The environment is not connected.");
+    return runEnvironmentSpeech(getEnvironmentStreamingVoiceUrl(prepared), { signal });
+  },
+  createSocket: (url) => new WebSocket(url),
+  reportTurnError: (_target, message) => {
+    void getMessages().then((m) =>
+      toastManager.add({
+        type: "warning",
+        title: m(msg("The call goes on, but your last request failed")),
+        description: message,
+      }),
+    );
+  },
+  reportFailed: (_target, error) => void showDropped((m) => liveVoiceErrorMessage(error, m)),
+};
+
 const platform: LiveVoicePlatform<MediaStream> = {
+  streaming,
   acquireMedia: async (signal) => {
     signal.throwIfAborted();
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error("Microphone capture needs a secure (HTTPS) connection to T3.");
-    }
+    requireSecureContext();
     // Nothing is awaited between the click on Call and here, so the browser allows this sound.
     const chime = prepareConnectedChime();
     if (chime !== undefined) signal.addEventListener("abort", chime.close, { once: true });
@@ -148,15 +231,7 @@ const platform: LiveVoicePlatform<MediaStream> = {
       stopCatalog();
     };
   },
-  reportDropped: (_target, error) => {
-    void getMessages().then((m) =>
-      toastManager.add({
-        type: "error",
-        title: m(msg("The voice call dropped")),
-        ...(error === undefined ? {} : { description: error }),
-      }),
-    );
-  },
+  reportDropped: (_target, error) => void showDropped(() => error),
 };
 
 /** Calls live here, not in a view, so they continue across navigation. */
@@ -214,9 +289,9 @@ const EMPTY_MESSAGES: ReadonlyArray<ChatMessage> = [];
 
 function timelineMessages(
   threadId: ThreadId,
-  call: LiveVoiceServerCall | undefined,
+  callId: string,
+  phrases: ReadonlyArray<LiveVoicePhrase>,
 ): ReadonlyArray<ChatMessage> {
-  if (call === undefined) return EMPTY_MESSAGES;
   const at = new Date().toISOString();
   const message = (
     id: string,
@@ -234,12 +309,12 @@ function timelineMessages(
     createdAt: at,
     updatedAt: at,
   });
-  const messages = call.phrases.map((phrase, index) =>
+  const messages = phrases.map((phrase, index) =>
     message(
-      phrase.messageId ?? `voice-live:${threadId}:${call.callId}:${phrase.role}:${index}`,
+      phrase.messageId ?? `voice-live:${threadId}:${callId}:${phrase.role}:${index}`,
       phrase.role,
       phrase.text,
-      phrase.messageId === undefined,
+      phrase.messageId === undefined || phrase.streamed === true,
     ),
   );
   return messages.length === 0 ? EMPTY_MESSAGES : messages;
@@ -248,9 +323,12 @@ function timelineMessages(
 /** Live phrases of this client's call, shown until their saved rows load. */
 export function useLiveVoiceTimelineMessages(
   threadRef: ScopedThreadRef | null,
+  rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
 ): ReadonlyArray<ChatMessage> {
   const call = useSyncExternalStore(liveVoiceCalls.subscribe, () =>
     threadRef === null ? undefined : liveVoiceCalls.serverCall(threadRef),
   );
-  return threadRef === null ? EMPTY_MESSAGES : timelineMessages(threadRef.threadId, call);
+  return threadRef === null || call === undefined
+    ? EMPTY_MESSAGES
+    : timelineMessages(threadRef.threadId, call.callId, call.unsaved?.(rows) ?? call.phrases);
 }

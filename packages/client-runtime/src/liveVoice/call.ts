@@ -32,6 +32,26 @@ export interface LiveVoicePeer<Stream> {
   readonly readPlaybackLevel?: () => Promise<number | null>;
 }
 
+/** One call as the registry drives it, whichever engine runs it. */
+export interface VoiceCall<Stream> {
+  /** It is over on this device, though `start` can still wait for the server. */
+  readonly ended: boolean;
+  readonly mediaStream: Stream | undefined;
+  /** Resolves with the server's call id once the call is connected. */
+  readonly start: () => Promise<string>;
+  readonly hold: () => void;
+  readonly resume: () => void;
+  /** Ends the call here and on the server. `dropped` says that nobody ended it. */
+  readonly stop: (dropped?: boolean) => Promise<void>;
+  /** Releases everything on this device. */
+  readonly close: () => void;
+  // Only Codex Live has these. A streaming session silences and reads its replies itself.
+  readonly microphoneReady?: boolean;
+  readonly readPlaybackLevel?: (() => Promise<number | null>) | undefined;
+  readonly sendRealtimeEvent?: (message: string) => void;
+  readonly setPlaybackMuted?: (muted: boolean) => void;
+}
+
 export interface LiveVoiceCallDependencies<Stream> {
   readonly acquireMedia: (signal: AbortSignal) => Promise<LiveVoiceMedia<Stream>>;
   /** Runs while the microphone and ICE are set up, to hide the provider's startup. */
@@ -44,7 +64,7 @@ export interface LiveVoiceCallDependencies<Stream> {
 }
 
 /** One WebRTC negotiation and teardown; the registry decides when to run it. */
-export class LiveVoiceCall<Stream> {
+export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
   private media: LiveVoiceMedia<Stream> | null = null;
   private peer: LiveVoicePeer<Stream> | null = null;
   private starting: Promise<string> | null = null;

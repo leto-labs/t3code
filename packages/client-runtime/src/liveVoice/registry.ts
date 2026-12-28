@@ -21,7 +21,13 @@ import {
 import { toServerClock } from "../clock.ts";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
-import { LiveVoiceCall, type LiveVoiceMedia, type LiveVoicePeer } from "./call.ts";
+import { LiveVoiceCall, type LiveVoiceMedia, type LiveVoicePeer, type VoiceCall } from "./call.ts";
+import {
+  StreamingVoiceCall,
+  streamingVoiceError,
+  type StreamingVoiceCallDependencies,
+} from "./streamingCall.ts";
+import type { StreamingVoiceSnapshot } from "./streamingSession.ts";
 import { LiveVoiceClientTelemetry, PLAYBACK_LEVEL } from "./telemetry.ts";
 
 interface LiveVoiceHandoff {
@@ -37,6 +43,24 @@ export interface LiveVoicePhrase {
   readonly text: string;
   /** The saved row's id, once the phrase is finished. */
   readonly messageId?: MessageId;
+  /**
+   * Said on the streaming engine, and more than words in progress. It can name the row of a reply
+   * that still goes on, or no row at all.
+   */
+  readonly streamed?: true;
+}
+
+/** What phrases are compared with to know when their rows are there. */
+export interface LiveVoiceRow {
+  readonly item: { readonly type: string; readonly text?: string; readonly messageId?: string };
+}
+
+/** What is being said on a call. */
+export interface LiveVoiceWords {
+  readonly callId: string;
+  readonly phrases: ReadonlyArray<LiveVoicePhrase>;
+  /** The phrases that no row of the thread holds yet, where their ids alone do not tell. */
+  readonly unsaved?: (rows: ReadonlyArray<LiveVoiceRow>) => ReadonlyArray<LiveVoicePhrase>;
 }
 
 export interface LiveVoiceServerCall {
@@ -224,6 +248,8 @@ interface LiveVoiceAttempt extends LiveVoiceTarget {
 
 export interface LiveVoiceCallView {
   readonly state: "starting" | "active" | "held" | "stopping";
+  /** The streaming engine takes no typed text, so all of it goes to the thread. */
+  readonly takesText?: false;
   /** The Codex account the call runs on, once the server says. */
   readonly providerInstanceId: ProviderInstanceId | null;
   /** The media path or the T3 connection dropped and may come back. */
@@ -313,7 +339,22 @@ export function readLiveVoiceMediaEvent(
   }
 }
 
+/** What calls on the streaming engine need of an app. */
+export interface StreamingVoicePlatform<Stream> {
+  /** Asked at every press of Call. */
+  readonly isChosen: (environmentId: EnvironmentId) => boolean;
+  readonly openDevices: StreamingVoiceCallDependencies<Stream>["openDevices"];
+  readonly getUrl: (environmentId: EnvironmentId, signal: AbortSignal) => Promise<string>;
+  readonly createSocket: StreamingVoiceCallDependencies<Stream>["createSocket"];
+  /** One request failed, and the call goes on. */
+  readonly reportTurnError: (target: LiveVoiceTarget, message: string) => void;
+  /** The call itself failed. `reportDropped` tells of a lost connection. */
+  readonly reportFailed: (target: LiveVoiceTarget, error: Error) => void;
+}
+
 export interface LiveVoicePlatform<Stream> {
+  /** Without it, every call runs on Codex Live, whatever the settings say. */
+  readonly streaming?: StreamingVoicePlatform<Stream>;
   readonly acquireMedia: (signal: AbortSignal) => Promise<LiveVoiceMedia<Stream>>;
   readonly createPeer: (events: LiveVoicePeerEvents) => LiveVoicePeer<Stream>;
   /**
@@ -356,7 +397,9 @@ interface Entry<Stream> {
   /** Changes, with the key, when the server moves the call to another thread. */
   threadId: ThreadId;
   key: string;
-  readonly call: LiveVoiceCall<Stream>;
+  readonly call: VoiceCall<Stream>;
+  /** The same call, if it runs on the streaming engine. Its own socket tells of it, not the feed. */
+  readonly streaming: StreamingVoiceCall<Stream> | undefined;
   state: LiveVoiceCallView["state"];
   callId: string | null;
   /** The server state has shown this call, so its absence now means it ended. */
@@ -472,6 +515,18 @@ const saysOnlyBackchannel = (heard: string, finished: string | undefined): boole
           /(?:^|[.!?…,;]\s+)([^.!?…,;]+)[.!?…]*\s*$/u.exec(finished)?.[1] ?? finished,
         ));
 
+interface ComposerSettings {
+  readonly picked: LiveVoiceHandoffConfig;
+  readonly shown: LiveVoiceHandoffConfig;
+}
+
+/** Codex Live takes what was picked, even a mode that the provider lacks. */
+const settingsFor = <Stream>(
+  { streaming }: Entry<Stream>,
+  composer: ComposerSettings | undefined,
+): LiveVoiceHandoffConfig | undefined =>
+  streaming === undefined ? composer?.picked : composer?.shown;
+
 /**
  * Calls this client owns, kept outside any view so they survive navigation.
  * In each environment one call has the microphone and speaker; the others are held.
@@ -481,9 +536,12 @@ export function createLiveVoiceRegistry<Stream>(
   dropped = new Map<string, string>(),
 ) {
   const entries = new Map<string, Entry<Stream>>();
+  /** Like `dropped`, for the calls that only the streaming engine can go on with. */
+  const droppedStreams = new Map<string, string>();
   /** The call given each environment's microphone last, even while connecting. */
   const focused = new Map<EnvironmentId, Entry<Stream>>();
-  const composers = new Map<string, LiveVoiceHandoffConfig>();
+  /** What each open composer picked, and what it shows of that, by its thread. */
+  const composers = new Map<string, ComposerSettings>();
   const followers = new Map<EnvironmentId, () => void>();
   const registrations = new Map<EnvironmentId, ConnectionCatalogEntry>();
   const serverStates = new Map<EnvironmentId, LiveVoiceServerState>();
@@ -500,6 +558,7 @@ export function createLiveVoiceRegistry<Stream>(
       state: entry.state,
       providerInstanceId: entry.providerInstanceId,
       reconnecting: entry.peerReconnecting || linkDown.has(entry.environmentId),
+      ...(entry.streaming === undefined ? {} : { takesText: false as const }),
     };
     const previous = entry.view;
     if (
@@ -543,10 +602,12 @@ export function createLiveVoiceRegistry<Stream>(
       entry.state === "active" && stream !== undefined && entries.get(entry.key) === entry;
     if (metering && entry.stopMeter === null) {
       entry.stopMeter = platform.startMeter(stream, (level, loudness = level) => {
-        if (entry.call.microphoneReady && !entry.peerReconnecting)
-          entry.telemetry?.microphoneLevel(level);
-        else entry.telemetry?.microphoneUnavailable();
-        hearVoice(entry, loudness);
+        if (entry.streaming === undefined) {
+          if (entry.call.microphoneReady && !entry.peerReconnecting)
+            entry.telemetry?.microphoneLevel(level);
+          else entry.telemetry?.microphoneUnavailable();
+          hearVoice(entry, loudness);
+        }
         addLevel(entry, level);
       });
     } else if (!metering && entry.stopMeter !== null) {
@@ -585,7 +646,7 @@ export function createLiveVoiceRegistry<Stream>(
 
   const drop = (entry: Entry<Stream>, callId: string, error?: string) => {
     if (entries.get(entry.key) !== entry) return;
-    dropped.set(entry.key, callId);
+    (entry.streaming === undefined ? dropped : droppedStreams).set(entry.key, callId);
     remove(entry);
     void entry.call.stop(true);
     platform.reportDropped({ environmentId: entry.environmentId, threadId: entry.threadId }, error);
@@ -595,6 +656,7 @@ export function createLiveVoiceRegistry<Stream>(
     for (const entry of Array.from(entries.values())) {
       if (entry.environmentId !== environmentId) continue;
       dropped.delete(entry.key);
+      droppedStreams.delete(entry.key);
       entry.state = "stopping";
       remove(entry);
       void entry.call.stop();
@@ -646,7 +708,7 @@ export function createLiveVoiceRegistry<Stream>(
       if (entry.delivered.has(handoffId)) continue;
       entry.delivered.add(handoffId);
       for (const frame of encodeHandoffResult(handoffId, handoff.text))
-        entry.call.sendRealtimeEvent(frame);
+        entry.call.sendRealtimeEvent?.(frame);
     }
   };
 
@@ -658,7 +720,7 @@ export function createLiveVoiceRegistry<Stream>(
   const hearAgain = (entry: Entry<Stream>) => {
     if (entry.bargeIn === undefined) return;
     entry.bargeIn = undefined;
-    entry.call.setPlaybackMuted(false);
+    entry.call.setPlaybackMuted?.(false);
   };
 
   /** A new reply is heard from its beginning. A voice that spoke before it is no longer over it. */
@@ -677,7 +739,7 @@ export function createLiveVoiceRegistry<Stream>(
       const peak = entry.voice?.peak ?? 0;
       const replies = callOf(entry)?.replies ?? 0;
       entry.bargeIn = { replies, at, confirmed: false, voiceAt: at, peak };
-      entry.call.setPlaybackMuted(true);
+      entry.call.setPlaybackMuted?.(true);
     }
     if (!confirmed || entry.bargeIn.confirmed) return;
     entry.bargeIn.confirmed = true;
@@ -853,12 +915,17 @@ export function createLiveVoiceRegistry<Stream>(
       entry.callId === null ||
       entry.state === "stopping" ||
       entry.configuring !== null ||
-      linkDown.has(entry.environmentId) ||
       entries.get(entry.key) !== entry
     )
       return;
     const key = JSON.stringify(config);
     if (key === entry.sentConfig) return;
+    // Before the link is checked, since these calls have a socket of their own.
+    if (entry.streaming !== undefined) {
+      if (entry.streaming.configure(entry.threadId, config)) entry.sentConfig = key;
+      return;
+    }
+    if (linkDown.has(entry.environmentId)) return;
     const update = { retryOnFailure: false };
     entry.configuring = update;
     const target = { environmentId: entry.environmentId, threadId: entry.threadId };
@@ -878,20 +945,30 @@ export function createLiveVoiceRegistry<Stream>(
     );
   };
 
+  /** The thread that the server has moved a call to, unless this client knows it there already. */
+  const movedTo = ({
+    callId,
+    environmentId,
+    streaming,
+    threadId,
+  }: Entry<Stream>): ThreadId | undefined => {
+    if (callId === null) return undefined;
+    if (streaming !== undefined)
+      return streaming.threadId === threadId ? undefined : streaming.threadId;
+    const state = serverStates.get(environmentId);
+    if (state?.synced !== true || state.calls.get(threadId)?.callId === callId) return undefined;
+    // A reconnect's snapshot only shows where the call is by now.
+    return Array.from(state.calls).find(([, call]) => call.callId === callId)?.[0];
+  };
+
   /**
    * Follows the calls that the server moved, whose audio and hold state stay as they are. Several can
    * have moved while this client was away, one to where another one was, so all leave before any
    * arrives.
    */
   const relocate = (environmentId: EnvironmentId) => {
-    const state = serverStates.get(environmentId);
-    if (state?.synced !== true) return;
     const moves = Array.from(entries.values()).flatMap((entry) => {
-      const { callId } = entry;
-      if (entry.environmentId !== environmentId || callId === null) return [];
-      if (state.calls.get(entry.threadId)?.callId === callId) return [];
-      // A reconnect's snapshot only shows where the call is by now.
-      const [to] = Array.from(state.calls).find(([, call]) => call.callId === callId) ?? [];
+      const to = entry.environmentId === environmentId ? movedTo(entry) : undefined;
       return to === undefined ? [] : [{ entry, to, from: entry.key }];
     });
     if (moves.length === 0) return;
@@ -907,7 +984,7 @@ export function createLiveVoiceRegistry<Stream>(
       if (entries.has(key)) return false;
       entry.threadId = to;
       entry.key = key;
-      entry.handoffConfig = composers.get(key);
+      entry.handoffConfig = settingsFor(entry, composers.get(key));
       entry.sentConfig = null;
       entry.configuring = null;
       entries.set(key, entry);
@@ -926,7 +1003,13 @@ export function createLiveVoiceRegistry<Stream>(
 
   const reconcile = (entry: Entry<Stream>) => {
     const state = serverStates.get(entry.environmentId);
-    if (entry.callId === null || state === undefined || !state.synced) return;
+    if (
+      entry.streaming !== undefined ||
+      entry.callId === null ||
+      state === undefined ||
+      !state.synced
+    )
+      return;
     const call = state.calls.get(entry.threadId);
     if (call?.callId !== entry.callId) {
       if (!entry.seen) return;
@@ -948,7 +1031,9 @@ export function createLiveVoiceRegistry<Stream>(
         entry.telemetry.observe(
           handoff.timing,
           handoff.done,
-          entry.state === "active" && !entry.peerReconnecting && entry.call.microphoneReady,
+          entry.state === "active" &&
+            !entry.peerReconnecting &&
+            entry.call.microphoneReady === true,
           entry.call.readPlaybackLevel,
         );
       }
@@ -1013,12 +1098,28 @@ export function createLiveVoiceRegistry<Stream>(
     if (entry === undefined) return;
     // Someone who ends a call while it reconnects does not want it back.
     dropped.delete(entry.key);
+    droppedStreams.delete(entry.key);
     unfocus(entry);
     entry.state = "stopping";
     syncMeter(entry);
     publish();
     await entry.call.stop();
     remove(entry);
+  };
+
+  /** A connected streaming call is over, which its own session has told. */
+  const endStream = (entry: Entry<Stream>, last: StreamingVoiceSnapshot) => {
+    if (entries.get(entry.key) !== entry || last.callId === null) return;
+    if (last.status === "dropped") return drop(entry, last.callId);
+    remove(entry);
+    const error = streamingVoiceError(last);
+    if (error === null) return;
+    // The server still has a call that it did not close itself.
+    if (last.error?.source === "client") droppedStreams.set(entry.key, last.callId);
+    platform.streaming?.reportFailed(
+      { environmentId: entry.environmentId, threadId: entry.threadId },
+      error,
+    );
   };
 
   const start = async (request: LiveVoiceStartRequest): Promise<void> => {
@@ -1028,81 +1129,108 @@ export function createLiveVoiceRegistry<Stream>(
     if (existing !== undefined) return focus(existing);
     const attempt = { ...target, attemptId: platform.newAttemptId() };
     let entry: Entry<Stream>;
-    const call: LiveVoiceCall<Stream> = new LiveVoiceCall({
-      acquireMedia: platform.acquireMedia,
-      prepare: async (signal) => {
-        await request.ensureThread?.();
-        signal.throwIfAborted();
-        await platform.prepare(attempt);
-      },
-      createPeer: () =>
-        platform.createPeer({
-          onFailed: () => {
-            if (entry.state === "stopping") return;
-            // Until the call has started, start() fails and reports it.
-            if (entry.callId === null) void entry.call.stop(true);
-            else drop(entry, entry.callId);
-          },
-          onSpeech: (event) => {
-            clearTimeout(entry.speechTimer);
-            // oxlint-disable-next-line effecttsgo/global-timers -- The registry runs outside an Effect runtime.
-            entry.speechTimer = setTimeout(
-              () => {
-                if (event === "stopped") return giveUpInterruption(entry);
-                if (entry.replyingSince !== undefined) return interrupt(entry, false);
-                void isPlaying(entry).then((playing) => {
-                  if (playing) interrupt(entry, false);
-                });
-              },
-              event === "started" ? BARGE_IN_MS : UNCONFIRMED_MS,
-            );
-            if (entry.state === "active" && !entry.peerReconnecting && entry.call.microphoneReady)
-              entry.telemetry?.speech(event);
-          },
-          onReply: () => hearReply(entry),
-          onMediaEvent: (type) => entry.telemetry?.mediaEvent(type),
-          onReconnecting: (reconnecting) => {
-            if (entry.peerReconnecting === reconnecting) return;
-            entry.peerReconnecting = reconnecting;
-            if (reconnecting) {
-              hearAgain(entry);
-              entry.telemetry?.microphoneUnavailable();
-            }
-            publish();
-          },
-        }),
-      start: async (offerSdp) => {
-        const handoffConfig = entry.handoffConfig;
-        entry.sentConfig = handoffConfig === undefined ? null : JSON.stringify(handoffConfig);
-        const input = {
-          offerSdp,
-          ...(handoffConfig === undefined ? {} : { handoffConfig }),
-        };
-        const rejoinOf = dropped.get(key);
-        if (rejoinOf === undefined) return platform.start(attempt, input);
-        try {
-          return await platform.start(attempt, { ...input, rejoinOf });
-        } catch (error) {
-          const otherCall = serverStates.get(target.environmentId)?.calls.get(target.threadId);
-          const message =
-            error && typeof error === "object" && "message" in error ? error.message : "";
-          // A recovery refused because someone else is on this thread must never replace their call.
-          if (
-            (otherCall && otherCall.callId !== rejoinOf && otherCall.status !== "closed") ||
-            String(message).includes("on a call on another device") ||
-            entry.state === "stopping" ||
-            entries.get(key) !== entry
-          )
-            throw error;
-          return platform.start(attempt, input);
-        }
-      },
-      stop: (dropped) => platform.stop(dropped ? { ...attempt, dropped } : attempt),
-    });
+    const engine =
+      platform.streaming?.isChosen(request.environmentId) === true ? platform.streaming : undefined;
+    const streaming =
+      engine &&
+      new StreamingVoiceCall<Stream>({
+        openDevices: engine.openDevices,
+        prepare: async () => request.ensureThread?.(),
+        target: { threadId: target.threadId, attemptId: attempt.attemptId },
+        rejoinOf: () => droppedStreams.get(key),
+        runConfig: () => {
+          const { handoffConfig } = entry;
+          entry.sentConfig = handoffConfig === undefined ? null : JSON.stringify(handoffConfig);
+          return handoffConfig;
+        },
+        getUrl: (signal) => engine.getUrl(target.environmentId, signal),
+        createSocket: engine.createSocket,
+        onChange: () => {
+          relocate(target.environmentId);
+          publish();
+        },
+        onTurnError: (message) =>
+          engine.reportTurnError({ ...target, threadId: entry.threadId }, message),
+        onEnded: (last) => endStream(entry, last),
+      });
+    const call: VoiceCall<Stream> =
+      streaming ??
+      new LiveVoiceCall({
+        acquireMedia: platform.acquireMedia,
+        prepare: async (signal) => {
+          await request.ensureThread?.();
+          signal.throwIfAborted();
+          await platform.prepare(attempt);
+        },
+        createPeer: () =>
+          platform.createPeer({
+            onFailed: () => {
+              if (entry.state === "stopping") return;
+              // Until the call has started, start() fails and reports it.
+              if (entry.callId === null) void entry.call.stop(true);
+              else drop(entry, entry.callId);
+            },
+            onSpeech: (event) => {
+              clearTimeout(entry.speechTimer);
+              // oxlint-disable-next-line effecttsgo/global-timers -- The registry runs outside an Effect runtime.
+              entry.speechTimer = setTimeout(
+                () => {
+                  if (event === "stopped") return giveUpInterruption(entry);
+                  if (entry.replyingSince !== undefined) return interrupt(entry, false);
+                  void isPlaying(entry).then((playing) => {
+                    if (playing) interrupt(entry, false);
+                  });
+                },
+                event === "started" ? BARGE_IN_MS : UNCONFIRMED_MS,
+              );
+              if (entry.state === "active" && !entry.peerReconnecting && entry.call.microphoneReady)
+                entry.telemetry?.speech(event);
+            },
+            onReply: () => hearReply(entry),
+            onMediaEvent: (type) => entry.telemetry?.mediaEvent(type),
+            onReconnecting: (reconnecting) => {
+              if (entry.peerReconnecting === reconnecting) return;
+              entry.peerReconnecting = reconnecting;
+              if (reconnecting) {
+                hearAgain(entry);
+                entry.telemetry?.microphoneUnavailable();
+              }
+              publish();
+            },
+          }),
+        start: async (offerSdp) => {
+          const handoffConfig = entry.handoffConfig;
+          entry.sentConfig = handoffConfig === undefined ? null : JSON.stringify(handoffConfig);
+          const input = {
+            offerSdp,
+            ...(handoffConfig === undefined ? {} : { handoffConfig }),
+          };
+          const rejoinOf = dropped.get(key);
+          if (rejoinOf === undefined) return platform.start(attempt, input);
+          try {
+            return await platform.start(attempt, { ...input, rejoinOf });
+          } catch (error) {
+            const otherCall = serverStates.get(target.environmentId)?.calls.get(target.threadId);
+            const message =
+              error && typeof error === "object" && "message" in error ? error.message : "";
+            // A recovery refused because someone else is on this thread must never replace their call.
+            if (
+              (otherCall && otherCall.callId !== rejoinOf && otherCall.status !== "closed") ||
+              String(message).includes("on a call on another device") ||
+              entry.state === "stopping" ||
+              entries.get(key) !== entry
+            )
+              throw error;
+            return platform.start(attempt, input);
+          }
+        },
+        stop: (dropped) => platform.stop(dropped ? { ...attempt, dropped } : attempt),
+      });
     entry = {
       ...target,
       key,
       call,
+      streaming,
       state: "starting",
       callId: null,
       seen: false,
@@ -1129,18 +1257,19 @@ export function createLiveVoiceRegistry<Stream>(
       stopMeter: null,
       view: null,
       delivered: new Set(),
-      telemetry: platform.reportTiming
-        ? new LiveVoiceClientTelemetry(
-            (input) =>
-              platform.reportTiming?.(target.environmentId, {
-                ...input,
-                attemptId: attempt.attemptId,
-              }),
-            undefined,
-            // oxlint-disable-next-line effecttsgo/global-date -- maps media observations to the host clock outside Effect
-            () => toServerClock(target.environmentId, Date.now()),
-          )
-        : undefined,
+      telemetry:
+        platform.reportTiming && streaming === undefined
+          ? new LiveVoiceClientTelemetry(
+              (input) =>
+                platform.reportTiming?.(target.environmentId, {
+                  ...input,
+                  attemptId: attempt.attemptId,
+                }),
+              undefined,
+              // oxlint-disable-next-line effecttsgo/global-date -- maps media observations to the host clock outside Effect
+              () => toServerClock(target.environmentId, Date.now()),
+            )
+          : undefined,
       handoffs: undefined,
       cue: undefined,
     };
@@ -1159,6 +1288,8 @@ export function createLiveVoiceRegistry<Stream>(
     }
     if (entries.get(entry.key) !== entry) return;
     dropped.delete(key);
+    droppedStreams.delete(key);
+    if (streaming !== undefined) entry.seen = true;
     const owner = focused.get(entry.environmentId);
     const foreground = owner === undefined || owner === entry || owner.call.ended;
     entry.state = "active";
@@ -1194,23 +1325,31 @@ export function createLiveVoiceRegistry<Stream>(
     },
     /**
      * Settings the next handoff snapshots; a running handoff keeps its own. The composer that shows
-     * them calls what this returns once it no longer does.
+     * them calls what this returns once it no longer does. `shown` is for streaming calls, where the
+     * mode that was picked can be one that the provider lacks.
      */
-    configure: (target: LiveVoiceTarget, config: LiveVoiceHandoffConfig): (() => void) => {
+    configure: (
+      target: LiveVoiceTarget,
+      config: LiveVoiceHandoffConfig,
+      shown = config,
+    ): (() => void) => {
       const key = liveVoiceKey(target.environmentId, target.threadId);
-      composers.set(key, config);
+      const composer = { picked: config, shown };
+      composers.set(key, composer);
       const entry = entries.get(key);
       if (entry !== undefined) {
-        entry.handoffConfig = config;
+        entry.handoffConfig = settingsFor(entry, composer);
         sendConfig(entry);
       }
       return () => {
-        if (composers.get(key) === config) composers.delete(key);
+        if (composers.get(key) === composer) composers.delete(key);
       };
     },
     /** Types a message into a call that is live, which answers it aloud. */
     sendText: async (target: LiveVoiceTarget, text: string): Promise<void> => {
-      if (entryFor(target)?.state !== "active") throw new Error("The call is not live.");
+      const entry = entryFor(target);
+      if (entry?.state !== "active" || entry.streaming !== undefined)
+        throw new Error("The call is not live.");
       const key = `${liveVoiceKey(target.environmentId, target.threadId)}\n${text}`;
       const attemptId = unconfirmedTexts.get(key) ?? platform.newAttemptId();
       unconfirmedTexts.delete(key);
@@ -1236,11 +1375,12 @@ export function createLiveVoiceRegistry<Stream>(
       entryFor(target)?.telemetry?.threadShown(target.threadId),
     reportStagePaint: (target: LiveVoiceTarget, revision: number): void =>
       entryFor(target)?.telemetry?.painted(target.threadId, revision),
-    /** The server's view of an owned call, for its live phrases and handoff progress. */
-    serverCall: (target: LiveVoiceTarget): LiveVoiceServerCall | undefined =>
-      entryFor(target) === undefined
-        ? undefined
-        : serverStates.get(target.environmentId)?.calls.get(target.threadId),
+    /** What is being said on an owned call, as its server tells it. */
+    serverCall: (target: LiveVoiceTarget): LiveVoiceWords | undefined => {
+      const entry = entryFor(target);
+      if (entry === undefined || entry.streaming !== undefined) return entry?.streaming?.words;
+      return serverStates.get(target.environmentId)?.calls.get(target.threadId);
+    },
     /** The microphone's recent loudness, newest last. It changes in place as levels arrive. */
     getLevels: (target: LiveVoiceTarget): Float32Array => entryFor(target)?.levels ?? SILENT_LEVELS,
     subscribeLevel: (target: LiveVoiceTarget, listener: () => void): (() => void) => {

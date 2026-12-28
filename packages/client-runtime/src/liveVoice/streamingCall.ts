@@ -1,0 +1,230 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
+import { msg } from "gt-i18n";
+
+import { translatableError } from "../errors/translatable.ts";
+import type { LiveVoiceMedia, VoiceCall } from "./call.ts";
+import type { LiveVoiceWords } from "./registry.ts";
+import { StreamingVoicePhrases } from "./streamingPhrases.ts";
+import {
+  createStreamingVoiceSession,
+  type StreamingVoiceAudio,
+  type StreamingVoiceAudioEvents,
+  type StreamingVoiceSnapshot,
+} from "./streamingSession.ts";
+
+type SessionOptions = Parameters<typeof createStreamingVoiceSession>[0];
+
+/** The microphone and speaker of one call. */
+export interface StreamingVoiceDevices<Stream> {
+  readonly microphone: Promise<LiveVoiceMedia<Stream>>;
+  readonly createAudio: (
+    stream: Stream,
+    events: StreamingVoiceAudioEvents,
+    onFailed: () => void,
+  ) => StreamingVoiceAudio;
+  /** The call is connected, which is worth a sound if it can be heard. */
+  readonly onConnected: (isAudible: () => boolean) => void;
+  /** Releases the speaker. The microphone can still be waiting for permission. */
+  readonly close: () => void;
+}
+
+export interface StreamingVoiceCallDependencies<Stream> {
+  /** Runs inside the click on Call, since browsers let only that start audio. */
+  readonly openDevices: () => StreamingVoiceDevices<Stream>;
+  /** Runs while the microphone is asked for. */
+  readonly prepare: () => Promise<void>;
+  /** The dropped call to go on with. The server begins a new one when it no longer has that. */
+  readonly rejoinOf: () => string | undefined;
+  readonly target: Pick<SessionOptions["start"], "attemptId" | "threadId">;
+  /** The latest ones, since the composer can change while the call connects. */
+  readonly runConfig: () => LiveVoiceHandoffConfig | undefined;
+  readonly getUrl: SessionOptions["getUrl"];
+  readonly createSocket: SessionOptions["createSocket"];
+  /** The call is on another thread, or something was said. */
+  readonly onChange: () => void;
+  readonly onTurnError: (message: string) => void;
+  /** The connected call is over. */
+  readonly onEnded: (last: StreamingVoiceSnapshot) => void;
+}
+
+/** What to tell the user of a call that ended or never connected, or null when nothing went wrong. */
+export function streamingVoiceError({ error }: StreamingVoiceSnapshot): Error | null {
+  if (error === null) return null;
+  if (error.source === "server") return new Error(error.message);
+  return error.reason === "audio"
+    ? translatableError(msg("The microphone or speaker stopped working."))
+    : translatableError(msg("T3 could not be reached for the call. Try again."));
+}
+
+/** One call on the streaming engine: its devices, and the session that they serve. */
+export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
+  private devices: StreamingVoiceDevices<Stream> | null = null;
+  private media: LiveVoiceMedia<Stream> | null = null;
+  private session: ReturnType<typeof createStreamingVoiceSession> | null = null;
+  private sessionOver: Promise<void> | null = null;
+  private starting: Promise<string> | null = null;
+  private stopping: Promise<void> | null = null;
+  private held = false;
+  private said: LiveVoiceWords | undefined;
+  private readonly phrases = new StreamingVoicePhrases();
+  private readonly dependencies: StreamingVoiceCallDependencies<Stream>;
+
+  constructor(dependencies: StreamingVoiceCallDependencies<Stream>) {
+    this.dependencies = dependencies;
+  }
+
+  get ended(): boolean {
+    return this.stopping !== null;
+  }
+
+  get mediaStream(): Stream | undefined {
+    return this.media?.stream;
+  }
+
+  /** Where the server last said the call is. */
+  get threadId() {
+    return this.session?.getSnapshot().threadId;
+  }
+
+  /** Stays the same object until something is said. */
+  get words(): LiveVoiceWords | undefined {
+    return this.said;
+  }
+
+  start(): Promise<string> {
+    this.starting ??= this.connect();
+    return this.starting;
+  }
+
+  private async connect(): Promise<string> {
+    try {
+      this.throwIfEnded();
+      const { dependencies } = this;
+      const devices = (this.devices = dependencies.openDevices());
+      const [{ stream }] = await Promise.all([
+        devices.microphone.then((media) => {
+          if (this.stopping !== null) for (const track of media.tracks) track.stop();
+          this.throwIfEnded();
+          this.media = media;
+          this.applyMicrophone();
+          return media;
+        }),
+        dependencies.prepare(),
+      ]);
+      return await this.open(devices, stream);
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
+
+  private throwIfEnded(): void {
+    if (this.stopping !== null) throw new Error("Live voice was ended.");
+  }
+
+  private open(devices: StreamingVoiceDevices<Stream>, stream: Stream): Promise<string> {
+    this.throwIfEnded();
+    const { dependencies } = this;
+    const runConfig = dependencies.runConfig();
+    if (runConfig === undefined) throw new Error("The call has no run settings.");
+    const rejoinOf = dependencies.rejoinOf();
+    const session = createStreamingVoiceSession({
+      start: { ...dependencies.target, ...(rejoinOf === undefined ? {} : { rejoinOf }) },
+      getRunConfig: () => dependencies.runConfig() ?? runConfig,
+      getUrl: dependencies.getUrl,
+      createSocket: dependencies.createSocket,
+      createAudio: (events, onFailed) => devices.createAudio(stream, events, onFailed),
+    });
+    this.session = session;
+    const connected = Promise.withResolvers<string>();
+    const over = Promise.withResolvers<void>();
+    this.sessionOver = over.promise;
+    let isConnected = false;
+    let before = session.getSnapshot();
+    session.subscribe(() => {
+      const previous = before;
+      const now = (before = session.getSnapshot());
+      if (now.status === "active" && now.callId !== null) {
+        if (!isConnected) {
+          isConnected = true;
+          devices.onConnected(() => !this.held && session.getSnapshot().status === "active");
+          connected.resolve(now.callId);
+        }
+        this.follow(now.callId, previous, now);
+      } else if (now.status === "ended" || now.status === "failed" || now.status === "dropped") {
+        over.resolve();
+        if (isConnected) dependencies.onEnded(now);
+        else
+          connected.reject(
+            streamingVoiceError(now) ??
+              (now.closeReason === "on-another-device"
+                ? translatableError(
+                    msg("This thread is on a call on another device. End that one first."),
+                  )
+                : new Error("Live voice was ended.")),
+          );
+      }
+    });
+    void session.start();
+    if (this.held) session.hold();
+    return connected.promise;
+  }
+
+  private follow(
+    callId: string,
+    before: StreamingVoiceSnapshot,
+    now: StreamingVoiceSnapshot,
+  ): void {
+    if (now.turnError !== null && now.turnError !== before.turnError)
+      this.dependencies.onTurnError(now.turnError);
+    if (!this.phrases.follow(before, now) && now.threadId === before.threadId) return;
+    this.said = {
+      callId,
+      phrases: this.phrases.current,
+      unsaved: (rows) => this.phrases.unsaved(rows),
+    };
+    this.dependencies.onChange();
+  }
+
+  private applyMicrophone(): void {
+    for (const track of this.media?.tracks ?? []) track.enabled = !this.held;
+  }
+
+  hold(): void {
+    this.held = true;
+    this.applyMicrophone();
+    this.session?.hold();
+  }
+
+  resume(): void {
+    if (!this.held) return;
+    this.held = false;
+    this.applyMicrophone();
+    this.session?.resume();
+  }
+
+  /** Whether the settings were sent. They count only while the call is on the thread. */
+  configure(threadId: ThreadId, runConfig: LiveVoiceHandoffConfig): boolean {
+    return this.session?.configure(threadId, runConfig) === true;
+  }
+
+  /** Releases the devices at once, then waits for the server to confirm. Safe to call repeatedly. */
+  stop(): Promise<void> {
+    if (this.stopping === null) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      // Ending the session tells its listener, which can call back in here.
+      this.stopping = promise;
+      this.session?.stop();
+      for (const track of this.media?.tracks ?? []) track.stop();
+      this.media = null;
+      this.devices?.close();
+      resolve(this.sessionOver ?? undefined);
+    }
+    return this.stopping;
+  }
+
+  close(): void {
+    void this.stop();
+  }
+}

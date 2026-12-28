@@ -41,7 +41,7 @@ export function ThreadTimeline({
 }) {
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const nodes = useThreadNodes(threadDetailRef);
-  const liveVoiceMessages = useLiveVoiceTimelineMessages(threadDetailRef);
+  const liveVoiceMessages = useLiveVoiceTimelineMessages(threadDetailRef, visibleTurnItems);
   const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
   const serverEntries = useIncrementalTimelineEntries(
     activeThreadKey,

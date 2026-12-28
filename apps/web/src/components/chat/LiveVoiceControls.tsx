@@ -92,17 +92,17 @@ export const LiveVoiceStartButton = memo(function LiveVoiceStartButton(
 export function useLiveVoiceHandoffConfig(
   target: LiveVoiceTarget | null,
   config: LiveVoiceHandoffConfig,
+  /** The same with the permission mode that the composer shows, for streaming calls. */
+  shown: LiveVoiceHandoffConfig,
 ): void {
   const environmentId = target?.environmentId;
   const threadId = target?.threadId;
-  const configKey = JSON.stringify(config);
+  const configKey = JSON.stringify([config, shown]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Sends composer run settings to the server for the next handoff.
   useEffect(() => {
     if (environmentId === undefined || threadId === undefined) return;
-    return liveVoiceCalls.configure(
-      { environmentId, threadId },
-      JSON.parse(configKey) as LiveVoiceHandoffConfig,
-    );
+    const [picked, compatible] = JSON.parse(configKey) as LiveVoiceHandoffConfig[];
+    return liveVoiceCalls.configure({ environmentId, threadId }, picked!, compatible);
   }, [environmentId, threadId, configKey]);
 }
 

@@ -42,6 +42,8 @@ import type {
   LiveVoiceStartInput,
 } from "@t3tools/contracts/liveVoice";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { StreamingVoiceCommand, StreamingVoiceEvent } from "@t3tools/contracts/streamingVoice";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
@@ -87,6 +89,7 @@ import {
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { draftSendState } from "~/components/chat/chatViewSend";
+import { STREAMING_VOICE_MICROPHONE } from "~/speech/streamingVoiceAudio";
 import { liveVoiceCalls } from "~/state/liveVoice";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
@@ -1577,10 +1580,8 @@ it("sends tighter live call permissions from the composer under Settings", async
   await act(() =>
     useComposerDraftStore.getState().setRuntimeMode(call.target, "approval-required"),
   );
-  expect(configure).toHaveBeenCalledWith(
-    call.target,
-    expect.objectContaining({ runtimeMode: "approval-required" }),
-  );
+  const tighter = expect.objectContaining({ runtimeMode: "approval-required" });
+  expect(configure).toHaveBeenCalledWith(call.target, tighter, tighter);
 });
 
 it("returns to the same Call button when the call ends", async () => {
@@ -1694,6 +1695,202 @@ it("speaks plain text to a live call and gives other work to the thread", async 
   );
   expect(call.sendText).toHaveBeenCalledTimes(3);
   expect(call.setHeld).not.toHaveBeenCalled();
+});
+
+/** The server's end of a streaming call, which the test plays. */
+class StreamingCallSocket extends EventTarget {
+  readyState = 0;
+  readonly sent: unknown[] = [];
+  send(frame: unknown) {
+    this.sent.push(typeof frame === "string" ? JSON.parse(frame) : "audio");
+  }
+  close() {
+    this.readyState = 3;
+  }
+  open() {
+    this.readyState = 1;
+    this.dispatchEvent(new Event("open"));
+  }
+  say(event: StreamingVoiceEvent) {
+    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+  }
+}
+
+it("runs a streaming call from the same button, and leaves nothing open after it", async () => {
+  const thread = {
+    ...threadWithHistory("thread-voice-streaming", 1),
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-opus-4-6",
+    },
+  };
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    // Such a call needs no Codex account. The thread's own mode is one that this provider lacks.
+    providers: [{ ...CLAUDE_PROVIDER, supportedRuntimeModes: ["approval-required", "auto"] }],
+    capabilities: { streamingVoice: true },
+    settings: { liveVoiceEngine: "streaming" },
+  });
+  const fetchEnvironment = globalThis.fetch;
+  using _fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input, init) =>
+      String(input instanceof Request ? input.url : input).includes("websocket-ticket/media")
+        ? Response.json({ ticket: "ticket", expiresAt: "2099-01-01T00:00:00.000Z" })
+        : fetchEnvironment(input, init),
+    );
+  const room = new AudioContext();
+  await using _room = { [Symbol.asyncDispose]: () => room.close() };
+  const microphone = () => room.createMediaStreamDestination().stream;
+  const contexts: AudioContext[] = [];
+  using _context = stubGlobal(
+    "AudioContext",
+    class extends AudioContext {
+      constructor(options?: AudioContextOptions) {
+        super(options);
+        contexts.push(this);
+      }
+    },
+  );
+  const allClosed = () => contexts.length > 0 && contexts.every(({ state }) => state === "closed");
+  const permission = Promise.withResolvers<MediaStream>();
+  using ask = vi
+    .spyOn(navigator.mediaDevices, "getUserMedia")
+    .mockReturnValueOnce(permission.promise);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(screen.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const startCall = screen.getByRole("button", { name: "Start call" });
+  const endCall = screen.getByRole("button", { name: "End call" });
+  const sockets: { readonly url: string; readonly socket: StreamingCallSocket }[] = [];
+  using _socket = stubGlobal(
+    "WebSocket",
+    class extends StreamingCallSocket {
+      constructor(url: string) {
+        super();
+        sockets.push({ url, socket: this });
+      }
+    },
+  );
+
+  await userEvent.click(startCall);
+  expect(ask).toHaveBeenCalledExactlyOnceWith({ audio: STREAMING_VOICE_MICROPHONE });
+  await userEvent.click(endCall);
+  await vi.waitFor(() => expect(allClosed()).toBe(true));
+  const late = microphone();
+  permission.resolve(late);
+  await vi.waitFor(() => expect(late.getAudioTracks()[0]!.readyState).toBe("ended"));
+  expect(sockets).toEqual([]);
+
+  const live = microphone();
+  ask.mockResolvedValueOnce(live);
+  await userEvent.click(startCall);
+  await vi.waitFor(() => expect(sockets.length).toBe(1));
+  const [{ socket, url }] = sockets as [(typeof sockets)[number]];
+  expect(new URL(url).pathname).toBe("/ws/live-voice");
+  socket.open();
+  expect(socket.sent).toEqual([
+    expect.objectContaining({
+      type: "start",
+      threadId: thread.id,
+      runConfig: expect.objectContaining({ runtimeMode: "approval-required" }),
+    }),
+  ]);
+  socket.say({ type: "ready", callId: "call" });
+  await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeVisible();
+  await vi.waitFor(() => expect(socket.sent).toContain("audio"));
+  socket.say({ type: "transcript-final", text: "How is the build?" });
+  socket.say({ type: "reply-started", replyId: "reply" });
+  const messageId = MessageId.make("answer");
+  socket.say({ type: "reply-text", replyId: "reply", delta: "The build is green.", messageId });
+  await expect.element(screen.getByText("How is the build?")).toBeVisible();
+  const spoken = screen.getByText("The build is green.");
+  await expect.element(spoken).toBeVisible();
+  const saved = thread.items.find((item) => item.type === "assistant_message")!;
+  pushThreadEvent({
+    id: EventId.make("answer-saved"),
+    type: "turn-item.updated",
+    threadId: thread.id,
+    occurredAt: saved.updatedAt,
+    payload: {
+      ...saved,
+      id: TurnItemId.make("answer"),
+      messageId,
+      ordinal: 10,
+      text: "Green: **12** jobs.",
+    },
+  });
+  await expect.element(screen.getByText("Green: 12 jobs.")).toBeVisible();
+  await expect.element(spoken).not.toBeInTheDocument();
+
+  // What the composer shows counts for the next thing said, not only for the next call.
+  const pick = (runtimeMode: RuntimeMode) =>
+    act(() =>
+      useComposerDraftStore
+        .getState()
+        .setRuntimeMode(scopeThreadRef(ENVIRONMENT_ID, thread.id), runtimeMode),
+    );
+  const configured = (from: StreamingCallSocket) =>
+    from.sent.flatMap((frame) => {
+      const { runConfig, type } = frame as Partial<
+        Extract<StreamingVoiceCommand, { type: "configure" }>
+      >;
+      return type === "configure" ? [runConfig?.runtimeMode] : [];
+    });
+  await pick("auto");
+  await vi.waitFor(() => expect(configured(socket)).toEqual(["auto"]));
+  await pick("full-access");
+  await vi.waitFor(() => expect(configured(socket)).toEqual(["auto", "approval-required"]));
+  socket.say({ type: "error", message: "Rate limit reached" });
+  await expect
+    .element(page.getByText("The call goes on, but your last request failed"))
+    .toBeVisible();
+
+  // Another call takes the place of this one. The composer stays where it is, and what it shows
+  // counts for that call too.
+  ask.mockResolvedValueOnce(microphone());
+  const replacing = liveVoiceCalls.start({
+    environmentId: ENVIRONMENT_ID,
+    threadId: ThreadId.make("thread-voice-elsewhere"),
+    handoffConfig: {
+      modelSelection: thread.modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    },
+  });
+  await vi.waitFor(() => expect(sockets.length).toBe(2));
+  const next = sockets[1]!.socket;
+  next.open();
+  next.say({ type: "ready", callId: "next" });
+  await replacing;
+  next.say({ type: "switched", threadId: thread.id });
+  expect(next.sent.filter((frame) => frame !== "audio").at(-1)).toMatchObject({
+    type: "configure",
+    threadId: thread.id,
+    runConfig: { runtimeMode: "approval-required" },
+  });
+  expect(live.getAudioTracks()[0]!.readyState).toBe("ended");
+  expect(socket.sent.at(-1)).toEqual({ type: "stop" });
+  socket.say({ type: "closed" });
+  await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeVisible();
+
+  // The engine cannot take typed text, so it goes to the thread as without a call.
+  await userEvent.click(screen.getByTestId("composer-editor"));
+  await insertText("Use port 4000");
+  await userEvent.click(screen.getByRole("button", { name: "Submit message" }));
+  await vi.waitFor(() =>
+    expect(
+      dispatchedCommands().flatMap((command) =>
+        command.type === "message.dispatch" ? [command.text] : [],
+      ),
+    ).toEqual(["Use port 4000"]),
+  );
+
+  await userEvent.click(endCall);
+  expect(next.sent.at(-1)).toEqual({ type: "stop" });
+  next.say({ type: "closed" });
+  await expect.element(startCall).toBeVisible();
+  expect(sockets.map((opened) => opened.socket.readyState)).toEqual([3, 3]);
+  await vi.waitFor(() => expect(allClosed()).toBe(true));
 });
 
 const SIGNED_OUT_CODEX = {

@@ -90,6 +90,7 @@ import {
   liveVoiceErrorMessage,
   useLiveVoiceBlocksRecording,
   useLiveVoiceCall,
+  useLiveVoiceEngine,
 } from "../../state/liveVoice";
 import {
   executeAtomQuery,
@@ -3069,6 +3070,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   /** Whether a call is there to hear plain text, and nothing else in the thread is waiting for it. */
   const callTakesText =
     liveVoiceCall?.state === "active" &&
+    liveVoiceCall.takesText !== false &&
     !activePendingProgress &&
     !isComposerApprovalState &&
     !isEditingQueuedMessage;
@@ -5131,14 +5133,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     runtimeMode,
     interactionMode: DEFAULT_INTERACTION_MODE,
   };
+  const streamingVoiceConfig = { ...liveVoiceHandoffConfig, runtimeMode: compatibleRuntimeMode };
   useLiveVoiceHandoffConfig(
     liveVoiceThreadId === null ? null : { environmentId, threadId: liveVoiceThreadId },
     liveVoiceHandoffConfig,
+    streamingVoiceConfig,
   );
+  const liveVoiceEngine = useLiveVoiceEngine(environmentId);
   const liveVoiceAvailability = liveVoiceAccountAvailability(
     providerStatuses,
     settings,
     activeProjectId,
+    liveVoiceEngine,
   );
   const callUnavailableReason =
     activeThread === undefined
@@ -5182,7 +5188,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <LiveVoiceStartButton
         environmentId={environmentId}
         threadId={liveVoiceThreadId}
-        handoffConfig={liveVoiceHandoffConfig}
+        handoffConfig={
+          liveVoiceEngine === "streaming" ? streamingVoiceConfig : liveVoiceHandoffConfig
+        }
         unavailableReason={callUnavailableReason}
         onEnsureThread={isServerThread ? undefined : onEnsureLiveVoiceThread}
       />

@@ -22,9 +22,27 @@ workspace, worktree, and setup preparation, without a placeholder text turn.
 - **THEN** T3 launches the thread with its worktree and setup
 - **AND** negotiates the call without sending a message
 
+### Requirement: the engine a call runs on
+
+A call from web or desktop MUST run on the streaming engine when the environment is set to it and its
+server says that it supports it. Any other call MUST run on Codex Live, and so MUST every call from
+Android. A client MUST keep the calls of both engines in one list, with the same controls, focus, thread
+moves and live phrases. A streaming call needs no Codex account. A dropped call MUST only be rejoined on
+the engine it ran on.
+
+#### Scenario: the server cannot stream yet
+
+- **WHEN** the call engine is Streaming and the server does not say that it supports it
+- **THEN** the call runs on Codex Live as if nothing had been set
+
+#### Scenario: a call from Android
+
+- **WHEN** the call engine is Streaming and the user calls from the Android app
+- **THEN** the call runs on Codex Live
+
 ### Requirement: the account a call runs on
 
-A call MUST run on a native Codex account, whatever provider its thread uses. The
+A call on Codex Live MUST run on a native Codex account, whatever provider its thread uses. The
 server MUST choose the first enabled one of: the account the client names, the one
 in settings, a Codex Auto pool, the thread's own, then any other. For a pool it MUST
 choose the member the pool's own routing ranks best, or its first enabled member when
@@ -480,12 +498,25 @@ the next call to finish connecting MUST take focus. Environments MUST NOT affect
 Hold MUST keep the call connected while muting its local microphone and remote audio.
 The call MUST stay on hold until the user resumes it. Other audio on the device MUST keep playing.
 Resume MUST restore the microphone and the speaker immediately, also when the user had interrupted
-the call before the hold. The client MUST NOT record or replay audio heard on hold.
+the call before the hold. On Codex Live, the client MUST NOT record or replay audio heard on hold.
 
 #### Scenario: a held call answers
 
 - **WHEN** the remote side speaks during a hold and the user resumes
 - **THEN** the microphone and the current remote audio are on immediately
+
+### Requirement: holding a streaming call
+
+The client MUST hold a streaming call itself, without telling the server. It MUST turn the microphone off
+and send silence in its place, so the call stays connected. It MUST pause the reply being heard and keep
+what arrives of it. Resume MUST go on with that reply where it stopped. A presentation then waits at the
+step being said, rather than stopping.
+
+#### Scenario: a call is held in the middle of a reply
+
+- **WHEN** the user holds a streaming call while it talks and resumes it later
+- **THEN** the reply goes on from the word it stopped at
+- **AND** the server has heard only silence in between
 
 ### Requirement: barge-in
 
@@ -779,8 +810,9 @@ presentation MUST stop at that step and keep it to be resumed.
 ### Requirement: interrupting a presentation
 
 A presentation MUST stop at once when the user talks over it with more than an acknowledgement, asks for or
-types something, or arranges the Stage by hand, and when the call is held, moves, ends, or begins another
-presentation. Clients MUST tell the server of a hold, its end, and an interruption they are sure of.
+types something, or arranges the Stage by hand, and when the call moves, ends, or begins another
+presentation. On Codex Live it MUST also stop when the call is held. Clients MUST tell the server of an
+interruption they are sure of and, on Codex Live, of a hold and its end.
 
 #### Scenario: the user asks a question
 
@@ -801,7 +833,7 @@ long it takes to find its call.
 
 #### Scenario: the user holds the call while a file is read
 
-- **WHEN** a step still looks up the lines of a file and the user holds the call
+- **WHEN** a step still looks up the lines of a file and the user holds a Codex Live call
 - **THEN** the Stage stays as it is
 
 ### Requirement: resuming a presentation
@@ -1497,7 +1529,7 @@ result: when this one drops before it was said or shortly after.
 
 ### Requirement: text while live
 
-Sending a message MUST NOT hold a live call. Plain text typed while a call is live MUST be
+Sending a message MUST NOT hold a live call. Plain text typed during a Codex Live call MUST be
 saved as a runless thread row and given to the call as something to answer, without a note
 that keeps it silent. A message the call did not take MUST NOT be saved and MUST return to the
 composer, also when the call moved to another thread before it could take it. A message sent again
@@ -1506,7 +1538,7 @@ that took it.
 
 #### Scenario: user types during a call
 
-- **WHEN** the user sends plain text while a call is live
+- **WHEN** the user sends plain text while a Codex Live call is live
 - **THEN** the thread shows the message and the call answers it aloud
 - **AND** the microphone and speaker stay on
 
@@ -1520,7 +1552,7 @@ that took it.
 Whatever the call cannot take as speech MUST go to the thread's agent while the call goes on:
 attachments, commands, skills, file and context references, and text too long for the call.
 Every message while a call is held or after it ended MUST go to the agent too. Plain text typed
-while a call is live MUST go to the call, whichever way it is sent, and the composer MUST NOT
+during a Codex Live call MUST go to the call, whichever way it is sent, and the composer MUST NOT
 offer a separate control for the agent.
 
 #### Scenario: user sends a command during a call
@@ -1532,6 +1564,28 @@ offer a separate control for the agent.
 
 - **WHEN** the user sends plain text while the call is on hold
 - **THEN** the thread's agent answers it
+
+### Requirement: messages and settings during a streaming call
+
+A streaming call takes no typed text, so every message typed during one MUST go to the thread's agent. The
+call MUST start with the run settings that the composer shows at that moment. Later ones MUST reach the
+server at once, name their thread, and apply to every spoken request not yet sent to it. They MUST NOT
+apply once the call has moved to another thread.
+
+#### Scenario: the user types during a streaming call
+
+- **WHEN** the user sends plain text while a streaming call is live
+- **THEN** the thread's agent answers it, and the call goes on
+
+#### Scenario: the user picks stricter permissions during a streaming call
+
+- **WHEN** the user picks stricter permissions in the composer and goes on talking
+- **THEN** the next spoken request runs with the stricter permissions
+
+#### Scenario: the call moves while settings are picked
+
+- **WHEN** the user picks looser permissions just as the server moves the call to another thread
+- **THEN** they do not apply there, and the other thread's open composer or its own settings do
 
 ### Requirement: images during a call
 
@@ -1590,7 +1644,7 @@ as ended by the user. A T3 connection loss alone MUST leave the media path runni
 WebSocket or media loss MUST surface a recoverable state. A media connection that does not
 recover within a short window MUST end the call. After an unexpected drop, the next press
 of the thread’s Call button MUST try the previous call ID with the composer’s current
-settings. If recovery is unavailable, the client MUST try a fresh call while respecting an
+settings. If recovery is unavailable, a Codex Live client MUST try a fresh call while respecting an
 active call on another device. A call ended by the user MUST clear its recovery ID.
 
 #### Scenario: a locked phone drops the call
@@ -1621,6 +1675,17 @@ active call on another device. A call ended by the user MUST clear its recovery 
 - **AND** it can report the result of a handoff already sent without running it again
 - **AND** an owed handoff on a thread the call left can still apply stricter picked modes,
   subject to newer mode changes on that thread
+
+### Requirement: recovering a streaming call
+
+When the server no longer has the call that a client rejoins, the server MUST begin a fresh one on the
+thread. The client MUST NOT begin one by itself after a rejoin was refused or failed. It MUST show why, and
+MUST try the same call again at the next press of Call.
+
+#### Scenario: another device has the call
+
+- **WHEN** the server refuses to rejoin because another device is on a call on the thread
+- **THEN** the client says so and starts nothing, and the other call goes on
 
 ### Requirement: recovering a call that moved
 

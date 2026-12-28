@@ -126,6 +126,7 @@ function setup(overrides?: Partial<Parameters<typeof createStreamingVoiceSession
   const createSocket = vi.fn((_url: string) => socket);
   const session = createStreamingVoiceSession({
     start,
+    getRunConfig: () => start.runConfig,
     getUrl,
     createSocket,
     createAudio: audio.create,
@@ -611,6 +612,26 @@ describe("streaming voice session", () => {
       error: { source: "client", reason: "transport" },
     });
     expect(dropped.audio.close).toHaveBeenCalledOnce();
+  });
+
+  it("sends settings only for the thread that the call is on", async () => {
+    using harness = setup();
+    const { session, socket } = harness;
+    const { runConfig, threadId } = start;
+    expect(session.configure(threadId, runConfig)).toBe(false);
+    await harness.connect();
+    expect(session.configure(threadId, runConfig)).toBe(true);
+    const next = ThreadId.make("next-thread");
+    socket.event({ type: "switched", threadId: next });
+    expect(session.configure(threadId, runConfig)).toBe(false);
+    expect(session.configure(next, runConfig)).toBe(true);
+    session.stop();
+    expect(session.configure(next, runConfig)).toBe(false);
+    expect(socket.sent().slice(1)).toEqual([
+      { type: "configure", threadId, runConfig },
+      { type: "configure", threadId: next, runConfig },
+      { type: "stop" },
+    ]);
   });
 
   it("drops an unresponsive socket instead of resuming after an unacknowledged interrupt", async () => {

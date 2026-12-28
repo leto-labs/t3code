@@ -1,31 +1,13 @@
 import type {
+  StreamingVoiceAudio,
+  StreamingVoiceAudioEvents,
+} from "@t3tools/client-runtime/live-voice-streaming";
+
+import type {
   StreamingVoiceAudioCommand,
   StreamingVoiceAudioReport,
 } from "./streamingVoiceWorklet";
 import workletUrl from "./streamingVoiceWorklet.ts?worker&url";
-
-export interface StreamingVoiceAudioEvents {
-  /** 16 kHz mono little-endian PCM16, at most one second. */
-  readonly onMicrophone: (pcm: Uint8Array) => void;
-  /** The user's voice, detected on this device. */
-  readonly onSpeech: (event: "started" | "stopped") => void;
-  /** All audio of a reply has been heard. Never called for a dropped reply. */
-  readonly onReplyPlayed: (replyId: string) => void;
-}
-
-export interface StreamingVoiceAudio {
-  /** Queues 24 kHz mono little-endian PCM16. Replies play in the order they were first queued. */
-  readonly play: (replyId: string, pcm: Uint8Array) => void;
-  /** No more audio follows for this reply. */
-  readonly finish: (replyId: string) => void;
-  /** Silences or resumes playback at once, keeping what is queued. */
-  readonly setPaused: (paused: boolean) => void;
-  /** The reply being heard and how much of it was, or null when nothing is queued or playing. */
-  readonly position: () => { readonly replyId: string; readonly playedMs: number } | null;
-  /** Drops these replies' audio, playing or queued. */
-  readonly drop: (replyIds: ReadonlyArray<string>) => void;
-  readonly close: () => void;
-}
 
 /**
  * What to ask the microphone for. Chromium's plain `true` cancels everything the browser plays on

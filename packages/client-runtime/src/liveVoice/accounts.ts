@@ -1,4 +1,5 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import {
   liveVoiceAccountReadiness,
   type LiveVoiceAccountVoice,
@@ -9,6 +10,7 @@ import {
   readAutoPools,
   resolveProjectProviderInstanceEnabled,
   type AutoPoolConfig,
+  type LiveVoiceEngine,
   type ServerSettings,
 } from "@t3tools/contracts/settings";
 import { msg, type M } from "gt-i18n";
@@ -49,17 +51,29 @@ export function liveVoiceAccounts(
     .sort((left, right) => Number(right.pool) - Number(left.pool));
 }
 
+/** The engine a call runs on, from a client that has both. An older server only has Codex Live. */
+export const chosenLiveVoiceEngine = (
+  settings: Pick<ServerSettings, "liveVoiceEngine">,
+  capabilities: Pick<ExecutionEnvironmentCapabilities, "streamingVoice">,
+): LiveVoiceEngine =>
+  settings.liveVoiceEngine === "streaming" && capabilities.streamingVoice === true
+    ? "streaming"
+    : "codex_live";
+
 /**
- * Whether a call can start. Calls run on Codex whatever the thread runs on, so any account of it
- * will do. A pool counts through its accounts, as it can look ready when none of them is. A
- * signed-out account is one step from calling; one that is not installed is not in use.
+ * Whether a call can start. A streaming call needs no Codex account. Others run on Codex whatever
+ * the thread runs on, so any account of it will do. A pool counts through its accounts, as it can
+ * look ready when none of them is. A signed-out account is one step from calling; one that is not
+ * installed is not in use.
  */
 export function liveVoiceAccountAvailability(
   providers: ReadonlyArray<ServerProvider>,
   settings: AccountSettings & Pick<ServerSettings, "liveVoiceEnabled">,
   projectId: ProjectId | null,
+  engine: LiveVoiceEngine = "codex_live",
 ): "usable" | "signed-out" | "unavailable" {
   if (!settings.liveVoiceEnabled) return "unavailable";
+  if (engine === "streaming") return "usable";
   const accounts = liveVoiceAccounts(providers, settings, projectId).filter(({ pool }) => !pool);
   if (accounts.some(({ provider }) => liveVoiceAccountReadiness(provider) !== "unusable"))
     return "usable";

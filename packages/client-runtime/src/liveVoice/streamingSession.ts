@@ -1,4 +1,5 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import {
   STREAMING_VOICE_PATH,
   StreamingVoiceEvent,
@@ -76,8 +77,14 @@ interface StreamingVoiceSocket {
 }
 
 interface StreamingVoiceSessionOptions {
-  readonly start: Omit<Extract<StreamingVoiceCommand, { readonly type: "start" }>, "type">;
-  readonly getUrl: () => string | Promise<string>;
+  readonly start: Omit<
+    Extract<StreamingVoiceCommand, { readonly type: "start" }>,
+    "type" | "runConfig"
+  >;
+  /** Asked when the call starts on the server, which can be long after it was requested. */
+  readonly getRunConfig: () => LiveVoiceHandoffConfig;
+  /** The signal aborts once the session is over. */
+  readonly getUrl: (signal: AbortSignal) => string | Promise<string>;
   readonly createSocket: (url: string) => StreamingVoiceSocket;
   readonly createAudio: (
     events: StreamingVoiceAudioEvents,
@@ -86,6 +93,7 @@ interface StreamingVoiceSessionOptions {
 }
 
 type ClientFailure = "audio" | "connect" | "transport" | "interrupt-timeout";
+type CloseReason = NonNullable<Extract<StreamingVoiceEvent, { readonly type: "closed" }>["reason"]>;
 
 export interface StreamingVoiceSnapshot {
   readonly status: "idle" | "connecting" | "active" | "stopping" | "ended" | "failed" | "dropped";
@@ -94,13 +102,21 @@ export interface StreamingVoiceSnapshot {
   readonly threadId: ThreadId;
   readonly partialTranscript: string;
   readonly finalTranscript: string;
+  /** Counts them, since the same words can be said twice. */
+  readonly finals: number;
+  /** The saved row of the final transcript, if the server named it. */
+  readonly finalMessageId: MessageId | null;
   readonly replyId: string | null;
   readonly replyText: string;
+  readonly replyMessageId: MessageId | null;
+  /** Where the call was when the reply began. */
+  readonly replyThreadId: ThreadId | null;
   readonly turnError: string | null;
   readonly error:
     | { readonly source: "server"; readonly message: string }
     | { readonly source: "client"; readonly reason: ClientFailure }
     | null;
+  readonly closeReason: CloseReason | null;
 }
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -110,7 +126,9 @@ interface SpeechPause {
 }
 
 interface PendingReply {
+  readonly threadId: ThreadId;
   text: string;
+  messageId: MessageId | null;
   audioFinished: boolean;
 }
 
@@ -136,10 +154,15 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     threadId: options.start.threadId,
     partialTranscript: "",
     finalTranscript: "",
+    finals: 0,
+    finalMessageId: null,
     replyId: null,
     replyText: "",
+    replyMessageId: null,
+    replyThreadId: null,
     turnError: null,
     error: null,
+    closeReason: null,
   };
   const listeners = new Set<() => void>();
   let socket: StreamingVoiceSocket | undefined;
@@ -155,6 +178,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let stopTimer: Timer | undefined;
   let incomingReplyId: string | null = null;
   const replies = new Map<string, PendingReply>();
+  const lifetime = new AbortController();
 
   const notify = () => {
     for (const listener of listeners) listener();
@@ -169,12 +193,15 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     const first = replies.entries().next().value;
     const replyId = first?.[0] ?? null;
     const replyText = first?.[1].text ?? "";
+    const replyMessageId = first?.[1].messageId ?? null;
+    const replyThreadId = first?.[1].threadId ?? null;
     if (
       replyId !== snapshot.replyId ||
       replyText !== snapshot.replyText ||
+      replyMessageId !== snapshot.replyMessageId ||
       turnError !== snapshot.turnError
     )
-      update({ replyId, replyText, turnError });
+      update({ replyId, replyText, replyMessageId, replyThreadId, turnError });
   };
 
   const syncPlayback = () => {
@@ -225,6 +252,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   const end = (
     status: "ended" | "failed" | "dropped",
     error: StreamingVoiceSnapshot["error"] = null,
+    closeReason: CloseReason | null = null,
   ) => {
     const stopped = snapshot.status === "stopping";
     snapshot = {
@@ -234,8 +262,12 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       partialTranscript: "",
       replyId: null,
       replyText: "",
+      replyMessageId: null,
+      replyThreadId: null,
       error: stopped ? null : error,
+      closeReason,
     };
+    lifetime.abort();
     clearTimeout(connectTimer);
     clearTimeout(stopTimer);
     if (socket !== undefined) {
@@ -272,7 +304,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   function onOpen() {
     if (snapshot.status !== "connecting" || startSent) return;
     startSent = true;
-    send({ ...options.start, type: "start" });
+    send({ ...options.start, type: "start", runConfig: options.getRunConfig() });
   }
 
   function onTransportEnd() {
@@ -326,6 +358,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     update({
       partialTranscript: final ? "" : event.text,
       finalTranscript: final ? event.text : snapshot.finalTranscript,
+      finals: snapshot.finals + (final ? 1 : 0),
+      finalMessageId: final ? (event.messageId ?? null) : snapshot.finalMessageId,
       turnError: event.text.trim() === "" ? snapshot.turnError : null,
     });
   };
@@ -362,8 +396,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     const event = decoded.value;
 
     if (event.type === "closed") {
-      if (event.error === undefined) end("ended");
-      else end("failed", { source: "server", message: event.error });
+      if (event.error === undefined) end("ended", null, event.reason);
+      else end("failed", { source: "server", message: event.error }, event.reason);
       return;
     }
     if (event.type === "ready" && snapshot.status === "connecting" && startSent) {
@@ -375,7 +409,13 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
 
     switch (event.type) {
       case "switched":
-        update({ threadId: event.threadId });
+        // What the user said so far belongs to the thread that the call has left.
+        update({
+          threadId: event.threadId,
+          partialTranscript: "",
+          finalTranscript: "",
+          finalMessageId: null,
+        });
         break;
       case "transcript-partial":
       case "transcript-final":
@@ -385,13 +425,19 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
         // Markers already in flight before the interrupt was handled are canceled too.
         if (interrupt !== undefined) break;
         incomingReplyId = event.replyId;
-        replies.set(event.replyId, { text: "", audioFinished: false });
+        replies.set(event.replyId, {
+          threadId: snapshot.threadId,
+          text: "",
+          messageId: null,
+          audioFinished: false,
+        });
         showFirstReply(null);
         break;
       case "reply-text": {
         const reply = replies.get(event.replyId);
         if (reply === undefined) break;
         reply.text += event.delta;
+        reply.messageId = event.messageId ?? reply.messageId;
         showFirstReply();
         break;
       }
@@ -460,6 +506,12 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     notify();
   };
 
+  /** Gives the call the settings picked on a thread, and tells whether they were sent. */
+  const configure = (threadId: ThreadId, runConfig: LiveVoiceHandoffConfig) =>
+    snapshot.status === "active" &&
+    threadId === snapshot.threadId &&
+    send({ type: "configure", threadId, runConfig });
+
   const isConnecting = () => snapshot.status === "connecting";
 
   const onAudioFailed = () => {
@@ -485,7 +537,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       return;
     }
     try {
-      const url = await options.getUrl();
+      const url = await options.getUrl(lifetime.signal);
       if (!isConnecting()) return;
       socket = options.createSocket(url);
       socket.binaryType = "arraybuffer";
@@ -509,7 +561,15 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       end("ended");
       return;
     }
-    snapshot = { ...snapshot, status: "stopping", held: false, replyId: null, replyText: "" };
+    snapshot = {
+      ...snapshot,
+      status: "stopping",
+      held: false,
+      replyId: null,
+      replyText: "",
+      replyMessageId: null,
+      replyThreadId: null,
+    };
     clearTimeout(connectTimer);
     releaseAudio();
     stopTimer = after(STOP_ACK_MS, () => end("ended"));
@@ -521,6 +581,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     stop,
     hold: () => setHeld(true),
     resume: () => setHeld(false),
+    configure,
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
