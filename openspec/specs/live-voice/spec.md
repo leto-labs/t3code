@@ -101,6 +101,20 @@ changes provider.
 - **THEN** T3 immediately requests an interruption without waiting on the notification reader
 - **AND** Realtime stays connected and T3 handles the handoff on the coding thread
 
+### Requirement: what the voice model is told
+
+T3 MUST give its instructions to the voice model itself, not to the Codex thread behind it. They MUST
+have the voice handle small talk alone and delegate at once whatever needs work, facts, files, tools,
+subagents, a change to the Stage, another thread or fresh context, and MUST ask for short spoken
+results. T3 MUST ask Codex for no filler speech when it delegates. The Codex thread behind a call MUST be
+ephemeral, so the turns T3 interrupts leave no history.
+
+#### Scenario: a call starts
+
+- **WHEN** Codex starts the voice model of a call
+- **THEN** it has T3's instructions and delegates without filler
+- **AND** the Codex thread behind it is ephemeral
+
 ### Requirement: changing the text agent by voice
 
 The thread agent MUST be able to use `t3_thread_configure` to change the provider, model,
@@ -427,32 +441,81 @@ audio heard on hold.
 
 ### Requirement: interrupting playback
 
-Web, desktop, and Android MUST lower speaker gain as soon as the media peer reports that the user
-started speaking and restore it when speech stops. A whole stop or pause utterance MUST mute the
-speaker while the microphone remains live. The server MUST stop sending in-flight narration after
-a pause. The server marks playback ready for fresh input, and a spoken resume also restores playback.
+Web, desktop, and Android MUST lower speaker gain as soon as they learn that the user is speaking: from
+the media peer when it reports speech, else from the first words of the user's live transcript. They
+MUST restore it when speech stops, when the phrase ends, or after a short gap in the words.
 
 #### Scenario: the user interrupts the call
 
 - **WHEN** the user starts speaking while the call is talking
-- **THEN** the last audio immediately gets quieter
-- **AND** a complete “stop” mutes it without putting the call on hold or waking the coding agent
+- **THEN** the last audio gets quieter with their first words
+- **AND** it gets louder again once they have stopped, also while Android suspends the app's JavaScript
+
+### Requirement: spoken pause commands
+
+A whole utterance of “pause”, “stop”, “wait”, “shut up”, “hold on”, “be quiet”, “stop talking”, “please
+no” or “enough”, also when repeated or said with “please”, MUST mute the speaker while the microphone
+remains live. The server MUST stop sending in-flight narration after a pause.
+
+#### Scenario: the user silences the call
+
+- **WHEN** the user says “shut up, shut up”
+- **THEN** the speaker is muted without putting the call on hold or waking the coding agent
 
 #### Scenario: the user gives a technical instruction
 
 - **WHEN** the user says “don't stop the loop”
-- **THEN** playback follows speech activity and the utterance remains a request for the agent
+- **THEN** playback is not paused and the utterance remains a request for the agent
+
+### Requirement: ending a pause
+
+A pause MUST last until the user says “resume” or there is a new reply to hear: the result of a request
+the user made since the last pause, or the call's next turn after a typed message since then. A request
+counts from when the user said it, not from when Codex hands it over. Other speech MUST NOT end a
+pause, nor the rest of what the call was saying when it was silenced.
+
+#### Scenario: the user repeats themselves
+
+- **WHEN** the user says “shut up” and then “please no” or anything else without asking for work
+- **THEN** the speaker stays muted
+
+#### Scenario: the user asks for something new
+
+- **WHEN** the user says “stop” and then asks a question that is handed over
+- **THEN** the speaker comes back once its result is ready
+
+#### Scenario: the user stops the call again
+
+- **WHEN** the user says “stop” once more before the new result is ready
+- **THEN** the speaker stays muted and that result waits too
+
+#### Scenario: Codex hands over an earlier request late
+
+- **WHEN** the user says “run the tests” and then “stop”, and Codex hands over the request only then
+- **THEN** the speaker stays muted when its result is ready
 
 ### Requirement: results during paused playback
 
-Agent work MUST continue while playback is paused. Results and check-ins that finish while paused
-MUST be sent as silent context. If the provider refuses the context, the client can speak the
-result when playback resumes. Pending work stays eligible for delivery after resume or rejoin.
+Agent work MUST continue while playback is paused. Codex can speak any text added to a call, so the
+server MUST add nothing of its own then: results, check-ins, typed turns and context snapshots MUST wait
+until the pause ends, after the reply that ended it. A result that a pause cuts short waits the same way.
+What still waits when the call drops MUST be given to the next call if that starts soon after.
 
 #### Scenario: a run finishes after a spoken pause
 
-- **WHEN** a result is ready while the speaker is paused
-- **THEN** the call learns it through context and does not speak it
+- **WHEN** a result or check-in is ready while the speaker is paused
+- **THEN** Codex receives nothing about it
+- **AND** the call says it once the user says “resume”
+
+#### Scenario: the call drops while a result waits
+
+- **WHEN** a call drops during a pause and the user rejoins
+- **THEN** the new call says the result and the check-in that waited
+
+#### Scenario: the context is refreshed during a pause
+
+- **WHEN** an agent refreshes the call's context while the speaker is paused
+- **THEN** it learns that the context is not updated yet, and the call gets it after the pause
 
 ### Requirement: media readiness sound
 
@@ -463,6 +526,22 @@ are enabled and playback is audible. Blocked Web Audio and subsequent reconnects
 
 - **WHEN** a call connects with notification sounds enabled
 - **THEN** it chimes once and the call can continue through reconnections
+
+### Requirement: quick call setup
+
+Web, desktop and Android MUST send the offer once candidate gathering is complete, or 200 ms after the
+first UDP address that is reachable from outside. Without one they MUST wait for completion for at most
+2,500 ms and then use the addresses found.
+
+#### Scenario: gathering stalls after the first outside address
+
+- **WHEN** a STUN server answers at once but gathering does not complete
+- **THEN** the offer goes out 200 ms after that answer
+
+#### Scenario: only local addresses are found
+
+- **WHEN** no address is reachable from outside
+- **THEN** the offer goes out when gathering completes, or after 2,500 ms
 
 ### Requirement: active call controls
 
@@ -624,7 +703,7 @@ finished it.
 
 The server MUST return a handoff's result to the call over the provider's own connection to it,
 so that a client a locked phone suspends is not needed. The text MUST say which request it is
-about, and go in pieces of at most 500 bytes. A result nobody heard because its call ended MUST
+about. A result nobody heard because its call ended MUST
 be spoken by the next call on the thread, if that starts soon after.
 
 #### Scenario: the phone is locked
@@ -661,7 +740,7 @@ piece heard twice is better than a result nobody hears.
 
 #### Scenario: the provider stops partway
 
-- **WHEN** the provider takes the first piece of a result and refuses or never confirms the next
+- **WHEN** the provider takes the first piece of a text and refuses or never confirms the next
 - **THEN** the owning client forwards the rest
 
 ### Requirement: handoff progress
@@ -702,13 +781,16 @@ reason, the call MUST close with what Codex said about the text.
 
 ### Requirement: pieces of speech
 
-Text that has the call speak MUST go in pieces of at most 500 bytes, in order and without
-splitting a character, whether the server or a client sends it. Codex splits neither reliably.
+A result, check-in or image answer MUST be spoken in at most 500 bytes, with what T3 puts in front. A
+longer one MUST end with a whole sentence, or a whole word when that would lose too much, and say that
+the full details are in the thread, which keeps all of it. Any text that has the call speak MUST go in
+frames of at most 500 bytes, without splitting a character.
 
-#### Scenario: a client forwards a long answer
+#### Scenario: an answer is long
 
-- **WHEN** the server could not deliver a 3,600-byte result and the client forwards it
-- **THEN** it sends pieces of at most 500 bytes that join to the same text
+- **WHEN** a handoff's answer has 4,000 bytes
+- **THEN** the call says its beginning and that the full details are in the thread
+- **AND** the thread shows the whole answer
 
 ### Requirement: handoff results follow the request
 
@@ -808,20 +890,20 @@ Requests that need Decisions MUST use one call with a 1,500 ms deadline.
 
 ### Requirement: direct spoken commands
 
-The server MUST resolve bounded exact commands before using Decisions, even with no API key or with
-Decisions off. Asking to show chat while the Stage is visible brings up chat beside the Stage.
-Asking to hide the Stage leaves only chat. Exact row commands support one through four rows.
+The server MUST resolve whole-utterance playback commands, and a yes or no to a thread it asked about,
+without Decisions, even with no API key or with Decisions off. It MUST NOT match other requests by fixed
+phrases: people rarely say those exactly, so Stage, sidebar and thread requests go to Decisions, or to
+the agent when that is off.
 
-#### Scenario: the user gives an exact command
+#### Scenario: the user stops the voice
 
-- **WHEN** the user says “hide sidebar”, “clear folds”, or “two rows” and the requested action is available
-- **THEN** T3 applies it without a Decisions request or an agent turn
+- **WHEN** the user says “stop, please”
+- **THEN** T3 mutes the speaker without a Decisions request or an agent turn
 
-#### Scenario: the user balances the Stage panes
+#### Scenario: the user asks for a layout in their own words
 
-- **GIVEN** at least two Stage panes are open
-- **WHEN** the user says “balance panes”, “equalize panes”, “equal width panes”, or “rebalance them to be all equal width”
-- **THEN** T3 gives the Stage rows and columns equal sizes without a Decisions request or an agent turn
+- **WHEN** the user says “okay, can you even out those panes” while several are open and Decisions is on
+- **THEN** Decisions picks the action and T3 gives the Stage rows and columns equal sizes
 
 ### Requirement: configuring fast viewport routing
 

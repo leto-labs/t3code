@@ -13705,7 +13705,8 @@ export type ThreadRealtimeStartParams = {
   readonly version?: "v1" | "v2" | "v3";
   readonly model?: string;
   readonly includeStartupContext?: boolean | null;
-  readonly realtimeStartInstructions?: string;
+  readonly prompt?: string;
+  readonly delegationAckFiller?: boolean;
   readonly initialItems?: globalThis.ReadonlyArray<{
     readonly role: "user" | "assistant" | "developer";
     readonly text: string;
@@ -13720,7 +13721,8 @@ export const ThreadRealtimeStartParams = Schema.suspend(() =>
     version: Schema.optionalKey(Schema.Literals(["v1", "v2", "v3"])),
     model: Schema.optionalKey(Schema.String),
     includeStartupContext: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Null])),
-    realtimeStartInstructions: Schema.optionalKey(Schema.String),
+    prompt: Schema.optionalKey(Schema.String),
+    delegationAckFiller: Schema.optionalKey(Schema.Boolean),
     initialItems: Schema.optionalKey(
       Schema.Array(
         Schema.Struct({
