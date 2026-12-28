@@ -9,6 +9,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Socket from "effect/socket/Socket";
 
 import * as CloudSpeech from "../../speech/CloudSpeech.ts";
+import { makeEndOfSpeech } from "./endOfSpeech.ts";
 import * as OpenAiSpeech from "./openAiSpeech.ts";
 import * as StreamingSpeechSocket from "./streamingSpeechSocket.ts";
 import {
@@ -18,8 +19,8 @@ import {
 import { StreamingStt, type StreamingSttEvent } from "./StreamingStt.ts";
 
 const URL = "wss://api.openai.com/v1/realtime?intent=transcription";
-const DEFAULT_SILENCE_MS = 700;
 const MAX_PENDING_TURNS = 16;
+const MAX_RETIRED_ITEMS = 64;
 const MAX_TRANSCRIPT_LENGTH = 64 * 1024;
 const SEND_CHUNK_BYTES = 16 * 1024;
 const TURN_TIMEOUT_MS = 10_000;
@@ -28,7 +29,12 @@ const languageNames = new Intl.DisplayNames("en", { type: "language", fallback: 
 const decodeMessage = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      ...OpenAiSpeech.ErrorBody.fields,
+      error: Schema.optionalKey(
+        Schema.Struct({
+          ...OpenAiSpeech.ErrorBody.fields.error.schema.fields,
+          event_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        }),
+      ),
       type: Schema.String,
       item_id: Schema.optionalKey(Schema.String),
       delta: Schema.optionalKey(Schema.String),
@@ -90,11 +96,21 @@ function makeResampler() {
 }
 
 interface Turn {
+  readonly id: string;
   text: string;
   shown?: string;
   final?: string;
-  /** When its text last grew, or else its commit. */
   activeAt: number;
+}
+
+interface Commit {
+  readonly eventId: string;
+  readonly done: Deferred.Deferred<void>;
+  turn: Turn | undefined;
+  acknowledged: boolean;
+  activeAt: number;
+  dropped: boolean;
+  possiblyAcknowledged?: true;
 }
 
 const make = Effect.gen(function* () {
@@ -118,31 +134,118 @@ const make = Effect.gen(function* () {
       );
       const started = yield* Deferred.make<void>();
       const sending = yield* Semaphore.make(1);
-      const resample = makeResampler();
+      let resample = makeResampler();
       const owner = yield* Effect.scope;
       const receiving = yield* Semaphore.make(1);
-      const committed: { id: string; turn: Turn; done: Deferred.Deferred<void> }[] = [];
+      const detector = makeEndOfSpeech(options.endOfTurnSilenceMs);
+      const commits: Commit[] = [];
       const early = new Map<string, Turn>();
+      const retired = new Set<string>();
+      let listening = false;
+      let nextCommit = 0;
+      let expiredWithoutItem = 0;
 
-      // After a commit, only the head can publish partials or a final transcript.
-      const drain = Effect.gen(function* () {
-        while (committed[0]) {
-          const { turn } = committed[0];
-          if (turn.final === undefined) {
-            if (turn.text && turn.text !== turn.shown) {
-              turn.shown = turn.text;
-              yield* socket.offer({ type: "partial", text: turn.text });
-            }
-            return;
-          }
-          yield* socket.offer(
-            turn.final.trim()
-              ? { type: "committed", text: turn.final }
-              : { type: "partial", text: "" },
-          );
-          committed.shift();
+      const retire = (turn: Turn | undefined) => {
+        if (!turn) return;
+        early.delete(turn.id);
+        retired.add(turn.id);
+        if (retired.size > MAX_RETIRED_ITEMS) {
+          const oldest = retired.values().next().value;
+          if (oldest !== undefined) retired.delete(oldest);
+        }
+      };
+
+      // With an unacknowledged commit, an unfamiliar item may still belong to that commit.
+      const liveTurn = () =>
+        listening &&
+        expiredWithoutItem === 0 &&
+        early.size === 1 &&
+        commits.every((commit) => commit.acknowledged || commit.dropped)
+          ? early.values().next().value
+          : undefined;
+
+      const publishPartial = Effect.fnUntraced(function* (turn: Turn | undefined) {
+        if (turn?.text.trim() && turn.text !== turn.shown) {
+          turn.shown = turn.text;
+          yield* socket.offer({ type: "partial", text: turn.text });
         }
       });
+
+      // The public stream has a single partial slot. Only its first turn can fill or clear it.
+      const drain = Effect.gen(function* () {
+        while (commits[0]) {
+          const { turn, acknowledged, dropped } = commits[0];
+          if (!dropped && (!acknowledged || turn?.final === undefined)) {
+            if (turn?.final === undefined) yield* publishPartial(turn);
+            return;
+          }
+          if (!dropped && turn?.final?.trim()) {
+            yield* socket.offer({ type: "committed", text: turn.final });
+          } else if (turn?.shown !== undefined) {
+            yield* socket.offer({ type: "partial", text: "" });
+          }
+          retire(turn);
+          commits.shift();
+        }
+        const live = liveTurn();
+        if (live?.final === undefined) yield* publishPartial(live);
+        if (!listening) {
+          for (const turn of early.values()) retire(turn);
+        }
+      });
+
+      // One deadline per commit, including the wait for acknowledgment. A later delta can
+      // extend it while the timer is asleep, so recompute under the same permit as receive.
+      const watch = Effect.fnUntraced(function* (commit: Commit) {
+        let left = TURN_TIMEOUT_MS;
+        while (left > 0) {
+          if (Option.isSome(yield* Effect.timeoutOption(Deferred.await(commit.done), left))) return;
+          left = yield* receiving.withPermit(
+            Effect.gen(function* () {
+              if (commit.dropped || (commit.acknowledged && commit.turn?.final !== undefined))
+                return 0;
+              const activeAt = Math.max(commit.activeAt, commit.turn?.activeAt ?? 0);
+              const remaining = activeAt + TURN_TIMEOUT_MS - (yield* Clock.currentTimeMillis);
+              if (remaining <= 0) {
+                if (commit.turn?.final !== undefined) {
+                  commit.acknowledged = true;
+                } else {
+                  commit.dropped = true;
+                  if (!commit.turn && !commit.possiblyAcknowledged)
+                    expiredWithoutItem = Math.min(expiredWithoutItem + 1, MAX_PENDING_TURNS);
+                }
+                yield* drain;
+              }
+              return remaining;
+            }),
+          );
+        }
+      });
+
+      const markCommit = receiving.withPermit(
+        Effect.gen(function* () {
+          if (commits.length >= MAX_PENDING_TURNS) {
+            return yield* new StreamingSpeechProviderError({
+              provider,
+              code: "transcription_buffer_limit",
+            });
+          }
+          const turn = liveTurn();
+          if (turn) early.delete(turn.id);
+          listening = false;
+          const commit: Commit = {
+            eventId: `commit-${++nextCommit}`,
+            done: yield* Deferred.make<void>(),
+            turn,
+            acknowledged: false,
+            activeAt: yield* Clock.currentTimeMillis,
+            dropped: false,
+          };
+          commits.push(commit);
+          yield* watch(commit).pipe(Effect.forkIn(owner));
+          return commit.eventId;
+        }),
+      );
 
       // Untraced because it runs on each Realtime message.
       const receive = Effect.fnUntraced(function* (raw: string) {
@@ -163,54 +266,59 @@ const make = Effect.gen(function* () {
             accountError.limit === "rate";
           if (accountError && !recoverable) return yield* accountError;
           if (message.type === "error") {
-            if (running) return;
-            return yield* new StreamingSpeechProviderError({
-              provider,
-              code: "transcription_failed",
-            });
+            if (!running)
+              return yield* new StreamingSpeechProviderError({
+                provider,
+                code: "transcription_failed",
+              });
+            const rejected = commits.find((commit) => commit.eventId === message.error?.event_id);
+            if (rejected) {
+              rejected.dropped = true;
+              yield* Deferred.succeed(rejected.done, undefined);
+              yield* drain;
+            }
+            return;
           }
         }
-        if (!message.item_id) return;
         const id = message.item_id;
-        const entry = committed.find((item) => item.id === id);
-        const turn = entry?.turn ?? early.get(id) ?? { text: "", activeAt: 0 };
+        if (!id || retired.has(id)) return;
+        const entry = commits.find((commit) => commit.turn?.id === id);
+        if (entry?.dropped) return;
+        const turn = entry?.turn ?? early.get(id) ?? { id, text: "", activeAt: 0 };
 
         if (message.type === "input_audio_buffer.committed") {
-          if (entry) return;
-          if (committed.length >= MAX_PENDING_TURNS) {
-            return yield* new StreamingSpeechProviderError({
-              provider,
-              code: "transcription_buffer_limit",
-            });
+          if (entry?.acknowledged) return;
+          const commit =
+            entry ?? commits.find((item) => !item.acknowledged && !item.dropped && !item.turn);
+          // A late acknowledgment without a known item still occupies its place in wire order.
+          if (!entry && expiredWithoutItem > 0) {
+            expiredWithoutItem--;
+            // If the old acknowledgment never arrives, this could have been the new turn's.
+            if (commit) commit.possiblyAcknowledged = true;
+            retire(turn);
+            yield* drain;
+            return;
           }
-          const done = yield* Deferred.make<void>();
-          turn.activeAt = yield* Clock.currentTimeMillis;
-          committed.push({ id, turn, done });
+          if (!commit) return;
+          commit.turn = turn;
+          commit.acknowledged = true;
+          commit.activeAt = yield* Clock.currentTimeMillis;
           early.delete(id);
-          if (turn.final === undefined) {
-            yield* Effect.gen(function* () {
-              let left = TURN_TIMEOUT_MS;
-              while (left > 0) {
-                const finished = yield* Effect.timeoutOption(Deferred.await(done), left);
-                if (Option.isSome(finished)) return;
-                left = turn.activeAt + TURN_TIMEOUT_MS - (yield* Clock.currentTimeMillis);
-              }
-              yield* receiving.withPermit(
-                Effect.suspend(() => {
-                  turn.final ??= "";
-                  return drain;
-                }),
-              );
-            }).pipe(Effect.forkIn(owner));
-          }
+          if (turn.final !== undefined) yield* Deferred.succeed(commit.done, undefined);
           yield* drain;
           return;
         }
 
-        if (turn.final !== undefined) return;
+        if (
+          turn.final !== undefined ||
+          (!entry && !listening && !commits.some((item) => !item.acknowledged && !item.dropped))
+        )
+          return;
         switch (message.type) {
           case "conversation.item.input_audio_transcription.delta":
-            turn.text += message.delta ?? "";
+            if (!message.delta) return;
+            turn.text += message.delta;
+            // Text can trail the microphone by several frames and carries no sample position.
             turn.activeAt = yield* Clock.currentTimeMillis;
             break;
           case "conversation.item.input_audio_transcription.completed":
@@ -232,18 +340,26 @@ const make = Effect.gen(function* () {
           });
         }
         if (entry) {
-          if (turn.final !== undefined) yield* Deferred.succeed(entry.done, undefined);
-          yield* drain;
-        } else {
-          // A transcript can arrive before its commit. Late events for retired turns expire here.
-          if (!early.has(id) && early.size >= MAX_PENDING_TURNS) {
-            const oldest = early.keys().next().value;
-            if (oldest !== undefined) early.delete(oldest);
+          if (entry.acknowledged && turn.final !== undefined)
+            yield* Deferred.succeed(entry.done, undefined);
+        } else if (!listening && expiredWithoutItem === 0) {
+          const [unbound, other] = commits.filter(
+            (commit) => !commit.dropped && !commit.acknowledged && !commit.turn,
+          );
+          if (unbound && !other) {
+            unbound.turn = turn;
+          } else {
+            early.set(id, turn);
           }
+        } else {
           early.set(id, turn);
         }
+        if (early.size > MAX_PENDING_TURNS) {
+          const oldest = early.keys().next().value;
+          if (oldest !== undefined) early.delete(oldest);
+        }
+        yield* drain;
       }, receiving.withPermit);
-      const silence = Math.round(options.endOfTurnSilenceMs ?? DEFAULT_SILENCE_MS);
       const language = options.language?.toLowerCase();
       const languages =
         language && /^[a-z]{2}$/.test(language) && languageNames.of(language)
@@ -258,12 +374,8 @@ const make = Effect.gen(function* () {
             audio: {
               input: {
                 format: { type: "audio/pcm", rate: 24_000 },
-                transcription: { model: "gpt-transcribe", languages },
-                turn_detection: {
-                  type: "server_vad",
-                  silence_duration_ms:
-                    Number.isSafeInteger(silence) && silence > 0 ? silence : DEFAULT_SILENCE_MS,
-                },
+                transcription: { model: "gpt-live-transcribe", delay: "minimal", languages },
+                turn_detection: null,
               },
             },
           },
@@ -285,13 +397,27 @@ const make = Effect.gen(function* () {
           sending
             .withPermit(
               Effect.gen(function* () {
+                yield* socket.ensureOpen;
                 for (let offset = 0; offset < pcm.byteLength; offset += SEND_CHUNK_BYTES) {
-                  const audio = resample(pcm.subarray(offset, offset + SEND_CHUNK_BYTES));
-                  if (audio.length)
+                  const chunk = pcm.subarray(offset, offset + SEND_CHUNK_BYTES);
+                  for (const { pcm, commit } of detector.push(chunk)) {
+                    // Withheld idle audio would join unrelated PCM in the resampler.
+                    if (!listening) {
+                      resample = makeResampler();
+                      listening = true;
+                    }
+                    const audio = resample(pcm);
                     yield* socket.write({
                       type: "input_audio_buffer.append",
                       audio: audio.toString("base64"),
                     });
+                    if (commit) {
+                      const eventId = yield* markCommit.pipe(
+                        Effect.tapError((error) => socket.fail(error)),
+                      );
+                      yield* socket.write({ type: "input_audio_buffer.commit", event_id: eventId });
+                    }
+                  }
                 }
               }),
             )

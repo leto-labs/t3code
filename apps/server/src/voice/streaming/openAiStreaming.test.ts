@@ -20,7 +20,11 @@ import * as CloudSpeech from "../../speech/CloudSpeech.ts";
 import * as OpenAiStreamingStt from "./OpenAiStreamingStt.ts";
 import * as OpenAiStreamingTts from "./OpenAiStreamingTts.ts";
 import * as StreamingSpeechLayer from "./streamingSpeechLayer.ts";
-import { StreamingStt, type StreamingSttEvent } from "./StreamingStt.ts";
+import {
+  StreamingStt,
+  type StreamingSttConnection,
+  type StreamingSttEvent,
+} from "./StreamingStt.ts";
 import { StreamingTts } from "./StreamingTts.ts";
 
 const OPENAI_KEY = "test-openai-key";
@@ -153,14 +157,37 @@ const pcm = (...samples: ReadonlyArray<number>) => {
   return bytes;
 };
 
-it.effect("uses server VAD and preserves audio and transcript order across chunks", () =>
+const quiet = (ms: number) => Buffer.alloc(ms * 32);
+
+function speech(ms = 240, low = 240, high = 480) {
+  const bytes = quiet(ms);
+  for (let sample = 0; sample < bytes.length / 2; sample++) {
+    const level = Math.floor(sample / 320) % 2 === 0 ? low : high;
+    bytes.writeInt16LE(sample % 2 === 0 ? level : -level, sample * 2);
+  }
+  return bytes;
+}
+
+const sendTurn = (connection: StreamingSttConnection) =>
+  connection.send(speech()).pipe(Effect.andThen(connection.send(quiet(500))));
+
+const listen = Effect.fnUntraced(function* (connection: StreamingSttConnection) {
+  const events = yield* Queue.unbounded<StreamingSttEvent>();
+  yield* connection.events.pipe(
+    Stream.runForEach((event) => Queue.offer(events, event)),
+    Effect.forkScoped,
+  );
+  return events;
+});
+
+it.effect("keeps the first sound and streams partial text before committing on a pause", () =>
   Effect.gen(function* () {
     const fake = yield* setup();
     const stt = yield* StreamingStt.pipe(
       Effect.provide(OpenAiStreamingStt.layer.pipe(Layer.provide(fake.services))),
     );
     const opening = yield* Effect.forkChild(
-      stt.connect({ language: "en", endOfTurnSilenceMs: 480 }),
+      stt.connect({ language: "EN", endOfTurnSilenceMs: 480 }),
     );
     const socket = yield* Queue.take(fake.connections);
     expect(socket.url).toBe("wss://api.openai.com/v1/realtime?intent=transcription");
@@ -172,8 +199,8 @@ it.effect("uses server VAD and preserves audio and transcript order across chunk
         audio: {
           input: {
             format: { type: "audio/pcm", rate: 24_000 },
-            transcription: { model: "gpt-transcribe", languages: ["en"] },
-            turn_detection: { type: "server_vad", silence_duration_ms: 480 },
+            transcription: { model: "gpt-live-transcribe", delay: "minimal", languages: ["en"] },
+            turn_detection: null,
           },
         },
       },
@@ -183,25 +210,65 @@ it.effect("uses server VAD and preserves audio and transcript order across chunk
     expect(opening.pollUnsafe()).toBeUndefined();
     socket.receive({ type: "session.updated" });
     const connection = yield* Fiber.join(opening);
-    const input = pcm(-600, -300, 0, 300, 600);
+    const heard = yield* listen(connection);
+
+    yield* connection.send(quiet(1_000));
+    const onset = quiet(160);
+    pcm(-600, -300, 0, 300, 600).copy(onset);
     for (const chunk of [
-      input.subarray(0, 1),
-      input.subarray(1, 4),
-      input.subarray(4, 7),
-      input.subarray(7),
+      onset.subarray(0, 1),
+      onset.subarray(1, 4),
+      onset.subarray(4, 7),
+      onset.subarray(7),
     ])
       yield* connection.send(chunk);
-    const sent = yield* Queue.takeAll(socket.sent);
-    expect(sent.map((event) => event.type)).toEqual(Array(3).fill("input_audio_buffer.append"));
-    expect(Buffer.concat(sent.map(({ audio }) => Buffer.from(String(audio), "base64")))).toEqual(
-      pcm(-600, -400, -200, 0, 200, 400, 600),
-    );
+    expect(yield* Queue.size(socket.sent)).toBe(0);
+    yield* connection.send(speech());
+    const first = yield* Queue.take(socket.sent);
+    expect(first.type).toBe("input_audio_buffer.append");
+    const payload = Buffer.from(String(first.audio), "base64");
+    expect(payload.subarray(0, 14)).toEqual(pcm(-600, -400, -200, 0, 200, 400, 600));
+    expect(payload.readInt16LE(160 * 48)).toBe(240);
+    socket.receive({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "one",
+      delta: "Hel",
+    });
+    expect(yield* Queue.take(heard)).toEqual({ type: "partial", text: "Hel" });
+    expect(yield* Queue.size(socket.sent)).toBe(0);
 
+    yield* connection.send(quiet(360));
+    yield* connection.send(speech());
+    yield* connection.send(quiet(460));
+    expect(
+      (yield* Queue.takeAll(socket.sent)).every(({ type }) => type === "input_audio_buffer.append"),
+    ).toBe(true);
+    socket.receive({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "one",
+      delta: "lo",
+    });
+    expect(yield* Queue.take(heard)).toEqual({ type: "partial", text: "Hello" });
+    yield* connection.send(quiet(20));
+    expect((yield* Queue.takeAll(socket.sent)).map(({ type }) => type)).toEqual([
+      "input_audio_buffer.append",
+      "input_audio_buffer.commit",
+    ]);
+
+    yield* connection.send(speech());
+    expect((yield* Queue.take(socket.sent)).type).toBe("input_audio_buffer.append");
+    socket.receive({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "two",
+      delta: "Next",
+    });
+    yield* TestClock.adjust(0);
+    expect(yield* Queue.size(heard)).toBe(0);
+    socket.receive({ type: "input_audio_buffer.committed", item_id: "one" });
+    yield* connection.send(quiet(480));
+    expect((yield* Queue.takeAll(socket.sent)).at(-1)?.type).toBe("input_audio_buffer.commit");
     socket.receive(
-      { type: "input_audio_buffer.committed", item_id: "one", previous_item_id: null },
-      { type: "conversation.item.input_audio_transcription.delta", item_id: "one", delta: "Hel" },
-      { type: "conversation.item.input_audio_transcription.delta", item_id: "one", delta: "lo" },
-      { type: "input_audio_buffer.committed", item_id: "two", previous_item_id: "missing" },
+      { type: "input_audio_buffer.committed", item_id: "two" },
       {
         type: "conversation.item.input_audio_transcription.completed",
         item_id: "two",
@@ -212,28 +279,16 @@ it.effect("uses server VAD and preserves audio and transcript order across chunk
         item_id: "one",
         transcript: "Hello.",
       },
-      { type: "input_audio_buffer.committed", item_id: "three", previous_item_id: "two" },
-      {
-        type: "conversation.item.input_audio_transcription.completed",
-        item_id: "three",
-        transcript: " ",
-      },
     );
+    expect(yield* Queue.take(heard)).toEqual({ type: "committed", text: "Hello." });
+    expect(yield* Queue.take(heard)).toEqual({ type: "committed", text: "Next." });
+    expect(yield* Queue.size(heard)).toBe(0);
+
     socket.drop(1006);
-    const heard: StreamingSttEvent[] = [];
-    const error = yield* connection.events.pipe(
-      Stream.runForEach((event) => Effect.sync(() => heard.push(event))),
-      Effect.flip,
-    );
-    expect(heard).toEqual([
-      { type: "partial", text: "Hel" },
-      { type: "partial", text: "Hello" },
-      { type: "committed", text: "Hello." },
-      { type: "committed", text: "Next." },
-      { type: "partial", text: "" },
-    ]);
-    expect(error).toMatchObject({ _tag: "StreamingSpeechConnectionError", closeCode: 1006 });
-    expect(yield* Effect.flip(connection.send(pcm(1)))).toBe(error);
+    expect(yield* Effect.flip(connection.send(pcm(1)))).toMatchObject({
+      _tag: "StreamingSpeechConnectionError",
+      closeCode: 1006,
+    });
   }),
 );
 
@@ -251,6 +306,7 @@ it.effect.each([
     yield* Queue.take(socket.sent);
     socket.receive({ type: "session.updated" });
     const connection = yield* Fiber.join(opening);
+    yield* sendTurn(connection);
     socket.receive({ type: "input_audio_buffer.committed", item_id: "one" });
     for (let batch = 0; batch < 6; batch++) {
       socket.receive(
@@ -355,53 +411,70 @@ it.effect("times out a transcription session that never acknowledges its configu
   }),
 );
 
-it.effect("continues after an empty failed turn and a recoverable socket error", () =>
-  Effect.gen(function* () {
-    const fake = yield* setup();
-    const stt = yield* StreamingStt.pipe(
-      Effect.provide(OpenAiStreamingStt.layer.pipe(Layer.provide(fake.services))),
-    );
-    const opening = yield* Effect.forkChild(stt.connect({ language: "en-US" }));
-    const socket = yield* Queue.take(fake.connections);
-    const update = yield* Queue.take(socket.sent);
-    expect(update).toMatchObject({
-      session: { audio: { input: { transcription: { model: "gpt-transcribe" } } } },
-    });
-    expect(JSON.stringify(update)).not.toContain("languages");
-    socket.receive({ type: "session.updated" });
-    const connection = yield* Fiber.join(opening);
-    socket.receive(
-      { type: "input_audio_buffer.committed", item_id: "failed" },
-      {
-        type: "conversation.item.input_audio_transcription.failed",
-        item_id: "failed",
-        error: { code: "transcription_failed" },
-      },
-      { type: "input_audio_buffer.committed", item_id: "limited" },
-      {
-        type: "conversation.item.input_audio_transcription.failed",
-        item_id: "limited",
-        error: { code: "rate_limit_exceeded" },
-      },
-      { type: "error", error: { code: "rate_limit_exceeded" } },
-      {
-        type: "error",
-        error: { type: "invalid_request_error", code: "input_audio_buffer_commit_empty" },
-      },
-      {
-        type: "conversation.item.input_audio_transcription.completed",
-        item_id: "good",
-        transcript: "Good.",
-      },
-      { type: "input_audio_buffer.committed", item_id: "good" },
-    );
-    expect(yield* connection.events.pipe(Stream.take(3), Stream.runCollect)).toEqual([
-      { type: "partial", text: "" },
-      { type: "partial", text: "" },
-      { type: "committed", text: "Good." },
-    ]);
-    expect(yield* Deferred.isDone(socket.closed)).toBe(false);
-  }),
+it.effect(
+  "emits nothing for an empty cough transcript and continues after recoverable errors",
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* setup();
+      const stt = yield* StreamingStt.pipe(
+        Effect.provide(OpenAiStreamingStt.layer.pipe(Layer.provide(fake.services))),
+      );
+      const opening = yield* Effect.forkChild(stt.connect({ language: "en-US" }));
+      const socket = yield* Queue.take(fake.connections);
+      const update = yield* Queue.take(socket.sent);
+      expect(update).toMatchObject({
+        session: { audio: { input: { transcription: { model: "gpt-live-transcribe" } } } },
+      });
+      expect(JSON.stringify(update)).not.toContain("languages");
+      socket.receive({ type: "session.updated" });
+      const connection = yield* Fiber.join(opening);
+      for (const item_id of ["failed", "limited"]) {
+        yield* sendTurn(connection);
+        socket.receive({ type: "input_audio_buffer.committed", item_id });
+      }
+      yield* Queue.takeAll(socket.sent);
+      yield* connection.send(speech(200, 900, 2_500));
+      yield* connection.send(quiet(500));
+      expect(yield* Queue.size(socket.sent)).toBeGreaterThan(0);
+      expect((yield* Queue.takeAll(socket.sent)).at(-1)?.type).toBe("input_audio_buffer.commit");
+      socket.receive({ type: "input_audio_buffer.committed", item_id: "cough" });
+      yield* sendTurn(connection);
+      const rejected = (yield* Queue.takeAll(socket.sent)).at(-1);
+      expect(rejected?.type).toBe("input_audio_buffer.commit");
+      yield* sendTurn(connection);
+      socket.receive(
+        {
+          type: "conversation.item.input_audio_transcription.failed",
+          item_id: "failed",
+          error: { code: "transcription_failed" },
+        },
+        {
+          type: "conversation.item.input_audio_transcription.failed",
+          item_id: "limited",
+          error: { code: "rate_limit_exceeded" },
+        },
+        {
+          type: "conversation.item.input_audio_transcription.completed",
+          item_id: "cough",
+          transcript: " ",
+        },
+        { type: "error", error: { code: "rate_limit_exceeded" } },
+        {
+          type: "error",
+          error: { code: "input_audio_buffer_commit_empty", event_id: rejected?.event_id },
+        },
+        {
+          type: "conversation.item.input_audio_transcription.completed",
+          item_id: "good",
+          transcript: "Good.",
+        },
+        { type: "input_audio_buffer.committed", item_id: "good" },
+      );
+      expect(yield* connection.events.pipe(Stream.take(1), Stream.runCollect)).toEqual([
+        { type: "committed", text: "Good." },
+      ]);
+      expect(yield* Deferred.isDone(socket.closed)).toBe(false);
+    }),
 );
 
 it.effect("releases later transcripts when an earlier committed turn never completes", () =>
@@ -415,11 +488,8 @@ it.effect("releases later transcripts when an earlier committed turn never compl
     yield* Queue.take(socket.sent);
     socket.receive({ type: "session.updated" });
     const connection = yield* Fiber.join(opening);
-    const heard = yield* Queue.bounded<StreamingSttEvent>(4);
-    yield* connection.events.pipe(
-      Stream.runForEach((event) => Queue.offer(heard, event)),
-      Effect.forkScoped,
-    );
+    const heard = yield* listen(connection);
+    yield* sendTurn(connection);
     socket.receive(
       { type: "input_audio_buffer.committed", item_id: "stalled" },
       {
@@ -427,6 +497,9 @@ it.effect("releases later transcripts when an earlier committed turn never compl
         item_id: "stalled",
         delta: "Stalled",
       },
+    );
+    yield* sendTurn(connection);
+    socket.receive(
       { type: "input_audio_buffer.committed", item_id: "next" },
       {
         type: "conversation.item.input_audio_transcription.completed",
@@ -448,6 +521,7 @@ it.effect("releases later transcripts when an earlier committed turn never compl
     yield* TestClock.adjust("1 second");
     expect(yield* Queue.take(heard)).toEqual({ type: "partial", text: "" });
     expect(yield* Queue.take(heard)).toEqual({ type: "committed", text: "Next." });
+    yield* sendTurn(connection);
     socket.receive(
       {
         type: "conversation.item.input_audio_transcription.completed",
@@ -462,6 +536,121 @@ it.effect("releases later transcripts when an earlier committed turn never compl
       },
     );
     expect(yield* Queue.take(heard)).toEqual({ type: "committed", text: "Last." });
+  }),
+);
+
+it.effect.each([
+  ["a completed transcript", { type: "committed", text: "Old." }],
+  ["only a preview", { type: "partial", text: "" }],
+] as const)(
+  "releases later text when the previous commit has %s and no acknowledgment",
+  ([, expected]) =>
+    Effect.gen(function* () {
+      const fake = yield* setup();
+      const stt = yield* StreamingStt.pipe(
+        Effect.provide(OpenAiStreamingStt.layer.pipe(Layer.provide(fake.services))),
+      );
+      const opening = yield* Effect.forkChild(stt.connect());
+      const socket = yield* Queue.take(fake.connections);
+      yield* Queue.take(socket.sent);
+      socket.receive({ type: "session.updated" });
+      const connection = yield* Fiber.join(opening);
+      const heard = yield* listen(connection);
+
+      yield* connection.send(speech());
+      socket.receive({
+        type: "conversation.item.input_audio_transcription.delta",
+        item_id: "unacknowledged",
+        delta: "Old",
+      });
+      expect(yield* Queue.take(heard)).toEqual({ type: "partial", text: "Old" });
+      yield* connection.send(quiet(480));
+      expect((yield* Queue.takeAll(socket.sent)).map(({ type }) => type)).toEqual([
+        "input_audio_buffer.append",
+        "input_audio_buffer.append",
+      ]);
+      yield* connection.send(quiet(20));
+      expect((yield* Queue.takeAll(socket.sent)).at(-1)?.type).toBe("input_audio_buffer.commit");
+      if (expected.type === "committed") {
+        socket.receive({
+          type: "conversation.item.input_audio_transcription.completed",
+          item_id: "unacknowledged",
+          transcript: "Old.",
+        });
+      }
+      yield* sendTurn(connection);
+      socket.receive(
+        { type: "input_audio_buffer.committed", item_id: "next" },
+        {
+          type: "conversation.item.input_audio_transcription.completed",
+          item_id: "next",
+          transcript: "Next.",
+        },
+      );
+      yield* TestClock.adjust("10 seconds");
+      expect(yield* Queue.take(heard)).toEqual(expected);
+      expect(yield* Queue.take(heard)).toEqual({ type: "committed", text: "Next." });
+      yield* connection.send(speech());
+      socket.receive(
+        { type: "input_audio_buffer.committed", item_id: "unacknowledged" },
+        {
+          type: "conversation.item.input_audio_transcription.completed",
+          item_id: "unacknowledged",
+          transcript: "Too late.",
+        },
+        {
+          type: "conversation.item.input_audio_transcription.delta",
+          item_id: "live",
+          delta: "Now",
+        },
+      );
+      expect(yield* Queue.take(heard)).toEqual({ type: "partial", text: "Now" });
+    }),
+);
+
+it.effect.each([
+  ["the expired turn's late acknowledgment", false],
+  ["an acknowledgment for the next turn after the expired turn's acknowledgment is lost", true],
+] as const)("recovers after absorbing %s", ([, wasLost]) =>
+  Effect.gen(function* () {
+    const fake = yield* setup();
+    const stt = yield* StreamingStt.pipe(
+      Effect.provide(OpenAiStreamingStt.layer.pipe(Layer.provide(fake.services))),
+    );
+    const opening = yield* Effect.forkChild(stt.connect());
+    const socket = yield* Queue.take(fake.connections);
+    yield* Queue.take(socket.sent);
+    socket.receive({ type: "session.updated" });
+    const connection = yield* Fiber.join(opening);
+    const heard = yield* listen(connection);
+
+    yield* sendTurn(connection);
+    yield* TestClock.adjust("10 seconds");
+    yield* sendTurn(connection);
+    socket.receive(
+      { type: "conversation.item.input_audio_transcription.delta", item_id: "old", delta: "Old" },
+      { type: "input_audio_buffer.committed", item_id: "old" },
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "old",
+        transcript: "Old.",
+      },
+    );
+    if (wasLost) {
+      yield* TestClock.adjust("10 seconds");
+      yield* sendTurn(connection);
+    }
+    socket.receive(
+      { type: "input_audio_buffer.committed", item_id: "next" },
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "next",
+        transcript: "Next.",
+      },
+    );
+    yield* TestClock.adjust(0);
+    expect(yield* Queue.size(heard)).toBe(1);
+    expect(yield* Queue.take(heard)).toEqual({ type: "committed", text: "Next." });
   }),
 );
 
