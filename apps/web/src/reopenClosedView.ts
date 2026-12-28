@@ -146,7 +146,8 @@ function reopenPanelTab(
       }
       break;
     case "html":
-      panels.openStageHtml(ref, surface);
+    case "diagram":
+      panels.openStageSurface(ref, surface);
       break;
     case "diff":
       if (surface.stageDiff?.path)

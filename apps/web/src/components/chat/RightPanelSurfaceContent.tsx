@@ -31,6 +31,7 @@ import {
   PersistentThreadTerminalPanel,
   type PersistentThreadTerminalPanelProps,
 } from "../PersistentThreadTerminals";
+import { FileSurfaceLoading } from "../files/fileSurfaceChrome";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
@@ -50,6 +51,7 @@ const DiffPanel = lazyPanel(() => import("../DiffPanel"));
 const DevicePanel = lazyPanel(async () => ({
   default: (await import("../device/DevicePanel")).DevicePanel,
 }));
+const StageDiagram = lazyPanel(() => import("./StageDiagram"));
 const FilePreviewPanel = lazyPanel(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 
@@ -239,6 +241,7 @@ function FilePanel(
         ? {
             highlight: surface.highlight,
             highlights: surface.highlights,
+            dimOthers: surface.dimOthers,
             foldedRanges: surface.foldedRanges,
             reveal: surface.reveal,
             treeCollapsed: surface.openedByStage === true,
@@ -306,6 +309,18 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
             }}
           />
         </div>
+      );
+    case "diagram":
+      return (
+        <Suspense fallback={<FileSurfaceLoading />}>
+          <StageDiagram
+            key={surface.id}
+            source={surface.source}
+            highlightNodes={surface.highlightNodes}
+            sketch={surface.sketch}
+            onDraw={() => noteStageViewChange(threadRef)}
+          />
+        </Suspense>
       );
     case "diff":
       return (

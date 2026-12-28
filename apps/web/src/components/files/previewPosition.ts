@@ -3,9 +3,12 @@ import { createContext } from "react";
 /** Names the open workspace file per environment and thread, so viewers outlive remounts. */
 export const PreviewPositionKey = createContext<string | null>(null);
 
-/** The last fold can hand a plain source viewer back to the editor, whose row heights differ. */
+/**
+ * The line a source viewer had at its top. Where either it or the viewer that shows the file next has
+ * folds, or another row height, a scroll offset means nothing.
+ */
 export const foldedSourcePositions = createPositionMemory<
-  { line: number; requestId: number } | undefined
+  { readonly line: number; readonly requestId: number; readonly folded: boolean } | undefined
 >();
 
 export function previewPositionKey(

@@ -2073,6 +2073,7 @@ code {
   --pele-border: color-mix(in srgb, var(--foreground) 28%, transparent);
   --pele-accent: var(--primary);
   --pele-critical: var(--destructive);
+  --pele-focus: var(--warning);
 }
 
 /* Window drag region (frameless titlebar) */

@@ -50,6 +50,7 @@ import {
   Files,
   Globe2,
   MessagesSquare,
+  Network,
   Plus,
   TerminalSquare,
   Volume2Icon,
@@ -672,6 +673,8 @@ function surfaceTitle(
   switch (surface.kind) {
     case "html":
       return surface.title ?? resolve(msg("HTML page"));
+    case "diagram":
+      return surface.title ?? resolve(msg("Diagram"));
     case "diff":
       return surface.stageDiff?.path ?? resolve(msg("Diff"));
     case "files":
@@ -774,6 +777,8 @@ function SurfaceIcon({
       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
     case "html":
       return <Globe2 className="size-3 shrink-0" />;
+    case "diagram":
+      return <Network className="size-3 shrink-0" />;
     case "diff":
       return <FileDiff className="size-3 shrink-0" />;
     case "files":

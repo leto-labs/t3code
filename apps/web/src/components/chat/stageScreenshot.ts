@@ -10,17 +10,71 @@ import {
 const paint =
   `display position inset box-sizing width height min-width min-height max-width max-height
 margin padding border border-radius box-shadow background-color color opacity visibility overflow
-font line-height letter-spacing white-space text-align text-overflow text-decoration text-transform
+font line-height letter-spacing white-space text-align text-anchor text-overflow text-decoration text-transform
 word-break overflow-wrap direction tab-size vertical-align list-style flex flex-direction flex-wrap
 align-items align-self justify-content gap grid-template-columns grid-template-rows grid-column grid-row
-transform transform-origin translate z-index fill stroke stroke-width object-fit`.split(/\s+/);
+transform transform-origin translate z-index fill fill-opacity stroke stroke-width stroke-dasharray
+object-fit`.split(/\s+/);
 
 export function xmlCaptureText(text: string) {
   return text.replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "");
 }
 
-function snapshot(view: Window, root: HTMLElement) {
+/** Text painted through the CSS Highlight API, of which a copy of the elements would have nothing. */
+function highlightedText(view: Window & typeof globalThis) {
+  const highlighted = new Map<Node, { name: string; start: number; end: number }[]>();
+  const add = (text: Node, range: Range, name: string) => {
+    const start = text === range.startContainer ? range.startOffset : 0;
+    const end = text === range.endContainer ? range.endOffset : (text.nodeValue?.length ?? 0);
+    if (start >= end || !range.intersectsNode(text)) return;
+    const parts = highlighted.get(text) ?? [];
+    highlighted.set(text, parts);
+    parts.push({ name, start, end });
+  };
+  for (const [name, highlight] of view.CSS?.highlights ?? []) {
+    for (const range of highlight) {
+      if (!(range instanceof view.Range)) continue;
+      const within = range.commonAncestorContainer;
+      if (within.nodeType === Node.TEXT_NODE) add(within, range, name);
+      const texts = view.document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) add(texts.currentNode, range, name);
+    }
+  }
+  return highlighted;
+}
+
+function snapshot(view: Window & typeof globalThis, root: HTMLElement) {
   const doc = view.document;
+  const highlighted = highlightedText(view);
+  /** Adds an element's text to its copy, with what is highlighted in it as elements of their own. */
+  function copyText(text: Node, element: Element, clone: Element) {
+    const value = text.nodeValue ?? "";
+    const parts = highlighted.get(text) ?? [];
+    const cuts = [
+      ...new Set([0, ...parts.flatMap(({ start, end }) => [start, end]), value.length]),
+    ].sort((a, b) => a - b);
+    for (const [index, start] of cuts.entries()) {
+      let copied: Node = doc.createTextNode(xmlCaptureText(value.slice(start, cuts[index + 1])));
+      if (start === value.length) break;
+      // The browser paints a highlight once, also where its ranges overlap.
+      const names = parts.flatMap((part) =>
+        start >= part.start && start < part.end ? part.name : [],
+      );
+      for (const name of new Set(names)) {
+        const style = view.getComputedStyle(element, `::highlight(${view.CSS.escape(name)})`);
+        if (!style.backgroundColor) continue;
+        const painted = doc.createElement("span");
+        painted.setAttribute(
+          "style",
+          // Not the color, which an engine reports as inherited: the text keeps that of its token.
+          `background-color:${style.backgroundColor};text-decoration:${style.textDecoration}`,
+        );
+        painted.append(copied);
+        copied = painted;
+      }
+      clone.append(copied);
+    }
+  }
   let nodes = 0;
   let omittedFrames = 0;
   function copy(node: Element): Element | null {
@@ -66,7 +120,7 @@ function snapshot(view: Window, root: HTMLElement) {
     }
     if (placeholder) return clone;
     for (const child of (node.shadowRoot ?? node).childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) clone.append(xmlCaptureText(child.textContent ?? ""));
+      if (child.nodeType === Node.TEXT_NODE) copyText(child, node, clone);
       else if (child.nodeType === Node.ELEMENT_NODE) {
         const part = copy(child as Element);
         if (!part) continue;
@@ -90,7 +144,7 @@ function snapshot(view: Window, root: HTMLElement) {
 }
 
 async function browserCapture(
-  view: Window,
+  view: Window & typeof globalThis,
   root: HTMLElement,
   width: number,
   height: number,
@@ -152,7 +206,13 @@ export async function captureStage(
   const native = view === window && view.desktopBridge?.captureStage;
   const result = native
     ? { screenshot: await native({ x, y, width, height }), omittedFrames: 0 }
-    : await browserCapture(view, pane ?? doc.body, width, height, signal);
+    : await browserCapture(
+        view as Window & typeof globalThis,
+        pane ?? doc.body,
+        width,
+        height,
+        signal,
+      );
   if (
     !result?.screenshot ||
     signal.aborted ||

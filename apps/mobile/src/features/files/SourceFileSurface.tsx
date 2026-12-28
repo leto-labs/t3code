@@ -1,5 +1,5 @@
-import { foldedStageLines } from "@t3tools/client-runtime/stage";
-import type { StageLineRange } from "@t3tools/contracts/stage";
+import { stageQuoteOnLine } from "@t3tools/client-runtime/stage";
+import { mergeStageFolds, type StageLineRange, type StageMark } from "@t3tools/contracts/stage";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useGT } from "gt-react-native";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -19,6 +19,7 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { WebView } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { LoadingStrip } from "../../components/ui/LoadingStrip";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
@@ -43,6 +44,9 @@ import { SourceText } from "@t3tools/mobile-source-text";
 
 import {
   boundedSelectableSourceTokens,
+  foldedSourceLines,
+  type MarkedSourceToken,
+  quotedSourceTokens,
   prepareSourceFileDocument,
   selectableSourceHtml,
 } from "./source-file-document";
@@ -55,6 +59,10 @@ interface SourceFileSurfaceProps {
   readonly onExpandFold?: ((line: number) => void) | undefined;
   readonly foldedRanges?: readonly StageLineRange[] | undefined;
   readonly initialLine?: number | null;
+  /** What the Stage marks. Its quotes are painted in the rows of `selectedRowIds`. */
+  readonly marks?: readonly StageMark[] | undefined;
+  /** Fades the rows that are not in `selectedRowIds`, if any are. */
+  readonly dimOthers?: boolean | undefined;
   readonly headerInsetTop?: number;
   readonly selectable?: boolean;
   /** The rows to mark, none if it is empty. Without it, the initial line. */
@@ -72,8 +80,11 @@ const HighlightedSourceLine = function HighlightedSourceLine(props: {
   readonly codeSurface: ResolvedMobileCodeSurface;
   readonly index: number;
   readonly line: string;
-  readonly tokens: ReadonlyArray<HighlightedToken> | null;
+  readonly tokens: ReadonlyArray<HighlightedToken | MarkedSourceToken> | null;
   readonly highlighted: boolean;
+  /** Only quoted tokens are marked, not the whole line. */
+  readonly quotes: boolean;
+  readonly dimmed: boolean;
   readonly wordBreak: boolean;
   readonly onPress?: () => void;
   readonly onLongPress?: () => void;
@@ -82,7 +93,11 @@ const HighlightedSourceLine = function HighlightedSourceLine(props: {
   const selectable = props.onPress === undefined && props.onLongPress === undefined;
   const row = (
     <View
-      className={cn("flex-row", props.highlighted && "bg-primary/10")}
+      className={cn(
+        "flex-row",
+        props.highlighted && (props.quotes ? "bg-primary/5" : "bg-primary/20"),
+        props.dimmed && "opacity-40",
+      )}
       style={{ minHeight: props.codeSurface.rowHeight }}
     >
       <NativeText
@@ -129,6 +144,7 @@ const HighlightedSourceLine = function HighlightedSourceLine(props: {
                     selectionColorClassName={
                       Platform.OS === "android" ? "accent-focus/32" : undefined
                     }
+                    className={"quoted" in token && token.quoted ? "bg-primary/40" : undefined}
                     style={{
                       color: token.color ?? undefined,
                       fontWeight,
@@ -303,13 +319,15 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
     setExpanded([]);
   }
   const folded = props.foldedRanges?.length
-    ? foldedStageLines(
-        lines.length,
-        props.foldedRanges.filter((range) => !expanded.includes(range.startLine)),
+    ? foldedSourceLines(
+        lines,
+        mergeStageFolds(props.foldedRanges).filter((range) => !expanded.includes(range.startLine)),
       )
     : null;
   const targetIndex =
-    sourceTarget === null ? null : folded ? folded.rowAt(sourceTarget + 1) : sourceTarget;
+    sourceTarget === null || !folded
+      ? sourceTarget
+      : Math.min(folded.rowAt(sourceTarget + 1), folded.count - 1);
   const selectableTokens = props.selectable ? boundedSelectableSourceTokens(tokens) : null;
   const listRef = useRef<LegendListRef>(null);
   const { isPullRefreshing, handlePullToRefresh } = useSourceFileRefresh(props.onRefresh);
@@ -335,7 +353,7 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Opening another file at the same line index scrolls the remounted list to it.
   }, [props.path, sourceTarget, usesLineList]);
 
-  const { onPressLine, selectedRowIds } = props;
+  const { onPressLine, selectedRowIds, marks, dimOthers } = props;
   const selectedRowIdSet = new Set(selectedRowIds ?? []);
   const hasSelection = selectedRowIdSet.size > 0;
   const renderLine = ({ item, index: row }: { item: string; index: number }) => {
@@ -346,25 +364,38 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
       return (
         <Pressable
           accessibilityRole="button"
-          className="bg-muted px-3"
+          className="flex-row items-center bg-primary/10"
           style={{ height: codeSurface.rowHeight }}
           onPress={() => {
             setExpanded((current) => [...current, fold.startLine]);
             props.onExpandFold?.(fold.startLine);
           }}
         >
-          <Text className="text-center text-xs text-foreground-muted">{gt`Expand folded lines (${{ count }})`}</Text>
+          <View
+            className="h-full items-end justify-center border-l-2 border-primary bg-primary/20 pr-3"
+            style={{ width: codeSurface.gutterWidth }}
+          >
+            <SymbolView name="chevron.right" size={10} tintColorClassName="accent-foreground" />
+          </View>
+          <Text className="px-2 text-xs text-foreground-muted">{gt`Expand folded lines (${{ count }})`}</Text>
         </Pressable>
       );
     }
     const rowId = nativeSourceRowId(index);
+    const line = index + 1;
+    const held = marks?.filter((mark) => mark.startLine <= line && mark.endLine >= line) ?? [];
+    const quotes = held.flatMap((mark) => stageQuoteOnLine(mark, line, item) ?? []);
+    const highlighted = selectedRowIds ? selectedRowIdSet.has(rowId) : index === sourceTarget;
+    const lineTokens = tokens?.[index] ?? null;
     return (
       <HighlightedSourceLine
         codeSurface={codeSurface}
         index={index}
         line={item}
-        tokens={tokens?.[index] ?? null}
-        highlighted={selectedRowIds ? selectedRowIdSet.has(rowId) : index === sourceTarget}
+        tokens={quotes.length > 0 ? quotedSourceTokens(item, lineTokens, quotes) : lineTokens}
+        highlighted={highlighted}
+        quotes={quotes.length > 0 && quotes.length === held.length}
+        dimmed={dimOthers === true && hasSelection && !highlighted}
         wordBreak={codeWordBreak}
         onPress={onPressLine ? () => onPressLine({ rowId, gesture: "tap" }) : undefined}
         onLongPress={onPressLine ? () => onPressLine({ rowId, gesture: "longPress" }) : undefined}
@@ -466,7 +497,16 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
       }
       maintainVisibleContentPosition
       keyExtractor={(_line, index) => String(folded?.lineAt(index) ?? index + 1)}
-      extraData={{ tokens, targetIndex, codeSurface, codeWordBreak, selectedRowIds, onPressLine }}
+      extraData={{
+        tokens,
+        targetIndex,
+        codeSurface,
+        codeWordBreak,
+        selectedRowIds,
+        marks,
+        dimOthers,
+        onPressLine,
+      }}
       estimatedItemSize={codeSurface.rowHeight}
       getFixedItemSize={codeWordBreak ? undefined : () => codeSurface.rowHeight}
       drawDistance={codeSurface.rowHeight * 40}
@@ -525,11 +565,16 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
 export function SourceFileSurface(props: SourceFileSurfaceProps) {
   const NativeView = resolveNativeReviewDiffView();
   const { codeWordBreak } = useAppearanceCodeSurface();
-  // Keep the list and its visible row anchor when the last fold opens.
-  const [usedFolds, setUsedFolds] = useState(false);
-  if (props.foldedRanges?.length && !usedFolds) setUsedFolds(true);
+  // The native view neither folds, fades rows nor marks part of one. The list stays once it was
+  // needed, and with it the row the reader is at, also after the last fold opens.
+  const needsList =
+    !!props.foldedRanges?.length ||
+    props.dimOthers === true ||
+    props.marks?.some(({ text }) => text !== undefined) === true;
+  const [usedList, setUsedList] = useState(false);
+  if (needsList && !usedList) setUsedList(true);
   const surface =
-    NativeView && !codeWordBreak && !props.selectable && !usedFolds ? (
+    NativeView && !codeWordBreak && !props.selectable && !usedList ? (
       <NativeSourceFileSurface {...props} NativeView={NativeView} />
     ) : (
       <JavaScriptSourceFileSurface {...props} />

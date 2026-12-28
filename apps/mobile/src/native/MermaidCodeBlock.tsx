@@ -1,3 +1,4 @@
+import { stageDiagramEdges, type StageDiagramEdge } from "@t3tools/client-runtime/stage/diagram";
 import * as Hash from "effect/Hash";
 import { File, Paths } from "expo-file-system";
 import * as Haptics from "expo-haptics";
@@ -21,6 +22,8 @@ type Diagram =
       readonly svg: string;
       readonly width: number;
       readonly height: number;
+      /** What its edges join, for a highlight on the Stage. */
+      readonly edges: () => readonly StageDiagramEdge[];
     }
   | { readonly status: "error"; readonly reason: "load" }
   | { readonly status: "error"; readonly reason: "render"; readonly message: string | null };
@@ -34,7 +37,7 @@ const typeLoads = new Map<DiagramType, Promise<boolean>>();
 const diagramLoads = new Map<string, Promise<Diagram>>();
 const DIAGRAM_CACHE_LIMIT = 64;
 
-function loadDiagram(source: string): Promise<Diagram> {
+export function loadDiagram(source: string): Promise<Diagram> {
   let load = diagramLoads.get(source);
   if (!load) {
     if (diagramLoads.size >= DIAGRAM_CACHE_LIMIT) {
@@ -86,7 +89,14 @@ async function renderDiagram(source: string): Promise<Diagram> {
       // Keep the author's direction; a wide diagram scales down to fit instead of turning vertical.
       autoDirection: false,
     });
-    return { status: "ready", svg, width, height };
+    let edges: readonly StageDiagramEdge[] | undefined;
+    return {
+      status: "ready",
+      svg,
+      width,
+      height,
+      edges: () => (edges ??= stageDiagramEdges(pele.parse(source))),
+    };
   } catch (error) {
     return {
       status: "error",
@@ -130,6 +140,25 @@ function RenderedMermaidBlock(props: MermaidCodeBlockProps) {
   return <MermaidBlock {...props} diagram={use(loadDiagram(props.code.trim()))} />;
 }
 
+/** Pele's colors from the app's. */
+export const diagramColors = (theme: {
+  readonly background: string;
+  readonly foreground: string;
+  readonly accent: string;
+  readonly monoFontFamily: string;
+}) => ({
+  "--pele-bg": theme.background,
+  "--pele-fg": theme.foreground,
+  "--pele-muted": themeColorWithAlpha(theme.foreground, 0.65),
+  "--pele-line": themeColorWithAlpha(theme.foreground, 0.55),
+  "--pele-surface": themeColorWithAlpha(theme.foreground, 0.06),
+  "--pele-surface-alt": themeColorWithAlpha(theme.foreground, 0.12),
+  "--pele-border": themeColorWithAlpha(theme.foreground, 0.28),
+  "--pele-accent": theme.accent,
+  "--pele-font": DIAGRAM_FONT,
+  "--pele-font-mono": theme.monoFontFamily,
+});
+
 function MermaidBlock(props: MermaidCodeBlockProps & { readonly diagram: Diagram | null }) {
   const { code, textStyle, diagram } = props;
   const gt = useGT();
@@ -146,18 +175,15 @@ function MermaidBlock(props: MermaidCodeBlockProps & { readonly diagram: Diagram
         : (diagram.message ?? gt`The diagram could not be rendered.`);
   const svg =
     diagram?.status === "ready"
-      ? mermaidSvgForNative(diagram.svg, {
-          "--pele-bg": textStyle.codeBlockBackgroundColor,
-          "--pele-fg": textStyle.color,
-          "--pele-muted": themeColorWithAlpha(textStyle.color, 0.65),
-          "--pele-line": themeColorWithAlpha(textStyle.color, 0.55),
-          "--pele-surface": themeColorWithAlpha(textStyle.color, 0.06),
-          "--pele-surface-alt": themeColorWithAlpha(textStyle.color, 0.12),
-          "--pele-border": themeColorWithAlpha(textStyle.color, 0.28),
-          "--pele-accent": textStyle.linkColor,
-          "--pele-font": DIAGRAM_FONT,
-          "--pele-font-mono": textStyle.monoFontFamily,
-        })
+      ? mermaidSvgForNative(
+          diagram.svg,
+          diagramColors({
+            background: textStyle.codeBlockBackgroundColor,
+            foreground: textStyle.color,
+            accent: textStyle.linkColor,
+            monoFontFamily: textStyle.monoFontFamily,
+          }),
+        )
       : null;
   const exportXml =
     expansion?.status === "exporting" && svg

@@ -4,8 +4,8 @@ import {
   expandStageFold,
   focusedStagePane,
   focusStageItem,
+  loadedStageFile,
   matchesStageArrangement,
-  stageFileRanges,
 } from "@t3tools/client-runtime/stage";
 import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -28,6 +28,7 @@ import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
 import { prepareSourceFileDocument } from "../files/source-file-document";
 import { StageReview } from "../review/ReviewSheet";
 import { HtmlRenderWebView } from "./HtmlRenderWebView";
+import { StageDiagram } from "./StageDiagram";
 
 export const environment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
 
@@ -54,16 +55,15 @@ function StageFile({
   if (!file.data)
     return <StageNotice label={file.isPending ? gt`Loading file…` : gt`File unavailable`} />;
   const { highlight, reveal } = item;
-  const ranges = stageFileRanges(item);
-  const lines = ranges.length > 0 ? prepareSourceFileDocument(file.data.contents).lines.length : 0;
-  const selectedRowIds = ranges.flatMap(({ startLine, endLine }) => {
-    const first = Math.min(startLine, lines);
-    const last = Math.min(endLine, lines);
-    return Array.from({ length: Math.max(0, last - first + 1) }, (_, index) =>
-      nativeSourceRowId(first + index - 1),
-    );
+  const { marks, line, missing } = loadedStageFile(item, {
+    lines: prepareSourceFileDocument(file.data.contents).lines,
+    truncated: file.data.truncated,
   });
-  const initialLine = reveal?.line ?? highlight?.startLine ?? null;
+  const selectedRowIds = marks.flatMap(({ startLine, endLine }) =>
+    Array.from({ length: endLine - startLine + 1 }, (_, index) =>
+      nativeSourceRowId(startLine + index - 1),
+    ),
+  );
   return (
     <View className="flex-1">
       {highlight?.label ? (
@@ -74,14 +74,21 @@ function StageFile({
           {highlight.label}
         </Text>
       ) : null}
+      {missing ? (
+        <Text className="border-b border-border px-4 py-2 text-sm text-foreground-muted">
+          {gt`This file is too large to load whole, and highlighted lines are past the part shown.`}
+        </Text>
+      ) : null}
       <SourceFileSurface
-        key={`${item.path}:${initialLine ?? 0}:${reveal?.requestId ?? 0}`}
+        key={`${item.path}:${line ?? 0}:${reveal?.requestId ?? 0}`}
         foldedRanges={item.foldedRanges}
         onExpandFold={onExpandFold}
         path={item.path}
         contents={file.data.contents}
-        initialLine={initialLine}
+        initialLine={line}
         selectedRowIds={selectedRowIds}
+        marks={marks}
+        dimOthers={item.dimOthers}
         embedded
       />
     </View>
@@ -195,7 +202,9 @@ export function ThreadStage({
       ? (entry.path ?? gt`Diff`)
       : entry.kind === "html"
         ? (entry.title ?? gt`HTML page`)
-        : (entry.title ?? entry.path);
+        : entry.kind === "diagram"
+          ? (entry.title ?? gt`Diagram`)
+          : (entry.title ?? entry.path);
 
   return (
     <>
@@ -255,6 +264,8 @@ export function ThreadStage({
               />
             ) : item.kind === "html" ? (
               <StageHtml key={item.id} threadRef={threadRef} item={item} />
+            ) : item.kind === "diagram" ? (
+              <StageDiagram key={item.id} item={item} />
             ) : (
               <StageReview key={item.id} threadRef={threadRef} item={item} />
             )}

@@ -1,9 +1,12 @@
 import {
+  useContext,
   useEffect,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type Ref,
 } from "react";
+import { ChevronRightIcon } from "lucide-react";
 import { readFilePreviewSize } from "@t3tools/client-runtime/file-preview";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
@@ -13,6 +16,7 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { Spinner } from "~/components/ui/spinner";
 import { Button } from "~/components/ui/button";
 import { Toggle } from "~/components/ui/toggle";
+import { StageCodeLineHeight } from "~/components/diffs/stageCodeMetrics";
 import diffThemeCss from "~/lib/diffTheme.css?inline";
 import fileLinkRevealCss from "./fileLinkReveal.css?inline";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
@@ -70,6 +74,40 @@ export function FileSurfaceAction(props: {
       }
       label={props.label}
     />
+  );
+}
+
+/** A fold's row where the source viewer does not draw it: a marker and a chevron, then the count. */
+export function SourceFoldRow({
+  count,
+  gutterWidth,
+  onExpand,
+  ...props
+}: {
+  readonly count: number;
+  readonly gutterWidth: number | string;
+  readonly onExpand: () => void;
+  readonly ref?: Ref<HTMLButtonElement>;
+  readonly "data-preview-row"?: number;
+}) {
+  const gt = useGT();
+  const lineHeight = useContext(StageCodeLineHeight);
+  return (
+    <button
+      {...props}
+      type="button"
+      style={{ minHeight: lineHeight, lineHeight: `${lineHeight}px` }}
+      className="group sticky left-0 flex w-full cursor-pointer items-stretch bg-primary/10 text-(length:--diffs-font-size,13px) text-muted-foreground select-none hover:text-foreground"
+      onClick={onExpand}
+    >
+      <span
+        className="flex shrink-0 items-center justify-end border-l-3 border-primary bg-primary/20 px-1 text-foreground"
+        style={{ width: gutterWidth }}
+      >
+        <ChevronRightIcon className="size-[1.1em] group-hover:rotate-90" />
+      </span>
+      <span className="truncate px-3 font-sans">{gt`Expand folded lines (${{ count }})`}</span>
+    </button>
   );
 }
 

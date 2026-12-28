@@ -39,3 +39,25 @@ diffs-container {
   ) !important;
   color: var(--diffs-selection-number-fg) !important;
 }
+
+/* Only part of this line is marked, and ::highlight paints that part. */
+[data-file-link-reveal="text"][data-line] {
+  --diffs-line-bg: color-mix(
+    in lab,
+    var(--diffs-computed-diff-line-bg) 93%,
+    var(--diffs-bg-selection-override, var(--diffs-selection-base))
+  ) !important;
+}
+
+::highlight(t3-stage-quote) {
+  background-color: color-mix(
+    in srgb,
+    var(--diffs-bg-selection-override, var(--diffs-selection-base)) 45%,
+    transparent
+  );
+  text-decoration: underline 2px var(--diffs-bg-selection-override, var(--diffs-selection-base));
+}
+
+:host([data-stage-dim]) :is([data-line], [data-column-number]):not([data-file-link-reveal]) {
+  opacity: 0.4;
+}

@@ -288,6 +288,14 @@ it.effect("shows a client each change before the call that made it returns", () 
       panes: [],
       sidebarVisible: true,
     });
+    yield* renders("t3_stage_show", { kind: "diagram", source: "flowchart LR\n A --> B" });
+    expect(yield* renders("t3_stage_show", { kind: "diagram", highlightNodes: ["B"] })).toEqual({
+      layout: "split",
+      activePane: 1,
+      rows: 1,
+      panes: [{ pane: 1, active: "diagram", items: ["diagram"] }],
+      sidebarVisible: true,
+    });
     yield* renders("t3_stage_close", { all: true });
     // Nothing is on the Stage, and the sidebar is as open as it was.
     expect(yield* call("t3_stage_read")).toMatchObject({ panes: [], sidebarVisible: true });
@@ -389,7 +397,21 @@ it.effect("tells the agent what each part of t3_stage_show is for", () =>
       readonly properties: Record<string, { readonly description?: string }>;
     };
     expect(properties["artifactId"]?.description).toContain("attachmentId from html_render");
-    for (const name of ["path", "startLine", "label", "turnId", "pane", "rows", "layout"])
+    for (const name of [
+      "path",
+      "startLine",
+      "text",
+      "dimOthers",
+      "label",
+      "turnId",
+      "source",
+      "highlightNodes",
+      "sketch",
+      "title",
+      "pane",
+      "rows",
+      "layout",
+    ])
       expect(properties[name]?.description, name).toBeDefined();
   }).pipe(Effect.provide(layer)),
 );
@@ -402,6 +424,9 @@ it.effect("says what was wrong with a call and leaves the Stage alone", () =>
       ["t3_chat_navigate", { direction: "up" }, "No active client"],
       ["t3_stage_show", { kind: "file" }, "needs a `path`"],
       ["t3_stage_show", { kind: "html" }, "needs the `artifactId`"],
+      ["t3_stage_show", { kind: "diagram", highlightNodes: ["A"] }, "needs `source`"],
+      ["t3_stage_show", { kind: "file", path: "a.ts", text: "x" }, "not a readable file"],
+      ["t3_stage_show", { kind: "file", path: "a.ts", highlights: [{}] }, "`startLine` or `text`"],
       ["t3_stage_show", { kind: "html", artifactId: "another-page" }, "made in this thread"],
       ["t3_stage_layout", { layout: "stage" }, "with something open"],
       [

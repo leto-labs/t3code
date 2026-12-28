@@ -3,6 +3,7 @@ import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile"
 import { ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
+import { stageItemId } from "@t3tools/contracts/stage";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -62,6 +63,8 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
   switch (surface.kind) {
     case "html":
       return typeof surface.artifactId === "string" && surface.id === `html:${surface.artifactId}`;
+    case "diagram":
+      return typeof surface.source === "string" && surface.id === stageItemId(surface);
     case "diff":
       return (
         surface.id === "diff" ||

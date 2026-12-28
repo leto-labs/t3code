@@ -5,6 +5,8 @@ import {
   StageAlignment,
   StageActionResult,
   StageCaptureTarget,
+  StageDiagramNodes,
+  StageDiagramSource,
   StageDirection,
   StageMessageId,
   StageScrollPages,
@@ -14,6 +16,7 @@ import {
   StageLayout,
   StagePaneIndex,
   StagePath,
+  StageQuote,
   StageRows,
   StageWeights,
   StageSidebarRequest,
@@ -74,9 +77,9 @@ const StageSummary = Schema.Struct({
 const StageShowTool = Tool.make("t3_stage_show", {
   ...shared,
   description:
-    "Show the user a file, the diff, or an html_render page on the Stage beside the chat, at once. Use it when they ask to see something or when pointing at code helps. What is already open is updated, not opened twice.",
+    "Show the user a file, the diff, an html_render page, or a Mermaid diagram on the Stage beside the chat, at once. Use it when they ask to see something or when pointing at code helps. What is already open is updated, not opened twice.",
   parameters: Schema.Struct({
-    kind: Schema.Literals(["file", "diff", "html"]),
+    kind: Schema.Literals(["file", "diff", "html", "diagram"]),
     path: Schema.optional(
       StagePath.annotate({
         description: "From the workspace root. Required for file. For diff, shows only that file.",
@@ -84,10 +87,25 @@ const StageShowTool = Tool.make("t3_stage_show", {
     ),
     startLine: Schema.optional(PositiveInt.annotate({ description: "file: highlight from here." })),
     endLine: Schema.optional(PositiveInt),
+    text: Schema.optional(
+      StageQuote.annotate({
+        description:
+          "file: highlight just this exact code, not whole lines. Lines are then only needed if it is there more than once.",
+      }),
+    ),
     highlights: Schema.optional(
-      Schema.Array(Schema.Struct({ startLine: PositiveInt, endLine: Schema.optional(PositiveInt) }))
+      Schema.Array(
+        Schema.Struct({
+          startLine: Schema.optional(PositiveInt),
+          endLine: Schema.optional(PositiveInt),
+          text: Schema.optional(StageQuote),
+        }),
+      )
         .check(Schema.isMaxLength(STAGE_MAX_HIGHLIGHTS))
-        .annotate({ description: "file: several separate ranges to highlight." }),
+        .annotate({ description: "file: several separate highlights, by lines, text or both." }),
+    ),
+    dimOthers: Schema.optional(
+      Schema.Boolean.annotate({ description: "file: fade the lines without a highlight." }),
     ),
     foldedRanges: Schema.optional(
       StageFoldedRanges.annotate({
@@ -116,7 +134,24 @@ const StageShowTool = Tool.make("t3_stage_show", {
     artifactId: Schema.optional(
       StageArtifactId.pipe(described("html: this thread's attachmentId from html_render.")),
     ),
-    title: Schema.optional(StageText),
+    source: Schema.optional(
+      StageDiagramSource.pipe(
+        described("diagram: Mermaid. Leave it out to change only the highlight of an open one."),
+      ),
+    ),
+    highlightNodes: Schema.optional(
+      StageDiagramNodes.pipe(
+        described(
+          "diagram: node ids to light up, such as A in `A[Start]`. The rest fades. [] clears. Draw once, then walk through it with this.",
+        ),
+      ),
+    ),
+    sketch: Schema.optional(
+      Schema.Boolean.annotate({ description: "diagram: hand-drawn look. Default true." }),
+    ),
+    title: Schema.optional(
+      StageText.pipe(described("A diagram's also names it: the same title updates that one.")),
+    ),
     pane: Schema.optional(
       Schema.Literals(["active", "new", ...StagePaneIndex.literals]).annotate({
         description: '"active", "new", or a number. "new" splits, up to 16.',

@@ -19,9 +19,13 @@ export const STAGE_MAX_COLUMNS = 4;
 export const STAGE_MAX_PANE_ITEMS = 12;
 /** Ranges one file can have marked. */
 export const STAGE_MAX_HIGHLIGHTS = 20;
+/** Mermaid source. A diagram past this is too dense to read in a pane. */
+const STAGE_DIAGRAM_MAX_SOURCE = 8_000;
+const STAGE_DIAGRAM_MAX_HIGHLIGHT_NODES = 40;
 export const STAGE_CHAT_WIDTH_PCT = { min: 20, max: 80, multiplePanes: 35 } as const;
 const STAGE_PATH_MAX_LENGTH = 4096;
 const STAGE_LABEL_MAX_LENGTH = 200;
+const STAGE_QUOTE_MAX_LENGTH = 1_000;
 /** As for thread and message ids in citations. A run id holds its thread's. */
 const STAGE_TURN_ID_MAX_LENGTH = 4_096;
 
@@ -98,9 +102,41 @@ export const StageFoldedRanges = Schema.Array(StageLineRange).check(
   Schema.isMaxLength(STAGE_MAX_HIGHLIGHTS),
 );
 
-export const StageHighlight = Schema.Struct({
+/**
+ * Folds from the top down, with those that overlap or touch made one. With no line between them they
+ * are one row, so everything that stores, draws or opens a fold has to see one, under its first line.
+ */
+export const mergeStageFolds = (folds: readonly StageLineRange[]): readonly StageLineRange[] => {
+  const merged: Array<StageLineRange> = [];
+  // Not `toSorted`, which Hermes lacks.
+  for (const { startLine, endLine } of [...folds].sort((a, b) => a.startLine - b.startLine)) {
+    const last = merged.at(-1);
+    if (last === undefined || startLine > last.endLine + 1) merged.push({ startLine, endLine });
+    else if (endLine > last.endLine) merged[merged.length - 1] = { ...last, endLine };
+  }
+  return merged;
+};
+
+/** Code as it stands in a file, down to its spaces. */
+export const StageQuote = Schema.NonEmptyString.check(Schema.isMaxLength(STAGE_QUOTE_MAX_LENGTH));
+
+/**
+ * What a file has marked: whole lines, or with `text` only that part of them. Then the server has
+ * set the columns too: they count UTF-16 code units from 1, `startColumn` on the first line and
+ * `endColumn`, which is the one after the text, on the last. A client that cannot paint part of a
+ * line, or no longer finds the text there, marks the lines.
+ */
+export const StageMark = Schema.Struct({
   startLine: PositiveInt,
   endLine: PositiveInt,
+  text: Schema.optional(StageQuote),
+  startColumn: Schema.optional(PositiveInt),
+  endColumn: Schema.optional(PositiveInt),
+}).check(isLineRange);
+export type StageMark = typeof StageMark.Type;
+
+export const StageHighlight = Schema.Struct({
+  ...StageMark.fields,
   label: Schema.optional(StageText),
 }).check(isLineRange);
 export type StageHighlight = typeof StageHighlight.Type;
@@ -124,12 +160,14 @@ export const StageFileItem = Schema.Struct({
   id: StageItemId,
   kind: Schema.Literal("file"),
   path: StagePath,
-  /** The first marked range, with the label of them all. */
+  /** The first mark, with the label of them all. */
   highlight: Schema.optional(StageHighlight),
-  /** Every marked range from the top down, `highlight` included, once there is more than one. */
+  /** Every mark from the top down, `highlight` included, once there is more than one. */
   highlights: Schema.optional(
-    Schema.Array(StageLineRange).check(Schema.isMaxLength(STAGE_MAX_HIGHLIGHTS)),
+    Schema.Array(StageMark).check(Schema.isMaxLength(STAGE_MAX_HIGHLIGHTS)),
   ),
+  /** Fades the lines that hold no mark. */
+  dimOthers: Schema.optional(Schema.Boolean),
   foldedRanges: Schema.optional(StageFoldedRanges),
   /** Without it, a highlight scrolls to its first line. */
   reveal: Schema.optional(StageReveal),
@@ -151,7 +189,32 @@ export const StageHtmlItem = Schema.Struct({
   title: Schema.optional(StageText),
 });
 
-export const StageItem = Schema.Union([StageFileItem, StageDiffItem, StageHtmlItem]);
+export const StageDiagramSource = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(STAGE_DIAGRAM_MAX_SOURCE),
+);
+export const StageDiagramNodes = Schema.Array(StageText).check(
+  Schema.isMaxLength(STAGE_DIAGRAM_MAX_HIGHLIGHT_NODES),
+);
+export const StageDiagramItem = Schema.Struct({
+  id: StageItemId,
+  kind: Schema.Literal("diagram"),
+  /** Mermaid. */
+  source: StageDiagramSource,
+  /** Also what tells diagrams apart, so another source under the same title redraws this one. */
+  title: Schema.optional(StageText),
+  /** Node ids from `source`. The rest fades, unless none of them is drawn. */
+  highlightNodes: Schema.optional(StageDiagramNodes),
+  /** Drawn as if by hand, where the client can. True without it. */
+  sketch: Schema.optional(Schema.Boolean),
+});
+export type StageDiagramItem = typeof StageDiagramItem.Type;
+
+export const StageItem = Schema.Union([
+  StageFileItem,
+  StageDiffItem,
+  StageHtmlItem,
+  StageDiagramItem,
+]);
 export type StageItem = typeof StageItem.Type;
 
 /** The id of what an item shows. The Stage has each one open at most once. */
@@ -159,7 +222,8 @@ export const stageItemId = (
   item:
     | { readonly kind: "file"; readonly path: string }
     | { readonly kind: "diff"; readonly path?: string | undefined }
-    | { readonly kind: "html"; readonly artifactId: string },
+    | { readonly kind: "html"; readonly artifactId: string }
+    | { readonly kind: "diagram"; readonly title?: string | undefined },
 ): string => {
   switch (item.kind) {
     case "file":
@@ -168,6 +232,8 @@ export const stageItemId = (
       return item.path === undefined ? "diff" : `diff:${item.path}`;
     case "html":
       return `html:${item.artifactId}`;
+    case "diagram":
+      return item.title === undefined ? "diagram" : `diagram:${item.title}`;
   }
 };
 
@@ -280,7 +346,7 @@ export const StagePaneViewport = Schema.Struct({
   ),
   foldedRanges: Schema.optional(StageFoldedRanges),
   frameHeightPx: Schema.optional(StagePixels),
-  /** Whether an HTML page has finished loading. */
+  /** Whether an HTML page has finished loading, or a diagram is drawn. */
   loaded: Schema.optional(Schema.Boolean),
 });
 export type StagePaneViewport = typeof StagePaneViewport.Type;

@@ -53,6 +53,7 @@ function toStageItem(surface: RightPanelSurface): StageItem | undefined {
         path: surface.relativePath,
         ...(highlight ? { highlight } : {}),
         ...(surface.highlights ? { highlights: surface.highlights } : {}),
+        ...(surface.dimOthers ? { dimOthers: true } : {}),
         ...(surface.foldedRanges ? { foldedRanges: surface.foldedRanges } : {}),
         ...(surface.reveal ? { reveal: surface.reveal } : {}),
         ...(surface.title ? { title: surface.title } : {}),
@@ -69,6 +70,8 @@ function toStageItem(surface: RightPanelSurface): StageItem | undefined {
         artifactId: surface.artifactId,
         ...(surface.title ? { title: surface.title } : {}),
       };
+    case "diagram":
+      return surface;
   }
 }
 
@@ -141,7 +144,7 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
       const items = pane.items.flatMap((item) => {
         if (
           !byId.has(item.id) ||
-          (item.kind !== "html" && item.path !== undefined && !isStageWorkspacePath(item.path))
+          ("path" in item && item.path !== undefined && !isStageWorkspacePath(item.path))
         )
           return [];
         const updated = replacements.get(item.id) ?? item;

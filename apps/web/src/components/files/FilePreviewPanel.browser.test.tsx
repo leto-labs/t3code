@@ -1,3 +1,4 @@
+import { StagePaneSplit } from "../chat/StagePaneSplit";
 import { captureStage } from "../chat/stageScreenshot";
 import { measureStageViewport } from "../chat/stageViewport";
 import * as stageState from "../../state/stage";
@@ -9,7 +10,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
 import appCss from "~/index.css?inline";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
@@ -295,6 +296,7 @@ function filePreview(
       reportStageSelection={reportStageSelection}
       highlight={stage.highlight}
       highlights={stage.highlights}
+      dimOthers={stage.dimOthers}
       foldedRanges={stage.foldedRanges}
       reveal={stage.reveal}
       compact={stage.compact ?? false}
@@ -326,6 +328,10 @@ function deepActiveElement() {
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
   return active;
 }
+
+/** What is painted as quoted code, in the order of the file. */
+const quotedText = () =>
+  [...(CSS.highlights.get("t3-stage-quote") ?? [])].map((range) => (range as Range).toString());
 
 describe("source file focus", () => {
   it("hands panel focus to the file's editor, which owns mod+f", async () => {
@@ -698,7 +704,8 @@ describe("source file scroll", () => {
         foldedRanges,
       }),
     );
-    expect(screen.container.querySelector('[data-source-line="25"]')).toBeNull();
+    const viewer = screen.container.querySelector("diffs-container")!.shadowRoot!;
+    expect(viewer.querySelector('[data-line="25"]')).toBeNull();
     const signal = new AbortController().signal;
     expect(await captureStage(window, { scope: "pane", pane: 2 }, signal)).toEqual({
       kind: "error",
@@ -715,10 +722,452 @@ describe("source file scroll", () => {
     context.drawImage(image, 0, 0);
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
     expect(new Set(pixels).size).toBeGreaterThan(20);
-    await screen.getByRole("button", { name: "Expand folded lines (382)" }).click();
+    const fold = screen.getByRole("button", { name: "Expand folded lines (382)" });
+    // The expander is in the line-number column, and the keyboard reaches it.
+    expect(fold.element().closest("[data-gutter]")).not.toBeNull();
+    (fold.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
       expect(measureStageViewport(screen.container, null)?.panes[0]?.foldedRanges).toEqual([]),
     );
+    // A read-only file opens in the viewer it is in.
+    expect(viewer.querySelector('[data-line="25"]')?.textContent).toContain("line 25");
+    expect(screen.container.querySelector("diffs-container")!.shadowRoot).toBe(viewer);
+  });
+
+  it("folds a file with its syntax colors, marks and quotes, and copies what a fold hides", async () => {
+    using _settings = setup();
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const lines = Array.from({ length: 60 }, (_, i) => `const line${i + 1} = add(${i + 1}, "x");`);
+    const contents = lines.join("\n");
+    state.file = {
+      relativePath: "sum.ts",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+    const stage = (more: Partial<StageFileItem>) => (
+      <div data-stage-pane="1" data-stage-item="file:sum.ts">
+        <style>{appCss}</style>
+        <div
+          data-right-panel-kept-surface
+          style={{ height: 800, display: "flex", flexDirection: "column" }}
+        >
+          {filePreview("sum.ts", null, null, threadRef, false, more)}
+        </div>
+      </div>
+    );
+    const row = (line: number) =>
+      document
+        .querySelector("diffs-container")
+        ?.shadowRoot?.querySelector<HTMLElement>(`[data-content] [data-line="${line}"]`);
+    const colorOf = (line: number, text: string) => {
+      const token = [...row(line)!.querySelectorAll("span")].findLast((it) =>
+        it.textContent.includes(text),
+      );
+      return token && getComputedStyle(token).color;
+    };
+    const colors = (line: number) => ["const", "add", '"x"'].map((text) => colorOf(line, text));
+    const marks = {
+      highlight: { startLine: 3, endLine: 4 },
+      highlights: [
+        { startLine: 3, endLine: 4 },
+        { startLine: 50, endLine: 50, text: 'add(50, "x")', startColumn: 16, endColumn: 28 },
+      ],
+    };
+    await using screen = await render(stage(marks));
+    await vi.waitFor(() => expect(new Set(colors(4)).size).toBe(3));
+    const unfolded = colors(4);
+    const folds = [
+      { startLine: 1, endLine: 1 },
+      { startLine: 7, endLine: 20 },
+      { startLine: 21, endLine: 46 },
+      { startLine: 55, endLine: 60 },
+    ];
+    await screen.rerender(stage({ ...marks, foldedRanges: folds }));
+    await vi.waitFor(() => {
+      expect(row(8)).toBeNull();
+      // The same colors as in the editor.
+      expect(colors(4)).toEqual(unfolded);
+    });
+    const background = (line: number) => getComputedStyle(row(line)!).backgroundColor;
+    expect(background(3)).toBe(background(4));
+    expect(background(3)).not.toBe(background(5));
+    expect(quotedText()).toEqual(['add(50, "x")']);
+    const measured = () => measureStageViewport(screen.container, null)?.panes[0];
+    // Folds that touch are one row, and the lines keep their numbers.
+    expect(measured()).toMatchObject({
+      visibleHighlights: [
+        { startLine: 3, endLine: 4 },
+        { startLine: 50, endLine: 50 },
+      ],
+      foldedRanges: [folds[0], { startLine: 7, endLine: 46 }, folds[3]],
+    });
+
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(row(6)!, 0, row(47)!, 0);
+    const copied = new DataTransfer();
+    row(6)!.dispatchEvent(
+      new ClipboardEvent("copy", {
+        clipboardData: copied,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      }),
+    );
+    expect(copied.getData("text/plain")).toBe(`${lines.slice(5, 46).join("\n")}\n`);
+
+    await screen.getByRole("button", { name: "Expand folded lines (40)" }).click();
+    await vi.waitFor(() => {
+      expect(row(20)?.textContent).toContain("line20");
+      expect(row(21)?.textContent).toContain("line21");
+      expect(measured()?.foldedRanges).toEqual([folds[0], folds[3]]);
+    });
+  });
+
+  it("draws folds again when a row made of two is opened in part, at the line the reader is at", async () => {
+    using _settings = setup();
+    const contents = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`).join("\n");
+    state.file = {
+      relativePath: "folds.txt",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+    const pane = (foldedRanges: StageFileItem["foldedRanges"]) => (
+      <div data-stage-pane="1" data-stage-item="file:folds.txt">
+        <style>{appCss}</style>
+        <div
+          data-right-panel-kept-surface
+          style={{ height: 400, display: "flex", flexDirection: "column" }}
+        >
+          {filePreview("folds.txt", null, null, threadRef, false, { foldedRanges })}
+        </div>
+      </div>
+    );
+    const row = (line: number) =>
+      document
+        .querySelector("diffs-container")
+        ?.shadowRoot?.querySelector<HTMLElement>(`[data-line="${line}"]`);
+    const measured = () => measureStageViewport(document.body, null)?.panes[0];
+    await using screen = await render(
+      pane([
+        { startLine: 7, endLine: 20 },
+        { startLine: 21, endLine: 46 },
+        { startLine: 200, endLine: 220 },
+      ]),
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Expand folded lines (40)" }))
+      .toBeVisible();
+    // Another client had them as two, and opened one.
+    const left = [
+      { startLine: 21, endLine: 46 },
+      { startLine: 200, endLine: 220 },
+    ];
+    await screen.rerender(pane(left));
+    await vi.waitFor(() => {
+      expect(row(10)?.textContent).toContain("row 10");
+      expect(row(30)).toBeNull();
+      expect(measureStageViewport(screen.container, null)?.panes[0]?.foldedRanges).toEqual(left);
+    });
+    expect(measured()).toBeUndefined();
+
+    const scroller = () =>
+      screen.container.querySelector<HTMLElement>(".file-preview-virtualizer")!;
+    scroller().scrollTop = 1500;
+    const visible = () => measureStageViewport(screen.container, null)?.panes[0]?.visibleLines;
+    await vi.waitFor(() => expect(visible()?.startLine).toBeGreaterThan(80));
+    const top = visible()!.startLine;
+    await screen.rerender(pane([{ startLine: 30, endLine: 46 }]));
+    await vi.waitFor(() => {
+      expect(measureStageViewport(screen.container, null)?.panes[0]?.foldedRanges).toEqual([
+        { startLine: 30, endLine: 46 },
+      ]);
+      expect(visible()?.startLine).toBe(top);
+    });
+  });
+
+  it.each([3, 1])("folds all %i lines of a file away and opens them again", async (count) => {
+    using _settings = setup();
+    const contents = Array.from({ length: count }, (_, i) => `row ${i + 1}`).join("\n");
+    for (const relativePath of [`/outside/${count}.txt`, `${count}.txt`]) {
+      state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+      const fold = { startLine: 1, endLine: count };
+      await using screen = await render(
+        <div data-stage-pane="1" data-stage-item={`file:${relativePath}`}>
+          <div
+            data-right-panel-kept-surface
+            style={{ height: 300, display: "flex", flexDirection: "column" }}
+          >
+            {filePreview(relativePath, null, null, threadRef, true, { foldedRanges: [fold] })}
+          </div>
+        </div>,
+      );
+      const button = screen.getByRole("button", { name: `Expand folded lines (${count})` });
+      await expect.element(button).toBeVisible();
+      expect(screen.container.querySelector("diffs-container")).toBeNull();
+      const measured = () => measureStageViewport(screen.container, null)?.panes[0];
+      expect(measured()).toMatchObject({ foldedRanges: [fold] });
+      expect(measured()).not.toHaveProperty("visibleLines");
+      await button.click();
+      await vi.waitFor(() => {
+        const root = screen.container.querySelector("diffs-container")?.shadowRoot;
+        expect(root?.querySelectorAll("[data-content] [data-line]")).toHaveLength(count);
+        expect(measured()?.foldedRanges).toEqual([]);
+      });
+    }
+  });
+
+  it("scales a folded file, its fold rows and its scroll offsets with the Stage", async () => {
+    using _settings = setup();
+    await page.viewport(1000, 700);
+    const relativePath = "/outside/scaled.txt";
+    const contents = Array.from({ length: 900 }, (_, i) => `row ${i + 1}`).join("\n");
+    state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+    const folds = [
+      { startLine: 5, endLine: 30 },
+      { startLine: 500, endLine: 550 },
+    ];
+    const stage = (scale: number, foldedRanges = folds, line = 495) => (
+      <div style={{ height: 500, display: "flex" }}>
+        <style>{appCss}</style>
+        <StagePaneSplit
+          layoutKey="stage"
+          columnRatios={[1]}
+          rowRatios={[1]}
+          codeFontPx={13 * scale}
+          onChange={vi.fn()}
+          attachRow={() => undefined}
+          onPaneResize={vi.fn()}
+          panes={[
+            {
+              key: 1,
+              paneIndex: 1,
+              itemId: `file:${relativePath}`,
+              content: (
+                <div data-right-panel-kept-surface className="flex min-h-0 flex-1 flex-col">
+                  {filePreview(relativePath, null, { line, requestId: line }, threadRef, false, {
+                    foldedRanges,
+                    reveal: { line, alignment: "top", requestId: line },
+                  })}
+                </div>
+              ),
+            },
+          ]}
+        />
+      </div>
+    );
+    await using screen = await render(stage(1));
+    const root = () => screen.container.querySelector("diffs-container")!.shadowRoot!;
+    const box = (selector: string) => root().querySelector(selector)!.getBoundingClientRect();
+    const row = (line: number) => box(`[data-content] [data-line="${line}"]`);
+    const size = (selector: string) =>
+      Number.parseFloat(getComputedStyle(root().querySelector(selector)!).fontSize);
+    const scroller = () =>
+      screen.container.querySelector<HTMLElement>(".file-preview-virtualizer")!;
+    const visible = () =>
+      measureStageViewport(
+        screen.container.querySelector<HTMLElement>("[data-stage-pane-split]")!,
+        null,
+      )?.panes[0]?.visibleLines;
+    const heights = () => [
+      row(496).top - row(495).top,
+      box("[data-content] [data-expand-index]").height,
+      // A fold row between two lines.
+      row(551).top - row(499).bottom,
+    ];
+    await vi.waitFor(() => {
+      expect(visible()?.startLine).toBe(495);
+      expect(heights()).toEqual([20, 24, 24]);
+    });
+    expect(size("[data-separator-content]")).toBeCloseTo(11, 0);
+    // The reader takes the scroll position over from the reveal.
+    scroller().dispatchEvent(new WheelEvent("wheel"));
+
+    await screen.rerender(stage(2));
+    await vi.waitFor(() => {
+      expect(heights()).toEqual([37, 37, 37]);
+      expect(visible()?.startLine).toBe(495);
+    });
+    expect(["[data-line]", "[data-expand-button]"].map(size)).toEqual([26, 26]);
+    expect(size("[data-separator-content]")).toBeCloseTo(22, 0);
+    // The viewer's own geometry: 900 lines without 77 folded ones, two fold rows and its padding.
+    expect(scroller().scrollHeight).toBe(823 * 37 + 2 * 37 + 8);
+    await screen.rerender(stage(2, folds, 800));
+    await vi.waitFor(() =>
+      expect(Math.abs(row(800).top - scroller().getBoundingClientRect().top)).toBeLessThan(2),
+    );
+    scroller().dispatchEvent(new WheelEvent("wheel"));
+    await screen.rerender(stage(1, folds, 800));
+    await vi.waitFor(() => {
+      expect(row(801).top - row(800).top).toBe(20);
+      // The first whole line keeps its offset, so a row above it can come into view.
+      expect(Math.abs(row(800).top - scroller().getBoundingClientRect().top)).toBeLessThan(20);
+    });
+  });
+
+  it("keeps a quote's paint in a browser's own capture, and leaves the file's rows alone", async () => {
+    using _settings = setup();
+    // Wide enough that the line does not wrap.
+    await page.viewport(1000, 600);
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["rust"] });
+    const contents = 'fn a() {\n  let value = self.sum.checked_sub(&old).ok_or("underflow")?;\n}';
+    state.file = {
+      relativePath: "sum.rs",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+    const quote = {
+      startLine: 2,
+      endLine: 2,
+      text: "self.sum.checked_sub(&old)",
+      startColumn: 15,
+      endColumn: 41,
+    };
+    const inner = { ...quote, text: "checked_sub(&old)", startColumn: 24 };
+    await using screen = await render(
+      <div data-stage-pane="1" data-stage-item="file:sum.rs" style={{ width: 900 }}>
+        <style>{appCss}</style>
+        <div
+          data-right-panel-kept-surface
+          style={{ height: 300, display: "flex", flexDirection: "column" }}
+        >
+          {filePreview("sum.rs", null, null, threadRef, false, {
+            highlight: quote,
+            highlights: [quote, inner],
+          })}
+        </div>
+      </div>,
+    );
+    const tokenColors = () =>
+      new Set(
+        [
+          ...(screen.container
+            .querySelector("diffs-container")
+            ?.shadowRoot?.querySelectorAll("[data-content] [data-line] span") ?? []),
+        ].map((token) => getComputedStyle(token).color),
+      );
+    await vi.waitFor(() => {
+      expect(quotedText()).toEqual([quote.text, inner.text]);
+      expect(tokenColors().size).toBeGreaterThan(3);
+    });
+    const code = screen.container
+      .querySelector("diffs-container")!
+      .shadowRoot!.querySelector("pre")!;
+    const markup = code.innerHTML;
+    const [range] = CSS.highlights.get("t3-stage-quote")! as unknown as Iterable<Range>;
+    const pane = screen.container.querySelector("[data-stage-pane]")!.getBoundingClientRect();
+    const box = range!.getBoundingClientRect();
+    using serialize = vi.spyOn(XMLSerializer.prototype, "serializeToString");
+    const signal = new AbortController().signal;
+    const capture = await captureStage(window, { scope: "pane", pane: 1 }, signal);
+    if (capture.kind !== "screenshot") throw new Error("Missing pane capture");
+    expect(code.innerHTML).toBe(markup);
+    expect(quotedText()).toEqual([quote.text, inner.text]);
+
+    const image = new Image();
+    image.src = `data:image/jpeg;base64,${capture.screenshot.data}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    // A line of pixels over most letters. An image has no web fonts, so nothing is exactly in place.
+    const y = Math.round(box.top - pane.top + 2);
+    const { data } = context.getImageData(0, y, canvas.width, 1);
+    const end = data.length - 4 * 8;
+    const differs = (pixel: number) =>
+      [0, 1, 2].reduce((sum, at) => sum + Math.abs(data[pixel + at]! - data[end + at]!), 0) > 40;
+    let longest = 0;
+    for (let pixel = 0, run = 0; pixel < end; pixel += 4) {
+      run = differs(pixel) ? run + 1 : 0;
+      longest = Math.max(longest, run);
+    }
+    // One stretch as long as the quote, where letters alone make runs of a few pixels.
+    expect(longest).toBeGreaterThan(box.width * 0.8);
+    expect(longest).toBeLessThan(box.width * 1.25);
+    // Quotes that overlap are painted once, as on screen.
+    const copy = serialize.mock.calls[0]![0] as Element;
+    const painted = [...copy.querySelectorAll('span[style^="background-color"]')];
+    expect(painted.map((part) => part.textContent).join("")).toBe(quote.text);
+  });
+
+  it("paints only the code an agent quotes, and fades the lines without a mark", async () => {
+    using _settings = setup();
+    const contents = "fn a() {\n  self.sum.checked_sub(&old);\n  if b {\n    c();\n  }\n}";
+    state.file = {
+      relativePath: "sum.rs",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+    const stage = (more: Partial<StageFileItem>) => (
+      <div style={{ height: 360, display: "flex", flexDirection: "column" }}>
+        {filePreview("sum.rs", null, null, threadRef, false, more)}
+      </div>
+    );
+    const rows = () =>
+      Object.fromEntries(
+        [
+          ...(document
+            .querySelector("diffs-container")
+            ?.shadowRoot?.querySelectorAll<HTMLElement>("[data-content] [data-line]") ?? []),
+        ].map((row) => [
+          row.dataset.line,
+          `${row.getAttribute("data-file-link-reveal") ?? "-"} ${getComputedStyle(row).opacity}`,
+        ]),
+      );
+    const quote = {
+      startLine: 2,
+      endLine: 2,
+      text: "self.sum.checked_sub(&old)",
+      startColumn: 3,
+      endColumn: 29,
+    };
+    const block = {
+      startLine: 3,
+      endLine: 5,
+      text: "if b {\n    c();\n  }",
+      startColumn: 3,
+      endColumn: 4,
+    };
+    await using screen = await render(
+      stage({ highlight: quote, highlights: [quote, block], dimOthers: true }),
+    );
+    await vi.waitFor(() =>
+      expect(rows()).toEqual({
+        1: "- 0.4",
+        2: "text 1",
+        3: "text 1",
+        4: "text 1",
+        5: "text 1",
+        6: "- 0.4",
+      }),
+    );
+    expect(quotedText()).toEqual([quote.text, "if b {", "    c();", "  }"]);
+    const text = document.querySelector("diffs-container")!.shadowRoot!.querySelector("pre")!;
+    const markup = text.innerHTML;
+
+    // Another highlight replaces it, and nothing was added to the rows for either.
+    await screen.rerender(stage({ highlight: block }));
+    await vi.waitFor(() => expect(quotedText()).toEqual(["if b {", "    c();", "  }"]));
+    expect(rows()).toMatchObject({ 1: "- 1", 2: "- 1", 3: "text 1" });
+    expect(text.querySelectorAll("*").length).toBe(
+      new DOMParser().parseFromString(markup, "text/html").body.querySelectorAll("*").length,
+    );
+
+    // A line that no longer has the text is marked whole.
+    await screen.rerender(stage({ highlight: { ...quote, startColumn: 1 } }));
+    await vi.waitFor(() => expect(rows()).toMatchObject({ 2: " 1", 3: "- 1" }));
+    expect(quotedText()).toEqual([]);
+
+    await screen.rerender(stage({ highlight: quote }));
+    await vi.waitFor(() => expect(quotedText()).toEqual([quote.text]));
+    await screen.rerender(<div />);
+    expect(quotedText()).toEqual([]);
   });
 
   it("keeps the top source line when the second of two Stage folds expands and the first is cleared", async () => {
@@ -747,14 +1196,21 @@ describe("source file scroll", () => {
     await using screen = await render(preview(folds));
     const visible = () => measureStageViewport(screen.container, null)?.panes[0];
     await vi.waitFor(() => expect(visible()?.foldedRanges).toEqual(folds));
-    const scroller = screen.container
-      .querySelector<HTMLElement>("[data-preview-row]")!
-      .closest<HTMLElement>("[tabindex]")!;
-    scroller.scrollTop = 260 * 18;
+    const scroller = screen.container.querySelector<HTMLElement>(".file-preview-virtualizer")!;
+    await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(5000));
+    // The reveal holds its line until the reader takes over.
+    scroller.dispatchEvent(new WheelEvent("wheel"));
+    scroller.scrollTop = 257 * 20;
     const second = screen.getByRole("button", { name: "Expand folded lines (201)" });
     await expect.element(second).toBeVisible();
     const top = visible()!.visibleLines!.startLine;
     expect(top).toBeGreaterThan(630);
+    // The viewer takes no pointer while it scrolls, and a click then would scroll for another try.
+    await vi.waitFor(() => {
+      const { left, top: y } = second.element().getBoundingClientRect();
+      const root = second.element().getRootNode() as ShadowRoot;
+      expect(root.elementFromPoint(left + 5, y + 5)).toBe(second.element());
+    });
     await second.click();
     await vi.waitFor(() => {
       expect(visible()?.foldedRanges).toEqual(folds.slice(0, 1));

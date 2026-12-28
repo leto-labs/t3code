@@ -1,7 +1,6 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { StageAlignment, StageLineRange } from "@t3tools/contracts/stage";
+import type { StageAlignment, StageLineRange, StageMark } from "@t3tools/contracts/stage";
 import { DEFAULT_TOKENIZE_MAX_LENGTH } from "@pierre/diffs";
-import type { FileOptions } from "@pierre/diffs/react";
 import { useGT } from "gt-react";
 import {
   lazy,
@@ -17,7 +16,10 @@ import { ChunkedMarkdown } from "./ChunkedMarkdown";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { countLineBreaks, useFullFileMarkdown, useFullFileText } from "./fullFileText";
 import { FULL_TEXT_MAX_BYTES } from "./largeTextProtocol";
-import SourceFilePreview, { type ReadOnlySourceQuoteSelection } from "./ReadOnlySourcePreview";
+import SourceFilePreview, {
+  type ReadOnlySourceQuoteSelection,
+  type SourcePostRender,
+} from "./ReadOnlySourcePreview";
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
 
@@ -40,23 +42,19 @@ export default function LargeFilePreview(props: {
   readonly copyContents: RefObject<(() => Promise<string>) | null>;
   readonly onRetry: () => void;
   readonly onLoad: () => void;
-  readonly onPostRender?:
-    | ((complete: boolean) => FileOptions<unknown, undefined>["onPostRender"])
-    | undefined;
+  readonly onPostRender?: ((complete: boolean) => SourcePostRender) | undefined;
   readonly revealLine: number | null;
   readonly revealRequestId: number;
   readonly revealAlignment?: StageAlignment | undefined;
   readonly foldedRanges?: readonly StageLineRange[] | undefined;
   readonly onExpandFold?: ((startLine: number) => void) | undefined;
-  readonly markedRanges?: readonly StageLineRange[] | null | undefined;
+  readonly markedRanges?: readonly StageMark[] | null | undefined;
+  readonly dimOthers?: boolean | undefined;
   readonly wordWrap: boolean;
   readonly onRangeChange?: ComponentProps<typeof SourceFilePreview>["onRangeChange"];
   readonly onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
 }) {
-  const plain =
-    !!props.foldedRanges?.length ||
-    props.delimiter !== null ||
-    props.sizeBytes > FULL_TEXT_MAX_BYTES;
+  const plain = props.delimiter !== null || props.sizeBytes > FULL_TEXT_MAX_BYTES;
   return plain ? <PlainViewer {...props} /> : <FullTextPreview {...props} />;
 }
 
@@ -88,10 +86,13 @@ function FullTextPreview(props: Parameters<typeof LargeFilePreview>[0]) {
       ) : (
         <SourceFilePreview
           name={props.name}
-          text={file.text}
+          // Folding goes over every line, so it waits for the last one instead of doing so per chunk.
+          text={props.foldedRanges?.length && !file.done ? props.preview : file.text}
           onPostRender={props.onPostRender?.(file.done)}
           wordWrap={props.wordWrap}
           tokenizeMaxLength={highlight ? Number.POSITIVE_INFINITY : 0}
+          foldedRanges={props.foldedRanges}
+          onExpandFold={props.onExpandFold}
           onRangeChange={props.onRangeChange}
           {...(props.onQuoteSelection ? { onQuoteSelection: props.onQuoteSelection } : {})}
         />
@@ -152,6 +153,7 @@ function PlainViewer(props: Parameters<typeof LargeFilePreview>[0]) {
         revealRequestId={props.revealRequestId}
         revealAlignment={props.revealAlignment}
         markedRanges={props.markedRanges}
+        dimOthers={props.dimOthers}
         foldedRanges={props.foldedRanges}
         onExpandFold={props.onExpandFold}
         wordWrap={props.wordWrap}

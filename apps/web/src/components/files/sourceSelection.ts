@@ -178,7 +178,7 @@ function rowOf(node: Node) {
 }
 
 /** The node and offset of a column in a row's text. */
-function pointInRow(row: HTMLElement, column: number): Point {
+export function pointInRow(row: HTMLElement, column: number): Point {
   const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
   let left = column;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {

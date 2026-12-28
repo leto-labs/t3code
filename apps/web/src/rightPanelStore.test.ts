@@ -76,6 +76,53 @@ describe("rightPanelStore", () => {
     ]);
   });
 
+  it("changes a Stage diagram in its tab, and reopens it as it was", () => {
+    const store = useRightPanelStore.getState();
+    const show = (highlightNodes?: readonly string[]) => {
+      store.applyStage(
+        refA,
+        {
+          threadId: refA.threadId,
+          revision: 1,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          layout: "split",
+          activePane: 1,
+          panes: [
+            {
+              paneIndex: 1,
+              activeItemId: "diagram:Flow",
+              items: [
+                {
+                  id: "diagram:Flow",
+                  kind: "diagram",
+                  title: "Flow",
+                  source: "flowchart LR\n A --> B",
+                  ...(highlightNodes ? { highlightNodes } : {}),
+                },
+              ],
+            },
+          ],
+          selection: null,
+        },
+        true,
+      );
+      return selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA);
+    };
+    expect(show()).not.toHaveProperty("highlightNodes");
+    const lit = show(["A"]);
+    expect(lit).toMatchObject({ id: "diagram:Flow", kind: "diagram", highlightNodes: ["A"] });
+    if (lit?.kind !== "diagram") throw new Error("The diagram has no tab");
+
+    store.closeSurface(refA, lit.id);
+    expect(
+      selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA),
+    ).toBeNull();
+    store.openStageSurface(refA, lit);
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual(
+      lit,
+    );
+  });
+
   it("knows which Stage files the agent opened, and reveals again only when it asks", () => {
     const store = useRightPanelStore.getState();
     const show = (

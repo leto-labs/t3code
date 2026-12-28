@@ -97,6 +97,7 @@ export default function LargeTextViewer(props: {
   readonly revealRequestId?: number;
   readonly revealAlignment?: StageAlignment | undefined;
   readonly foldedRanges?: readonly StageLineRange[] | undefined;
+  readonly dimOthers?: boolean | undefined;
   readonly onExpandFold?: ((startLine: number) => void) | undefined;
   /** The lines to mark. Without it, the revealed one. */
   readonly markedRanges?: readonly StageLineRange[] | null | undefined;
@@ -452,6 +453,7 @@ export default function LargeTextViewer(props: {
           revealRequestId={props.revealRequestId ?? 0}
           revealAlignment={props.revealAlignment}
           markedRanges={props.markedRanges}
+          dimOthers={props.dimOthers}
           foldedRanges={props.foldedRanges}
           onExpandFold={props.onExpandFold}
           getRows={(page) => pages.get(page)}

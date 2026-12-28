@@ -20,6 +20,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -735,6 +736,172 @@ it.effect("shows only pages that html_render made in the thread", () =>
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect("marks the one place in a file that holds a quote, or says how to name it", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const worktreePath = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-stage-quote-" });
+    const outside = yield* fileSystem.makeTempFileScoped({ prefix: "t3-stage-outside-" });
+    const quoting = ThreadId.make("thread-stage-quoting");
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        threadCreatedEvent("stage-quoting", makeThread(quoting, now, { projectId, worktreePath })),
+      ],
+    });
+    yield* fileSystem.writeFileString(outside, "secret");
+    yield* fileSystem.symlink(outside, `${worktreePath}/link.rs`);
+    // Windows line breaks count as one, and as the ones a quote has.
+    yield* fileSystem.writeFileString(
+      `${worktreePath}/sum.rs`,
+      [
+        "fn push(&mut self) {",
+        "  self.sum.checked_sub(&old);",
+        "  self.len += 1;",
+        "}",
+        "fn pop(&mut self) {",
+        "  self.len += 1; self.len += 1;",
+        "  if a {",
+        "    b();",
+        "  }",
+        "}",
+      ].join("\r\n"),
+    );
+    type Input = Partial<Extract<StageService.StageShowInput, { kind: "file" }>>;
+    const show = (input: Input, path = "sum.rs") =>
+      stage
+        .show(quoting, { ...file(path), ...input })
+        .pipe(Effect.map(({ panes }) => panes[0]?.items[0]));
+    const old = {
+      startLine: 2,
+      endLine: 2,
+      text: "self.sum.checked_sub(&old)",
+      startColumn: 3,
+      endColumn: 29,
+    };
+    expect(yield* show({ text: old.text, label: "underflow", dimOthers: true })).toEqual({
+      id: "file:sum.rs",
+      ...file("sum.rs"),
+      highlight: { ...old, label: "underflow" },
+      dimOthers: true,
+    });
+    expect(yield* stage.formatPromptContext(quoting)).toContain('sum.rs L2 "underflow"');
+    // A scroll keeps the dimming, which can also be turned off alone. New marks start without it.
+    expect(yield* show({ scrollToLine: 5 })).toMatchObject({ highlight: old, dimOthers: true });
+    const undimmed = yield* show({ dimOthers: false });
+    expect(undimmed).toMatchObject({ highlight: old });
+    expect(undimmed).not.toHaveProperty("dimOthers");
+    yield* show({ dimOthers: true });
+    expect(yield* show({ startLine: 1 })).not.toHaveProperty("dimOthers");
+    expect(yield* show({ dimOthers: true }, "unmarked.rs")).not.toHaveProperty("dimOthers");
+
+    // Two parts of one line stay two, also inside marked lines, and one asked for twice is one.
+    const len = { startLine: 3, endLine: 3, text: "self.len", startColumn: 3, endColumn: 11 };
+    const one = { startLine: 3, endLine: 3, text: "1", startColumn: 15, endColumn: 16 };
+    expect(
+      yield* show({
+        highlights: [
+          { startLine: 3, text: "1" },
+          { startLine: 2, endLine: 4 },
+          { startLine: 3, text: "self.len" },
+          { startLine: 1, endLine: 4, text: "self.len" },
+        ],
+      }),
+    ).toMatchObject({ highlights: [{ startLine: 2, endLine: 4 }, len, one] });
+    // Over several lines, and with the break that ends the last.
+    expect(yield* show({ text: "if a {\n    b();\n  }\n" })).toMatchObject({
+      highlight: { startLine: 7, startColumn: 3, endLine: 9, endColumn: 4 },
+    });
+
+    const before = yield* stage.get(quoting);
+    for (const [input, reason, message, path] of [
+      [{ text: "self.len += 1" }, "ambiguous", "more than once in sum.rs, on lines 3, 6"],
+      [
+        { text: "self.len += 1", startLine: 6 },
+        "ambiguous",
+        "more than once in line 6 of sum.rs, on line 6. Quote more",
+      ],
+      [{ text: "self.total" }, "missing", "was not found in sum.rs. Quote the file as it is now"],
+      [
+        { highlights: [{ text: old.text, startLine: 5, endLine: 9 }] },
+        "missing",
+        "is not in lines 5-9 of sum.rs. The file has it on line 2",
+      ],
+      [{ text: "\nself.len" }, "missing", "was not found in sum.rs"],
+      [{ text: "x" }, "unreadable", "gone.rs is not a readable file", "gone.rs"],
+      [{ text: "secret" }, "outside-workspace", "inside the thread's workspace", "link.rs"],
+      [{ text: "x", startLine: 5, endLine: 2 }, "end-before-start", "at or after"],
+    ] satisfies ReadonlyArray<readonly [Input, string, string, string?]>)
+      expect(yield* Effect.flip(show(input, path)), message).toMatchObject({
+        reason,
+        message: expect.stringContaining(message),
+      });
+    expect(yield* stage.get(quoting)).toEqual(before);
+  }).pipe(Effect.scoped, Effect.provide([layer, NodeServices.layer])),
+);
+
+it.effect("keeps one diagram per title and changes only what a call names", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const own = ThreadId.make("thread-stage-diagrams");
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [threadCreatedEvent("stage-diagrams", makeThread(own, now, { projectId }))],
+    });
+    type Input = Omit<Extract<StageService.StageShowInput, { kind: "diagram" }>, "kind">;
+    const show = (input: Input) => stage.show(own, { kind: "diagram", ...input });
+    expect(yield* Effect.flip(show({ highlightNodes: ["A"] }))).toMatchObject({
+      _tag: "StageDiagramError",
+      reason: "not-open",
+    });
+    const source = "flowchart LR\n A --> B";
+    yield* show({ source, title: "Flow", sketch: false });
+    const focused = yield* show({ highlightNodes: ["A", "B"] });
+    expect(focused.panes[0]?.items).toEqual([
+      {
+        id: "diagram:Flow",
+        kind: "diagram",
+        source,
+        title: "Flow",
+        highlightNodes: ["A", "B"],
+        sketch: false,
+      },
+    ]);
+    expect(yield* stage.formatPromptContext(own)).toContain(
+      'Pane 1: the diagram "Flow" with A, B highlighted',
+    );
+    // The same title takes another source in place. Only an empty list clears the highlight.
+    const longer = `${source} --> C`;
+    const redrawn = yield* show({ source: longer, title: "Flow" });
+    expect(redrawn.panes[0]?.items[0]).toMatchObject({
+      source: longer,
+      highlightNodes: ["A", "B"],
+      sketch: false,
+    });
+    const cleared = yield* show({ highlightNodes: [] });
+    expect(cleared.panes[0]?.items[0]).not.toHaveProperty("highlightNodes");
+
+    yield* show({ source, pane: "new" });
+    expect(outline(yield* stage.get(own)).panes).toEqual(["*diagram:Flow", "*diagram"]);
+    // Without a title, the focused one is meant, and with neither focused, none is.
+    yield* show({ highlightNodes: ["A"] });
+    expect((yield* stage.get(own)).panes[1]?.items[0]).toMatchObject({ highlightNodes: ["A"] });
+    yield* stage.show(own, { ...file("a.ts"), pane: 2 });
+    expect(yield* Effect.flip(show({ sketch: true }))).toMatchObject({ reason: "several" });
+    yield* show({ title: "Flow", highlightNodes: ["B"] });
+    expect((yield* stage.get(own)).activePane).toBe(1);
+    expect(outline(yield* stage.close(own, { path: "a.ts" })).panes).toEqual([
+      "*diagram:Flow",
+      "*diagram",
+    ]);
+    // Clients send items back as they got them.
+    const { panes, revision } = yield* stage.get(own);
+    const closed = yield* stage.syncFromClient(own, {
+      baseRevision: revision,
+      panes: panes.slice(0, 1),
+    });
+    expect(closed.panes[0]?.items).toEqual(panes[0]?.items);
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("folds only distant gaps and keeps the marks through a scroll or expansion", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
@@ -765,6 +932,30 @@ it.effect("folds only distant gaps and keeps the marks through a scroll or expan
         scrollToLine: 440,
       }),
     ).toMatchObject({ highlights, foldedRanges });
+    // Folds that touch are one row on every client, so they open as one.
+    const touching = [
+      { startLine: 21, endLine: 46 },
+      { startLine: 27, endLine: 30 },
+      { startLine: 47, endLine: 60 },
+    ];
+    expect(yield* show({ foldedRanges: touching })).toMatchObject({
+      foldedRanges: [{ startLine: 21, endLine: 60 }],
+    });
+    expect(yield* show({ scrollToLine: 30 })).not.toHaveProperty("foldedRanges");
+    const { panes, revision } = yield* stage.get(threadId);
+    const synced = yield* stage.syncFromClient(threadId, {
+      baseRevision: revision,
+      panes: panes.map((pane) => ({
+        ...pane,
+        items: pane.items.map((item) =>
+          item.kind === "file" ? { ...item, foldedRanges: touching } : item,
+        ),
+      })),
+    });
+    expect(synced.panes[0]?.items[0]).toMatchObject({
+      foldedRanges: [{ startLine: 21, endLine: 60 }],
+    });
+    yield* show({ scrollToLine: 440 });
     const cleared = yield* show({ foldedRanges: [] });
     expect(cleared).toMatchObject({ highlights, reveal: { line: 440 } });
     expect(cleared).not.toHaveProperty("foldedRanges");

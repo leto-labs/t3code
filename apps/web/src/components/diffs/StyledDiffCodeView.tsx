@@ -8,7 +8,7 @@ import {
 } from "@pierre/diffs/react";
 /* oxlint-enable eslint/no-restricted-imports */
 import { useGT } from "gt-react";
-import { StageCodeLineHeight } from "./stageCodeMetrics";
+import { separatorHeight, StageCodeLineHeight } from "./stageCodeMetrics";
 import { type Ref, useContext, useEffect, useState } from "react";
 
 import diffThemeCss from "~/lib/diffTheme.css?inline";
@@ -65,6 +65,8 @@ type StyledDiffCodeViewProps<LAnnotation> = (
   readonly options?: StyledDiffCodeViewOptions<LAnnotation>;
   readonly viewerRef?: Ref<CodeViewHandle<LAnnotation, undefined>>;
   readonly unsafeCSSExtra?: string;
+  /** False for a caller that keeps the text selected in its one file itself. */
+  readonly keepsDiffSelection?: boolean;
 };
 
 export function StyledDiffCodeView<LAnnotation = undefined>({
@@ -72,6 +74,7 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
   viewerRef,
   className,
   unsafeCSSExtra,
+  keepsDiffSelection = true,
   ...props
 }: StyledDiffCodeViewProps<LAnnotation>) {
   const gt = useGT();
@@ -111,14 +114,15 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
             ...options,
             onPostRender: (container, instance, phase) => {
               noteLongLines(container);
-              if ("fileDiff" in instance) selection.onPostRender(container, instance, phase);
+              if (keepsDiffSelection && "fileDiff" in instance)
+                selection.onPostRender(container, instance, phase);
               return onPostRender?.(container, instance, phase);
             },
             unsafeCSS: unsafeCSSExtra ? codeViewCss + "\n" + unsafeCSSExtra : codeViewCss,
             itemMetrics: {
               lineHeight,
               diffHeaderHeight: 32,
-              hunkSeparatorHeight: 24,
+              hunkSeparatorHeight: separatorHeight(lineHeight),
               // Zero both spacing and paddingTop; Pierre's expanded-file fallback otherwise adds an 8px header
               // gap.
               spacing: 0,

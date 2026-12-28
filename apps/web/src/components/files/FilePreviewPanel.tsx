@@ -1,5 +1,11 @@
 import { stageFileRanges } from "@t3tools/client-runtime/stage";
-import type { StageAlignment, StageFileItem, StageLineRange } from "@t3tools/contracts/stage";
+import {
+  mergeStageFolds,
+  type StageAlignment,
+  type StageFileItem,
+  type StageLineRange,
+  type StageMark,
+} from "@t3tools/contracts/stage";
 import { expandFileFold, noteStageViewChange, selectStageLines } from "../../state/stage";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
@@ -40,7 +46,9 @@ import {
   DEFAULT_VIRTUAL_FILE_METRICS,
   uniformLineEndings,
   VirtualizedFile,
+  VirtualizedFileDiff,
   type File as FileInstance,
+  type FileDiff,
   type FileContents,
   type PostRenderPhase,
   type SelectedLineRange,
@@ -123,8 +131,6 @@ import type { AttachPreviewFile } from "../media/mediaContent";
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import { AudioPreview, browserCanPlayAudio } from "./AudioPreview";
 import { BrowserDocumentFrame, isPdfPreviewFile } from "./BrowserDocumentFrame";
-import VirtualTablePreview from "./VirtualTablePreview";
-import { PREVIEW_PAGE_ROWS } from "./largeTextProtocol";
 import { DelimitedTablePreview } from "./DelimitedTablePreview";
 import { PreviewImage } from "./PreviewImage";
 import FileBrowserPanel from "./FileBrowserPanel";
@@ -152,7 +158,6 @@ import {
 } from "./fileCommentAnnotations";
 import { clearFileEditorNativeSelection, installFileEditorDismissal } from "./fileEditorDismissal";
 import {
-  FILE_LINK_REVEAL_ATTRIBUTE,
   FILE_LINK_REVEAL_UNSAFE_CSS,
   FILE_SURFACE_SUBHEADER_CLASS,
   FileSurfaceAction,
@@ -172,6 +177,7 @@ import {
 import LargeFilePreview from "./LargeFilePreview";
 import { countLineBreaks } from "./fullFileText";
 import { FULL_TEXT_MAX_BYTES } from "./largeTextProtocol";
+import { markStageLines } from "./stageMarks";
 import { resolveFileLineScrollTop } from "./fileLineReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { useLongLineNotes } from "../diffs/StyledDiffCodeView";
@@ -205,7 +211,7 @@ const NO_FILE_REVISION_ATOM = Atom.make(null);
 
 interface FilePreviewPanelProps extends Pick<
   StageFileItem,
-  "highlight" | "highlights" | "foldedRanges" | "reveal"
+  "highlight" | "highlights" | "dimOthers" | "foldedRanges" | "reveal"
 > {
   environmentId: EnvironmentId;
   cwd: string;
@@ -254,7 +260,7 @@ const RENDER_BROWSER_FILE_STORAGE_KEY = "t3code.renderBrowserFile";
 const RENDER_TABLE_STORAGE_KEY = "t3code.renderTable";
 type FilePostRender = <LAnnotation>(
   fileContainer: HTMLElement,
-  instance: FileInstance<LAnnotation, undefined>,
+  instance: FileInstance<LAnnotation, undefined> | FileDiff<LAnnotation, undefined>,
   phase: PostRenderPhase,
 ) => void;
 
@@ -762,16 +768,26 @@ function resolveRevealLine(contents: string | undefined, line: number | null, co
   return lineCount >= line ? Math.max(1, line) : complete ? lineCount : null;
 }
 
-function updateFileLinkReveal(fileContainer: HTMLElement, ranges: readonly StageLineRange[]): void {
-  const root = fileContainer.shadowRoot ?? fileContainer;
-  if (ranges.length === 0 && !root.querySelector(`[${FILE_LINK_REVEAL_ATTRIBUTE}]`)) return;
-  for (const element of root.querySelectorAll<HTMLElement>("[data-line], [data-column-number]")) {
-    const line = Number(element.dataset.line ?? element.dataset.columnNumber);
-    element.toggleAttribute(
-      FILE_LINK_REVEAL_ATTRIBUTE,
-      ranges.some(({ startLine, endLine }) => line >= startLine && line <= endLine),
-    );
+/** The same for a file drawn with folds, which Pierre holds as lines. */
+function resolveInstanceLine<LAnnotation>(
+  instance: FileInstance<LAnnotation, undefined> | FileDiff<LAnnotation, undefined>,
+  line: number | null,
+  complete?: boolean,
+) {
+  if ("file" in instance) return resolveRevealLine(instance.file?.contents, line, complete);
+  const count = instance.fileDiff?.additionLines.length;
+  if (line === null || count === undefined) return null;
+  return line <= count ? line : complete === false ? null : count;
+}
+
+/** The first line whose row is in view, or null without one. */
+function topVisibleLine(fileContainer: HTMLElement, scrollContainer: HTMLElement): number | null {
+  const { top } = scrollContainer.getBoundingClientRect();
+  for (const row of fileContainer.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]") ?? []) {
+    const box = row.getBoundingClientRect();
+    if ((box.top + box.bottom) / 2 >= top) return Number(row.dataset.line);
   }
+  return null;
 }
 
 const VIEWER_ALIGNMENT = {
@@ -810,8 +826,9 @@ function useFileLineReveal(
   positionKey: string | null,
   requestedLine: number | null,
   revealRequestId: number,
-  /** The lines to mark. Null marks the revealed one. */
-  ranges: readonly StageLineRange[] | null,
+  /** What to mark. Null marks the revealed line. */
+  marks: readonly StageMark[] | null,
+  dimOthers: boolean,
   requestedAlignment: StageAlignment,
 ): (scroller: "virtualizer" | "codeView", complete?: boolean) => FilePostRender {
   const [revealStatesByPath] = useState(() => new Map<string, FileRevealState>());
@@ -851,8 +868,23 @@ function useFileLineReveal(
     if (phase === "unmount") {
       // A view torn down before its restore ran never showed the saved offset, so keep it.
       const restorePending = state.restoreFrameId !== null;
+      // And one torn down before its reveal ran was never at the line it is still to show.
+      const revealPending =
+        (state.foldedLine ?? requestedLine) !== null && state.handledRequestId !== revealRequestId;
       cancelPendingReveal();
+      markStageLines(fileContainer, []);
       if (scrollContainer && !restorePending) state.scrollTop = scrollContainer.scrollTop;
+      const line = revealPending
+        ? state.foldedLine
+        : scrollContainer && !restorePending
+          ? topVisibleLine(fileContainer, scrollContainer)
+          : null;
+      foldedSourcePositions.set(
+        positionKey,
+        line == null
+          ? undefined
+          : { line, requestId: revealRequestId, folded: !("file" in instance) },
+      );
       // A rebuilt view estimates its line heights again, so a saved offset no longer points at
       // the line. Starting the worker pool rebuilds the viewer right after its first render.
       if (state.revealedScrollTop !== null && state.revealedScrollTop === state.scrollTop) {
@@ -871,26 +903,27 @@ function useFileLineReveal(
     if (scrollContainer && state.scrollContainer !== scrollContainer) {
       const anchor = foldedSourcePositions.get(positionKey);
       if (anchor) foldedSourcePositions.set(positionKey, undefined);
-      if (anchor?.requestId === revealRequestId) {
+      if (anchor?.requestId === revealRequestId && (anchor.folded || !("file" in instance))) {
         state.foldedLine = anchor.line;
         state.handledRequestId = null;
       }
     }
     const revealLine = state.foldedLine ?? requestedLine;
     const alignment = state.foldedLine === undefined ? requestedAlignment : "top";
-    const contents = instance.file?.contents;
-    const targetLine = resolveRevealLine(contents, revealLine, complete);
+    const isLoaded = () => ("file" in instance ? instance.file : instance.fileDiff) !== undefined;
+    const targetLine = resolveInstanceLine(instance, revealLine, complete);
     const markLines = (line: number | null) =>
-      updateFileLinkReveal(
+      markStageLines(
         fileContainer,
-        ranges ??
+        marks ??
           (line === null || state.foldedLine !== undefined
             ? []
             : [{ startLine: line, endLine: line }]),
+        dimOthers,
       );
     markLines(targetLine);
 
-    if (!(instance instanceof VirtualizedFile)) return;
+    if (!(instance instanceof VirtualizedFile || instance instanceof VirtualizedFileDiff)) return;
 
     if (state.latestRequestId !== revealRequestId) {
       cancelPendingReveal();
@@ -940,7 +973,7 @@ function useFileLineReveal(
     if (state.handledRequestId === revealRequestId || state.frameId !== null) {
       return;
     }
-    if (targetLine === null && contents !== undefined && complete === false) return;
+    if (targetLine === null && isLoaded() && complete === false) return;
 
     const resolveScrollTarget = (line: number): number | null => {
       const linePosition = instance.getLinePosition(line);
@@ -1033,9 +1066,8 @@ function useFileLineReveal(
 
         // Wait for contents and metrics; missing data would clamp fresh-mount reveals to line 1 and mark them
         // handled.
-        const currentContents = instance.file?.contents;
-        const line = resolveRevealLine(currentContents, revealLine, complete);
-        if (line === null && currentContents !== undefined && complete === false) return;
+        const line = resolveInstanceLine(instance, revealLine, complete);
+        if (line === null && isLoaded() && complete === false) return;
         const targetTop = line === null ? null : resolveScrollTarget(line);
         if (line === null || targetTop === null) {
           if (attempt < REVEAL_MAX_ATTEMPTS) scheduleReveal(attempt + 1);
@@ -1463,7 +1495,11 @@ function EditableFileSurface({
     if (anchor) file.scrollToLine(anchor.lineNumber, "start", () => {});
   }, [lineHeight, scrollContainer]);
   const noteLongLines = useLongLineNotes();
-  const handlePostRender: FilePostRender = (fileContainer, instance, phase) => {
+  const handlePostRender = (
+    fileContainer: HTMLElement,
+    instance: FileInstance<FileCommentAnnotationGroup, undefined>,
+    phase: PostRenderPhase,
+  ) => {
     viewer.current = phase !== "unmount" && instance instanceof VirtualizedFile ? instance : null;
     noteLongLines(fileContainer);
     onPostRender(fileContainer, instance, phase);
@@ -1683,6 +1719,7 @@ function FilePreviewPanelContent({
   revealLine: requestedRevealLine,
   highlight,
   highlights,
+  dimOthers = false,
   foldedRanges,
   reveal,
   reportStageSelection = false,
@@ -1715,7 +1752,8 @@ function FilePreviewPanelContent({
   const expandedLines = expanded.request === revealRequestId ? expanded.lines : [];
   const folds = selectedFilePending
     ? undefined
-    : foldedRanges?.filter(({ startLine }) => !expandedLines.includes(startLine));
+    : foldedRanges &&
+      mergeStageFolds(foldedRanges).filter(({ startLine }) => !expandedLines.includes(startLine));
   const expandFold = (line: number) => {
     setExpanded({ request: revealRequestId, lines: [...expandedLines, line] });
     if (relativePath && reportStageSelection) expandFileFold(threadRef, relativePath, line);
@@ -1903,6 +1941,16 @@ function FilePreviewPanelContent({
     !(tableDelimiter && renderTable) &&
     !renderBrowserFile &&
     !isDocument;
+  // An open fold still leaves a read-only file in the view it is in, at the line the reader is at.
+  const showsReadOnlySource =
+    !!folds?.length ||
+    (!renderMermaid &&
+      !(isMarkdown && renderMarkdown) &&
+      !(tableDelimiter && renderTable) &&
+      (file.data?.truncated === true ||
+        file.data?.readOnly === true ||
+        isHostFile ||
+        !canWriteFiles));
   const mayOpenEditor =
     !folds?.length &&
     previewPath !== null &&
@@ -2043,6 +2091,7 @@ function FilePreviewPanelContent({
     revealLine,
     revealRequestId,
     marked,
+    dimOthers,
     alignment,
   );
   const handlePostRender = (
@@ -2522,6 +2571,7 @@ function FilePreviewPanelContent({
               revealRequestId={revealRequestId}
               revealAlignment={alignment}
               markedRanges={marked}
+              dimOthers={dimOthers}
               foldedRanges={folds}
               onExpandFold={expandFold}
               onLoad={() => {
@@ -2587,19 +2637,19 @@ function FilePreviewPanelContent({
               <Spinner size="lg" />
             </div>
           ) : relativePath && file.data ? (
-            folds?.length ? (
-              <FoldedSource
+            showsReadOnlySource ? (
+              <WorkspaceSourcePreview
+                key={`${threadRef.threadId}:${relativePath}`}
+                cwd={cwd}
                 name={relativePath}
                 text={file.data.contents}
+                onPostRender={handlePostRender("codeView")}
+                wordWrap={wordWrap}
                 foldedRanges={folds}
                 onExpandFold={expandFold}
-                revealLine={revealLine}
-                revealRequestId={revealRequestId}
-                revealAlignment={alignment}
-                markedRanges={marked}
-                wrap={wordWrap}
-                onSelection={reportSelection}
-                onReady={() => noteStageViewChange(threadRef)}
+                onFoldedAway={() => noteStageViewChange(threadRef)}
+                onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
+                onRangeChange={reportStageSelection ? reportSelection : undefined}
               />
             ) : renderMermaid ? (
               <Suspense fallback={<FileSurfaceLoading />}>
@@ -2627,20 +2677,6 @@ function FilePreviewPanelContent({
                 text={file.data.contents}
                 truncated={file.data.truncated}
                 delimiter={tableDelimiter}
-              />
-            ) : file.data.truncated ||
-              file.data.readOnly === true ||
-              isHostFile ||
-              !canWriteFiles ? (
-              <WorkspaceSourcePreview
-                key={`${threadRef.threadId}:${relativePath}`}
-                cwd={cwd}
-                name={relativePath}
-                text={file.data.contents}
-                onPostRender={handlePostRender("codeView")}
-                wordWrap={wordWrap}
-                onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
-                onRangeChange={reportStageSelection ? reportSelection : undefined}
               />
             ) : (
               <DiffWorkerPoolProvider>
@@ -2788,55 +2824,6 @@ function LargeFileActions(props: {
   );
 }
 
-function foldedSourcePages(text: string) {
-  const lines = text.split(/\r?\n/);
-  const pages = new Map<number, string[][]>();
-  const getRows = (page: number) => {
-    let rows = pages.get(page);
-    if (!rows) {
-      rows = lines
-        .slice(page * PREVIEW_PAGE_ROWS, (page + 1) * PREVIEW_PAGE_ROWS)
-        .map((line) => [line]);
-      pages.set(page, rows);
-    }
-    return rows;
-  };
-  return { count: lines.length, getRows };
-}
-
-function FoldedSource({
-  text,
-  onSelection,
-  onReady,
-  ...props
-}: Omit<ComponentProps<typeof VirtualTablePreview>, "count" | "columns" | "getRows"> & {
-  text: string;
-  onSelection: (range: FileLineSelectionRange | null) => void;
-  onReady: () => void;
-}) {
-  const { count, getRows } = foldedSourcePages(text);
-  const position = (node: Node | null) =>
-    Number(node?.parentElement?.closest<HTMLElement>("[data-source-line]")?.dataset.sourceLine);
-  return (
-    <div
-      className="flex min-h-0 flex-1 flex-col"
-      ref={() => {
-        onReady();
-      }}
-      onPointerUp={(event) => {
-        const selection = event.currentTarget.ownerDocument.getSelection();
-        if (!selection || selection.isCollapsed) return;
-        const start = position(selection.anchorNode);
-        const end = position(selection.focusNode);
-        if (start && end)
-          onSelection({ startLine: Math.min(start, end), endLine: Math.max(start, end) });
-      }}
-    >
-      <VirtualTablePreview {...props} source count={count} columns={1} getRows={getRows} />
-    </div>
-  );
-}
-
 export function WorkspaceLargeTextPreview(props: {
   environmentId: EnvironmentId;
   threadRef: ScopedThreadRef;
@@ -2859,7 +2846,8 @@ export function WorkspaceLargeTextPreview(props: {
   revealAlignment?: StageAlignment;
   readonly foldedRanges?: readonly StageLineRange[] | undefined;
   readonly onExpandFold?: ((startLine: number) => void) | undefined;
-  markedRanges?: readonly StageLineRange[] | null;
+  markedRanges?: readonly StageMark[] | null;
+  dimOthers?: boolean;
   onLoad?: () => void;
   wordWrap: boolean;
   onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
@@ -2948,6 +2936,7 @@ export function WorkspaceLargeTextPreview(props: {
       revealRequestId={props.revealRequestId}
       revealAlignment={props.revealAlignment}
       markedRanges={props.markedRanges}
+      dimOthers={props.dimOthers}
       foldedRanges={props.foldedRanges}
       onExpandFold={props.onExpandFold}
       wordWrap={props.wordWrap}

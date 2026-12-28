@@ -1,6 +1,5 @@
 /* oxlint-disable react/no-array-index-key -- Positions identify source rows and columns. */
 import { foldedStageLines } from "@t3tools/client-runtime/stage";
-import { useGT } from "gt-react";
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { StageAlignment, StageLineRange } from "@t3tools/contracts/stage";
 import { useClientSettings } from "~/hooks/useSettings";
@@ -8,7 +7,8 @@ import { observeResize } from "~/lib/observeResize";
 import { spaceAboveLine } from "./fileLineReveal";
 import { PREVIEW_PAGE_ROWS } from "./largeTextProtocol";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
+import { selectRenderedContentOnSelectAll, SourceFoldRow } from "./fileSurfaceChrome";
+import { StageCodeFontPx, StageCodeLineHeight } from "../diffs/stageCodeMetrics";
 import { createPositionMemory, foldedSourcePositions, PreviewPositionKey } from "./previewPosition";
 
 const savedRowPositions = createPositionMemory<{
@@ -36,6 +36,7 @@ export default function VirtualTablePreview(props: {
   readonly revealAlignment?: StageAlignment | undefined;
   /** The lines to mark. Without it, the revealed one. */
   readonly markedRanges?: readonly StageLineRange[] | null | undefined;
+  readonly dimOthers?: boolean | undefined;
 }) {
   const folded =
     props.source && props.foldedRanges?.length
@@ -45,8 +46,19 @@ export default function VirtualTablePreview(props: {
   const [left, setLeft] = useState(0);
   const [size, setSize] = useState({ width: 0, height: 600 });
   const { width } = size;
+  const lineHeight = useContext(StageCodeLineHeight);
+  const stageFontPx = useContext(StageCodeFontPx);
+  const sourceFontPx = props.source ? stageFontPx : undefined;
+  const minRowHeight = !props.source
+    ? BASE_ROW_HEIGHT
+    : folded
+      ? lineHeight
+      : sourceFontPx === undefined
+        ? BASE_ROW_HEIGHT
+        : Math.max(BASE_ROW_HEIGHT, lineHeight + 2 * SOURCE_CELL_PADDING);
   // px-2 padding plus ~8px per text-xs digit; 56px holds five digits.
-  const rowHeader = Math.max(56, 16 + 8 * String(props.count).length);
+  const digitWidth = sourceFontPx === undefined ? 8 : Math.max(8, Math.ceil(sourceFontPx * 0.65));
+  const rowHeader = Math.max(56, 16 + digitWidth * String(props.count).length);
   const available = width - rowHeader;
   const measureRef = useRef<HTMLTableElement>(null);
   const [measurement, setMeasurement] = useState<{
@@ -219,6 +231,8 @@ export default function VirtualTablePreview(props: {
             sizes={sizes}
             hasHorizontalOverflow={hasHorizontalOverflow}
             rowHeader={rowHeader}
+            minRowHeight={minRowHeight}
+            sourceFontPx={sourceFontPx}
             firstColumn={firstColumn}
             viewportHeight={size.height - (props.source ? 0 : 29)}
           />
@@ -235,12 +249,15 @@ function RowPage(
     sizes: number[];
     rowHeights?: ReadonlyMap<number, number> | undefined;
     rowHeader: number;
+    /** What a row takes unless its text wraps. The scroll track is made of these. */
+    minRowHeight: number;
+    /** Set for source on the Stage, whose size the rows then have. */
+    sourceFontPx: number | undefined;
     firstColumn: number;
     viewportHeight: number;
     limit?: number;
   },
 ) {
-  const gt = useGT();
   const rows = props.folded ? undefined : props.getRows(props.page);
   // A page stays mounted while the worker fills it, preserving the scroll position.
   const { loadPage, page, folded, getRows } = props;
@@ -268,6 +285,14 @@ function RowPage(
     props.markedRanges
       ? props.markedRanges.some(({ startLine, endLine }) => line >= startLine && line <= endLine)
       : line === revealed;
+  const { sourceFontPx, minRowHeight } = props;
+  const lineHeight = useContext(StageCodeLineHeight);
+  const sourceText =
+    props.source && (folded || sourceFontPx !== undefined)
+      ? { fontSize: sourceFontPx, lineHeight: `${lineHeight}px` }
+      : undefined;
+  const sourcePadding = folded ? "" : sourceFontPx === undefined ? undefined : "py-1";
+  const fades = props.dimOthers === true && !!props.markedRanges?.length;
   return (
     <div role="rowgroup">
       {Array.from({ length: count }, (_, local) => {
@@ -275,24 +300,21 @@ function RowPage(
         const line = folded?.lineAt(index) ?? index + 1;
         const fold = folded?.folds.find((range) => range.startLine === line);
         if (fold) {
-          const count = fold.endLine - fold.startLine + 1;
           return (
-            <button
+            <SourceFoldRow
               key={local}
               data-preview-row={index}
-              type="button"
-              className="sticky left-0 block h-4.5 w-full cursor-pointer truncate bg-muted text-center text-xs text-muted-foreground select-none hover:bg-primary/15 hover:text-foreground"
-              onClick={() => props.onExpandFold?.(line)}
-            >
-              {gt`Expand folded lines (${{ count }})`}
-            </button>
+              count={fold.endLine - fold.startLine + 1}
+              gutterWidth={props.rowHeader}
+              onExpand={() => props.onExpandFold?.(line)}
+            />
           );
         }
         const row = folded
           ? getRows(Math.floor((line - 1) / PREVIEW_PAGE_ROWS))?.[(line - 1) % PREVIEW_PAGE_ROWS]
           : rows?.[local];
         if (props.header && index === 0) return null;
-        const rowMinHeight = !props.source && row ? props.rowHeights?.get(index) : undefined;
+        const rowMinHeight = (row ? props.rowHeights?.get(index) : undefined) ?? minRowHeight;
         return (
           <div
             key={local}
@@ -302,15 +324,15 @@ function RowPage(
             aria-rowindex={props.source ? undefined : index + 1}
             className={
               props.source
-                ? `flex font-mono ${folded ? "min-h-4.5 leading-4.5" : "min-h-[29px]"} ${isMarked(line) ? "bg-primary/10" : ""}`
-                : `flex min-h-[29px] border-b border-border/60 ${(index - (props.header ? 1 : 0)) % 2 ? "bg-muted/30" : ""}`
+                ? `flex font-mono ${isMarked(line) ? "bg-primary/18 dark:bg-primary/25" : fades ? "opacity-40" : ""}`
+                : `flex border-b border-border/60 ${(index - (props.header ? 1 : 0)) % 2 ? "bg-muted/30" : ""}`
             }
-            style={rowMinHeight ? { minHeight: rowMinHeight } : undefined}
+            style={{ ...sourceText, minHeight: rowMinHeight }}
             data-preview-reveal={isMarked(line) ? "true" : undefined}
           >
             <div
               role={props.source ? undefined : "rowheader"}
-              className={`${props.source ? "sticky left-0" : "relative"} z-1 shrink-0 border-r border-border bg-background px-2 ${folded ? "" : "py-1.5"} text-right font-normal text-muted-foreground tabular-nums select-none`}
+              className={`${props.source ? "sticky left-0" : "relative"} z-1 shrink-0 border-r border-border ${props.source && isMarked(line) ? "bg-linear-to-r from-primary/25 to-primary/25 dark:from-primary/40 dark:to-primary/40" : ""} bg-background px-2 ${sourcePadding ?? "py-1.5"} text-right font-normal text-muted-foreground tabular-nums select-none`}
               style={{
                 width: props.rowHeader,
                 transform: props.source ? undefined : "translateX(var(--preview-scroll-left, 0px))",
@@ -335,7 +357,7 @@ function RowPage(
                 aria-colindex={props.source ? undefined : column + 1}
                 className={
                   props.source
-                    ? `min-w-0 flex-1 px-3 ${folded ? "" : "py-1"} ${props.wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`
+                    ? `min-w-0 flex-1 px-3 ${sourcePadding ?? "py-1"} ${props.wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`
                     : "shrink-0 border-r border-border/40 px-3 py-1.5 whitespace-pre-wrap break-words tabular-nums"
                 }
                 style={props.source ? undefined : { width: props.sizes[column] }}
@@ -352,6 +374,7 @@ function RowPage(
 
 interface ScrollModel {
   folded: ReturnType<typeof foldedStageLines> | null;
+  minHeight: number;
   scale: number;
   maxFirst: number;
   heights: number[];
@@ -418,7 +441,8 @@ function ScaledRows(
   const typographyKey = useClientSettings(
     (settings) => `${settings.fontFamilySans}:${settings.fontSizeInterface}`,
   );
-  const [layout, setLayout] = useState({ offset: 0, height: 0, rowHeight: 29 });
+  const minHeight = props.minRowHeight;
+  const [layout, setLayout] = useState({ offset: 0, height: 0, rowHeight: minHeight });
   const [top, setTop] = useState(0);
   const pendingReveal = useRef<PendingReveal | null>(null);
   const pendingEnd = useRef<number | null>(null);
@@ -427,7 +451,6 @@ function ScaledRows(
   const handledReveal = useRef<string | null>(savedPosition?.revealKey ?? null);
   const pendingRestore = useRef(savedPosition?.position);
   const position = { top, height: props.viewportHeight };
-  const minHeight = props.folded ? 18 : 29;
   const scrollHeight = Math.min(8_000_000, props.count * minHeight);
   // Chromium caps a scroll surface at 33 million pixels. Scale the track for
   // multi-million-line logs while retaining real row heights in the viewport.
@@ -437,7 +460,13 @@ function ScaledRows(
   const first = Math.min(maxFirst, Math.floor(position.top / scale / 29)) + headerRows;
   // The final mounted rows keep their measured height and scroll natively.
   const nativeTail = first - headerRows === maxFirst;
-  const scrollModel = useRef<ScrollModel>({ scale, maxFirst, heights: [], folded: props.folded });
+  const scrollModel = useRef<ScrollModel>({
+    minHeight,
+    scale,
+    maxFirst,
+    heights: [],
+    folded: props.folded,
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hand the top source line to the editor if it replaces the folded viewer
   useLayoutEffect(() => {
     const node = ref.current;
@@ -447,7 +476,11 @@ function ScaledRows(
       const current = scrollModel.current;
       if (!current.folded) return;
       const row = Math.floor(logicalScrollTop(node.scrollTop, current) / 29);
-      foldedSourcePositions.set(positionKey, { line: current.folded.lineAt(row), requestId });
+      foldedSourcePositions.set(positionKey, {
+        line: current.folded.lineAt(row),
+        requestId,
+        folded: true,
+      });
     };
   }, [positionKey, props.revealRequestId]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure native tail rows and preserve the DOM scroll position when the virtual track scale changes.
@@ -458,13 +491,15 @@ function ScaledRows(
           .filter((row) => Number(row.dataset.previewRow) >= first)
           .map((row) => row.offsetHeight)
       : [];
-    scrollModel.current = { scale, maxFirst, heights, folded: props.folded };
+    scrollModel.current = { minHeight, scale, maxFirst, heights, folded: props.folded };
     const node = ref.current;
-    const sameTrack = previous.scale === scale && previous.maxFirst === maxFirst;
+    const resized = previous.minHeight !== minHeight;
+    const sameTrack = !resized && previous.scale === scale && previous.maxFirst === maxFirst;
     if (!node || (sameTrack && previous.folded === props.folded)) return;
-    const previousTop =
-      logicalScrollTop(previous.folded || props.folded ? position.top : node.scrollTop, previous) /
-      29;
+    // Rows that shrank can have clamped the scroll offset already.
+    const previousOffset =
+      previous.folded || props.folded || resized ? position.top : node.scrollTop;
+    const previousTop = logicalScrollTop(previousOffset, previous) / 29;
     const row = Math.floor(previousTop);
     const line = previous.folded?.lineAt(row) ?? row + 1;
     const mapped = props.folded?.rowAt(line) ?? line - 1;
@@ -535,12 +570,13 @@ function ScaledRows(
   const atStart = position.top === 0;
   const rowHeight = () =>
     contentRef.current?.querySelector<HTMLElement>(`[data-preview-row="${first}"]`)?.offsetHeight ||
-    29;
+    minHeight;
   const onWheel = useEffectEvent((event: WheelEvent) => {
     const node = ref.current;
     if (!node || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
     const delta =
-      event.deltaY * (event.deltaMode === 1 ? 29 : event.deltaMode === 2 ? node.clientHeight : 1);
+      event.deltaY *
+      (event.deltaMode === 1 ? minHeight : event.deltaMode === 2 ? node.clientHeight : 1);
     if (!delta) return;
     event.preventDefault();
     pendingEnd.current = null;
@@ -664,7 +700,7 @@ function ScaledRows(
       const row = node.querySelector<HTMLElement>(`[data-preview-row="${first}"]`);
       const offset = row ? row.getBoundingClientRect().top - node.getBoundingClientRect().top : 0;
       const height = node.clientHeight;
-      const rowHeight = row?.offsetHeight || 29;
+      const rowHeight = row?.offsetHeight || minHeight;
       setLayout((old) =>
         old.offset === offset && old.height === height && old.rowHeight === rowHeight
           ? old
@@ -673,7 +709,7 @@ function ScaledRows(
     };
     update();
     return observeResize(node, update);
-  }, [first, atStart]);
+  }, [first, atStart, minHeight]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Correct the DOM scroll position once a requested worker row has loaded and its actual bounds are measurable.
   useLayoutEffect(() => {
     const node = ref.current;
@@ -714,7 +750,7 @@ function ScaledRows(
       return;
     }
     const before = node.scrollTop;
-    node.scrollTop += delta * (nativeTail ? 1 : (scale * 29) / Math.max(29, bounds.height));
+    node.scrollTop += delta * (nativeTail ? 1 : (scale * 29) / Math.max(minHeight, bounds.height));
     if (Math.abs(node.scrollTop - before) < 1) pendingReveal.current = null;
     else if (alignStart) pending.expectedTop = node.scrollTop;
     setTop(node.scrollTop);
@@ -768,9 +804,9 @@ function ScaledRows(
         const node = event.currentTarget;
         const delta =
           event.key === "ArrowDown"
-            ? 29
+            ? minHeight
             : event.key === "ArrowUp"
-              ? -29
+              ? -minHeight
               : event.key === "PageDown"
                 ? node.clientHeight
                 : event.key === "PageUp"
@@ -851,6 +887,7 @@ function ScaledRows(
 }
 
 const BASE_ROW_HEIGHT = 29;
+const SOURCE_CELL_PADDING = 4;
 const CELL_HORIZONTAL_INSET = 25;
 const CELL_VERTICAL_INSET = 13;
 const MAX_MEASURED_CELLS_PER_ROW = 16;

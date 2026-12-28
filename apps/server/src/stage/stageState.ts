@@ -8,6 +8,7 @@ import {
   type StageItem,
   type StageLayout,
   type StageLineRange,
+  type StageMark,
   type StagePane,
   type StagePaneIndex,
   type StageRows,
@@ -119,6 +120,27 @@ export const mergeRanges = (
     else if (endLine > last.endLine) merged[merged.length - 1] = { ...last, endLine };
   }
   return merged;
+};
+
+/**
+ * Marks from the top down. Lines that overlap become one mark, while text keeps a mark of its own:
+ * two parts of a line stay two, also inside marked lines.
+ */
+export const mergeMarks = (marks: ReadonlyArray<StageMark>): ReadonlyArray<StageMark> => {
+  const quotes = new Map(
+    marks
+      .filter(({ text }) => text !== undefined)
+      .map((mark) => [
+        `${mark.startLine}:${mark.startColumn}:${mark.endLine}:${mark.endColumn}`,
+        mark,
+      ]),
+  );
+  const lines: ReadonlyArray<StageMark> = mergeRanges(
+    marks.filter(({ text }) => text === undefined),
+  );
+  return [...lines, ...quotes.values()].toSorted(
+    (a, b) => a.startLine - b.startLine || (a.startColumn ?? 0) - (b.startColumn ?? 0),
+  );
 };
 
 export const findItem = (state: StageState, id: string): StageItem | undefined =>
@@ -271,8 +293,7 @@ export const closePane = (state: StageState, paneIndex: StagePaneIndex): StageSt
 export const closePath = (state: StageState, path: string): StageState => {
   const drafts = draftsOf(state.panes);
   const focused = drafts[state.activePane - 1];
-  for (const draft of drafts)
-    withoutItems(draft, (item) => item.kind !== "html" && item.path === path);
+  for (const draft of drafts) withoutItems(draft, (item) => "path" in item && item.path === path);
   return afterClosing(settle(state, drafts, focused));
 };
 
@@ -365,7 +386,8 @@ const describeStageItem = (item: StageItem): string => {
   switch (item.kind) {
     case "file": {
       const { highlight, highlights } = item;
-      const lines = (highlights ?? (highlight === undefined ? [] : [highlight])).map(describeLines);
+      const marks = highlights ?? (highlight === undefined ? [] : [highlight]);
+      const lines = [...new Set(marks.map(describeLines))];
       const label = highlight?.label === undefined ? "" : ` "${inline(highlight.label)}"`;
       return `${inline(item.path, "end")}${lines.length === 0 ? "" : ` ${lines.join(", ")}${label}`}`;
     }
@@ -373,6 +395,13 @@ const describeStageItem = (item: StageItem): string => {
       return item.path === undefined ? "the diff" : `the diff of ${inline(item.path, "end")}`;
     case "html":
       return `HTML page "${inline(item.title ?? item.artifactId)}"`;
+    case "diagram": {
+      const { title, highlightNodes = [] } = item;
+      const name = title === undefined ? "a diagram" : `the diagram "${inline(title)}"`;
+      return highlightNodes.length === 0
+        ? name
+        : `${name} with ${inline(highlightNodes.join(", "))} highlighted`;
+    }
   }
 };
 

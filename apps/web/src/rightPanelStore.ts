@@ -1,5 +1,10 @@
 import { matchesStageArrangement, sameStageArrangement } from "@t3tools/client-runtime/stage";
-import type { StageFileItem, StageItem, StageSnapshot } from "@t3tools/contracts/stage";
+import type {
+  StageDiagramItem,
+  StageFileItem,
+  StageItem,
+  StageSnapshot,
+} from "@t3tools/contracts/stage";
 import {
   parseScopedThreadKey,
   scopedThreadKey,
@@ -25,6 +30,7 @@ import type { ChatFileAttachment } from "./types";
 const RIGHT_PANEL_KINDS = [
   "diff",
   "html",
+  "diagram",
   "files",
   "file",
   "preview",
@@ -70,13 +76,14 @@ export type RightPanelSurface =
       useLocalDiffScope?: true;
     }
   | { id: `html:${string}`; kind: "html"; artifactId: string; title?: string }
+  | (Omit<StageDiagramItem, "id"> & { id: "diagram" | `diagram:${string}` })
   | {
       id: "files";
       kind: "files";
       /** Set when breadcrumbs moved a folder browser up to the workspace root. */
       folderTrail?: string;
     }
-  | (Pick<StageFileItem, "highlight" | "highlights" | "foldedRanges" | "reveal"> & {
+  | (Pick<StageFileItem, "highlight" | "highlights" | "dimOthers" | "foldedRanges" | "reveal"> & {
       id: `file:${string}` | `attachment:${string}`;
       kind: "file";
       relativePath: string;
@@ -234,6 +241,7 @@ interface RightPanelStoreState {
       RightPanelKind,
       | "file"
       | "html"
+      | "diagram"
       | "terminal"
       | "pull-request"
       | "issue"
@@ -244,9 +252,9 @@ interface RightPanelStoreState {
   ) => void;
   setStageDiffTurn: (ref: ScopedThreadRef, surfaceId: string, turnId: RunId | undefined) => void;
   openFileDiff: (ref: ScopedThreadRef, path: string, turnId?: RunId) => void;
-  openStageHtml: (
+  openStageSurface: (
     ref: ScopedThreadRef,
-    surface: Extract<RightPanelSurface, { kind: "html" }>,
+    surface: Extract<RightPanelSurface, { kind: "html" | "diagram" }>,
   ) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
@@ -377,6 +385,7 @@ const singletonSurface = (
     RightPanelKind,
     | "file"
     | "html"
+    | "diagram"
     | "preview"
     | "terminal"
     | "pull-request"
@@ -447,6 +456,7 @@ function stageSurface(item: StageItem, existing: RightPanelSurface | undefined):
       const {
         highlight: _highlight,
         highlights: _highlights,
+        dimOthers: _dimOthers,
         foldedRanges: _foldedRanges,
         reveal: _reveal,
         title: _title,
@@ -461,6 +471,7 @@ function stageSurface(item: StageItem, existing: RightPanelSurface | undefined):
         revealRequestId,
         ...(item.highlight ? { highlight: item.highlight } : {}),
         ...(item.highlights ? { highlights: item.highlights } : {}),
+        ...(item.dimOthers ? { dimOthers: true } : {}),
         ...(item.foldedRanges ? { foldedRanges: item.foldedRanges } : {}),
         ...(item.reveal ? { reveal: item.reveal } : {}),
         ...(item.title ? { title: item.title } : {}),
@@ -485,6 +496,8 @@ function stageSurface(item: StageItem, existing: RightPanelSurface | undefined):
         artifactId: item.artifactId,
         ...(item.title ? { title: item.title } : {}),
       };
+    case "diagram":
+      return { ...item, id: item.title === undefined ? "diagram" : `diagram:${item.title}` };
   }
 }
 
@@ -1521,7 +1534,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
-      openStageHtml: (ref, surface) =>
+      openStageSurface: (ref, surface) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => upsertSurface(current, surface)),
         ),

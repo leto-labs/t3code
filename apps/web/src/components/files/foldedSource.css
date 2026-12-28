@@ -1,0 +1,71 @@
+/* A file drawn as a diff of itself: no line in it is context for another, or was expanded. */
+[data-diff] {
+  --diffs-bg-context-override: var(--code-background) !important;
+}
+
+/* The fold row. Pierre puts its expander in the line-number column, so that is where the chevron is. */
+[data-separator="line-info-basic"][data-expand-index] {
+  --fold-accent: var(--diffs-bg-selection-override, var(--diffs-selection-base));
+  --diffs-bg-separator: color-mix(in lab, var(--code-background) 90%, var(--fold-accent));
+  box-shadow: inset 0 0 0 0.5px color-mix(in lab, var(--code-background) 70%, var(--fold-accent));
+}
+
+[data-separator="line-info-basic"][data-expand-index] [data-expand-button] {
+  position: relative;
+  justify-content: flex-end;
+  font-size: var(--diffs-font-size, 13px);
+  padding-inline-end: 1ch;
+  color: var(--code-foreground) !important;
+  background-color: color-mix(in lab, var(--code-background) 78%, var(--fold-accent)) !important;
+  cursor: pointer;
+}
+
+/* The fold marker: a bar where the hidden line numbers would be. */
+[data-separator="line-info-basic"][data-expand-index] [data-expand-button]::before {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 3px;
+  content: "";
+  background-color: var(--fold-accent);
+}
+
+[data-separator="line-info-basic"][data-expand-index] [data-expand-button]::after {
+  width: 0.46em;
+  height: 0.46em;
+  margin-inline-end: 2px;
+  content: "";
+  border: solid currentColor;
+  border-width: 0 max(1.5px, 0.12em) max(1.5px, 0.12em) 0;
+  rotate: -45deg;
+}
+
+[data-separator="line-info-basic"][data-expand-index]
+  [data-separator-wrapper]:hover
+  [data-expand-button]::after {
+  rotate: 45deg;
+  translate: 0 -1.5px;
+}
+
+[data-separator="line-info-basic"][data-expand-index] [data-expand-button]:focus-visible {
+  outline: 2px solid var(--fold-accent);
+  outline-offset: -2px;
+}
+
+[data-separator="line-info-basic"][data-expand-index] [data-expand-button] [data-icon],
+[data-separator="line-info-basic"][data-expand-index] [data-unmodified-lines] {
+  display: none;
+}
+
+[data-separator="line-info-basic"][data-expand-index] [data-separator-content] {
+  color: color-mix(in srgb, var(--code-foreground) 75%, var(--code-background)) !important;
+  /* Grows with the code, as far as it fits the row, which only grows with the Stage's line height. */
+  font-size: min(
+    calc(var(--diffs-font-size, 13px) * 0.85),
+    max(18px, calc(var(--diffs-line-height, 20px) * 0.75))
+  ) !important;
+}
+
+[data-separator="line-info-basic"][data-expand-index] [data-separator-content]::after {
+  content: attr(data-fold-label);
+}

@@ -4,9 +4,11 @@ import {
   STAGE_MAX_PANES,
   STAGE_MAX_ROWS,
   stageTracks,
+  mergeStageFolds,
   type StageFileItem,
   type StageItem,
   type StageLineRange,
+  type StageMark,
   type StagePane,
   type StagePaneIndex,
   type StageRows,
@@ -107,8 +109,61 @@ export function resolveStageChatWidthPct(stage: StageSnapshot): number | null {
 export function stageFileRanges({
   highlight,
   highlights,
-}: Pick<StageFileItem, "highlight" | "highlights">): readonly StageLineRange[] {
+}: Pick<StageFileItem, "highlight" | "highlights">): readonly StageMark[] {
   return highlights ?? (highlight ? [highlight] : []);
+}
+
+/**
+ * What of a file item can be shown on the lines a client has loaded: the marks on them, and the line
+ * to start at. A file past the read limit is loaded in part, which can end within a line, and a mark
+ * after that part belongs to no line of it, least of all the last. `missing` tells when there is one,
+ * for the client to say so.
+ */
+export function loadedStageFile(
+  item: Pick<StageFileItem, "highlight" | "highlights" | "reveal">,
+  { lines, truncated }: { readonly lines: readonly string[]; readonly truncated: boolean },
+): {
+  readonly marks: readonly StageMark[];
+  readonly line: number | null;
+  readonly missing: boolean;
+} {
+  const marks = stageFileRanges(item);
+  const line = item.reveal?.line ?? item.highlight?.startLine ?? null;
+  const lineCount = lines.length;
+  /** The column after the loaded part of the last line. */
+  const cut = truncated ? (lines.at(-1)?.length ?? 0) + 1 : Infinity;
+  const isPastCut = ({ endLine, endColumn }: StageMark) =>
+    endLine > lineCount || (endLine === lineCount && (endColumn ?? 2) > cut);
+  const loadedPart = (mark: StageMark): StageMark | null => {
+    const { startLine, startColumn = 1, text } = mark;
+    if (startLine > lineCount || (startLine === lineCount && startColumn >= cut)) return null;
+    if (!isPastCut(mark)) return mark;
+    if (!truncated || text === undefined) return { ...mark, endLine: lineCount, text: undefined };
+    const quoted = text.split("\n").slice(0, lineCount - startLine + 1);
+    const start = startLine === lineCount ? startColumn : 1;
+    quoted.push(quoted.pop()!.slice(0, cut - start));
+    return { ...mark, endLine: lineCount, endColumn: cut, text: quoted.join("\n") };
+  };
+  return {
+    marks: marks.flatMap((mark) => loadedPart(mark) ?? []),
+    line: truncated && line !== null && line > lineCount ? null : line,
+    missing: truncated && marks.some(isPastCut),
+  };
+}
+
+/**
+ * The part of a line that a mark quotes, as offsets into it. Null for a mark of whole lines, and for
+ * a line that has changed since the server found the quote there: a client then marks the line.
+ */
+export function stageQuoteOnLine(
+  { startLine, endLine, text, startColumn, endColumn }: StageMark,
+  line: number,
+  shown: string,
+): { readonly start: number; readonly end: number } | null {
+  if (text === undefined || startColumn === undefined || endColumn === undefined) return null;
+  const start = line === startLine ? startColumn - 1 : 0;
+  const end = line === endLine ? endColumn - 1 : shown.length;
+  return shown.slice(start, end) === text.split("\n")[line - startLine] ? { start, end } : null;
 }
 
 export function focusedStagePane(stage: StageSnapshot): StagePane | undefined {
@@ -198,7 +253,7 @@ export function expandStageFold(stage: StageSnapshot, path: string, line: number
       items: pane.items.map((item) => {
         if (item.kind !== "file" || item.path !== path || !item.foldedRanges) return item;
         const { foldedRanges, ...file } = item;
-        const remaining = foldedRanges.filter((range) => range.startLine !== line);
+        const remaining = mergeStageFolds(foldedRanges).filter((range) => range.startLine !== line);
         return remaining.length ? { ...file, foldedRanges: remaining } : file;
       }),
     })),
@@ -207,7 +262,7 @@ export function expandStageFold(stage: StageSnapshot, path: string, line: number
 
 /** One virtual row for each folded interval. No index proportional to file length. */
 export function foldedStageLines(count: number, ranges: readonly StageLineRange[]) {
-  const folds = ranges
+  const folds = mergeStageFolds(ranges)
     .filter((range) => range.startLine <= count)
     .map((range) => ({ startLine: range.startLine, endLine: Math.min(count, range.endLine) }));
   const hidden = folds.reduce((n, range) => n + range.endLine - range.startLine, 0);

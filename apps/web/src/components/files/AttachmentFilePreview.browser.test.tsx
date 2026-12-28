@@ -78,6 +78,7 @@ import {
   __setClientSettingsForTests,
 } from "~/hooks/useSettings";
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
+import { StagePaneSplit } from "../chat/StagePaneSplit";
 import LargeTextViewer from "./LargeTextViewer";
 import { measureStageViewport } from "~/components/chat/stageViewport";
 import { MermaidFilePreview } from "./MermaidFilePreview";
@@ -1100,6 +1101,71 @@ it("marks a Stage's ranges in the plain viewer, and aligns the line it scrolls t
   expect(3_000 - lines!.startLine).toBeGreaterThan(15);
   expect(3_000 - lines!.startLine).toBeLessThan(25);
 });
+
+it.each([
+  { name: "whole", folds: [], count: 5_000, heights: [29, 45] },
+  { name: "folded", folds: [{ startLine: 100, endLine: 1_099 }], count: 4_001, heights: [20, 37] },
+])(
+  "scales the plain viewer with the Stage, for a $name file",
+  async ({ folds, count, heights }) => {
+    const text = Array.from({ length: 5_000 }, (_, i) => `row-${i + 1}`).join("\n");
+    const viewer = (scale: number) => (
+      <div style={{ display: "flex", height: 700, width: 900 }}>
+        <StagePaneSplit
+          layoutKey="stage"
+          columnRatios={[1]}
+          rowRatios={[1]}
+          codeFontPx={13 * scale}
+          onChange={vi.fn()}
+          attachRow={() => undefined}
+          onPaneResize={vi.fn()}
+          panes={[
+            {
+              key: 1,
+              paneIndex: 1,
+              itemId: "file:huge.log",
+              content: (
+                <div data-right-panel-kept-surface className="flex min-h-0 flex-1 flex-col">
+                  <LargeTextViewer
+                    name="huge.log"
+                    text={text}
+                    delimiter={null}
+                    revealLine={3_000}
+                    revealRequestId={1}
+                    revealAlignment="top"
+                    foldedRanges={folds}
+                  />
+                </div>
+              ),
+            },
+          ]}
+        />
+      </div>
+    );
+    await using screen = await render(viewer(1));
+    const row = (line: number) =>
+      [...screen.container.querySelectorAll<HTMLElement>("[data-preview-row]")].find((element) =>
+        element.textContent.endsWith(`row-${line}`),
+      );
+    const scroller = () => row(3_000)!.closest<HTMLElement>('[tabindex="0"]')!;
+    const settled = (height: number) =>
+      vi.waitFor(
+        () => {
+          expect(row(3_000)?.offsetHeight).toBe(height);
+          expect(scroller().scrollHeight).toBe(count * height);
+          const { top } = scroller().getBoundingClientRect();
+          expect(Math.abs(row(3_000)!.getBoundingClientRect().top - top)).toBeLessThan(2);
+        },
+        { timeout: 10_000 },
+      );
+    await settled(heights[0]!);
+    await screen.rerender(viewer(2));
+    await settled(heights[1]!);
+    expect(getComputedStyle(row(3_000)!).fontSize).toBe("26px");
+    await screen.rerender(viewer(1));
+    await settled(heights[0]!);
+  },
+);
 
 it("loads distant Stage rows from separate worker pages with their original numbers", async () => {
   const highlights = [

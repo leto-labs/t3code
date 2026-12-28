@@ -169,7 +169,20 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
     }),
   ),
   t3_stage_show: McpToolAccess.actsAsCaller(
-    ({ kind, path, turnId, artifactId, title, pane, layout, rows, ...lines }) =>
+    ({
+      kind,
+      path,
+      turnId,
+      artifactId,
+      source,
+      highlightNodes,
+      sketch,
+      title,
+      pane,
+      layout,
+      rows,
+      ...lines
+    }) =>
       change("t3_stage_show", (stage, threadId) => {
         const where = { pane, layout, rows };
         switch (kind) {
@@ -183,6 +196,15 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
             return artifactId === undefined
               ? Effect.fail(invalid("An html page needs the `artifactId` html_render returned."))
               : stage.show(threadId, { kind, artifactId, title, ...where });
+          case "diagram":
+            return stage.show(threadId, {
+              kind,
+              source,
+              title,
+              highlightNodes,
+              sketch,
+              ...where,
+            });
         }
       }),
   ),

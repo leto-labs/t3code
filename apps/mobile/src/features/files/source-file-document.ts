@@ -1,3 +1,5 @@
+import { foldedStageLines } from "@t3tools/client-runtime/stage";
+import type { StageLineRange } from "@t3tools/contracts/stage";
 import type { HighlightedToken } from "../../lib/highlights";
 import { buildNativeSourceRows } from "./nativeSourceFileAdapter";
 
@@ -54,6 +56,15 @@ export function prepareSourceFileDocument(contents: string): SourceFileDocument 
   return document;
 }
 
+/** A file's rows with folds. The empty entry after a final newline is no line, as on web. */
+export function foldedSourceLines(
+  lines: ReadonlyArray<string>,
+  folds: ReadonlyArray<StageLineRange>,
+) {
+  const count = lines.length > 1 && lines.at(-1) === "" ? lines.length - 1 : lines.length;
+  return foldedStageLines(count, folds);
+}
+
 // Virtualization prevents document-wide selection; cap spans and fall back to a fully selectable string.
 export function boundedSelectableSourceTokens(
   tokens: ReadonlyArray<ReadonlyArray<HighlightedToken>> | null,
@@ -65,6 +76,36 @@ export function boundedSelectableSourceTokens(
     if (spans > 2_000) return null;
   }
   return tokens;
+}
+
+export interface MarkedSourceToken extends HighlightedToken {
+  readonly quoted: boolean;
+}
+
+/**
+ * A line's tokens, cut where code quoted on the Stage starts or ends. None is empty, because an empty
+ * token is drawn as a space.
+ */
+export function quotedSourceTokens(
+  line: string,
+  tokens: ReadonlyArray<HighlightedToken> | null,
+  quotes: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+): ReadonlyArray<MarkedSourceToken> {
+  // Quotes can touch or overlap, so two can have an end at one place.
+  const cuts = [...new Set(quotes.flatMap(({ start, end }) => [start, end]))].sort((a, b) => a - b);
+  let offset = 0;
+  return (tokens?.length ? tokens : [{ content: line, color: null, fontStyle: null }]).flatMap(
+    (token) => {
+      const from = offset;
+      const to = (offset += token.content.length);
+      const edges = [from, ...cuts.filter((cut) => cut > from && cut < to), to];
+      return edges.slice(0, -1).flatMap((start, index) => {
+        const content = token.content.slice(start - from, edges[index + 1]! - from);
+        const quoted = quotes.some((quote) => start >= quote.start && start < quote.end);
+        return content === "" ? [] : [{ ...token, content, quoted }];
+      });
+    },
+  );
 }
 
 // With an accessibility service on, Chromium describes every row of a wrapped line before it

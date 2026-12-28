@@ -3,7 +3,7 @@ import { stageGridCells } from "@t3tools/client-runtime/stage";
 import { stageRatios, STAGE_MIN_RATIO, type StageSnapshot } from "@t3tools/contracts/stage";
 import { useGT } from "gt-react";
 
-import { StageCodeLineHeight } from "../diffs/stageCodeMetrics";
+import { StageCodeFontPx, StageCodeLineHeight } from "../diffs/stageCodeMetrics";
 import { observeResize } from "~/lib/observeResize";
 
 type Axis = "columns" | "rows";
@@ -159,53 +159,55 @@ export function StagePaneSplit({
 
   return (
     <StageCodeLineHeight value={lineHeight}>
-      <div
-        ref={setGrid}
-        className="grid min-h-0 min-w-0 flex-1"
-        style={{
-          ...(codeFontPx === undefined
-            ? {}
-            : {
-                "--font-size-code": `${codeFontPx}px`,
-                "--diffs-font-size": `${codeFontPx}px`,
-                "--diffs-line-height": `${lineHeight}px`,
-              }),
-          gridTemplateColumns: tracks(fractions.columns),
-          gridTemplateRows: tracks(fractions.rows),
-        }}
-        data-stage-pane-split
-      >
-        {panes.map(({ key, paneIndex, itemId, content }, index) => {
-          const cell = cells[index]!;
-          const column = 2 * cell.column + 1;
-          return (
-            <section
-              key={key}
-              ref={observePane}
-              data-stage-pane={paneIndex}
-              data-stage-item={itemId}
-              className="flex min-h-0 min-w-0 flex-col overflow-hidden"
-              style={{
-                gridRow: 2 * cell.row + 1,
-                gridColumn: cell.last ? `${column} / -1` : column,
-              }}
-            >
-              {content}
-            </section>
-          );
-        })}
-        {fractions.columns.slice(1).map((_, gap) =>
-          divider("columns", gap + 1, {
-            gridColumn: 2 * (gap + 1),
-            gridRow: `1 / ${2 * lengths.filter((length) => length > gap + 1).length}`,
-          }),
-        )}
-        {rowRatios
-          .slice(1)
-          .map((_, gap) =>
-            divider("rows", gap + 1, { gridColumn: "1 / -1", gridRow: 2 * (gap + 1) }),
+      <StageCodeFontPx value={codeFontPx}>
+        <div
+          ref={setGrid}
+          className="grid min-h-0 min-w-0 flex-1"
+          style={{
+            ...(codeFontPx === undefined
+              ? {}
+              : {
+                  "--font-size-code": `${codeFontPx}px`,
+                  "--diffs-font-size": `${codeFontPx}px`,
+                  "--diffs-line-height": `${lineHeight}px`,
+                }),
+            gridTemplateColumns: tracks(fractions.columns),
+            gridTemplateRows: tracks(fractions.rows),
+          }}
+          data-stage-pane-split
+        >
+          {panes.map(({ key, paneIndex, itemId, content }, index) => {
+            const cell = cells[index]!;
+            const column = 2 * cell.column + 1;
+            return (
+              <section
+                key={key}
+                ref={observePane}
+                data-stage-pane={paneIndex}
+                data-stage-item={itemId}
+                className="flex min-h-0 min-w-0 flex-col overflow-hidden"
+                style={{
+                  gridRow: 2 * cell.row + 1,
+                  gridColumn: cell.last ? `${column} / -1` : column,
+                }}
+              >
+                {content}
+              </section>
+            );
+          })}
+          {fractions.columns.slice(1).map((_, gap) =>
+            divider("columns", gap + 1, {
+              gridColumn: 2 * (gap + 1),
+              gridRow: `1 / ${2 * lengths.filter((length) => length > gap + 1).length}`,
+            }),
           )}
-      </div>
+          {rowRatios
+            .slice(1)
+            .map((_, gap) =>
+              divider("rows", gap + 1, { gridColumn: "1 / -1", gridRow: 2 * (gap + 1) }),
+            )}
+        </div>
+      </StageCodeFontPx>
     </StageCodeLineHeight>
   );
 }

@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import { stageDiagramEdges, type StageDiagramEdge } from "@t3tools/client-runtime/stage/diagram";
 import type { DiagramType, MathResolver } from "pele/lazy";
 import { T, useGT, Var } from "gt-react";
 import { use, useState } from "react";
@@ -195,6 +196,7 @@ const PELE_COLOR_VARIABLES = [
   "--pele-border",
   "--pele-accent",
   "--pele-critical",
+  "--pele-focus",
   ...Array.from({ length: 8 }, (_, index) => `--pele-series-${index + 1}`),
 ];
 
@@ -223,9 +225,15 @@ function diagramImageUrl(svg: SVGSVGElement): string {
 export function MermaidDiagram({
   source,
   onExpand,
+  onDraw,
 }: {
   source: string;
   onExpand: (imageUrl: string) => void;
+  /**
+   * Called with every new drawing before it is painted, and with the edges it has. A new function
+   * draws the diagram again.
+   */
+  onDraw?: ((svg: SVGSVGElement, edges: readonly StageDiagramEdge[]) => void) | undefined;
 }) {
   const gt = useGT();
   const [, setAttempt] = useState(0);
@@ -239,14 +247,21 @@ export function MermaidDiagram({
   // Re-created, and so remounted, whenever the renderer, math support or source changes.
   const mountDiagram = (container: HTMLSpanElement) => {
     if (load.status !== "loaded") return;
-    const mounted = load.pele.mount(container, trimmedSource, {
+    const { pele } = load;
+    // One parse for every size it is drawn at. A source with an error is never drawn.
+    let edges: readonly StageDiagramEdge[] | undefined;
+    const mounted = pele.mount(container, trimmedSource, {
       links: false,
       images: false,
       zoom: false,
       // Keep the author's direction; a wide diagram scales down to fit instead of turning vertical.
       autoDirection: false,
       ...(math ? { math, sanitize: sanitizeMathDiagramSvg } : { sanitize: sanitizeDiagramSvg }),
-      onRender: () => setRenderError(null),
+      onRender: () => {
+        setRenderError(null);
+        const svg = container.querySelector("svg");
+        if (svg) onDraw?.(svg, (edges ??= stageDiagramEdges(pele.parse(trimmedSource))));
+      },
       onError: (error) =>
         setRenderError(
           error instanceof Error ? error.message : gt`The diagram could not be rendered.`,

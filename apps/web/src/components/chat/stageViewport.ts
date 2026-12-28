@@ -19,16 +19,20 @@ function visibleLines(pane: HTMLElement) {
     pane.querySelector(`${SHOWN_FILE} .file-preview-virtualizer`);
   const root = scroller?.querySelector("diffs-container")?.shadowRoot;
   const rows = plainRows.length ? plainRows : root?.querySelectorAll<HTMLElement>("[data-line]");
-  if (!scroller || !rows) return {};
-  const gutter = root?.querySelector("[data-gutter]")?.getBoundingClientRect().width ?? 0;
-  const style = rows[0] && getComputedStyle(rows[0]);
+  const raw = pane.querySelector<HTMLElement>(`${SHOWN_FILE} [data-stage-folds]`)?.dataset
+    .stageFolds;
+  const foldedRanges = raw ? decodeFolds(raw) : [];
+  // A file that is folded away has no rows, and that is what there is to tell.
+  if (!scroller || !rows) return foldedRanges.length > 0 ? { foldedRanges } : {};
+  const plainCode = [...plainRows].find((row) => row.tagName !== "BUTTON")?.lastElementChild;
+  const code = plainCode ?? rows[0];
+  const numbers = plainCode?.previousElementSibling ?? root?.querySelector("[data-gutter]");
+  const gutter = numbers?.getBoundingClientRect().width ?? 0;
+  const style = code && getComputedStyle(code);
   const padding = style
     ? Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight)
     : 0;
   const codeWidthPx = Math.max(0, Math.round(scroller.clientWidth - gutter - padding));
-  const raw = pane.querySelector<HTMLElement>(`${SHOWN_FILE} [data-stage-folds]`)?.dataset
-    .stageFolds;
-  const foldedRanges = raw ? decodeFolds(raw) : [];
   const visibleHighlights: Array<{ startLine: number; endLine: number }> = [];
   const { top, bottom } = scroller.getBoundingClientRect();
   let startLine = Infinity;
@@ -62,6 +66,7 @@ function measurePane(pane: HTMLElement): StagePaneViewport[] {
   if (!stagePane || !stageItem) return [];
   const lines = visibleLines(pane);
   const frame = pane.querySelector<HTMLElement>("[data-html-render]");
+  const diagram = pane.querySelector<HTMLElement>("[data-stage-diagram-view]");
   return [
     {
       paneIndex: Number(stagePane) as StagePaneViewport["paneIndex"],
@@ -79,6 +84,7 @@ function measurePane(pane: HTMLElement): StagePaneViewport[] {
             loaded: frame.querySelector("[data-html-render-loaded]") !== null,
           }
         : {}),
+      ...(diagram ? { loaded: diagram.querySelector("svg[data-stage-diagram]") !== null } : {}),
     },
   ];
 }

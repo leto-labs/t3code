@@ -3,7 +3,7 @@
 ## Purpose
 
 The Stage is the view beside a thread's chat that the user and the thread's agent share: up
-to sixteen panes, in up to four rows, with files, diffs and HTML pages. The server owns what it shows, so an agent, a
+to sixteen panes, in up to four rows, with files, diffs, HTML pages and diagrams. The server owns what it shows, so an agent, a
 voice call and every client change one Stage and see the same one.
 
 ## Requirements
@@ -23,7 +23,7 @@ layout MUST NOT hide the chat while no pane is open.
 
 ### Requirement: showing an item
 
-Showing a file, a diff or an HTML page MUST focus it, and MUST open a hidden Stage beside the
+Showing a file, a diff, an HTML page or a diagram MUST focus it, and MUST open a hidden Stage beside the
 chat. A Stage that fills the screen MUST stay that way. An item MUST be open at most once: one that
 is open already is replaced in place, or moves to the pane that was asked for. "New" MUST
 open the next free pane, or use the sixteenth when all are open. A pane that is full MUST drop its
@@ -38,6 +38,63 @@ oldest item.
 
 - **WHEN** sixteen panes are open and an item is shown in a new pane
 - **THEN** it opens in the sixteenth
+
+### Requirement: diagrams
+
+An agent MUST be able to show a Mermaid diagram of up to 8,000 characters. Its title MUST tell it apart
+from other diagrams, and one without a title is one too: the same title again MUST change that diagram
+in its pane. Web, desktop and the Android app MUST draw it with the renderer the chat uses, and MUST
+say why when it cannot be drawn.
+
+#### Scenario: a diagram is extended
+
+- **WHEN** the diagram "Flow" is open and the agent shows another source under that title
+- **THEN** it is redrawn in its pane, with the highlight it had
+
+### Requirement: changing an open diagram
+
+What a call leaves out of an open diagram MUST stay as it is. Without a source, a call MUST change the
+diagram it titles, else the focused one, else the only one open. It MUST fail when no diagram or more
+than one could be meant.
+
+#### Scenario: two diagrams could be meant
+
+- **WHEN** two diagrams are open, neither focused, and the agent changes a highlight without a title
+- **THEN** the call fails and asks for the title
+
+### Requirement: walking through a diagram
+
+An agent MUST be able to highlight up to 40 nodes of a diagram by their ids, and to clear them with an
+empty list. Clients MUST then accent those nodes, keep the edges that the source draws between them,
+whatever those are called, and fade everything else to about 40 percent. A new highlight MUST NOT redraw the diagram or move anything in it. When none of
+the ids is drawn, nothing MUST fade.
+
+#### Scenario: one step after another
+
+- **WHEN** a diagram shows A to D and the agent highlights A and B, and then C
+- **THEN** the same drawing first lights A, B and the edge between them, and then only C
+
+#### Scenario: a misspelled id
+
+- **WHEN** the agent highlights an id that the diagram does not have
+- **THEN** the whole diagram stays readable
+
+#### Scenario: edges with names that say little
+
+- **WHEN** a sequence, a state diagram or a flowchart with named edges highlights both ends of one edge
+- **THEN** that edge stays lit
+- **AND** `A_B --> C` does not light up for A and B_C, though both edges have one id
+
+### Requirement: the hand-drawn look
+
+A diagram MUST look drawn by hand on web and desktop unless its `sketch` is false. Labels MUST stay sharp,
+and the look MUST NOT animate. A client whose platform cannot draw it, such as the Android app, MUST
+draw clean lines.
+
+#### Scenario: a precise diagram
+
+- **WHEN** an agent shows a diagram with `sketch: false`
+- **THEN** its lines are straight
 
 ### Requirement: flexible pane grids
 
@@ -103,6 +160,11 @@ order when available, excluding the file tree and gutter.
 
 - **WHEN** the Stage shows line 700 at the top and the agent doubles the code font
 - **THEN** line 700 remains visible
+
+#### Scenario: a folded or very large file is scaled
+
+- **WHEN** the agent doubles the code font while a folded file, or one past 64 MB, is open
+- **THEN** its lines, line numbers and fold rows grow together, and the line at the top stays there
 
 ### Requirement: a Stage starts with one row
 
@@ -199,6 +261,46 @@ nor a scroll MUST clear its highlight.
 
 - **WHEN** the user has scrolled away and the agent scrolls to the same line once more
 - **THEN** the line is brought into view again
+
+### Requirement: highlighting quoted code
+
+An agent MUST be able to highlight code by quoting it, alone or in a list with line ranges. The server
+MUST look the quote up in the file as it is, with the line breaks at its ends, take any line break for
+another, and store the lines and columns of what is between those ends. A line range given with it MUST narrow the search, and a start line alone names the
+line it starts on. Two quotes on one line MUST stay two.
+
+#### Scenario: a call in the middle of a line
+
+- **WHEN** an agent quotes `self.sum.checked_sub(&old)`, which the file has once, on line 13
+- **THEN** only that expression is highlighted, and the Stage says line 13 and its columns
+
+#### Scenario: a quote that starts with a line break
+
+- **WHEN** a file has `xfoo` and then `foo`, and the agent quotes a line break and `foo`
+- **THEN** the second line's `foo` is highlighted
+
+### Requirement: a quote names one place
+
+A quote that is missing, or there more than once, MUST be refused with where it was found and what to
+give instead, and the Stage MUST stay as it was. The server MUST name at most eight lines and stop looking
+there, so a common quote in a large file costs no more than a rare one. It MUST NOT read outside the
+workspace to look one up, also through a link.
+
+#### Scenario: a common expression
+
+- **WHEN** an agent quotes `self.len += 1`, which is on lines 3 and 6
+- **THEN** the call fails, names both lines, and asks for a longer quote or a line range
+
+### Requirement: fading what is not highlighted
+
+An agent MUST be able to fade a file's lines without a highlight to about 40 percent, together with a
+highlight or alone, which keeps the highlight. A scroll or a fold MUST keep it, and other highlights MUST start
+without it. A file without a highlight MUST NOT fade.
+
+#### Scenario: attention on one expression
+
+- **WHEN** an agent quotes an expression and asks to dim the others
+- **THEN** its line keeps full contrast and the other lines fade
 
 ### Requirement: the chat's width
 
@@ -338,8 +440,8 @@ only when it is the last one the conversation was given. Without anything in vie
 
 A client that may change the Stage MUST report what it shows once the view has been still for a
 moment, and only when that differs from its last report. A report has the window's width, the chat's
-share, and each visible pane's width, open file tree, lines in view, and HTML page height and load
-state. The Android app MUST NOT report, because its sheet has no panes to squeeze.
+share, and each visible pane's width, open file tree, lines in view, HTML page height, and whether a page
+has loaded or a diagram is drawn. The Android app MUST NOT report, because its sheet has no panes to squeeze.
 
 #### Scenario: panes are too narrow
 
@@ -470,6 +572,37 @@ is provided. Web and desktop MUST send the user's selected lines back to the sha
 - **WHEN** the user selects lines in a file and clicks into the composer
 - **THEN** the selected lines stay on the shared Stage until another selection, Escape, or the file closes
 
+### Requirement: painting a quote
+
+A quote MUST be painted on its own, over the text and without a change to it, and its line marked less
+strongly. Where that cannot be done, or the line has changed, the viewer MUST mark the whole line.
+
+#### Scenario: the quoted line was edited
+
+- **WHEN** the user changes a line after an agent quoted part of it, and the file is shown again
+- **THEN** the whole line is marked
+
+#### Scenario: a quote in a browser's own capture
+
+- **WHEN** an agent captures a pane with a quoted expression
+- **THEN** the image has the expression painted as on screen, and the file's rows were not changed for it
+
+### Requirement: a highlight past what is loaded
+
+A client that loads only part of a large file MUST NOT mark a line of that part for a highlight after it.
+It MUST say that highlighted lines are past the part shown, and MUST still mark what is loaded of one.
+This MUST also hold when the loaded part ends within a line.
+
+#### Scenario: a line past the first megabyte on Android
+
+- **WHEN** an agent highlights line 40,000 of a file whose loaded part ends at line 30,000
+- **THEN** no line is marked, and the app says that the highlight is further on
+
+#### Scenario: a quote on the line where the loaded part ends
+
+- **WHEN** the loaded part ends with `start` of the line `startneedle`, and an agent quotes `needle`
+- **THEN** `start` is not marked, and the app says that the highlight is further on
+
 ### Requirement: compare distant lines
 
 A file MAY have up to 20 inclusive folds. Explicit ranges MUST override `foldUnfocused`, which
@@ -488,6 +621,33 @@ active folds and the visible parts of highlights in original line numbers.
 
 - **WHEN** a reader scrolls away from the first highlight and expands a later fold
 - **THEN** the top visible source line stays in place when possible
+
+### Requirement: a folded file still looks like the file
+
+On web and desktop a folded file MUST keep the syntax colors, line numbers, highlights and text
+selection it has without folds, unless it is too large to have colors at all. The row of a fold MUST
+have its expander in the line-number column, with a chevron, and the keyboard MUST reach it. Folds that
+touch MUST be one row and open together. Text copied across a fold MUST have the lines it hides.
+
+#### Scenario: folding does not cost the colors
+
+- **WHEN** an agent folds a TypeScript file between two highlights
+- **THEN** both parts keep the colors and the highlight they had before
+
+#### Scenario: one of two folds that touch is opened
+
+- **WHEN** lines 7–20 and 21–46 are folded, and the agent scrolls to line 10
+- **THEN** all of 7–46 opens on every client
+
+#### Scenario: another client leaves half of a row folded
+
+- **WHEN** a client draws 7–46 as one row and then receives only 21–46
+- **THEN** lines 7–20 are shown, and the line the reader is at stays in place
+
+#### Scenario: all of a file is folded
+
+- **WHEN** an agent folds lines 1–3 of a file with three lines
+- **THEN** one row with the count 3 is shown and no line, and the report has the fold 1–3
 
 ### Requirement: navigate the active chat
 

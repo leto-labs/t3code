@@ -1,3 +1,70 @@
+import {
+  STAGE_DIAGRAM_PARTS,
+  stageDiagramFocus,
+  type StageDiagramEdge,
+  type StageDiagramPart,
+} from "@t3tools/client-runtime/stage/diagram";
+
+const TAG = /<(\/?)([\w:]+)((?:"[^"]*"|[^">])*)>/g;
+const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"' };
+const attribute = (attributes: string, name: string) =>
+  new RegExp(`\\s${name}="([^"]*)"`)
+    .exec(attributes)?.[1]
+    ?.replace(/&(amp|lt|gt|quot);/g, (_match, entity: string) => ENTITIES[entity]!);
+
+/**
+ * Lights the nodes an agent names on the Stage and fades the rest, as web does with a stylesheet.
+ * Only attributes change, so everything stays where it is.
+ */
+export function focusMermaidSvg(
+  svg: string,
+  edges: readonly StageDiagramEdge[],
+  highlightNodes: readonly string[] | undefined,
+  accent: { readonly stroke: string; readonly fill: string },
+): string {
+  if (!highlightNodes?.length) return svg;
+  const partOf = (attributes: string): StageDiagramPart["part"] | undefined => {
+    const name = attribute(attributes, "class")?.split(" ")[0];
+    return STAGE_DIAGRAM_PARTS.find((part) => part === name);
+  };
+  const lit = stageDiagramFocus(
+    [...svg.matchAll(TAG)].flatMap(([, close, , attributes = ""]) => {
+      const part = close ? undefined : partOf(attributes);
+      return part ? [{ part, id: attribute(attributes, "data-id") ?? "" }] : [];
+    }),
+    edges,
+    highlightNodes,
+  );
+  if (!lit) return svg;
+  let passed = 0;
+  let depth = 0;
+  /** How deep the shapes of the lit node being read are. */
+  let shapes = -1;
+  return svg.replace(TAG, (tag: string, close: string, name: string, attributes: string) => {
+    if (close) {
+      depth -= 1;
+      if (depth < shapes) shapes = -1;
+      return tag;
+    }
+    const part = partOf(attributes);
+    const isLit = part && lit[passed++];
+    const isShape = depth === shapes && /^(?:rect|circle|ellipse|polygon|path)$/.test(name);
+    if (!attributes.endsWith("/")) depth += 1;
+    if (isLit && (part === "pele-node" || part === "pele-cluster")) shapes = depth;
+    if (part && !isLit) return `<${name} opacity="0.38"${attributes}>`;
+    if (!isShape) return tag;
+    const filled = attribute(attributes, "fill") !== "none";
+    const rest = attributes
+      .replace(
+        filled ? /\s(?:stroke|stroke-width|fill)="[^"]*"/g : /\s(?:stroke|stroke-width)="[^"]*"/g,
+        "",
+      )
+      // What a diagram's own classDef sets.
+      .replace(/(?<=[";])(?:stroke|stroke-width|fill):[^;"]*;?/g, "");
+    return `<${name}${filled ? ` fill="${accent.fill}"` : ""} stroke="${accent.stroke}" stroke-width="2"${rest}>`;
+  });
+}
+
 /**
  * react-native-svg applies neither the CSS custom properties Pele colors with
  * nor CSS-only geometry such as `rx` in a style, so both become attributes.

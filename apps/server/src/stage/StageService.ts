@@ -2,13 +2,15 @@ import { ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
 import {
   STAGE_CHAT_WIDTH_PCT,
   STAGE_MAX_HIGHLIGHTS,
+  mergeStageFolds,
+  StageLineRange,
   StageSnapshot,
   stageItemId,
   stageSidebarRequest,
   type StageAlignment,
   type StageItem,
   type StageLayout,
-  type StageLineRange,
+  type StageMark,
   type StagePane,
   type StagePaneIndex,
   type StageRows,
@@ -21,6 +23,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -34,6 +37,7 @@ import * as HtmlRenderOwners from "../htmlRender/HtmlRenderOwners.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { findQuote, indexFile, type StageQuoteRequest } from "./stageQuotes.ts";
 import {
   arrange,
   closeAll,
@@ -42,6 +46,7 @@ import {
   describeStage,
   EMPTY_STAGE,
   findItem,
+  mergeMarks,
   mergeRanges,
   showItem,
   syncState,
@@ -86,10 +91,66 @@ export class StageLinesError extends Schema.TaggedError<StageLinesError>()("Stag
 }) {
   override get message(): string {
     return {
-      "no-start": "`endLine` needs a `startLine`, and `label` needs `startLine` or `highlights`.",
+      "no-start":
+        "Each highlight needs a `startLine` or `text`, and `label` needs `startLine`, `text` or `highlights`.",
       "end-before-start": "`endLine` must be at or after `startLine`.",
       "too-many": `A file can have at most ${STAGE_MAX_HIGHLIGHTS} separate ranges highlighted.`,
     }[this.reason];
+  }
+}
+
+/** A quote is looked up in files up to this size, so that one call never holds a huge log in memory. */
+const QUOTE_FILE_MAX_BYTES = 8 * 1024 * 1024;
+
+const listLines = (lines: ReadonlyArray<number>, more: boolean) =>
+  `line${lines.length === 1 ? "" : "s"} ${lines.join(", ")}${more ? " and more" : ""}`;
+
+/** `text` does not name one place in the file. */
+export class StageQuoteError extends Schema.TaggedError<StageQuoteError>()("StageQuoteError", {
+  threadId: ThreadId,
+  reason: Schema.Literals(["unreadable", "too-large", "missing", "ambiguous"]),
+  path: Schema.String,
+  /** Where the caller said it is. */
+  within: Schema.optional(StageLineRange),
+  /** Where it is first: the lines it could mean, or for a missing one those outside `within`. */
+  lines: Schema.Array(Schema.Int),
+  more: Schema.Boolean,
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    const { path, within, lines, more } = this;
+    const where =
+      within === undefined
+        ? path
+        : within.startLine === within.endLine
+          ? `line ${within.startLine} of ${path}`
+          : `lines ${within.startLine}-${within.endLine} of ${path}`;
+    switch (this.reason) {
+      case "unreadable":
+        return `\`text\` could not be looked up, because ${path} is not a readable file.`;
+      case "too-large":
+        return `${path} is too large to look up \`text\` in. Give \`startLine\` and \`endLine\` without it.`;
+      case "missing":
+        return lines.length > 0
+          ? `\`text\` is not in ${where}. The file has it on ${listLines(lines, more)}: give the lines it is on, or leave them out.`
+          : `\`text\` was not found in ${path}. Quote the file as it is now, down to its spaces, or give \`startLine\` and \`endLine\` instead.`;
+      case "ambiguous":
+        return `\`text\` is more than once in ${where}, on ${listLines(lines, more)}. Quote more of the code around the one you mean, or give its \`startLine\` and \`endLine\`.`;
+    }
+  }
+}
+
+export class StageDiagramError extends Schema.TaggedError<StageDiagramError>()(
+  "StageDiagramError",
+  {
+    threadId: ThreadId,
+    reason: Schema.Literals(["not-open", "several"]),
+  },
+) {
+  override get message(): string {
+    return this.reason === "not-open"
+      ? "A diagram needs `source`. Only one that is open, by its `title`, can be changed without it."
+      : "More than one diagram is open. Give the `title` of the one to change.";
   }
 }
 
@@ -134,6 +195,8 @@ export type StageError =
   | StageThreadReadError
   | StagePathError
   | StageLinesError
+  | StageQuoteError
+  | StageDiagramError
   | StageArtifactError
   | StageTargetError
   | StageChangedError;
@@ -154,6 +217,15 @@ interface ShowOptions extends ChangeOptions {
   readonly rows?: StageRows | undefined;
 }
 
+interface StageMarkRequest {
+  readonly startLine?: number | undefined;
+  readonly endLine?: number | undefined;
+  readonly text?: string | undefined;
+}
+
+const isQuoteRequest = (mark: StageMarkRequest): mark is StageQuoteRequest =>
+  mark.text !== undefined;
+
 export type StageShowInput = ShowOptions &
   (
     | {
@@ -162,14 +234,13 @@ export type StageShowInput = ShowOptions &
         readonly startLine?: number | undefined;
         /** `startLine` without it. */
         readonly endLine?: number | undefined;
+        /** Marks only this part of the lines. The file must have it once, or once in the lines given. */
+        readonly text?: string | undefined;
         readonly label?: string | undefined;
-        /** More ranges to mark, in any order. */
-        readonly highlights?:
-          | ReadonlyArray<{
-              readonly startLine: number;
-              readonly endLine?: number | undefined;
-            }>
-          | undefined;
+        /** More to mark, in any order, each with `startLine` or `text`. */
+        readonly highlights?: ReadonlyArray<StageMarkRequest> | undefined;
+        /** Fades lines without a mark. Alone, it keeps the marks the file has. */
+        readonly dimOthers?: boolean | undefined;
         readonly foldedRanges?: readonly StageLineRange[] | undefined;
         readonly foldUnfocused?: boolean | undefined;
         /** Scrolls here. Without lines to mark, the file keeps the ones it has. */
@@ -187,6 +258,15 @@ export type StageShowInput = ShowOptions &
         readonly kind: "html";
         readonly artifactId: string;
         readonly title?: string | undefined;
+      }
+    | {
+        readonly kind: "diagram";
+        /** Mermaid. Without it, changes an open diagram: the titled, the focused or the only one. */
+        readonly source?: string | undefined;
+        readonly title?: string | undefined;
+        /** As `sketch`, stays as it is on an open diagram when left out. None highlights nothing. */
+        readonly highlightNodes?: ReadonlyArray<string> | undefined;
+        readonly sketch?: boolean | undefined;
       }
   );
 
@@ -252,6 +332,32 @@ export const forProvider = Effect.fn("StageService.forProvider")(function* (
   return [{ key: "t3_stage", text, updatedAt: (yield* stage.get(threadId)).updatedAt }];
 });
 
+const requestedMarks = (
+  input: Extract<StageShowInput, { readonly kind: "file" }>,
+): ReadonlyArray<StageMarkRequest> => {
+  const { startLine, endLine, text, highlights = [] } = input;
+  return startLine === undefined && endLine === undefined && text === undefined
+    ? highlights
+    : [{ startLine, endLine, text }, ...highlights];
+};
+
+const diagramsOf = ({ panes }: StageSnapshot) =>
+  panes.flatMap(({ items }) => items).filter((item) => item.kind === "diagram");
+
+/** The open diagram a request means. One with `source` and no title is the diagram without one. */
+const openDiagram = (
+  stage: StageSnapshot,
+  { source, title }: Extract<StageShowInput, { readonly kind: "diagram" }>,
+) => {
+  const diagrams = diagramsOf(stage);
+  if (title !== undefined || source !== undefined)
+    return diagrams.find((item) => item.title === title);
+  const focused = stage.panes[stage.activePane - 1]?.activeItemId;
+  return (
+    diagrams.find(({ id }) => id === focused) ?? (diagrams.length === 1 ? diagrams[0] : undefined)
+  );
+};
+
 const isSameStage = Schema.toEquivalence(StageSnapshot);
 const NEVER = DateTime.formatIso(DateTime.makeUnsafe(0));
 
@@ -260,6 +366,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
   const htmlRenders = yield* HtmlRenderOwners.HtmlRenderOwners;
   const stages = new Map<ThreadId, StageSnapshot>();
   const viewports = new Map<ThreadId, StageViewport>();
@@ -320,7 +427,7 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Every change starts here, so only threads that exist hold a Stage. Returns what turns a path
+   * Every change starts here, so only threads that exist hold a Stage. `fromRoot` turns a path
    * into one from the workspace root. An absolute path has one only when it is inside.
    */
   const openThread = Effect.fn("StageService.openThread")(function* (threadId: ThreadId) {
@@ -342,7 +449,7 @@ const make = Effect.gen(function* () {
             ),
           ),
     );
-    return Effect.fnUntraced(function* (requested: string) {
+    const fromRoot = Effect.fnUntraced(function* (requested: string) {
       if (requested.trim() === "" || requested.includes("\0"))
         return yield* new StagePathError({ threadId, reason: "not-a-path" });
       const workspaceRoot = yield* root;
@@ -359,6 +466,67 @@ const make = Effect.gen(function* () {
           ),
         );
       return relativePath;
+    });
+    return { root, fromRoot };
+  });
+
+  /** The text of a file in the workspace, for `findQuote`. Links that lead out of it are not followed. */
+  const readForQuote = Effect.fn("StageService.readForQuote")(function* (
+    threadId: ThreadId,
+    workspaceRoot: string,
+    relativePath: string,
+  ) {
+    const failed = (reason: "unreadable" | "too-large", cause?: unknown) =>
+      new StageQuoteError({
+        threadId,
+        reason,
+        path: relativePath,
+        lines: [],
+        more: false,
+        cause,
+      });
+    return yield* Effect.gen(function* () {
+      const root = yield* fileSystem.realPath(workspaceRoot);
+      const target = yield* fileSystem.realPath(path.join(workspaceRoot, relativePath));
+      const inside = path.relative(root, target);
+      if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside))
+        return yield* new StagePathError({ threadId, reason: "outside-workspace" });
+      const { type, size } = yield* fileSystem.stat(target);
+      if (type !== "File") return yield* failed("unreadable");
+      if (size > QUOTE_FILE_MAX_BYTES) return yield* failed("too-large");
+      return yield* fileSystem.readFileString(target);
+    }).pipe(
+      Effect.catchTags({ PlatformError: (cause) => Effect.fail(failed("unreadable", cause)) }),
+    );
+  });
+
+  /** The marks a request names by the text they hold. */
+  const quotedMarks = Effect.fn("StageService.quotedMarks")(function* (
+    threadId: ThreadId,
+    root: string,
+    relativePath: string,
+    requests: ReadonlyArray<StageQuoteRequest>,
+  ) {
+    if (requests.some(({ startLine = 1, endLine = startLine }) => endLine < startLine))
+      return yield* new StageLinesError({ threadId, reason: "end-before-start" });
+    const file = indexFile(yield* readForQuote(threadId, root, relativePath));
+    return yield* Effect.forEach(requests, (request) => {
+      const match = findQuote(file, request);
+      if (match._tag === "Found") return Effect.succeed(match.mark);
+      const { endLine = request.startLine } = request;
+      const { startLine = endLine === undefined ? undefined : 1 } = request;
+      return Effect.fail(
+        new StageQuoteError({
+          threadId,
+          reason: match._tag === "NotFound" ? "missing" : "ambiguous",
+          path: relativePath,
+          ...(startLine === undefined || endLine === undefined
+            ? {}
+            : { within: { startLine, endLine } }),
+          lines: match.lines,
+          more: match.more,
+        }),
+      );
     });
   });
 
@@ -397,7 +565,9 @@ const make = Effect.gen(function* () {
     stage: StageSnapshot,
     input: StageShowInput,
     path: string | undefined,
-  ): Result.Result<StageItem, StageLinesError> => {
+    quotes: ReadonlyArray<StageMark>,
+  ): Result.Result<StageItem, StageLinesError | StageDiagramError> => {
+    const { threadId } = stage;
     if (input.kind === "html") {
       const { kind, artifactId, title } = input;
       return Result.succeed({
@@ -405,6 +575,26 @@ const make = Effect.gen(function* () {
         kind,
         artifactId,
         ...(title === undefined ? {} : { title }),
+      });
+    }
+    if (input.kind === "diagram") {
+      const open = openDiagram(stage, input);
+      const source = input.source ?? open?.source;
+      if (source === undefined) {
+        const several = input.title === undefined && diagramsOf(stage).length > 1;
+        return Result.fail(
+          new StageDiagramError({ threadId, reason: several ? "several" : "not-open" }),
+        );
+      }
+      const { title = open?.title, sketch = open?.sketch } = input;
+      const { highlightNodes = open?.highlightNodes ?? [] } = input;
+      return Result.succeed({
+        id: stageItemId({ kind: input.kind, title }),
+        kind: input.kind,
+        source,
+        ...(title === undefined ? {} : { title }),
+        ...(highlightNodes.length === 0 ? {} : { highlightNodes }),
+        ...(sketch === undefined ? {} : { sketch }),
       });
     }
     if (input.kind === "diff") {
@@ -416,39 +606,44 @@ const make = Effect.gen(function* () {
         ...(turnId === undefined ? {} : { turnId }),
       });
     }
-    const { threadId } = stage;
-    const { kind, startLine, endLine, label, scrollToLine } = input;
-    const requested = [
-      ...(startLine === undefined ? [] : [{ startLine, endLine }]),
-      ...(input.highlights ?? []),
-    ].map((range) => ({ startLine: range.startLine, endLine: range.endLine ?? range.startLine }));
+    const { kind, label, scrollToLine, dimOthers } = input;
+    const lines = requestedMarks(input).filter((mark) => !isQuoteRequest(mark));
+    const requested = lines.flatMap(({ startLine, endLine }) =>
+      startLine === undefined ? [] : [{ startLine, endLine: endLine ?? startLine }],
+    );
     if (
-      (startLine === undefined && endLine !== undefined) ||
-      (requested.length === 0 && label !== undefined)
+      requested.length < lines.length ||
+      (requested.length === 0 && quotes.length === 0 && label !== undefined)
     )
       return Result.fail(new StageLinesError({ threadId, reason: "no-start" }));
     if (requested.some((range) => range.endLine < range.startLine))
       return Result.fail(new StageLinesError({ threadId, reason: "end-before-start" }));
     const shown = path ?? input.path;
     const id = stageItemId({ kind, path: shown });
-    const ranges = mergeRanges(requested);
+    const ranges = mergeMarks([...requested, ...quotes]);
     if (ranges.length > STAGE_MAX_HIGHLIGHTS)
       return Result.fail(new StageLinesError({ threadId, reason: "too-many" }));
     const [first] = ranges;
     const foldChange = input.foldedRanges !== undefined || input.foldUnfocused !== undefined;
     const open =
-      first === undefined && (scrollToLine !== undefined || foldChange)
+      first === undefined && (scrollToLine !== undefined || foldChange || dimOthers !== undefined)
         ? findItem(stage, id)
         : undefined;
-    const { highlight, highlights, title, foldedRanges, reveal } =
-      open?.kind === "file" ? open : {};
+    const {
+      highlight,
+      highlights,
+      title,
+      foldedRanges,
+      reveal,
+      dimOthers: dimmed,
+    } = open?.kind === "file" ? open : {};
     const marks = first ? ranges : (highlights ?? (highlight ? [highlight] : []));
     const folds =
       input.foldedRanges !== undefined
-        ? mergeRanges(input.foldedRanges)
+        ? mergeStageFolds(input.foldedRanges)
         : input.foldUnfocused
-          ? marks.flatMap(({ startLine }, index) => {
-              const previous = marks[index - 1];
+          ? mergeRanges(marks).flatMap(({ startLine }, index, merged) => {
+              const previous = merged[index - 1];
               return previous && startLine - previous.endLine > 11
                 ? [{ startLine: previous.endLine + 4, endLine: startLine - 4 }]
                 : [];
@@ -478,6 +673,7 @@ const make = Effect.gen(function* () {
             highlight: { ...first, ...(label === undefined ? {} : { label }) },
             ...(ranges.length === 1 ? {} : { highlights: ranges }),
           }),
+      ...((dimOthers ?? dimmed) && marks.length > 0 ? { dimOthers: true } : {}),
       ...(revealLine === undefined
         ? reveal
           ? { reveal }
@@ -495,14 +691,21 @@ const make = Effect.gen(function* () {
 
   const show: StageService["Service"]["show"] = Effect.fn("StageService.show")(
     function* (threadId, input) {
-      const fromRoot = yield* openThread(threadId);
+      const { root, fromRoot } = yield* openThread(threadId);
       const filePath =
-        input.kind === "html" || input.path === undefined ? undefined : yield* fromRoot(input.path);
+        "path" in input && input.path !== undefined ? yield* fromRoot(input.path) : undefined;
       if (input.kind === "html") yield* requireOwnPage(threadId, input.artifactId);
+      const quoted = input.kind === "file" ? requestedMarks(input).filter(isQuoteRequest) : [];
+      const quotes =
+        quoted.length === 0 || filePath === undefined
+          ? []
+          : yield* quotedMarks(threadId, yield* root, filePath, quoted);
       return yield* commit(
         threadId,
         (stage) =>
-          Result.map(describedItem(stage, input, filePath), (item) => showItem(stage, item, input)),
+          Result.map(describedItem(stage, input, filePath, quotes), (item) =>
+            showItem(stage, item, input),
+          ),
         input,
       );
     },
@@ -564,7 +767,7 @@ const make = Effect.gen(function* () {
 
   const close: StageService["Service"]["close"] = Effect.fn("StageService.close")(
     function* (threadId, input) {
-      const fromRoot = yield* openThread(threadId);
+      const { fromRoot } = yield* openThread(threadId);
       if ("all" in input)
         return yield* commit(threadId, (stage) => Result.succeed(closeAll(stage)), input);
       const target =
@@ -579,7 +782,7 @@ const make = Effect.gen(function* () {
             target.type === "pane"
               ? target.paneIndex <= panes.length
               : panes.some(({ items }) =>
-                  items.some((item) => item.kind !== "html" && item.path === target.path),
+                  items.some((item) => "path" in item && item.path === target.path),
                 );
           if (!open)
             return Result.fail(
@@ -599,7 +802,7 @@ const make = Effect.gen(function* () {
   /** Clients name items too, but only the server's ids can match the ones agents open. */
   const checkedPane = Effect.fnUntraced(function* (
     threadId: ThreadId,
-    fromRoot: Effect.Success<ReturnType<typeof openThread>>,
+    fromRoot: Effect.Success<ReturnType<typeof openThread>>["fromRoot"],
     pane: StagePane,
   ) {
     const ids = new Map<string, string>();
@@ -608,13 +811,13 @@ const make = Effect.gen(function* () {
       Effect.fnUntraced(function* (item) {
         if (item.kind === "html") yield* requireOwnPage(threadId, item.artifactId);
         const named: StageItem =
-          item.kind === "html" || item.path === undefined
-            ? item
-            : { ...item, path: yield* fromRoot(item.path) };
+          "path" in item && item.path !== undefined
+            ? { ...item, path: yield* fromRoot(item.path) }
+            : item;
         const id = stageItemId(named);
         ids.set(item.id, id);
         return named.kind === "file" && named.foldedRanges
-          ? { ...named, id, foldedRanges: mergeRanges(named.foldedRanges) }
+          ? { ...named, id, foldedRanges: mergeStageFolds(named.foldedRanges) }
           : { ...named, id };
       }),
     );
@@ -628,7 +831,7 @@ const make = Effect.gen(function* () {
     threadId,
     { baseRevision, panes, selection, viewport, sidebarVisible, sidebar, ...arranged },
   ) {
-    const fromRoot = yield* openThread(threadId);
+    const { fromRoot } = yield* openThread(threadId);
     const snapshot = current(threadId);
     const { panes: open, revision: latest } = snapshot;
     const sidebarRequest = stageSidebarRequest(snapshot);

@@ -109,7 +109,7 @@
    read as quiet controls; hover brings them forward. */
 :is([data-separator="line-info"], [data-separator="line-info-basic"]) {
   /* Exact and margin-free: the virtualizer places rows from hunkSeparatorHeight below. */
-  height: 24px !important;
+  height: max(24px, var(--diffs-line-height, 20px)) !important;
   margin-block: 0 !important;
   --diffs-bg-separator: color-mix(in srgb, var(--code-background) 97%, var(--code-foreground));
 }
@@ -117,7 +117,8 @@
 :is([data-separator="line-info"], [data-separator="line-info-basic"]) [data-separator-content] {
   color: color-mix(in srgb, var(--code-foreground) 50%, var(--code-background)) !important;
   font-family: var(--font-sans) !important;
-  font-size: 11px !important;
+  /* Grows only with the Stage's rows. */
+  font-size: max(11px, calc(var(--diffs-line-height, 20px) * 0.5)) !important;
   text-decoration: none !important;
 }
 
