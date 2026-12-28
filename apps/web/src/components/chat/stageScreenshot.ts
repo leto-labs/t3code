@@ -6,6 +6,8 @@ import {
   type StageScreenshot,
 } from "@t3tools/contracts/stage";
 
+export const STAGE_DIAGRAM_ANIMATION = "stage-diagram-update";
+
 // The SVG runs as an image. Copy layout and paint only, never scripts, URLs or form values.
 const paint =
   `display position inset box-sizing width height min-width min-height max-width max-height
@@ -209,15 +211,25 @@ export async function captureStage(
   if ((target.scope === "pane" && !itemId) || width <= 0 || height <= 0)
     return { kind: "error", reason: "missing-pane" };
   const native = view === window && view.desktopBridge?.captureStage;
+  const root = pane ?? doc.body;
+  let settled = false;
+  for (const diagram of root.querySelectorAll("svg[data-stage-diagram]")) {
+    for (const animation of diagram.getAnimations({ subtree: true })) {
+      if (animation.id !== STAGE_DIAGRAM_ANIMATION) continue;
+      animation.finish();
+      settled = true;
+    }
+  }
+  // Electron reads the last painted frame. The browser clone reads computed styles immediately.
+  if (native && settled) {
+    await new Promise<void>((resolve) =>
+      view.requestAnimationFrame(() => view.requestAnimationFrame(() => resolve())),
+    );
+    if (signal.aborted || doc.hidden) return { kind: "error", reason: "capture-failed" };
+  }
   const result = native
     ? { screenshot: await native({ x, y, width, height }), omittedFrames: 0 }
-    : await browserCapture(
-        view as Window & typeof globalThis,
-        pane ?? doc.body,
-        width,
-        height,
-        signal,
-      );
+    : await browserCapture(view as Window & typeof globalThis, root, width, height, signal);
   if (
     !result?.screenshot ||
     signal.aborted ||

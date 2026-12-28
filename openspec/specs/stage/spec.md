@@ -51,6 +51,20 @@ say why when it cannot be drawn.
 - **WHEN** the diagram "Flow" is open and the agent shows another source under that title
 - **THEN** it is redrawn in its pane, with the highlight it had
 
+### Requirement: motion when a diagram changes
+
+On web and desktop, replacing the source of the same diagram in the same thread without changing
+its type MUST glide moved nodes and clusters for 180 ms and fade in additions for 160 ms. Motion
+requires two visible drawings, each with at most 60 nodes and clusters combined and at most 180
+parts counting nodes, clusters, edges and edge labels. Reduced motion MUST disable it. A new
+drawing MUST cancel unfinished motion, and screenshots MUST show the settled layout.
+
+#### Scenario: a flowchart changes direction
+
+- **WHEN** a small flowchart changes from horizontal to vertical with motion enabled
+- **THEN** nodes with the same ids move from their previous positions
+- **AND** changing only the highlight or sketch setting leaves the drawing in place
+
 ### Requirement: changing an open diagram
 
 What a call leaves out of an open diagram MUST stay as it is. Without a source, a call MUST change the

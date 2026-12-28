@@ -314,7 +314,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       return (
         <Suspense fallback={<FileSurfaceLoading />}>
           <StageDiagram
-            key={surface.id}
+            key={`${scopedThreadKey(threadRef)}:${surface.id}`}
             source={surface.source}
             highlightNodes={surface.highlightNodes}
             sketch={surface.sketch}

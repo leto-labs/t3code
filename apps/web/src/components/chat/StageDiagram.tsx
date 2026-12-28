@@ -5,17 +5,86 @@ import {
 } from "@t3tools/client-runtime/stage/diagram";
 import type { StageDiagramItem } from "@t3tools/contracts/stage";
 import { useGT } from "gt-react";
+import type { DiagramType } from "pele/lazy";
 import { useDeferredValue, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import { MermaidDiagram } from "./MermaidDiagram";
+import { STAGE_DIAGRAM_ANIMATION } from "./stageScreenshot";
 
 const SVG = "http://www.w3.org/2000/svg";
 const PARTS = STAGE_DIAGRAM_PARTS.map((part) => `.${part}`).join(",");
 const NODES = ":is(.pele-node,.pele-cluster)";
 const SHAPES = ":is(rect,circle,ellipse,polygon,path)";
+const MAX_ANIMATED_NODES = 60;
+const MAX_ANIMATED_PARTS = 180;
+
+const diagramPart = (element: SVGElement) =>
+  STAGE_DIAGRAM_PARTS.find((name) => element.classList.contains(name))!;
+
+function diagramLayout(svg: SVGSVGElement) {
+  const view = svg.ownerDocument.defaultView;
+  if (!view || view.matchMedia("(prefers-reduced-motion: reduce)").matches) return null;
+  const nodes = svg.querySelectorAll<SVGElement>(NODES);
+  if (nodes.length > MAX_ANIMATED_NODES) return null;
+  const edges = svg.querySelectorAll<SVGElement>(".pele-edge,.pele-edge-label");
+  if (nodes.length + edges.length > MAX_ANIMATED_PARTS || !svg.getClientRects().length) return null;
+  // Pele repeats participants at both ends of a sequence and can give edges the same id.
+  const occurrences = new Map<string, number>();
+  return [...nodes, ...edges].map((element) => {
+    const part = diagramPart(element);
+    const key = `${part}:${element.dataset.id}`;
+    const occurrence = occurrences.get(key) ?? 0;
+    occurrences.set(key, occurrence + 1);
+    const box =
+      part === "pele-node" || part === "pele-cluster" ? element.getBoundingClientRect() : null;
+    return { element, key: `${occurrence}:${key}`, box };
+  });
+}
+
+function animateDiagram(svg: SVGSVGElement, previous: Map<string, DOMRect | null>) {
+  const layout = diagramLayout(svg);
+  if (!layout) return;
+  // Pele scales wide diagrams to fit. CSS translate on an SVG group uses its drawing units
+  // and composes with the transform attribute Pele uses to position the node.
+  const scale = svg.getScreenCTM();
+  if (!scale?.a || !scale.d) return;
+  const offsets = new Map<Element, { dx: number; dy: number }>();
+  for (const { element, key, box } of layout) {
+    const before = previous.get(key);
+    if (before === undefined) {
+      // The underlying opacity may already be dimmed by highlightNodes.
+      element.animate([{ opacity: 0 }, {}], { id: STAGE_DIAGRAM_ANIMATION, duration: 160 });
+    } else if (before && box) {
+      let dx = before.x - box.x;
+      let dy = before.y - box.y;
+      // Pele nests cards and tasks inside their clusters. Each parent already carries its children.
+      for (
+        let parent = element.parentElement;
+        parent && parent.localName !== "svg";
+        parent = parent.parentElement
+      ) {
+        const offset = offsets.get(parent);
+        if (offset) {
+          dx -= offset.dx;
+          dy -= offset.dy;
+        }
+      }
+      if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) continue;
+      offsets.set(element, { dx, dy });
+      element.animate(
+        { translate: [`${dx / scale.a}px ${dy / scale.d}px`, "0px 0px"] },
+        {
+          id: STAGE_DIAGRAM_ANIMATION,
+          duration: 180,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        },
+      );
+    }
+  }
+}
 
 /**
  * Rules for one drawing. They live in its SVG, so the image it expands to has them too. The wobble
@@ -102,7 +171,7 @@ function decorateStageDiagram(
   const elements = [...svg.querySelectorAll<SVGElement>(PARTS)];
   const lit = stageDiagramFocus(
     elements.map((element) => ({
-      part: STAGE_DIAGRAM_PARTS.find((name) => element.classList.contains(name))!,
+      part: diagramPart(element),
       id: element.dataset.id ?? "",
     })),
     edges,
@@ -131,11 +200,36 @@ export default function StageDiagram({
   const [expanded, setExpanded] = useState<string | null>(null);
   // The last drawing stays while the parts another kind of diagram needs are loaded.
   const shownSource = useDeferredValue(source);
-  const handleDraw = useStableCallback((svg: SVGSVGElement, drawn: readonly StageDiagramEdge[]) => {
-    edges.current = drawn;
-    decorateStageDiagram(svg, id, drawn, { highlightNodes, sketch });
-    onDraw();
-  });
+  const previous = useRef<{
+    source: string;
+    type: DiagramType;
+    layout: Map<string, DOMRect | null>;
+  } | null>(null);
+  const handleDraw = useStableCallback(
+    (svg: SVGSVGElement, drawn: readonly StageDiagramEdge[], type: DiagramType) => {
+      edges.current = drawn;
+      decorateStageDiagram(svg, id, drawn, { highlightNodes, sketch });
+      const before = previous.current;
+      previous.current = null;
+      if (before?.type === type && before.source !== shownSource) {
+        animateDiagram(svg, before.layout);
+      }
+      onDraw();
+      return () => {
+        const parts = view.current && svg.isConnected ? diagramLayout(svg) : null;
+        if (parts) {
+          previous.current = {
+            source: shownSource,
+            type,
+            layout: new Map(parts.map(({ key, box }) => [key, box])),
+          };
+        }
+        for (const animation of svg.getAnimations({ subtree: true })) {
+          if (animation.id === STAGE_DIAGRAM_ANIMATION) animation.cancel();
+        }
+      };
+    },
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the SVG is Pele's, so a new highlight is applied to it rather than rendered
   useLayoutEffect(() => {
     const svg = view.current?.querySelector<SVGSVGElement>("svg.pele");
@@ -149,7 +243,7 @@ export default function StageDiagram({
       aria-keyshortcuts="Space Shift+Space"
       className="scrollbar-gutter-both flex min-h-0 flex-1 overflow-auto p-6 outline-none"
     >
-      <div className="m-auto w-full">
+      <div className="m-auto w-full [&_.chat-markdown-mermaid]:overflow-visible [&_svg.pele]:overflow-visible">
         <MermaidDiagram source={shownSource} onExpand={setExpanded} onDraw={handleDraw} />
       </div>
       {expanded ? (

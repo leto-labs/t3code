@@ -231,9 +231,13 @@ export function MermaidDiagram({
   onExpand: (imageUrl: string) => void;
   /**
    * Called with every new drawing before it is painted, and with the edges it has. A new function
-   * draws the diagram again.
+   * draws the diagram again. Cleanup runs before a source change destroys the old drawing.
    */
-  onDraw?: ((svg: SVGSVGElement, edges: readonly StageDiagramEdge[]) => void) | undefined;
+  onDraw?: (
+    svg: SVGSVGElement,
+    edges: readonly StageDiagramEdge[],
+    type: DiagramType,
+  ) => () => void;
 }) {
   const gt = useGT();
   const [, setAttempt] = useState(0);
@@ -250,6 +254,7 @@ export function MermaidDiagram({
     const { pele } = load;
     // One parse for every size it is drawn at. A source with an error is never drawn.
     let edges: readonly StageDiagramEdge[] | undefined;
+    let cleanup: (() => void) | undefined;
     const mounted = pele.mount(container, trimmedSource, {
       links: false,
       images: false,
@@ -257,17 +262,26 @@ export function MermaidDiagram({
       // Keep the author's direction; a wide diagram scales down to fit instead of turning vertical.
       autoDirection: false,
       ...(math ? { math, sanitize: sanitizeMathDiagramSvg } : { sanitize: sanitizeDiagramSvg }),
-      onRender: () => {
+      onRender: (result) => {
         setRenderError(null);
+        cleanup?.();
         const svg = container.querySelector("svg");
-        if (svg) onDraw?.(svg, (edges ??= stageDiagramEdges(pele.parse(trimmedSource))));
+        if (svg)
+          cleanup = onDraw?.(
+            svg,
+            (edges ??= stageDiagramEdges(pele.parse(trimmedSource))),
+            result.type,
+          );
       },
       onError: (error) =>
         setRenderError(
           error instanceof Error ? error.message : gt`The diagram could not be rendered.`,
         ),
     });
-    return () => mounted.destroy();
+    return () => {
+      cleanup?.();
+      mounted.destroy();
+    };
   };
 
   if (load.status === "failed") {
