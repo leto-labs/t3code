@@ -7,8 +7,10 @@ import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 
-import type { StageProgress } from "../stage/stageCue.ts";
+import { applyStageStep, type StageProgress } from "../stage/stageCue.ts";
+import type { StageService } from "../stage/StageService.ts";
 import { contentStemsOf, stemsOf } from "./liveVoiceReadback.ts";
 
 /** What ended the wait for a step's words. Only the first three let the next step begin. */
@@ -67,7 +69,7 @@ export const stepsLeft = (deck: PresentationDeck | undefined): ReadonlyArray<Pre
   deck?.steps.slice(deck.next) ?? [];
 
 /** What a voice has to be able to do to present. Nothing else here knows which one it is. */
-export interface PresentationVoice {
+interface PresentationVoice {
   /** Asked before every step. */
   readonly mayGoOn: () => boolean;
   readonly newCueId: Effect.Effect<string>;
@@ -83,7 +85,7 @@ export interface PresentationVoice {
 }
 
 /** Plays what is left of a deck. A step that is cut off stays in it, to be said whole later. */
-export const playDeck = Effect.fn("liveVoicePresentation.playDeck")(function* (
+const playDeck = Effect.fn("liveVoicePresentation.playDeck")(function* (
   deck: PresentationDeck,
   voice: PresentationVoice,
 ) {
@@ -135,6 +137,46 @@ export const playDeck = Effect.fn("liveVoicePresentation.playDeck")(function* (
     );
   }
   deck.playing = false;
+});
+
+export const playDeckOnStage = Effect.fn("liveVoicePresentation.playDeckOnStage")(function* (
+  stage: StageService["Service"],
+  threadId: ThreadId,
+  callId: string,
+  deck: PresentationDeck,
+  voice: Omit<PresentationVoice, "applyStageStep">,
+  onStageChange?: (cueId: string, startedAtMs: number, revision: number) => Effect.Effect<void>,
+) {
+  const play = playDeck(deck, {
+    ...voice,
+    applyStageStep: Effect.fnUntraced(
+      function* (step, progress, cueId) {
+        const startedAtMs = yield* Clock.currentTimeMillis;
+        const before = yield* stage.get(threadId);
+        const applied = yield* applyStageStep(stage, threadId, step, progress, deck.stageSince);
+        const after = yield* stage.get(threadId);
+        if (applied === "applied" && after.revision > before.revision && onStageChange)
+          yield* onStageChange(cueId, startedAtMs, after.revision);
+        return applied;
+      },
+      Effect.catch((error) =>
+        Effect.logWarning("A presentation step could not change the Stage.", {
+          callId,
+          reason: error._tag,
+        }).pipe(Effect.as("failed" as const)),
+      ),
+    ),
+  });
+  const stageTaken = stage.userChanges(threadId).pipe(
+    Stream.runHead,
+    Effect.andThen(
+      Effect.sync(() => {
+        deck.playing = false;
+        deck.stoppedBy = "stage_changed";
+      }),
+    ),
+  );
+  yield* Effect.raceFirst(play, stageTaken);
 });
 
 /** Words of the call as they arrive, and the end of each of its replies. */

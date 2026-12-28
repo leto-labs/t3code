@@ -53,7 +53,10 @@ const RefreshContextTool = Tool.make("t3_live_voice_refresh_context", {
   ...shared,
   description:
     "Tell the user's live voice call anew what its thread and Stage are about, when they ask to refresh its context.",
-  success: LiveVoiceRefreshContextResult,
+  success: Schema.Struct({
+    ...LiveVoiceRefreshContextResult.fields,
+    note: Schema.optionalKey(Schema.String),
+  }),
 })
   .annotate(Tool.Title, "Refresh the voice call's context")
   .annotate(Tool.Readonly, true)

@@ -36,6 +36,7 @@ import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
+import { layerSpeechUnavailable } from "../../testkit/StreamingVoiceTestkit.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import {
@@ -289,7 +290,10 @@ const layerVcsStatusAndTasks = Layer.mergeAll(
   TaskFolders.layer,
 ).pipe(Layer.provideMerge(layerGitWorkflow));
 
-const layerRuntime = RuntimeLayer.layerProduction.pipe(Layer.provideMerge(layerVcsStatusAndTasks));
+const layerRuntime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(layerSpeechUnavailable),
+  Layer.provideMerge(layerVcsStatusAndTasks),
+);
 
 const layerPeerCore = Layer.mergeAll(PeerLinks.layer, HandoffGit.layer).pipe(
   Layer.provideMerge(layerRuntime),

@@ -26,8 +26,8 @@ workspace, worktree, and setup preparation, without a placeholder text turn.
 
 A call from web or desktop MUST run on the streaming engine when the environment is set to it and its
 server says that it supports it. Any other call MUST run on Codex Live, and so MUST every call from
-Android. A client MUST keep the calls of both engines in one list, with the same controls, focus, thread
-moves and live phrases. A streaming call needs no Codex account. A dropped call MUST only be rejoined on
+Android. A client MUST keep the calls of both engines in one list, with the same controls, focus, and
+live phrases. A streaming call needs no Codex account. A dropped call MUST only be rejoined on
 the engine it ran on.
 
 #### Scenario: the server cannot stream yet
@@ -50,13 +50,13 @@ none reports allowance. Handoffs MUST still run on the thread's own settings.
 
 #### Scenario: a Claude thread starts a call
 
-- **WHEN** the user starts a call on a Claude thread and a Codex Auto pool is set up
+- **WHEN** the user starts a Codex Live call on a Claude thread and a Codex Auto pool is set up
 - **THEN** the call runs on the pool's best account
 - **AND** a handoff from the call runs on Claude
 
 #### Scenario: there is no Codex account
 
-- **WHEN** no Codex account is enabled for the thread's project
+- **WHEN** Codex Live is selected and no Codex account is enabled for the thread's project
 - **THEN** the server refuses the call
 - **AND** the composer does not offer one
 
@@ -184,6 +184,19 @@ The setting MUST be named as a request, because Codex does not report the model 
 - **THEN** the call button leaves the composer
 - **AND** the server refuses to start a call
 
+### Requirement: call engine setting
+
+Voice settings MUST offer a call engine choice with Codex Live as the default. On web
+and desktop, the experimental Streaming engine MUST use the thread's selected model
+and require an ElevenLabs or OpenAI API key in Voice settings. Calls started in the
+mobile app MUST use Codex Live.
+
+#### Scenario: a web or desktop user chooses Streaming
+
+- **WHEN** the user starts a call with Streaming selected and a speech API key configured
+- **THEN** spoken requests go to the thread's selected model
+- **AND** the call speaks the model's reply as it streams
+
 ### Requirement: the account's voice
 
 Codex speaks with the voice saved in the ChatGPT settings of the account a call runs on, and
@@ -251,9 +264,9 @@ The level MUST redraw only when a sample changes it.
 
 ### Requirement: server-owned sessions
 
-The server MUST keep one call per thread for its own lifetime, independent of
-client connections, and MUST keep the provider session and native thread loaded
-while a call is live. A stale native thread MUST be recreated before retrying.
+The server MUST allow at most one call per thread across both engines. For Codex Live it MUST
+keep the provider session and native thread loaded while the call is live, independent of
+client connections. A stale native thread MUST be recreated before retrying.
 
 #### Scenario: client reconnects
 
@@ -262,13 +275,34 @@ while a call is live. A stale native thread MUST be recreated before retrying.
   handoff results
 - **AND** the call continues without renegotiating media
 
+#### Scenario: a different engine starts a call
+
+- **WHEN** a client starts a fresh call on a thread occupied by the other engine
+- **THEN** the server ends the existing call before starting the new one
+
+#### Scenario: the thread is occupied when a client rejoins
+
+- **WHEN** a client rejoins an ended call and a different call occupies its latest thread
+- **THEN** the server refuses the rejoin and leaves the current call alone
+- **AND** if the old call moved, the server checks the destination even when the client names the original thread
+
+#### Scenario: a streaming client's session ends
+
+- **WHEN** the session authorizing a streaming socket is revoked or expires without renewal
+- **THEN** the server closes the socket and ends the call
+
 ### Requirement: moving a call to another thread
 
-A user MUST be able to move a live call to any thread of the environment that is not archived, in any
+A user MUST be able to move a Codex Live call to any thread of the environment that is not archived, in any
 project, by asking for it on the call. The media connection and the provider's call MUST stay as they
 are. The server MUST decide which thread a call is on and tell clients. The client that owns the call
 MUST move its indicator there and show that thread, or only move the indicator while the call is held
 or being ended. Speech MUST be saved in the thread the call is on when it is said.
+
+#### Scenario: the user asks to move a Streaming call
+
+- **WHEN** a request from a Streaming call asks to move it to another thread
+- **THEN** the tool explains that moving Streaming calls is unsupported
 
 #### Scenario: the user switches projects by voice
 
@@ -302,8 +336,8 @@ or being ended. Speech MUST be saved in the thread the call is on when it is sai
 An agent's request to move a call or refresh its context MUST act on the call that asked for the
 agent's turn, wherever that call is by then. It MUST NOT act on another call that has started on the
 turn's thread since, and MUST be refused when the call that asked has ended or when several calls asked
-for the turn. In a turn that no call asked for, it MUST act on the call on the turn's thread. A client
-MUST name its call by id.
+for the turn. In a turn that no call asked for, it MUST act on a Codex Live call on the turn's thread,
+if one exists. A client MUST name its call by id.
 
 #### Scenario: a second call starts on the thread the first one left
 
@@ -421,7 +455,7 @@ comes from when that is another one, whether the server or the client delivers i
 
 ### Requirement: refreshing a call's context
 
-A user MUST be able to have a live call told anew what its thread is about, by asking for it on the
+A user MUST be able to have a Codex Live call told anew what its thread is about, by asking for it on the
 call. The snapshot MUST be the one a move gives, and MUST say that it replaces what the call knew of the
 thread. The audio MUST NOT be interrupted.
 
@@ -429,6 +463,11 @@ thread. The audio MUST NOT be interrupted.
 
 - **WHEN** the user says "Refresh context from this thread"
 - **THEN** the call gets the thread's latest conversation and Stage while it goes on
+
+#### Scenario: the user refreshes a Streaming call
+
+- **WHEN** a request from the current Streaming call asks for a refresh
+- **THEN** the tool succeeds and explains that the thread's own model already has its context
 
 ### Requirement: startup context
 
@@ -849,6 +888,11 @@ bring back what it showed.
 - **WHEN** the user has interrupted the second of five steps and then says "Keep going"
 - **THEN** the agent can resume the second to fifth steps
 
+#### Scenario: the agent appends steps after an interruption
+
+- **WHEN** an agent appends to a paused presentation
+- **THEN** the additional steps wait with the paused steps until the presentation is resumed
+
 #### Scenario: the step had closed a pane
 
 - **WHEN** a step that closes the first pane is cut off and resumed
@@ -856,10 +900,10 @@ bring back what it showed.
 
 ### Requirement: a presentation without a call
 
-A presentation made while the call that asked for it, or any call for other turns, is not on the thread MUST
-wait for one. The server MUST keep one for each of the sixteen threads used last, for 15 minutes. Its first
-Stage change MUST be made right away unless a call is on the thread by then. A spoken request on the thread MUST tell the
-agent that it waits. It MUST NOT play by itself.
+A presentation MUST wait if the call that asked for it is absent from the thread, or if no call asked for the turn
+and no Codex Live call is on the thread. The server MUST keep one for each of the sixteen threads used last,
+for 15 minutes. Its first Stage change MUST be made right away unless a call is on the thread by then.
+A spoken request on the thread MUST tell the agent that it waits. It MUST NOT play by itself.
 
 #### Scenario: background research finishes before the call
 

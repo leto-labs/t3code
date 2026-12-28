@@ -22,6 +22,7 @@ import * as NodeHttp from "node:http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeWS from "@effect/platform-node/NodeWS";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
@@ -76,6 +77,8 @@ import * as CloudSpeech from "./speech/CloudSpeech.ts";
 import { speechHttpApiLayer } from "./speech/http.ts";
 import * as OpenRouterSignIn from "./speech/OpenRouterSignIn.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
+import { streamingVoiceRouteLayer } from "./voice/streaming/streamingVoiceRoute.ts";
+import * as StreamingSpeech from "./voice/streaming/streamingSpeechLayer.ts";
 import * as SpeechSynthesisStreams from "./speech/synthesisStreams.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -718,6 +721,11 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 const layerPeerMcp = PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer));
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(
+    StreamingSpeech.layer.pipe(
+      Layer.provide(Layer.merge(CloudSpeech.layer, NodeWS.layerWebSocketConstructor)),
+    ),
+  ),
   Layer.provide(ServerEnvironment.layerIdentity),
   Layer.provide(
     WorkflowForge.layer.pipe(
@@ -1089,6 +1097,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
+    streamingVoiceRouteLayer,
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
   ),
   McpGatewayHttp.layer.pipe(

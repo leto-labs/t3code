@@ -11,6 +11,7 @@ import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import type { PresentationStop } from "../liveVoicePresentation.ts";
 
 import {
   StreamingTts,
@@ -32,9 +33,9 @@ type ReplyOutcome = "played" | "interrupted" | "failed";
 /** What a reply is part of. Interrupting one reply silences all that is left of its owner. */
 export interface ReplyOwner {
   silenced: boolean;
-  /** Set once a presentation has begun to answer it, whose steps are then all that is said. */
+  /** Set once the client reports hearing a cue that answers this request. */
   presented?: boolean;
-  readonly onSilenced?: () => void;
+  readonly onSilenced?: (reason?: PresentationStop) => void;
   readonly onStarted?: (at: number) => void;
 }
 
@@ -53,6 +54,7 @@ interface Reply {
   /** When the client was told of it. */
   startedAt: number | undefined;
   readonly outcome: Deferred.Deferred<ReplyOutcome>;
+  readonly onHeard: (() => void) | undefined;
 }
 
 export interface ReplyWriter {
@@ -72,7 +74,7 @@ interface Speech {
 }
 
 /** Speaks one segment and waits until the user has heard it, or until it could not be spoken. */
-export type Say = (text: string) => Effect.Effect<"played" | "failed">;
+export type Say = (text: string, answer?: ReplyOwner) => Effect.Effect<"played" | "failed">;
 
 /**
  * Everything one call sends to its client. Replies are spoken and sent one after another, and what
@@ -81,6 +83,7 @@ export type Say = (text: string) => Effect.Effect<"played" | "failed">;
  */
 export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(function* (
   callId: string,
+  onInterruption: () => void,
 ) {
   const tts = yield* StreamingTts;
   const scope = yield* Effect.scope;
@@ -153,10 +156,10 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     wakes.push(() => Deferred.doneUnsafe(reply.outcome, Effect.succeed(outcome)));
   };
 
-  const silence = (owner: ReplyOwner | undefined) => {
+  const silence = (owner: ReplyOwner | undefined, reason?: PresentationStop) => {
     if (owner === undefined || owner.silenced) return;
     owner.silenced = true;
-    wakes.push(() => owner.onSilenced?.());
+    wakes.push(() => owner.onSilenced?.(reason));
     for (const reply of [...replies, ...held])
       if (reply.owner === owner && reply.startedAt === undefined) settle(reply, "interrupted");
   };
@@ -334,6 +337,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
   const begin = Effect.fnUntraced(function* (
     owner: ReplyOwner,
     messageId?: MessageId,
+    onHeard?: () => void,
   ): Effect.fn.Return<ReplyWriter> {
     const sentences = yield* Queue.unbounded<string, Cause.Done>();
     const order = (begun += 1);
@@ -348,6 +352,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       audioFinished: false,
       startedAt: undefined,
       outcome: Deferred.makeUnsafe(),
+      onHeard,
     };
     if (ended || owner.silenced || owner.presented === true)
       Deferred.doneUnsafe(reply.outcome, Effect.succeed("interrupted"));
@@ -390,9 +395,10 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
           final ? { type: "transcript-final", text, ...row } : { type: "transcript-partial", text },
         );
         if (isBackchannel) return Effect.void;
+        onInterruption();
         if (playing.size === 0) {
           // Between two segments the client has no reply to interrupt.
-          change(() => silence(presentation));
+          change(() => silence(presentation, "barge_in"));
           return Effect.void;
         }
         const expected = (interruptExpected = Symbol());
@@ -420,12 +426,14 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
             }),
           ),
     ),
-    interrupt: (replyId: string) =>
+    interrupt: (replyId: string, playedMs: number) =>
       change(() => {
+        onInterruption();
+        if (playedMs > 0) playing.get(replyId)?.onHeard?.();
         const from = playing.get(replyId)?.order ?? 0;
         const cancelled = Array.from(playing.values()).filter(({ order }) => order >= from);
-        for (const { owner } of cancelled) silence(owner);
-        silence(presentation);
+        for (const { owner } of cancelled) silence(owner, "barge_in");
+        silence(presentation, "barge_in");
         for (const reply of cancelled) settle(reply, "interrupted");
         interruptExpected = undefined;
         // The client plays nothing until it hears about the reply it named, whatever became of it.
@@ -436,8 +444,10 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       change(() => {
         const reply = playing.get(replyId);
         if (reply === undefined || replies.includes(reply)) return;
+        reply.onHeard?.();
         // The user's words came as it ended, too late for the client to interrupt it.
-        if (interruptExpected !== undefined && playing.size === 1) silence(presentation);
+        if (interruptExpected !== undefined && playing.size === 1)
+          silence(presentation, "barge_in");
         settle(reply, "played");
       }),
     /**
@@ -447,23 +457,24 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     present: <E, R>(
       play: (say: Say) => Effect.Effect<void, E, R>,
       request?: ReplyOwner,
+      onStop?: (reason: PresentationStop) => void,
     ): Effect.Effect<"finished" | "stopped", E, R> =>
       Effect.suspend(() => {
         if (ended) return Effect.succeed("stopped" as const);
-        change(() => silence(presentation));
+        change(() => silence(presentation, "replaced"));
         const stopped = Deferred.makeUnsafe<void>();
         const owner: ReplyOwner = {
           silenced: false,
-          onSilenced: () => {
+          onSilenced: (reason) => {
+            if (reason !== undefined) onStop?.(reason);
             Deferred.doneUnsafe(stopped, Effect.void);
-          },
-          onStarted: () => {
-            if (request !== undefined) request.presented = true;
           },
         };
         presentation = owner;
-        const say: Say = Effect.fnUntraced(function* (text) {
-          const reply = yield* begin(owner);
+        const say: Say = Effect.fnUntraced(function* (text, answer = request) {
+          const reply = yield* begin(owner, undefined, () => {
+            if (answer !== undefined) answer.presented = true;
+          });
           reply.write(text);
           reply.end();
           const outcome = yield* Deferred.await(reply.outcome);
@@ -495,7 +506,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
         for (const reply of playing.values()) settle(reply, "interrupted");
         send({ type: "closed", ...(error === undefined ? {} : { error }) });
         ended = true;
-        silence(presentation);
+        silence(presentation, "call_ended");
       }),
   };
 });

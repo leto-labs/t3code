@@ -43,6 +43,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
+import { layerNoStreamingCalls } from "../../../testkit/StreamingVoiceTestkit.ts";
 import {
   makeRun,
   makeTurnItem,
@@ -1142,6 +1143,7 @@ it.effect.each(["options", "failed", "interrupted", "cancelled", "completed", "h
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
           Layer.provideMerge(
             LiveVoiceService.layer.pipe(
+              Layer.provide(layerNoStreamingCalls),
               Layer.provide(
                 Layer.succeed(LiveVoiceDecisions.LiveVoiceDecisions, {
                   decide: () => Effect.die("unused"),

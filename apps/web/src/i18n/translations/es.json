@@ -9238,7 +9238,7 @@
   "dc9a0b68d101e904": "Ya está vinculado. Vincularlo de nuevo lo renueva con el acceso que elijas.",
   "7a60b44de85b4cd3": "Codex Live",
   "19d90d0fe14de90e": "Streaming (experimental)",
-  "c1a9e795e8ab2ce1": "El streaming está en desarrollo. Por ahora, las llamadas usan Codex Live.",
+  "6e474d69e8d7a532": "El modo de transmisión es experimental, usa el modelo del hilo y requiere una clave de API de ElevenLabs u OpenAI en los ajustes de voz.",
   "87b85364b7073c4d": "Motor de llamadas",
   "81c886d91a3f30a7": "Sin sesión iniciada en ChatGPT",
   "1e93d9787ea1dda2": "No disponible para esta cuenta",

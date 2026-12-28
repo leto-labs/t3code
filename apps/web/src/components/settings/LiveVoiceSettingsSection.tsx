@@ -63,7 +63,7 @@ function EngineRow() {
       settingKeys={["liveVoiceEngine"]}
       mixed={mixed}
       {...setting("live-voice-engine")}
-      description={gt`Streaming is in development. Calls use Codex Live for now.`}
+      description={gt`Streaming is experimental, uses the thread's own model, and requires an ElevenLabs or OpenAI API key in Voice settings.`}
       control={
         <Select<LiveVoiceEngine>
           value={mixed ? null : engine}

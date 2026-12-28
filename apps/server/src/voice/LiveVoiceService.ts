@@ -115,7 +115,7 @@ import {
   awaitSpoken,
   describeStepsLeft,
   noSteps,
-  playDeck,
+  playDeckOnStage,
   stepsLeft,
   WaitingPresentations,
   type HeardReply,
@@ -132,9 +132,18 @@ import {
   settleLiveVoiceHandoff,
 } from "./liveVoiceTelemetry.ts";
 import { LiveVoiceTranscript, type LiveVoiceRow } from "./liveVoiceTranscript.ts";
+import * as StreamingVoice from "./streaming/StreamingVoiceService.ts";
+import type { ReplyOwner } from "./streaming/streamingVoiceOutput.ts";
 
 /** Names a call: a client by its id, and an agent by the turn that the call asked for. */
 type LiveVoiceCaller = { readonly callId: string } | { readonly runId: RunId | null };
+
+interface StreamingPresentationState {
+  deck?: PresentationDeck;
+  presentedAt: number;
+  replacedAt: number;
+  stoppedAt: number;
+}
 
 export interface LiveVoiceServiceShape {
   /** Opens the provider thread while the client is still negotiating media. */
@@ -151,6 +160,9 @@ export interface LiveVoiceServiceShape {
   readonly start: (
     input: LiveVoiceStartInput,
   ) => Effect.Effect<LiveVoiceStartResult, LiveVoiceRpcError>;
+  readonly openStreaming: (
+    input: Parameters<StreamingVoice.StreamingVoiceService["Service"]["open"]>[0],
+  ) => ReturnType<StreamingVoice.StreamingVoiceService["Service"]["open"]>;
   readonly stop: (
     input: LiveVoiceStopInput,
   ) => Effect.Effect<{ readonly stopped: boolean }, LiveVoiceRpcError>;
@@ -168,7 +180,7 @@ export interface LiveVoiceServiceShape {
   /** Tells the live call anew what its thread and Stage are about. */
   readonly refreshContext: (
     input: Omit<LiveVoiceRefreshContextInput, "callId"> & LiveVoiceCaller,
-  ) => Effect.Effect<LiveVoiceRefreshContextResult, LiveVoiceRpcError>;
+  ) => Effect.Effect<LiveVoiceRefreshContextResult & { readonly note?: string }, LiveVoiceRpcError>;
   /**
    * Has the call that asked for the calling turn say several things, each with its change on the
    * Stage, and returns once it has begun. Without such a call on the thread, they wait for one.
@@ -469,6 +481,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const stage = yield* StageService.StageService;
   const handoffContext = yield* LiveVoiceHandoffContext.LiveVoiceHandoffContext;
+  const streaming = yield* StreamingVoice.StreamingVoiceService;
   const random = yield* SecureRandom.SecureRandom;
   const serviceScope = yield* Effect.scope;
   const locks = yield* KeyedLock.make<ThreadId>();
@@ -500,6 +513,19 @@ const make = Effect.gen(function* () {
   >();
 
   const waitingPresentations = new WaitingPresentations();
+  const streamingPresentations = new WeakMap<
+    StreamingVoice.StreamingVoiceCall,
+    StreamingPresentationState
+  >();
+  const streamingAnswers = new WeakMap<PresentationStep, ReplyOwner>();
+  const streamingPresentation = (call: StreamingVoice.StreamingVoiceCall) => {
+    let state = streamingPresentations.get(call);
+    if (state === undefined) {
+      state = { presentedAt: 0, replacedAt: 0, stoppedAt: 0 };
+      streamingPresentations.set(call, state);
+    }
+    return state;
+  };
   /** Orders what asks for a presentation and what stops one, however long reads take in between. */
   let ticks = 0;
 
@@ -2299,6 +2325,14 @@ const make = Effect.gen(function* () {
       return yield* withCurrentLock(
         threadOf,
         Effect.fnUntraced(function* (threadId) {
+          if (rejoinOf !== undefined && Option.isSome(yield* streaming.find(threadId)))
+            return yield* voiceError(
+              threadId,
+              new StreamingVoice.StreamingVoiceOnAnotherDeviceError({
+                threadId,
+                moved: threadId !== input.threadId,
+              }).message,
+            );
           // The run settings are the ones its composer shows for the thread it knows.
           const handoffConfig = threadId === input.threadId ? input.handoffConfig : undefined;
           const prepared = voices.get(input.threadId);
@@ -2327,6 +2361,7 @@ const make = Effect.gen(function* () {
           }
           const { voice, binding } = yield* bindingFor(threadId, input.providerInstanceId);
           const { afterSequence, context, projectId, unanswered } = yield* readStartup(threadId);
+          yield* streaming.end(threadId);
           const scope = yield* Scope.fork(serviceScope);
           const callId = yield* random.uuidV4();
           let said = 0;
@@ -2459,7 +2494,8 @@ const make = Effect.gen(function* () {
           }
         );
       };
-      if ("callId" in input) return active(({ callId }) => callId === input.callId);
+      if ("callId" in input)
+        return { voice: active(({ callId }) => callId === input.callId), messageIds: [] };
       const asked: Array<MessageId> = [];
       for (let runId = input.runId ?? undefined; runId !== undefined;) {
         const { messageIds, run } = yield* readPrompts(threadId, runId);
@@ -2482,9 +2518,13 @@ const make = Effect.gen(function* () {
           "More than one call asked for this turn. Have the user ask again once it is done.",
         );
       const [asker] = askers;
-      return asked.length === 0
-        ? active(({ destination }) => destination.threadId === threadId)
-        : active((call) => call === asker, asked);
+      return {
+        voice:
+          asked.length === 0
+            ? active(({ destination }) => destination.threadId === threadId)
+            : active((call) => call === asker, asked),
+        messageIds: asked,
+      };
     },
     (effect, { threadId }) =>
       effect.pipe(
@@ -2492,15 +2532,14 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  const askingVoice = Effect.fn("LiveVoiceService.askingVoice")(function* (
-    input: { readonly threadId: ThreadId } & LiveVoiceCaller,
-  ) {
-    const voice = yield* findAskingVoice(input);
-    if (voice === undefined)
-      return yield* voiceError(input.threadId, "There is no live call here to change.");
-    // The last thing it asked for, since a turn can take several requests.
-    return { ...voice, asked: voice.asked.at(-1) };
-  });
+  const findAskingStreaming = (threadId: ThreadId, messageIds: ReadonlyArray<MessageId>) =>
+    streaming
+      .find(threadId)
+      .pipe(
+        Effect.map(
+          Option.filter((call) => messageIds.length > 0 && messageIds.every(call.ownsRequest)),
+        ),
+      );
 
   /** Whether a call can go on there. Workflow steps and native subagents take no messages. */
   const takesCalls = (threadId: ThreadId) =>
@@ -2595,7 +2634,7 @@ const make = Effect.gen(function* () {
       const voice = voices.get(from.threadId);
       if (voice?.call !== call || call.status !== "active")
         return yield* voiceError(threadId, "The call ended before it could move.");
-      if (voices.get(threadId)?.call != null)
+      if (voices.get(threadId)?.call != null || Option.isSome(yield* streaming.find(threadId)))
         return yield* voiceError(
           threadId,
           "That thread has a call of its own. End that one first.",
@@ -2704,7 +2743,18 @@ const make = Effect.gen(function* () {
   const switchThread: LiveVoiceServiceShape["switchThread"] = Effect.fn(
     "LiveVoiceService.switchThread",
   )(function* (input) {
-    const { asked, binding, call } = yield* askingVoice(input);
+    const { voice, messageIds } = yield* findAskingVoice(input);
+    if (voice === undefined) {
+      const streamingCall = yield* findAskingStreaming(input.threadId, messageIds);
+      return yield* voiceError(
+        input.threadId,
+        Option.isSome(streamingCall)
+          ? "Moving a streaming voice call to another thread is not supported yet."
+          : "There is no live call here to change.",
+      );
+    }
+    const { binding, call } = voice;
+    const asked = voice.asked.at(-1);
     const found = yield* findThread(input, call);
     if (found.type === "none") return { status: "not-found" };
     if (found.type === "unsure") return { status: "unsure", candidates: [named(found.candidate)] };
@@ -2731,7 +2781,27 @@ const make = Effect.gen(function* () {
   const refreshContext: LiveVoiceServiceShape["refreshContext"] = Effect.fn(
     "LiveVoiceService.refreshContext",
   )(function* (input) {
-    const { binding, call } = yield* askingVoice(input);
+    const { voice, messageIds } = yield* findAskingVoice(input);
+    if (voice === undefined) {
+      const { threadId } = input;
+      if (Option.isNone(yield* findAskingStreaming(threadId, messageIds)))
+        return yield* voiceError(threadId, "There is no live call here to change.");
+      const shell = yield* threads
+        .getThreadShell(threadId)
+        .pipe(
+          Effect.mapError((cause) => voiceError(threadId, "Could not read the thread.", cause)),
+        );
+      if (shell === null) return yield* voiceError(threadId, "Could not read the thread.");
+      const project = yield* projectTitle(shell.projectId).pipe(
+        Effect.mapError((cause) => voiceError(threadId, "Could not read the project.", cause)),
+      );
+      return {
+        thread: { threadId, title: shell.title, project },
+        contextUpdated: false,
+        note: "The thread's own model answers on this streaming call and already has its context.",
+      };
+    }
+    const { binding, call } = voice;
     const { snapshot, thread } = yield* readThread(call.destination.threadId, call, "refreshed");
     yield* stopPresenting(call, "new_request");
     const contextUpdated = yield* inCall(
@@ -2754,74 +2824,55 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     deck: PresentationDeck,
   ) {
-    const play = playDeck(deck, {
-      mayGoOn: () =>
-        isCurrent(call) &&
-        call.status === "active" &&
-        !call.held &&
-        call.deck === deck &&
-        call.destination.threadId === threadId,
-      newCueId: random.uuidV4(),
-      applyStageStep: Effect.fnUntraced(
-        function* (step, progress, cueId) {
-          const startedAtMs = yield* Clock.currentTimeMillis;
-          const before = yield* stage.get(threadId);
-          const applied = yield* applyStageStep(stage, threadId, step, progress, deck.stageSince);
-          const after = yield* stage.get(threadId);
-          if (applied === "applied" && after.revision > before.revision)
-            yield* publishStatus(call, call.status, {
-              cue: { cueId, startedAtMs, stageThreadId: threadId, stageRevision: after.revision },
-            });
-          return applied;
-        },
-        // What it says is worth hearing without the visual too.
-        Effect.catch((error) =>
-          Effect.logWarning("A presentation step could not change the Stage.", {
+    const play = playDeckOnStage(
+      stage,
+      threadId,
+      call.callId,
+      deck,
+      {
+        mayGoOn: () =>
+          isCurrent(call) &&
+          call.status === "active" &&
+          !call.held &&
+          call.deck === deck &&
+          call.destination.threadId === threadId,
+        newCueId: random.uuidV4(),
+        speakAndWait: Effect.fnUntraced(
+          function* ({ accepted, say }) {
+            const { replying } = call;
+            // Heard from here on, since the voice can begin before Codex confirms the text.
+            const hearing = (call.hearing = yield* Queue.unbounded<HeardReply>());
+            const { outcome } = yield* speak(call, binding, say);
+            if (outcome === "refused") return "speech_refused" as const;
+            if (outcome === "taken" && accepted) yield* Deferred.succeed(accepted, true);
+            const end = yield* awaitSpoken(say, hearing, replying);
+            // Codex did not say whether it had the text, but it has said it.
+            if (end !== "no_speech" && accepted) yield* Deferred.succeed(accepted, true);
+            return end;
+          },
+          Effect.ensuring(
+            Effect.sync(() => {
+              call.hearing = undefined;
+            }),
+          ),
+        ),
+        log: (record) =>
+          Effect.logInfo("live_voice.presentation.step", {
             callId: call.callId,
-            reason: error._tag,
-          }).pipe(Effect.as("failed" as const)),
-        ),
-      ),
-      speakAndWait: Effect.fnUntraced(
-        function* ({ accepted, say }) {
-          const { replying } = call;
-          // Heard from here on, since the voice can begin before Codex confirms the text.
-          const hearing = (call.hearing = yield* Queue.unbounded<HeardReply>());
-          const { outcome } = yield* speak(call, binding, say);
-          if (outcome === "refused") return "speech_refused" as const;
-          if (outcome === "taken" && accepted) yield* Deferred.succeed(accepted, true);
-          const end = yield* awaitSpoken(say, hearing, replying);
-          // Codex did not say whether it had the text, but it has said it.
-          if (end !== "no_speech" && accepted) yield* Deferred.succeed(accepted, true);
-          return end;
-        },
-        Effect.ensuring(
-          Effect.sync(() => {
-            call.hearing = undefined;
+            attemptId: call.attemptId,
+            presentationId: deck.presentationId,
+            ...record,
           }),
-        ),
-      ),
-      log: (record) =>
-        Effect.logInfo("live_voice.presentation.step", {
-          callId: call.callId,
-          attemptId: call.attemptId,
-          presentationId: deck.presentationId,
-          ...record,
+      },
+      (cueId, startedAtMs, revision) =>
+        publishStatus(call, call.status, {
+          cue: { cueId, startedAtMs, stageThreadId: threadId, stageRevision: revision },
         }),
-    });
-    const { owners } = deck;
-    const stageTaken = stage.userChanges(threadId).pipe(
-      Stream.runHead,
-      Effect.andThen(
-        Effect.sync(() => {
-          deck.playing = false;
-          deck.stoppedBy = "stage_changed";
-        }),
-      ),
     );
+    const { owners } = deck;
     // Held to the end, so no other result is said between two steps or taken for one of them.
     deck.fiber = yield* call.giving
-      .withPermits(1)(Effect.raceFirst(play, stageTaken))
+      .withPermits(1)(play)
       .pipe(Effect.ensuring(refuseRest(owners)), Effect.forkIn(call.scope));
   });
 
@@ -2971,7 +3022,8 @@ const make = Effect.gen(function* () {
     if (
       waiting.steps.length === 0 &&
       first?.stage !== undefined &&
-      voices.get(threadId)?.call == null
+      voices.get(threadId)?.call == null &&
+      Option.isNone(yield* streaming.find(threadId))
     ) {
       const applied = yield* applyStageStep(
         stage,
@@ -3003,6 +3055,104 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const presentOnStreaming = Effect.fn("LiveVoiceService.presentOnStreaming")(function* (
+    call: StreamingVoice.StreamingVoiceCall,
+    request: PresentRequest,
+    runId: RunId | null,
+  ): Effect.fn.Return<LiveVoicePresentResult, LiveVoiceRpcError> {
+    const { askedAt, mode, resume, stageSince, threadId } = request;
+    const state = streamingPresentation(call);
+    const previous = state.deck;
+    const goesOn = resume || mode === "append";
+    if ((goesOn ? state.replacedAt : state.presentedAt) > askedAt) return yield* outdated(threadId);
+    const remaining = goesOn ? stepsLeft(previous) : [];
+    const now = yield* Clock.currentTimeMillis;
+    const before =
+      goesOn && previous !== undefined && remaining.length > 0
+        ? { steps: remaining, progress: previous.progress }
+        : goesOn
+          ? waitingPresentations.get(threadId, now)
+          : noSteps();
+    const { steps, progress } = yield* joinSteps(request, before);
+    const extendsDeck =
+      previous !== undefined && goesOn && remaining.length > 0 && (previous.playing || !resume);
+    const answer = runId === null ? undefined : yield* call.answerFor(runId);
+    // Resuming paused or queued steps answers the request that starts them again.
+    const spoken = resume && !extendsDeck ? steps.map((step) => ({ ...step })) : steps;
+    if (answer !== undefined)
+      for (const step of resume && !extendsDeck ? spoken : request.added)
+        streamingAnswers.set(step, answer);
+    const result = (playing: boolean): LiveVoicePresentResult => ({
+      status: playing ? "presenting" : "paused",
+      totalSteps: steps.length,
+      note: playing
+        ? "The call is saying these steps aloud now. Keep your final reply short and avoid repeating them."
+        : "The presentation is paused, so these steps are not being said. Reply as usual.",
+    });
+    state.presentedAt = Math.max(state.presentedAt, askedAt);
+    if (!goesOn) state.replacedAt = askedAt;
+    if (extendsDeck) {
+      previous.steps = [...previous.steps, ...request.added];
+      return result(previous.playing);
+    }
+
+    if (previous?.fiber !== undefined) {
+      if (previous.playing) previous.stoppedBy = "replaced";
+      yield* Fiber.interrupt(previous.fiber);
+    }
+    waitingPresentations.take(threadId, now);
+    const presentationId = yield* random.uuidV4();
+    const userRevision = yield* stage.userRevision(threadId);
+    const playing = userRevision <= stageSince && state.stoppedAt < askedAt;
+    const deck: PresentationDeck = {
+      presentationId,
+      steps: spoken,
+      progress,
+      next: 0,
+      playing,
+      stageSince,
+      owners: new Set(),
+    };
+    state.deck = deck;
+    if (!playing) return result(false);
+    deck.fiber = yield* call
+      .present(
+        (say) =>
+          playDeckOnStage(stage, threadId, call.callId, deck, {
+            mayGoOn: () => deck.playing,
+            newCueId: random.uuidV4(),
+            speakAndWait: (step) =>
+              say(step.say, streamingAnswers.get(step)).pipe(
+                Effect.map((end) => (end === "played" ? "reply_done" : "no_speech")),
+              ),
+            log: (record) =>
+              Effect.logInfo("live_voice.presentation.step", {
+                callId: call.callId,
+                presentationId: deck.presentationId,
+                ...record,
+              }),
+          }),
+        {
+          onStop: (reason) => {
+            deck.stoppedBy ??= reason;
+            deck.playing = false;
+          },
+        },
+      )
+      .pipe(
+        Effect.asVoid,
+        Effect.interruptible,
+        Effect.ensuring(
+          Effect.sync(() => {
+            deck.playing = false;
+            if (deck.stoppedBy === "stage_changed") state.stoppedAt = ticks += 1;
+          }),
+        ),
+        Effect.forkIn(serviceScope, { startImmediately: true }),
+      );
+    return result(true);
+  }, Effect.uninterruptible);
+
   const present: LiveVoiceServiceShape["present"] = Effect.fn("LiveVoiceService.present")(
     function* ({ mode, resume = false, runId, steps, threadId }) {
       if (resume === (steps !== undefined))
@@ -3016,7 +3166,7 @@ const make = Effect.gen(function* () {
         accepted,
       }));
       const request = { threadId, added, mode, resume, accepted, askedAt, stageSince };
-      const voice = yield* findAskingVoice({ threadId, runId });
+      const { voice, messageIds } = yield* findAskingVoice({ threadId, runId });
       const presented =
         voice === undefined || voice.call.destination.threadId !== threadId
           ? undefined
@@ -3026,7 +3176,16 @@ const make = Effect.gen(function* () {
                 presentOnCall(voice.call, voice.binding, request),
               );
       if (voice === undefined || presented === undefined)
-        return yield* locks.withLock(threadId, queueForCall(request));
+        return yield* locks.withLock(
+          threadId,
+          Effect.gen(function* () {
+            if (voice === undefined) {
+              const call = yield* findAskingStreaming(threadId, messageIds);
+              if (Option.isSome(call)) return yield* presentOnStreaming(call.value, request, runId);
+            }
+            return yield* queueForCall(request);
+          }),
+        );
       const { deck } = presented;
       const totalSteps = stepsLeft(deck).length;
       if (!deck.playing)
@@ -3048,6 +3207,48 @@ const make = Effect.gen(function* () {
       };
     },
   );
+
+  const openStreaming: LiveVoiceServiceShape["openStreaming"] = Effect.fn(
+    "LiveVoiceService.openStreaming",
+  )(function* (input) {
+    return yield* streaming.open(
+      input,
+      (threadId, open) =>
+        locks.withLock(
+          threadId,
+          Effect.gen(function* () {
+            const voice = voices.get(threadId);
+            if (voice?.call != null && voice.binding !== null) {
+              const { binding, call } = voice;
+              if (input.rejoinOf !== undefined)
+                return yield* new StreamingVoice.StreamingVoiceOnAnotherDeviceError({
+                  threadId,
+                  moved: threadId !== input.threadId,
+                });
+              yield* Effect.gen(function* () {
+                yield* endProviderCall(binding, call).pipe(Effect.ignore);
+                yield* closeCall(call);
+              }).pipe(Effect.uninterruptible);
+            }
+            return yield* open;
+          }),
+        ),
+      {
+        describe: Effect.fnUntraced(function* (threadId, callId) {
+          const now = yield* Clock.currentTimeMillis;
+          const call = Option.getOrUndefined(yield* streaming.find(threadId));
+          if (call?.callId !== callId) return undefined;
+          return describeStepsLeft(
+            stepsLeft(streamingPresentations.get(call)?.deck).length,
+            waitingPresentations.get(threadId, now).steps.length,
+          );
+        }),
+        onInterruption: (call) => {
+          streamingPresentation(call).stoppedAt = ticks += 1;
+        },
+      },
+    );
+  });
 
   const stop: LiveVoiceServiceShape["stop"] = Effect.fn("LiveVoiceService.stop")(function* (input) {
     // A client can end a call before it learns that the call has moved.
@@ -3106,6 +3307,7 @@ const make = Effect.gen(function* () {
     prepare,
     configure,
     start,
+    openStreaming,
     stop,
     sendText,
     switchThread,

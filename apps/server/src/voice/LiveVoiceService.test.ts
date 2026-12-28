@@ -68,6 +68,7 @@ import * as HtmlRenderOwners from "../htmlRender/HtmlRenderOwners.ts";
 import * as Calls from "../../testkit/story/Calls.ts";
 import * as StubAdapter from "../../testkit/story/StubAdapter.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { layerNoStreamingCalls } from "../../testkit/StreamingVoiceTestkit.ts";
 import { VOICE_HANDOFF_CONTEXT } from "./liveVoiceContext.ts";
 import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
 import * as LiveVoiceService from "./LiveVoiceService.ts";
@@ -456,6 +457,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
   const runtime = yield* Layer.build(
     LiveVoiceService.layer.pipe(
       Layer.provide(layerDecisions),
+      Layer.provide(layerNoStreamingCalls),
       Layer.provide(
         Layer.effect(
           ThreadManagementService.ThreadManagementService,

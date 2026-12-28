@@ -8711,7 +8711,7 @@
   "dc9a0b68d101e904": "Already linked. Linking again renews it with the access you pick.",
   "7a60b44de85b4cd3": "Codex Live",
   "19d90d0fe14de90e": "Streaming (experimental)",
-  "c1a9e795e8ab2ce1": "Streaming is in development. Calls use Codex Live for now.",
+  "6e474d69e8d7a532": "Streaming is experimental, uses the thread's own model, and requires an ElevenLabs or OpenAI API key in Voice settings.",
   "87b85364b7073c4d": "Call engine",
   "81c886d91a3f30a7": "Not signed in to ChatGPT",
   "1e93d9787ea1dda2": "Not available for this account",

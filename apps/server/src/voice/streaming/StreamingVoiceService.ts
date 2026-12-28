@@ -1,5 +1,6 @@
-import { ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, type MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
 import { LiveVoiceRpcError } from "@t3tools/contracts/liveVoice";
+import { isManagedSettingPath, managedPolicyDeniedMessage } from "@t3tools/contracts/managedPolicy";
 import type { StreamingVoiceCommand } from "@t3tools/contracts/streamingVoice";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
@@ -17,11 +18,13 @@ import type * as ProviderSessionManager from "../../orchestration-v2/ProviderSes
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import type * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
+import type { PresentationStop } from "../liveVoicePresentation.ts";
 import type { StreamingStt, StreamingSttEvent } from "./StreamingStt.ts";
 import type { StreamingTts } from "./StreamingTts.ts";
 import { listen, makeMicrophone } from "./streamingVoiceInput.ts";
 import {
   makeStreamingVoiceOutput,
+  type ReplyOwner,
   type Say,
   type StreamingVoiceFrame,
   type StreamingVoiceOutput,
@@ -48,6 +51,15 @@ export class StreamingVoiceOnAnotherDeviceError extends Schema.TaggedError<Strea
 }
 
 type StartCommand = Extract<StreamingVoiceCommand, { readonly type: "start" }>;
+type OpenCall = Effect.Effect<
+  StreamingVoiceCall,
+  LiveVoiceRpcError | StreamingVoiceOnAnotherDeviceError,
+  Scope.Scope
+>;
+interface PresentationHooks {
+  readonly describe: (threadId: ThreadId, callId: string) => Effect.Effect<string | undefined>;
+  readonly onInterruption: (call: StreamingVoiceCall) => void;
+}
 
 export interface StreamingVoiceCall {
   readonly callId: string;
@@ -58,6 +70,8 @@ export interface StreamingVoiceCall {
   /** Takes microphone audio without waiting. */
   readonly hear: (pcm: Uint8Array) => Effect.Effect<void>;
   readonly handle: (command: Exclude<StreamingVoiceCommand, StartCommand>) => Effect.Effect<void>;
+  readonly ownsRequest: (messageId: MessageId) => boolean;
+  readonly answerFor: (runId: RunId) => Effect.Effect<ReplyOwner | undefined>;
   /**
    * Runs a presentation, which speaks one segment at a time through `say`. It is interrupted, and
    * ends as "stopped", once the user talks or interrupts, another one replaces it, or the call ends.
@@ -66,7 +80,7 @@ export interface StreamingVoiceCall {
    */
   readonly present: <E, R>(
     play: (say: Say) => Effect.Effect<void, E, R>,
-    options?: { readonly answers?: RunId },
+    options?: { readonly answers?: RunId; readonly onStop?: (reason: PresentationStop) => void },
   ) => Effect.Effect<"finished" | "stopped", E, R>;
 }
 
@@ -80,11 +94,10 @@ export class StreamingVoiceService extends Context.Service<
      */
     readonly open: (
       start: StartCommand,
-    ) => Effect.Effect<
-      StreamingVoiceCall,
-      LiveVoiceRpcError | StreamingVoiceOnAnotherDeviceError,
-      Scope.Scope
-    >;
+      /** Coordinates ownership with Codex on the thread the rejoin actually resolves to. */
+      claim: (threadId: ThreadId, open: OpenCall) => OpenCall,
+      presentation?: PresentationHooks,
+    ) => OpenCall;
     /** Ends the call on a thread for another one that takes its place. False without a call. */
     readonly end: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly find: (threadId: ThreadId) => Effect.Effect<Option.Option<StreamingVoiceCall>>;
@@ -155,6 +168,7 @@ const make = Effect.gen(function* () {
     start: StartCommand,
     threadId: ThreadId,
     pickedAfter: number,
+    presentation: PresentationHooks | undefined,
   ) {
     const { rejoinOf } = start;
     const left = owed.get(threadId);
@@ -169,7 +183,9 @@ const make = Effect.gen(function* () {
     const scope = yield* Scope.fork(serviceScope);
     const microphone = makeMicrophone();
     const { output, turns } = yield* Effect.gen(function* () {
-      const output = yield* makeStreamingVoiceOutput(callId);
+      const output = yield* makeStreamingVoiceOutput(callId, () =>
+        presentation?.onInterruption(call),
+      );
       const turns = yield* makeStreamingVoiceTurns({
         callId,
         threadId,
@@ -181,6 +197,7 @@ const make = Effect.gen(function* () {
         owed: left && { turns: left.turns, maySend },
         forgottenCallId: rejoinOf === undefined || past.has(rejoinOf) ? undefined : rejoinOf,
         output,
+        presentationNote: presentation?.describe(threadId, callId) ?? Effect.undefined,
       });
       return { output, turns };
     }).pipe(
@@ -202,7 +219,7 @@ const make = Effect.gen(function* () {
         Effect.suspend(() => {
           switch (command.type) {
             case "interrupt":
-              output.interrupt(command.replyId);
+              output.interrupt(command.replyId, command.playedMs);
               return Effect.void;
             case "playback-finished":
               output.finishPlayback(command.replyId);
@@ -218,10 +235,12 @@ const make = Effect.gen(function* () {
         }),
       present: (play, options) =>
         options?.answers === undefined
-          ? output.present(play)
+          ? output.present(play, undefined, options?.onStop)
           : turns
               .requestOf(options.answers)
-              .pipe(Effect.flatMap((request) => output.present(play, request))),
+              .pipe(Effect.flatMap((request) => output.present(play, request, options.onStop))),
+      ownsRequest: turns.ownsRequest,
+      answerFor: turns.requestOf,
     };
     calls.set(threadId, call);
     // Only now, so that a call that could not start leaves them to the next one.
@@ -263,11 +282,26 @@ const make = Effect.gen(function* () {
   });
 
   const open: StreamingVoiceService["Service"]["open"] = Effect.fn("StreamingVoiceService.open")(
-    function* (start) {
+    function* (start, claim, presentation) {
       const { rejoinOf } = start;
-      const { liveVoiceEnabled } = yield* settings.getSettings.pipe(
+      const { liveVoiceEnabled, liveVoiceEngine } = yield* settings.getSettings.pipe(
         Effect.mapError(readError(start.threadId)),
       );
+      const { managedPolicy } = settings;
+      if (managedPolicy !== undefined) {
+        const denied =
+          !liveVoiceEnabled && isManagedSettingPath(managedPolicy, "liveVoiceEnabled")
+            ? "live voice"
+            : liveVoiceEngine !== "streaming" &&
+                isManagedSettingPath(managedPolicy, "liveVoiceEngine")
+              ? "streaming voice"
+              : undefined;
+        if (denied !== undefined)
+          return yield* new LiveVoiceRpcError({
+            threadId: start.threadId,
+            message: managedPolicyDeniedMessage(managedPolicy.organization, denied),
+          });
+      }
       if (!liveVoiceEnabled)
         return yield* new LiveVoiceRpcError({
           threadId: start.threadId,
@@ -282,7 +316,7 @@ const make = Effect.gen(function* () {
       const pickedAfter = yield* threads
         .getThreadEventSequence(threadId)
         .pipe(Effect.mapError(readError(threadId)));
-      return yield* locks.withLock(
+      const open = locks.withLock(
         threadId,
         Effect.gen(function* () {
           const current = calls.get(threadId);
@@ -295,11 +329,13 @@ const make = Effect.gen(function* () {
             // Without a network, the client could not say that its call dropped.
             yield* endCall(current, { dropped: rejoinOf !== undefined });
           }
-          return yield* Effect.acquireRelease(startCall(start, threadId, pickedAfter), (call) =>
-            endCall(call, { dropped: true }),
+          return yield* Effect.acquireRelease(
+            startCall(start, threadId, pickedAfter, presentation),
+            (call) => endCall(call, { dropped: true }),
           );
         }),
       );
+      return yield* claim(threadId, open);
     },
   );
 

@@ -82,6 +82,7 @@ import * as LiveVoiceAccounts from "../voice/LiveVoiceAccounts.ts";
 import * as LiveVoiceDecisions from "../voice/LiveVoiceDecisions.ts";
 import * as LiveVoiceHandoffContext from "../voice/LiveVoiceHandoffContext.ts";
 import * as LiveVoiceService from "../voice/LiveVoiceService.ts";
+import * as StreamingVoiceService from "../voice/streaming/StreamingVoiceService.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -491,6 +492,15 @@ export const layerProduction = Layer.mergeAll(
         layerProviderSessionManagerProvided,
         StageService.layer,
         LiveVoiceHandoffContext.layer,
+        StreamingVoiceService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerThreadManagementProvided,
+              layerProviderSessionManagerProvided,
+              LiveVoiceHandoffContext.layer,
+            ),
+          ),
+        ),
         LiveVoiceDecisions.layer.pipe(
           Layer.provide(Layer.merge(CloudSpeech.layer, StageService.layer)),
         ),

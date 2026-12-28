@@ -237,7 +237,7 @@ function EnvironmentLiveVoiceSettings(props: {
             }}
           />
           <AppText textRole="footnote" className="px-4 pb-3 text-foreground-muted">
-            {gt`Streaming is in development. Calls use Codex Live for now.`}
+            {gt`Calls from this device use Codex Live.`}
           </AppText>
           <SettingsSelectRow
             borderTop

@@ -1705,7 +1705,10 @@ export const layerStageToolkit = Layer.merge(
   imageToolRegistration(registerStageScreenshot(), StageHandlers.layerScreenshot),
 );
 
-const layerLiveVoiceToolkit = servedToolkitRegistration(LiveVoiceToolkit, LiveVoiceHandlers.layer);
+export const layerLiveVoiceToolkit = servedToolkitRegistration(
+  LiveVoiceToolkit,
+  LiveVoiceHandlers.layer,
+);
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,

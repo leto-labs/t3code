@@ -128,6 +128,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   /** The call this one goes on with, if the server lost all it knew of it in a restart. */
   readonly forgottenCallId: string | undefined;
   readonly output: StreamingVoiceOutput;
+  readonly presentationNote: Effect.Effect<string | undefined>;
 }) {
   const { callId, output, projectId, threadId } = input;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -564,7 +565,11 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
 
   const send = Effect.fn("StreamingVoice.send")(function* (turn: StreamingVoiceTurn) {
     const { messageId, text } = turn;
-    yield* handoffContext.set(messageId, SPOKEN_NOTE);
+    const presentation = yield* input.presentationNote;
+    yield* handoffContext.set(
+      messageId,
+      presentation === undefined ? SPOKEN_NOTE : `${SPOKEN_NOTE}\n\n${presentation}`,
+    );
     const commandId = CommandId.make(messageId);
     const { delivery } = yield* settings.sendWith(commandId, (options) =>
       threads.sendToThread({
@@ -667,12 +672,13 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     ),
   );
 
+  const requestId = (number: number) => liveVoiceHandoffMessageId(threadId, `${callId}:${number}`);
   return {
     /** Makes a request of what the user said, unless it is only a sound, such as "[cough]". */
     makeRequest: (said: string, speechEndedAt: number): SpokenRequest | undefined => {
       if (!/[\p{L}\p{N}]/u.test(said.replace(/\[[^\]]*\]?/gu, ""))) return undefined;
       const number = (requested += 1);
-      const messageId = liveVoiceHandoffMessageId(threadId, `${callId}:${number}`);
+      const messageId = requestId(number);
       return { number, messageId, text: said.trim(), speechEndedAt };
     },
     ask: (request: SpokenRequest) => {
@@ -682,6 +688,10 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     },
     /** Requests whose answer the user has not heard whole and did not interrupt. */
     unanswered: () => Array.from(turns.values()).filter((turn) => !turn.silenced && !isOver(turn)),
+    ownsRequest: (messageId: MessageId) => {
+      const turn = turns.get(messageId);
+      return turn !== undefined && messageId === requestId(turn.number);
+    },
     configure: settings.configure,
     /** The request that a run answers now, for a presentation that is its answer. */
     requestOf: Effect.fn("StreamingVoice.requestOf")(function* (runId: RunId) {

@@ -1,14 +1,14 @@
 # Live voice
 
-Talk with Codex about a thread while its agent works. The call knows the thread's recent conversation, answers aloud, and hands real work to the thread's agent. It is on web, desktop and Android.
+Talk about a thread and hear replies aloud. Codex Live is available on web, desktop and Android. The experimental Streaming engine is available on web and desktop.
 
 ## Start a call
 
-Press the phone button beside the microphone in the composer. It works on any thread, whatever provider the thread uses, as long as the environment has a Codex account signed in with ChatGPT. On a new thread, the call sets up the workspace first.
+Press the phone button beside the microphone in the composer. With Codex Live, the environment needs a Codex account signed in with ChatGPT. On a new thread, the call sets up the workspace first.
 
 What you both say is saved in the thread once. When you ask for work, your words become the message the agent answers, with the model and permissions the composer shows. The call tells you the result, even while your phone is locked. In a phone's browser that works as long as the phone keeps the call itself alive. The Android app keeps it going, see [On Android](#on-android).
 
-**Hold** mutes your microphone and the call’s audio while keeping it connected. Press **On hold** to turn the microphone and the sound back on. Starting a second call on the same environment holds the first one.
+**Hold** mutes your microphone and the call’s audio while keeping it connected. Press **On hold** to turn the microphone and the sound back on. Starting a second call on the same environment holds the first one. A new call on the same thread takes over the previous call on that thread.
 
 To interrupt the call, just start talking. It goes silent right away and stays silent for the rest of that reply. You hear it again with its next one. Saying “okay” or “mm-hmm” doesn't interrupt it, though the sound can drop for a moment.
 
@@ -16,7 +16,7 @@ The call keeps spoken answers short. When there is more, it says so, and the thr
 
 You can ask the thread’s agent to change its model, provider, reasoning effort or speed during a call. For example, say “Switch the text agent to low reasoning.” The agent can confirm the selection and when it takes effect. The call stays connected.
 
-## Switch threads during a call
+## Switch threads during a Codex Live call
 
 One call can take you through all your work. Say “Switch to the Markets RS thread” and the call goes on there, in any project of the same environment. T3 Code opens that thread with its Stage, and what you ask for next runs there.
 
@@ -44,7 +44,7 @@ A few things differ from web and desktop:
 - Send a new thread's first message before you call from it.
 - What you type goes to the thread's agent, not to the call.
 
-## Type during a call
+## Type during a Codex Live call
 
 On web and desktop:
 
@@ -64,6 +64,10 @@ Ask to maximize the Stage to give the open items the workspace. On web and deskt
 ## Settings
 
 Open **Settings → Voice → Live voice** to turn calls off or choose:
+
+- **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** on web or desktop to send spoken requests directly to the thread's selected model and hear its reply as it writes. Save an ElevenLabs or OpenAI API key in **Settings → Voice** on that environment first. Streaming calls stay on the thread where they started. The mobile app uses Codex Live for calls started on the device.
+
+Codex Live also has these settings:
 
 - **Account**: **Automatic** prefers a Codex Auto pool and uses the account with the most room left. To see which account it picked, point at the call's status above the composer, or on Android look at the bar at the top.
 - **Account voice**: Shows the voice you hear. Codex takes it from the ChatGPT account the call runs on, so change it in ChatGPT, then start a new call. If the accounts a call can use have different voices, the settings list each one so you can align them. A green dot marks the seat in use.

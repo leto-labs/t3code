@@ -1,7 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeWS from "@effect/platform-node/NodeWS";
 import { expect, it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
   CommandId,
+  EnvironmentId,
+  EventId,
   MessageId,
   ProjectId,
   ProviderTurnId,
@@ -12,7 +18,13 @@ import {
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type { StreamingVoiceCommand } from "@t3tools/contracts/streamingVoice";
+import {
+  STREAMING_VOICE_MAX_MIC_CHUNK_BYTES,
+  STREAMING_VOICE_PATH,
+  StreamingVoiceEvent,
+  type StreamingVoiceCommand,
+} from "@t3tools/contracts/streamingVoice";
+import { SPEECH_MAX_OPTIONS_BYTES } from "@t3tools/contracts/speech";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import type * as Cause from "effect/Cause";
@@ -25,21 +37,40 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as Calls from "../../../testkit/story/Calls.ts";
 import * as StubAdapter from "../../../testkit/story/StubAdapter.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
+import * as ServerConfig from "../../config.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as StageService from "../../stage/StageService.ts";
+import * as LiveVoiceDecisions from "../LiveVoiceDecisions.ts";
+import * as LiveVoice from "../LiveVoiceService.ts";
 import {
   StreamingSpeechConnectionError,
   type StreamingSpeechError,
@@ -47,6 +78,7 @@ import {
 import { StreamingStt, type StreamingSttEvent } from "./StreamingStt.ts";
 import { StreamingTts, type StreamingTtsEvent } from "./StreamingTts.ts";
 import * as StreamingVoiceService from "./StreamingVoiceService.ts";
+import { streamingVoiceRouteLayer } from "./streamingVoiceRoute.ts";
 
 const threadId = ThreadId.make("thread-streaming-voice");
 const otherThreadId = ThreadId.make("thread-beside-it");
@@ -178,7 +210,9 @@ interface ModelTurn {
 
 type WriteOptions = NonNullable<Parameters<ModelTurn["write"]>[2]>;
 
-const makeHarness = Effect.gen(function* () {
+const makeHarnessWith = Effect.fnUntraced(function* (
+  managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1],
+) {
   const speech = yield* makeSpeech;
   const turns = yield* Queue.unbounded<ModelTurn>();
   const steers = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterSteerInput>();
@@ -186,6 +220,27 @@ const makeHarness = Effect.gen(function* () {
   /** What the engine holds of the provider sessions. */
   const held = { subscriptions: 0, sessions: 0 };
   const calls = Calls.make(Quiescence.makeController().tracker);
+  const realtimeEvents = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterRealtimeEvent>();
+  const stopped = yield* Queue.unbounded<string>();
+  const realtimeThreads = yield* Queue.unbounded<string>();
+  const realtime = {
+    subscribe: PubSub.subscribe(realtimeEvents).pipe(Effect.map(Stream.fromSubscription)),
+    start: ({ providerThreadId }) =>
+      Queue.offer(realtimeThreads, providerThreadId).pipe(
+        Effect.andThen(
+          PubSub.publish(realtimeEvents, {
+            type: "sdp",
+            threadId: providerThreadId,
+            answerSdp: "test answer",
+          }),
+        ),
+        Effect.asVoid,
+      ),
+    appendText: () => Effect.void,
+    appendSpeech: () => Effect.void,
+    stop: ({ providerThreadId }) => Queue.offer(stopped, providerThreadId).pipe(Effect.asVoid),
+  } satisfies ProviderAdapter.ProviderAdapterRealtime;
+  let beforeReadPrompts = Effect.void;
   const adapters = ["codex", "claude"].map((key) => {
     const adapter = StubAdapter.make({
       key,
@@ -205,6 +260,7 @@ const makeHarness = Effect.gen(function* () {
         const { driver } = runtime;
         return {
           ...runtime,
+          ...(key === "codex" ? { realtime } : {}),
           events: Stream.fromQueue(events),
           applyThreadTitle: () => Effect.void,
           unloadThread: () => Effect.void,
@@ -329,21 +385,30 @@ const makeHarness = Effect.gen(function* () {
       }),
     } satisfies ProviderAdapter.ProviderAdapter["Service"];
   });
-  const layerServerSettings = ServerSettings.layerTest({
-    promptSuggestionsEnabled: false,
-    continueThreadsAfterServerUpdate: true,
-    // The default, which stores streamed text only once its paragraph ends.
-    responseStreamingMode: "paragraph",
-    providerInstances: Object.fromEntries(
-      adapters.map(({ driver, instanceId }) => [instanceId, { driver, enabled: true }]),
-    ),
-  }).pipe(Layer.orDie);
+  const layerServerSettings = ServerSettings.layerTest(
+    {
+      liveVoiceEnabled: !managedPolicy?.lockedSettings.includes("liveVoiceEnabled"),
+      promptSuggestionsEnabled: false,
+      continueThreadsAfterServerUpdate: true,
+      // The default, which stores streamed text only once its paragraph ends.
+      responseStreamingMode: "paragraph",
+      providerInstances: Object.fromEntries(
+        adapters.map(({ driver, instanceId }) => [instanceId, { driver, enabled: true }]),
+      ),
+    },
+    managedPolicy,
+  ).pipe(Layer.orDie);
+  const database = SqlitePersistence.layerMemory;
   const runtime = yield* Layer.build(
     ProviderReplayHarness.layerWithRegistry(
       { name: "streaming-voice" },
       ProviderAdapterRegistry.layerFromAdapters(adapters),
-      { layerServerSettings },
-    ).pipe(Layer.provideMerge(layerServerSettings), Layer.provideMerge(NodeCrypto.layer)),
+      { layerServerSettings, databaseLayer: database },
+    ).pipe(
+      Layer.provideMerge(layerServerSettings),
+      Layer.provideMerge(NodeCrypto.layer),
+      Layer.provideMerge(ProjectStore.layer.pipe(Layer.provide(database))),
+    ),
   );
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
   const sessions = Context.get(runtime, ProviderSessionManager.ProviderSessionManagerV2);
@@ -355,11 +420,39 @@ const makeHarness = Effect.gen(function* () {
     });
   /** The engine as a server start makes it, which knows nothing of earlier calls. */
   const startServer = Layer.build(
-    StreamingVoiceService.layer.pipe(
-      Layer.provide(speech.layer),
+    LiveVoice.layer.pipe(
+      Layer.provideMerge(StreamingVoiceService.layer.pipe(Layer.provide(speech.layer))),
+      Layer.provide(
+        Layer.succeed(LiveVoiceDecisions.LiveVoiceDecisions, {
+          decide: () =>
+            Effect.succeed({
+              decision: null,
+              details: {
+                decisionsEnabled: false,
+                decisionsStatus: "disabled",
+                decisionsLatencyMs: null,
+                selectedAction: null,
+                actionConfidence: null,
+                needsAgentProbability: null,
+                skipReason: "disabled",
+              },
+            }),
+        }),
+      ),
       Layer.provide(
         Layer.succeed(ThreadManagementService.ThreadManagementService, {
           ...threads,
+          getThreadRecords: (id, fields, query) =>
+            Effect.suspend(() => {
+              if (
+                query?.turnItemTypes?.[0] !== "user_message" ||
+                query.turnItemRunIds === undefined
+              )
+                return Effect.void;
+              const wait = beforeReadPrompts;
+              beforeReadPrompts = Effect.void;
+              return wait;
+            }).pipe(Effect.andThen(threads.getThreadRecords(id, fields, query))),
           dispatch: (command) =>
             Effect.suspend(() =>
               command.type === "thread.runtime-mode.set" ? speech.script.setMode : Effect.void,
@@ -405,15 +498,41 @@ const makeHarness = Effect.gen(function* () {
     ),
   ).pipe(
     Effect.provide(runtime),
-    Effect.map((built) => Context.get(built, StreamingVoiceService.StreamingVoiceService)),
+    Effect.map((built) => ({
+      service: Context.get(built, StreamingVoiceService.StreamingVoiceService),
+      voice: Context.get(built, LiveVoice.LiveVoiceService),
+    })),
   );
-  let service = yield* startServer;
+  let { service, voice } = yield* startServer;
+  const projectId = ProjectId.make("project-voice");
+  const at = DateTime.formatIso(yield* DateTime.now);
+  yield* Context.get(runtime, ProjectStore.ProjectStoreV2).apply({
+    sequence: 1,
+    eventId: EventId.make("streaming-voice-project"),
+    aggregateKind: "project",
+    aggregateId: projectId,
+    occurredAt: at,
+    commandId: null,
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    type: "project.created",
+    payload: {
+      projectId,
+      title: "Voice project",
+      workspaceRoot: "/work/voice",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: at,
+      updatedAt: at,
+    },
+  });
   for (const id of [threadId, otherThreadId])
     yield* orchestrator.dispatch({
       type: "thread.create",
       commandId: CommandId.make(`create:${id}`),
       threadId: id,
-      projectId: ProjectId.make("project-voice"),
+      projectId,
       title: "Voice call",
       modelSelection: selection("codex"),
       runtimeMode: "approval-required",
@@ -431,7 +550,7 @@ const makeHarness = Effect.gen(function* () {
     const scope = yield* Effect.acquireRelease(Scope.make(), (scope) =>
       Scope.close(scope, Exit.void),
     );
-    const call = yield* service.open(command).pipe(Scope.provide(scope));
+    const call = yield* voice.openStreaming(command).pipe(Scope.provide(scope));
     const short = (replyId: string) => replyId.replace(`${call.callId}:reply:`, "");
     const got = yield* Queue.unbounded<string>();
     const rows: Array<readonly [text: string, messageId: MessageId | undefined]> = [];
@@ -463,7 +582,7 @@ const makeHarness = Effect.gen(function* () {
       Effect.forkIn(scope),
     );
     const until = (line: string) =>
-      Stream.fromQueue(got).pipe(
+      Stream.fromEffectRepeat(Queue.take(got)).pipe(
         Stream.takeUntil((other) => other === line),
         Stream.runCollect,
       );
@@ -502,6 +621,32 @@ const makeHarness = Effect.gen(function* () {
     );
   return {
     ...speech,
+    presentViaTool: Effect.fnUntraced(function* (args: Record<string, unknown>) {
+      const context = yield* Layer.build(
+        McpHttpServer.layerLiveVoiceToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(Layer.succeed(LiveVoice.LiveVoiceService, voice)),
+        ),
+      ).pipe(Effect.provide(runtime));
+      const invocation: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("voice-test"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+        requestNamespace: "voice-test",
+        thread: {
+          threadId,
+          providerSessionId: "voice-test-session",
+          providerInstanceId: selection("codex").instanceId,
+        },
+        client: undefined,
+      };
+      return yield* Context.get(context, McpServer.McpServer)
+        .callTool({ name: "t3_live_voice_present", arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, voiceToolClient),
+        );
+    }),
     awaitRunEnd,
     service,
     restartServer: Context.get(
@@ -512,9 +657,19 @@ const makeHarness = Effect.gen(function* () {
       .pipe(
         Effect.andThen(startServer),
         Effect.map((next) => {
-          service = next;
+          ({ service, voice } = next);
         }),
       ),
+    voice,
+    settings: Context.get(runtime, ServerSettings.ServerSettingsService),
+    stage: Context.get(runtime, StageService.StageService),
+    stopped,
+    realtimeThreads,
+    emitRealtime: (event: ProviderAdapter.ProviderAdapterRealtimeEvent) =>
+      PubSub.publish(realtimeEvents, event),
+    delayPromptRead: (wait: Effect.Effect<void>) => {
+      beforeReadPrompts = wait;
+    },
     orchestrator,
     sessions,
     held,
@@ -525,6 +680,21 @@ const makeHarness = Effect.gen(function* () {
     hears,
   };
 });
+
+const voiceToolClient = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "streaming-voice-test", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "streaming-voice-test", version: "1" },
+  },
+  getClient: Effect.die("Voice cues do not request client capabilities"),
+});
+
+const makeHarness = makeHarnessWith();
 
 it.effect("speaks a reply before its first paragraph is stored", () =>
   Effect.gen(function* () {
@@ -1106,7 +1276,7 @@ it.effect(
   "hands a thread's call over, but never to a client that only comes back for its own",
   () =>
     Effect.gen(function* () {
-      const { awaitRunEnd, hearing, hears, open, service, turns } = yield* makeHarness;
+      const { awaitRunEnd, hearing, hears, open, service, turns, voice } = yield* makeHarness;
       const phone = yield* open();
       yield* hears(yield* Queue.take(hearing), "Check both files.");
       const turn = yield* Queue.take(turns);
@@ -1139,7 +1309,7 @@ it.effect(
         "reply-text 1 It is fixed.",
         "audio It is fixed.",
       ]);
-      const refused = yield* Effect.flip(service.open(back));
+      const refused = yield* Effect.flip(voice.openStreaming(back));
       expect(refused._tag).toBe("StreamingVoiceOnAnotherDeviceError");
       expect(refused.message).toBe(
         "This thread is on a call on another device. End that one first.",
@@ -1155,8 +1325,8 @@ it.effect(
 
 it.effect("keeps only minutes of audio for a client that does not take it", () =>
   Effect.gen(function* () {
-    const { script, service, voices } = yield* makeHarness;
-    const call = yield* service.open(start);
+    const { script, voice, voices } = yield* makeHarness;
+    const call = yield* voice.openStreaming(start);
     const { events } = yield* Queue.take(voices);
     const second = 1024 * 1024;
     let offered = 0;
@@ -1597,5 +1767,645 @@ it.effect("keeps the mode that the user sets just as the call sets its own", () 
     yield* open({ ...start, runConfig: { ...start.runConfig, runtimeMode: "full-access" } });
     const { thread } = yield* orchestrator.getThreadProjection(threadId);
     expect(thread.runtimeMode).toBe("auto-accept-edits");
+  }).pipe(Effect.scoped),
+);
+
+const layerRequestAuth = EnvironmentAuth.layer.pipe(
+  Layer.provide(ManagedPolicy.layerTest()),
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(ServerEnvironment.layerIdentity),
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "streaming-voice-route-" })),
+  Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+);
+
+const serveVoiceRoute = Effect.fnUntraced(function* (voice: LiveVoice.LiveVoiceService["Service"]) {
+  const context = yield* Layer.build(
+    HttpRouter.serve(streamingVoiceRouteLayer, {
+      disableListenLog: true,
+      disableLogger: true,
+    }).pipe(
+      Layer.provide(Layer.succeed(LiveVoice.LiveVoiceService, voice)),
+      Layer.provideMerge(layerRequestAuth),
+      Layer.provideMerge(NodeHttpServer.layerTest),
+    ),
+  );
+  const auth = Context.get(context, EnvironmentAuth.EnvironmentAuth);
+  const { address } = Context.get(context, HttpServer.HttpServer);
+  if (address._tag === "UnixPathAddress") return yield* Effect.die("Expected a TCP test server");
+  const host = address._tag === "InetAddressV6" ? "[::1]" : "127.0.0.1";
+  const url = new URL(STREAMING_VOICE_PATH, `ws://${host}:${address.port}`);
+  const issueAccess = Effect.fnUntraced(function* (
+    scope = AuthOrchestrationOperateScope as
+      | typeof AuthOrchestrationOperateScope
+      | typeof AuthOrchestrationReadScope,
+    use: "rpc" | "media" = "media",
+  ) {
+    const session = yield* auth.issueSession({ scopes: [scope] });
+    const { ticket } = yield* auth.issueWebSocketTicket(session, { use });
+    const endpoint = new URL(url);
+    endpoint.searchParams.set("wsTicket", Redacted.value(ticket));
+    return { endpoint, sessionId: session.sessionId };
+  });
+  const issueTicket = (
+    scope?: typeof AuthOrchestrationOperateScope | typeof AuthOrchestrationReadScope,
+    use?: "rpc" | "media",
+  ) => issueAccess(scope, use).pipe(Effect.map(({ endpoint }) => endpoint));
+  return { url, issueTicket, issueAccess, revokeSession: auth.revokeSession };
+});
+
+const decodeVoiceEvent = Schema.decodeUnknownOption(Schema.fromJsonString(StreamingVoiceEvent));
+const openSocket = Effect.fnUntraced(function* (url: URL) {
+  type Frame = StreamingVoiceEvent | string | { readonly type: "disconnected" };
+  const frames = yield* Queue.unbounded<Frame>();
+  const socket = yield* Effect.acquireRelease(
+    Effect.sync(() => new NodeWS.WebSocket(url)),
+    (socket) => Effect.sync(() => socket.terminate()),
+  );
+  socket.binaryType = "arraybuffer";
+  socket.on("message", (data, binary) => {
+    const frame = binary
+      ? new TextDecoder().decode(data as ArrayBuffer)
+      : Option.getOrThrow(decodeVoiceEvent(data.toString()));
+    Queue.offerUnsafe(frames, frame);
+  });
+  const closed = yield* Deferred.make<void>();
+  socket.on("close", () => {
+    Queue.offerUnsafe(frames, { type: "disconnected" });
+    Deferred.doneUnsafe(closed, Effect.void);
+  });
+  yield* Effect.callback<void, Error>((resume) => {
+    socket.once("open", () => resume(Effect.void));
+    socket.on("error", (error) => resume(Effect.fail(error)));
+  });
+  const send = (command: StreamingVoiceCommand | Uint8Array | string) =>
+    Effect.sync(() =>
+      socket.send(
+        command instanceof Uint8Array || typeof command === "string"
+          ? command
+          : JSON.stringify(command),
+      ),
+    );
+  return {
+    send,
+    next: Queue.take(frames),
+    close: Effect.sync(() => socket.terminate()).pipe(Effect.andThen(Deferred.await(closed))),
+  };
+});
+
+const refusedStatus = Effect.fnUntraced(function* (url: URL) {
+  const socket = yield* Effect.acquireRelease(
+    Effect.sync(() => new NodeWS.WebSocket(url)),
+    (socket) => Effect.sync(() => socket.terminate()),
+  );
+  return yield* Effect.callback<number, Error>((resume) => {
+    socket.on("error", (error) => resume(Effect.fail(error)));
+    socket.once("open", () => resume(Effect.succeed(101)));
+    socket.once("unexpected-response", (_request, response) => {
+      response.resume();
+      resume(Effect.succeed(response.statusCode ?? 0));
+    });
+  });
+});
+
+it.live("streams a complete turn on an authenticated socket and rejoins after a drop", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, orchestrator, turns, voice } = yield* makeHarness;
+    const { issueTicket } = yield* serveVoiceRoute(voice);
+    const client = yield* openSocket(yield* issueTicket());
+    yield* client.send(start);
+    const ready = yield* client.next;
+    expect(ready).toMatchObject({ type: "ready" });
+    if (typeof ready === "string" || ready.type !== "ready")
+      return yield* Effect.die("Expected ready");
+    const ear = yield* Queue.take(hearing);
+    yield* client.send(new Uint8Array([0, 0, 1, 0]));
+    expect(yield* Queue.take(ear.audio)).toEqual(new Uint8Array([0, 0, 1, 0]));
+    yield* hears(ear, "What changed?");
+    const turn = yield* Queue.take(turns);
+    expect(turn.input.modelSelection.model).toBe("codex-model");
+    expect(turn.input.message.text).toContain("hears each sentence as you write it");
+    expect(yield* client.next).toMatchObject({ type: "transcript-final", text: "What changed?" });
+
+    yield* turn.write("answer", "Two files changed. The fir");
+    const replyId = `${ready.callId}:reply:1`;
+    expect(yield* client.next).toEqual({ type: "reply-started", replyId });
+    expect(yield* client.next).toMatchObject({
+      type: "reply-text",
+      replyId,
+      delta: "Two files changed. ",
+    });
+    expect(yield* client.next).toBe("Two files changed.");
+    expect(
+      (yield* orchestrator.getThreadProjection(threadId)).messages.some(
+        ({ role }) => role === "assistant",
+      ),
+    ).toBe(false);
+
+    yield* turn.write("answer", "Two files changed. The first is a.ts.", { done: true });
+    yield* turn.end("completed");
+    expect(yield* client.next).toMatchObject({
+      type: "reply-text",
+      replyId,
+      delta: "The first is a.ts. ",
+    });
+    expect(yield* client.next).toBe("The first is a.ts.");
+    expect(yield* client.next).toEqual({ type: "reply-audio-finished", replyId });
+    yield* client.send({ type: "playback-finished", replyId });
+    yield* awaitRunEnd(turn);
+
+    yield* client.close;
+    expect(yield* client.next).toEqual({ type: "disconnected" });
+    yield* Deferred.await(ear.closed);
+    const rejoined = yield* openSocket(yield* issueTicket());
+    yield* rejoined.send({ ...start, attemptId: otherAttemptId, rejoinOf: ready.callId });
+    expect(yield* rejoined.next).toMatchObject({ type: "ready" });
+    yield* rejoined.send({ type: "stop" });
+    expect(yield* rejoined.next).toEqual({ type: "closed" });
+    expect(yield* rejoined.next).toEqual({ type: "disconnected" });
+  }).pipe(Effect.scoped),
+);
+
+it.live("refuses missing credentials, the wrong ticket audience and read-only sessions", () =>
+  Effect.gen(function* () {
+    const { voice } = yield* makeHarness;
+    const { url, issueTicket } = yield* serveVoiceRoute(voice);
+    expect(yield* refusedStatus(url)).toBe(401);
+    expect(yield* refusedStatus(yield* issueTicket(AuthOrchestrationOperateScope, "rpc"))).toBe(
+      401,
+    );
+    expect(yield* refusedStatus(yield* issueTicket(AuthOrchestrationReadScope))).toBe(403);
+  }).pipe(Effect.scoped),
+);
+
+it.live("ends a streaming call when its authenticated device is revoked", () =>
+  Effect.gen(function* () {
+    const { voice, service, hearing, hears, turns } = yield* makeHarness;
+    const { issueAccess, revokeSession } = yield* serveVoiceRoute(voice);
+    const { endpoint, sessionId } = yield* issueAccess();
+    const client = yield* openSocket(endpoint);
+    yield* client.send(start);
+    expect(yield* client.next).toMatchObject({ type: "ready" });
+    const ear = yield* Queue.take(hearing);
+    yield* client.send(new Uint8Array([0, 0]));
+    expect(yield* Queue.take(ear.audio)).toEqual(new Uint8Array([0, 0]));
+
+    expect(yield* revokeSession(sessionId)).toBe(true);
+    expect(yield* client.next).toEqual({ type: "disconnected" });
+    yield* Deferred.await(ear.closed);
+    expect(yield* service.find(threadId)).toEqual(Option.none());
+    yield* hears(ear, "Run the checks.");
+    expect(yield* Queue.size(turns)).toBe(0);
+  }).pipe(Effect.scoped),
+);
+
+it.live("closes calls on invalid or oversized frames", () =>
+  Effect.gen(function* () {
+    const { voice } = yield* makeHarness;
+    const { issueTicket } = yield* serveVoiceRoute(voice);
+    const noStart = yield* openSocket(yield* issueTicket());
+    yield* noStart.send({ type: "stop" });
+    expect(yield* noStart.next).toMatchObject({
+      type: "closed",
+      error: expect.stringContaining("start"),
+    });
+
+    for (const data of [
+      "{",
+      '{"type":"interrupt","replyId":"x","playedMs":-1}',
+      " ".repeat(SPEECH_MAX_OPTIONS_BYTES + 1),
+      new Uint8Array([1]),
+      new Uint8Array(STREAMING_VOICE_MAX_MIC_CHUNK_BYTES + 2),
+    ]) {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const client = yield* openSocket(yield* issueTicket());
+          yield* client.send(start);
+          expect(yield* client.next).toMatchObject({ type: "ready" });
+          yield* client.send(data);
+          expect(yield* client.next).toMatchObject({
+            type: "closed",
+            error:
+              typeof data === "string"
+                ? "Invalid live voice command."
+                : "Invalid live voice audio chunk.",
+          });
+          expect(yield* client.next).toEqual({ type: "disconnected" });
+        }),
+      );
+    }
+  }).pipe(Effect.scoped),
+);
+
+it.live("refuses streaming calls when live voice is disabled by the user or a policy", () =>
+  Effect.gen(function* () {
+    for (const { policy, error } of [
+      { policy: undefined, error: "Live voice is turned off in Settings → Voice." },
+      {
+        policy: { organization: "Example", lockedSettings: ["liveVoiceEnabled"] },
+        error: "Example's policy does not allow live voice.",
+      },
+      {
+        policy: { organization: "Example", lockedSettings: ["liveVoiceEngine"] },
+        error: "Example's policy does not allow streaming voice.",
+      },
+    ]) {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { voice, settings } = yield* makeHarnessWith(policy);
+          if (policy === undefined) yield* settings.updateSettings({ liveVoiceEnabled: false });
+          const { issueTicket } = yield* serveVoiceRoute(voice);
+          const client = yield* openSocket(yield* issueTicket());
+          yield* client.send(start);
+          expect(yield* client.next).toEqual({ type: "closed", error });
+        }),
+      );
+    }
+  }),
+);
+
+it.live("shares the thread across engines and refuses a rejoin without taking over", () =>
+  Effect.gen(function* () {
+    const { voice, stopped } = yield* makeHarness;
+    const { issueTicket } = yield* serveVoiceRoute(voice);
+    const first = yield* openSocket(yield* issueTicket());
+    yield* first.send(start);
+    const ready = yield* first.next;
+    if (typeof ready === "string" || ready.type !== "ready")
+      return yield* Effect.die("Expected ready");
+
+    const dialCodex = { threadId, attemptId: otherAttemptId, offerSdp: "test offer" };
+    const codex = yield* voice.start(dialCodex);
+    expect(codex.answerSdp).toBe("test answer");
+    expect(yield* first.next).toEqual({ type: "closed" });
+
+    const rejoin = yield* openSocket(yield* issueTicket());
+    yield* rejoin.send({ ...start, threadId: otherThreadId, rejoinOf: ready.callId });
+    expect(yield* rejoin.next).toEqual({
+      type: "closed",
+      error: "Your call moved to a thread that is on a call on another device. End that one first.",
+      reason: "on-another-device",
+    });
+    expect(yield* Queue.size(stopped)).toBe(0);
+    const snapshot = yield* voice.subscribe.pipe(Stream.runHead);
+    expect(Option.getOrThrow(snapshot)).toMatchObject({
+      calls: [{ callId: codex.callId, threadId }],
+    });
+
+    const replacement = yield* openSocket(yield* issueTicket());
+    yield* replacement.send(start);
+    expect(yield* replacement.next).toMatchObject({ type: "ready" });
+    expect(yield* Queue.size(stopped)).toBe(1);
+    expect(Option.getOrThrow(yield* voice.subscribe.pipe(Stream.runHead))).toMatchObject({
+      calls: [],
+    });
+    expect(
+      yield* voice.start({ ...dialCodex, rejoinOf: codex.callId }).pipe(Effect.flip),
+    ).toMatchObject({ message: expect.stringContaining("another device") });
+    yield* replacement.send({ type: "stop" });
+    expect(yield* replacement.next).toEqual({ type: "closed" });
+  }).pipe(Effect.scoped),
+);
+
+it.live("keeps appended Stage cues paused after barge-in until the agent resumes", () => {
+  const records: Array<Record<string, unknown>> = [];
+  const logger = Logger.make(({ message }) => {
+    const [name, record] = Array.isArray(message) ? message : [message];
+    if (name === "live_voice.presentation.step") records.push(record);
+  });
+  return Effect.gen(function* () {
+    const { voice, stage, hearing, hears, turns } = yield* makeHarness;
+    const { issueTicket } = yield* serveVoiceRoute(voice);
+    const client = yield* openSocket(yield* issueTicket());
+    yield* client.send(start);
+    const ready = yield* client.next;
+    if (typeof ready === "string" || ready.type !== "ready")
+      return yield* Effect.die("Expected ready");
+    yield* hears(yield* Queue.take(hearing), "Give me the tour.");
+    const { input } = yield* Queue.take(turns);
+    expect(yield* client.next).toMatchObject({ type: "transcript-final" });
+    const caller = { threadId, runId: input.runId };
+    expect(yield* voice.refreshContext(caller)).toMatchObject({
+      note: expect.stringContaining("already has its context"),
+    });
+    expect(
+      yield* voice.switchThread({ ...caller, toThreadId: otherThreadId }).pipe(Effect.flip),
+    ).toMatchObject({ message: expect.stringContaining("not supported yet") });
+
+    const first = {
+      say: "First cue.",
+      stage: { show: { kind: "diff", path: "src/first.ts" } },
+    } as const;
+    const second = { say: "Second cue.", stage: { close: {} } } as const;
+    expect(yield* voice.present({ ...caller, steps: [first, second] })).toMatchObject({
+      status: "presenting",
+      totalSteps: 2,
+    });
+    const cue = Effect.fnUntraced(function* (number: number, words: string) {
+      const replyId = `${ready.callId}:reply:${number}`;
+      expect(yield* client.next).toEqual({ type: "reply-started", replyId });
+      expect(yield* client.next).toMatchObject({ type: "reply-text", replyId, delta: words });
+      expect(yield* client.next).toBe(words);
+      expect(yield* client.next).toEqual({ type: "reply-audio-finished", replyId });
+      return replyId;
+    });
+    const firstReply = yield* cue(1, first.say);
+    expect((yield* stage.get(threadId)).panes).toHaveLength(1);
+    yield* client.send({ type: "playback-finished", replyId: firstReply });
+    const secondReply = yield* cue(2, second.say);
+    expect((yield* stage.get(threadId)).panes).toHaveLength(0);
+
+    yield* client.send({ type: "interrupt", replyId: secondReply, playedMs: 100 });
+    expect(yield* client.next).toEqual({ type: "reply-interrupted", replyId: secondReply });
+    const third = { say: "Appended cue." };
+    expect(yield* voice.present({ ...caller, mode: "append", steps: [third] })).toMatchObject({
+      status: "paused",
+      totalSteps: 2,
+    });
+    expect(yield* voice.present({ ...caller, resume: true })).toMatchObject({
+      status: "presenting",
+      totalSteps: 2,
+    });
+    expect(records).toContainEqual(
+      expect.objectContaining({
+        stepIndex: 1,
+        outcome: "interrupted",
+        waitReason: "barge_in",
+      }),
+    );
+    const resumed = yield* cue(3, second.say);
+    yield* client.send({ type: "playback-finished", replyId: resumed });
+    const appended = yield* cue(4, third.say);
+    yield* client.send({ type: "playback-finished", replyId: appended });
+    yield* client.send({ type: "stop" });
+    expect(yield* client.next).toEqual({ type: "closed" });
+  }).pipe(Effect.scoped, Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+});
+
+it.effect("cannot use an ended streaming call's request to change its replacement", () =>
+  Effect.gen(function* () {
+    const { voice, stage, hearing, hears, open, turns, awaitRunEnd, presentViaTool } =
+      yield* makeHarness;
+    const original = yield* open();
+    yield* original.until("ready");
+    yield* hears(yield* Queue.take(hearing), "Give me a tour.");
+    const turn = yield* Queue.take(turns);
+    const caller = { threadId, runId: turn.input.runId };
+    yield* turn.write("answer", "Here is the report.", { done: true });
+    yield* original.until("reply-audio-finished 1");
+    yield* original.played(1);
+
+    const replacement = yield* open({ ...start, attemptId: otherAttemptId });
+    yield* replacement.until("ready");
+    yield* original.until("closed");
+    expect(yield* voice.refreshContext(caller).pipe(Effect.flip)).toMatchObject({
+      message: "There is no live call here to change.",
+    });
+    expect(
+      yield* voice.switchThread({ ...caller, toThreadId: otherThreadId }).pipe(Effect.flip),
+    ).toMatchObject({ message: "There is no live call here to change." });
+    expect(
+      yield* voice.present({
+        ...caller,
+        steps: [{ say: "A delayed cue.", stage: { show: { kind: "diff", path: "src/late.ts" } } }],
+      }),
+    ).toMatchObject({ status: "queued_for_call", appliedFirstStage: false });
+    expect((yield* stage.get(threadId)).panes).toHaveLength(0);
+
+    yield* turn.end("completed");
+    yield* awaitRunEnd(turn);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "What is waiting for me?");
+    const next = yield* Queue.take(turns);
+    expect(next.input.message.text).toContain("1 presentation step prepared for this thread");
+    expect((yield* presentViaTool({ resume: true })).structuredContent).toMatchObject({
+      status: "presenting",
+      totalSteps: 1,
+    });
+    yield* replacement.until("reply-audio-finished 1");
+    yield* replacement.interrupt(1);
+    yield* replacement.until("reply-interrupted 1");
+    yield* next.write("answer", "The end.", { done: true });
+    yield* next.end("completed");
+    yield* awaitRunEnd(next);
+    yield* hears(ear, "Keep going.");
+    const resumed = yield* Queue.take(turns);
+    expect(resumed.input.message.text).toContain("1 presentation step paused");
+    expect((yield* presentViaTool({ resume: true })).structuredContent).toMatchObject({
+      status: "presenting",
+      totalSteps: 1,
+    });
+    const frames = yield* replacement.until("audio A delayed cue.");
+    const marker = frames.find((event) => event.startsWith("reply-started "));
+    const reply = Number(marker?.split(" ").at(-1));
+    expect(reply).toBeGreaterThan(1);
+    yield* replacement.until(`reply-audio-finished ${reply}`);
+    yield* replacement.played(reply);
+    yield* resumed.write("summary", "The tour is over.", { done: true });
+    yield* resumed.end("completed");
+    yield* awaitRunEnd(resumed);
+    yield* hears(ear, "What should I run?");
+    const followup = yield* Queue.take(turns);
+    yield* followup.write("answer", "Run the checks.", { done: true });
+    expect(
+      (yield* replacement.until("audio Run the checks.")).filter((frame) =>
+        frame.startsWith("audio "),
+      ),
+    ).toEqual(["audio Run the checks."]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "resolves a Codex request on the original call after it moves past a streaming call",
+  () =>
+    Effect.gen(function* () {
+      const { voice, realtimeThreads, emitRealtime, turns, open } = yield* makeHarness;
+      const codex = yield* voice.start({ threadId, attemptId, offerSdp: "test offer" });
+      yield* emitRealtime({
+        type: "item",
+        threadId: yield* Queue.take(realtimeThreads),
+        item: {
+          type: "handoff_request",
+          handoff_id: "codex-tour",
+          input_transcript: "Show me the changes.",
+        },
+      });
+      const turn = yield* Queue.take(turns);
+      expect(
+        yield* voice.switchThread({ threadId, callId: codex.callId, toThreadId: otherThreadId }),
+      ).toMatchObject({ status: "switched" });
+      yield* (yield* open()).until("ready");
+
+      const caller = { threadId, runId: turn.input.runId };
+      expect(yield* voice.refreshContext(caller)).toMatchObject({
+        thread: { threadId: otherThreadId },
+        contextUpdated: true,
+      });
+      expect(yield* voice.switchThread({ ...caller, toThreadId: otherThreadId })).toMatchObject({
+        status: "already-there",
+      });
+      expect(
+        yield* voice.present({ ...caller, steps: [{ say: "This was the Codex request." }] }),
+      ).toMatchObject({ status: "queued_for_call" });
+    }).pipe(Effect.scoped),
+);
+
+it.effect("keeps the moved Codex call's rejoin pointed at the thread taken over by streaming", () =>
+  Effect.gen(function* () {
+    const { voice, service, open } = yield* makeHarness;
+    const dial = { threadId, attemptId, offerSdp: "test offer" };
+    const codex = yield* voice.start(dial);
+    expect(
+      yield* voice.switchThread({ threadId, callId: codex.callId, toThreadId: otherThreadId }),
+    ).toMatchObject({ status: "switched" });
+    const streaming = yield* open({ ...start, threadId: otherThreadId });
+    yield* streaming.until("ready");
+    const rejoin = yield* voice
+      .start({
+        ...dial,
+        attemptId: otherAttemptId,
+        rejoinOf: codex.callId,
+      })
+      .pipe(Effect.flip);
+    expect(rejoin.message).toBe(
+      "Your call moved to a thread that is on a call on another device. End that one first.",
+    );
+    expect(Option.getOrThrow(yield* voice.subscribe.pipe(Stream.runHead))).toMatchObject({
+      calls: [],
+    });
+    expect(Option.getOrThrow(yield* service.find(otherThreadId))).toBe(streaming.call);
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "does not let a delayed streaming presentation start after barge-in or replace a newer deck",
+  () =>
+    Effect.gen(function* () {
+      const { voice, open, hearing, hears, turns, delayPromptRead } = yield* makeHarness;
+      const client = yield* open();
+      yield* client.until("ready");
+      yield* hears(yield* Queue.take(hearing), "Start the tour.");
+      const { input } = yield* Queue.take(turns);
+      const caller = { threadId, runId: input.runId };
+      yield* voice.present({ ...caller, steps: [{ say: "Original cue." }] });
+      yield* client.until("reply-audio-finished 1");
+
+      const reading = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      delayPromptRead(
+        Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      );
+      const late = yield* voice
+        .present({ ...caller, steps: [{ say: "Late cue." }] })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(reading);
+      yield* client.interrupt(1);
+      yield* client.until("reply-interrupted 1");
+      yield* Deferred.succeed(release, undefined);
+      expect(yield* Fiber.join(late)).toMatchObject({ status: "paused" });
+
+      const readingAgain = yield* Deferred.make<void>();
+      const releaseAgain = yield* Deferred.make<void>();
+      delayPromptRead(
+        Deferred.succeed(readingAgain, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseAgain)),
+        ),
+      );
+      const older = yield* voice
+        .present({ ...caller, steps: [{ say: "Older cue." }] })
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(readingAgain);
+      expect(yield* voice.present({ ...caller, steps: [{ say: "Newer cue." }] })).toMatchObject({
+        status: "presenting",
+      });
+      yield* Deferred.succeed(releaseAgain, undefined);
+      expect(yield* Fiber.join(older)).toMatchObject({
+        message: "A presentation that was asked for later has taken the place of this one.",
+      });
+      expect(yield* client.until("reply-audio-finished 2")).toContain("audio Newer cue.");
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["with a summary", "without a summary", "with appended cues"] as const)(
+  "keeps the tool's three cues together when the turn ends %s",
+  (ending) =>
+    Effect.gen(function* () {
+      const { awaitRunEnd, hearing, hears, open, turns, presentViaTool } = yield* makeHarness;
+      const client = yield* open();
+      const ear = yield* Queue.take(hearing);
+      yield* hears(ear, "Walk me through the changes.");
+      const turn = yield* Queue.take(turns);
+      const cueWords = ["First step.", "Second step.", "Third step."];
+      const result = yield* presentViaTool({ steps: cueWords.map((say) => ({ say })) });
+      expect(result.structuredContent).toMatchObject({ status: "presenting", totalSteps: 3 });
+
+      const first = yield* client.until("reply-audio-finished 1");
+      expect(first).toContain("audio First step.");
+      if (ending !== "without a summary")
+        yield* turn.write("summary", "That was the short tour.", { done: true });
+      yield* turn.end("completed");
+      yield* awaitRunEnd(turn);
+
+      // A new spoken request can be dispatched before the deck ends. Its reply waits for it.
+      yield* hears(ear, "What should I check next?");
+      const question = yield* Queue.take(turns);
+      if (ending === "with appended cues") {
+        const appended = yield* presentViaTool({
+          mode: "append",
+          steps: [{ say: "Appended step." }],
+        });
+        expect(appended.structuredContent).toMatchObject({ status: "presenting", totalSteps: 4 });
+      }
+      yield* question.write("next", "Check the logs.", { done: true });
+      yield* question.end("completed");
+      yield* awaitRunEnd(question);
+      yield* TestClock.adjust("3 seconds");
+      const during = Effect.fnUntraced(function* (from: number, words: string) {
+        yield* client.played(from);
+        const frames = yield* client.until(`audio ${words}`);
+        expect(frames.filter((event) => event.startsWith("audio "))).toEqual([`audio ${words}`]);
+        const marker = frames.find((event) => event.startsWith("reply-started "));
+        const reply = Number(marker?.split(" ").at(-1));
+        expect(reply).toBeGreaterThan(0);
+        expect(reply).not.toBe(from);
+        yield* client.until(`reply-audio-finished ${reply}`);
+        return reply;
+      });
+      const second = yield* during(1, cueWords[1]!);
+      const third = yield* during(second, cueWords[2]!);
+      if (ending === "with appended cues") {
+        const last = yield* during(third, "Appended step.");
+        yield* hears(ear, "What should I run?");
+        const followup = yield* Queue.take(turns);
+        yield* followup.write("run", "Run the checks.", { done: true });
+        yield* followup.end("completed");
+        yield* awaitRunEnd(followup);
+        yield* TestClock.adjust("3 seconds");
+        yield* during(last, "Run the checks.");
+      } else {
+        yield* during(third, "Check the logs.");
+      }
+    }).pipe(Effect.scoped),
+);
+
+it.effect("speaks the final reply when the tool's first cue is interrupted before playback", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, turns, presentViaTool } = yield* makeHarness;
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Give me the tour.");
+    const turn = yield* Queue.take(turns);
+    const result = yield* presentViaTool({ steps: [{ say: "This cue will be interrupted." }] });
+    expect(result.structuredContent).toMatchObject({ status: "presenting" });
+    yield* client.until("reply-audio-finished 1");
+    yield* turn.write("summary", "Here is the short version.", { done: true });
+    yield* turn.end("completed");
+    yield* awaitRunEnd(turn);
+    yield* client.call.handle({
+      type: "interrupt",
+      replyId: `${client.call.callId}:reply:1`,
+      playedMs: 0,
+    });
+    const frames = yield* client.until("audio Here is the short version.");
+    expect(frames[0]).toBe("reply-interrupted 1");
   }).pipe(Effect.scoped),
 );
