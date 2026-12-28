@@ -89,7 +89,7 @@ function decorateStageDiagram(
   svg: SVGSVGElement,
   id: string,
   edges: readonly StageDiagramEdge[],
-  { highlightNodes, sketch = true }: Pick<StageDiagramItem, "highlightNodes" | "sketch">,
+  { highlightNodes, sketch = false }: Pick<StageDiagramItem, "highlightNodes" | "sketch">,
 ) {
   if (svg.dataset.stageDiagram !== id) {
     svg.dataset.stageDiagram = id;

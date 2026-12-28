@@ -653,6 +653,7 @@ it.effect("tells what the screen measured since the last change", () =>
     }
     expect(yield* report(before.revision)).toEqual(before);
     expect(yield* stage.viewport(threadId)).toEqual(viewport);
+    expect(yield* stage.formatPromptContext(threadId)).toContain("a.ts; visible L1-40");
     // A selection moves nothing on screen.
     yield* stage.syncFromClient(threadId, {
       selection: { path: "a.ts", startLine: 1, endLine: 2 },
@@ -667,6 +668,7 @@ it.effect("tells what the screen measured since the last change", () =>
     const arranged = yield* stage.setLayout(threadId, { chatWidthPct: 35 });
     yield* report(arranged.revision);
     expect(yield* stage.viewport(threadId)).toEqual({ ...viewport, panes: [pane(1, "a.ts")] });
+    expect(yield* stage.formatPromptContext(threadId)).not.toContain("c.ts; visible");
     // The panes are the same, but the report is from before the chat grew.
     const wider = yield* stage.setLayout(threadId, { chatWidthPct: 60 });
     yield* report(arranged.revision);
@@ -920,7 +922,11 @@ it.effect("folds only distant gaps and keeps the marks through a scroll or expan
     });
     expect(yield* show({ scrollToLine: 410 })).toMatchObject({ highlights, foldedRanges });
     expect(yield* show({ scrollToLine: 120 })).not.toHaveProperty("foldedRanges");
-    expect(yield* show({ foldedRanges })).toMatchObject({ highlights, foldedRanges });
+    expect(yield* show({ foldedRanges })).toMatchObject({
+      highlights,
+      foldedRanges,
+      reveal: { line: 10 },
+    });
     expect(
       yield* show({
         foldedRanges: [
@@ -957,7 +963,7 @@ it.effect("folds only distant gaps and keeps the marks through a scroll or expan
     });
     yield* show({ scrollToLine: 440 });
     const cleared = yield* show({ foldedRanges: [] });
-    expect(cleared).toMatchObject({ highlights, reveal: { line: 440 } });
+    expect(cleared).toMatchObject({ highlights, reveal: { line: 10 } });
     expect(cleared).not.toHaveProperty("foldedRanges");
   }).pipe(Effect.provide(layer)),
 );

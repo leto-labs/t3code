@@ -3,6 +3,7 @@ import {
   STAGE_CHAT_WIDTH_PCT,
   stageRatios,
   stageTracks,
+  stageViewportPending,
   type StageSnapshot,
 } from "@t3tools/contracts/stage";
 import { DEFAULT_CODE_FONT_SIZE } from "@t3tools/contracts/settings";
@@ -10,7 +11,7 @@ import * as Effect from "effect/Effect";
 
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
-import type { StageArrangement } from "../../../stage/stageState.ts";
+import { showFeedback, type StageArrangement } from "../../../stage/stageState.ts";
 import * as StageService from "../../../stage/StageService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -91,14 +92,23 @@ const change = Effect.fn("StageToolkit.change")(
       stage: StageService.StageService["Service"],
       threadId: StageSnapshot["threadId"],
     ) => Effect.Effect<StageSnapshot, StageService.StageError | OrchestratorMcpFailure, R>,
-    requested?: StageArrangement,
+    options?: { requested?: StageArrangement; observe?: boolean },
   ) {
     const scope = yield* McpInvocationContext.McpInvocationContext;
     const { thread } = yield* McpInvocationContext.requireThreadScope(scope, tool);
     const stage = yield* StageService.StageService;
     const snapshot = yield* run(stage, thread.threadId);
+    const { requested, observe } = options ?? {};
+    const viewport =
+      observe === undefined
+        ? null
+        : yield* stage.viewport(thread.threadId, {
+            revision: snapshot.revision,
+            wait: observe,
+          });
     return {
       ...summarize(snapshot),
+      ...((observe || viewport) && showFeedback(snapshot, viewport)),
       ...(yield* sidebarFeedback(stage, snapshot)),
       ...(requested && layoutFeedback(snapshot, requested)),
     };
@@ -171,6 +181,7 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
   t3_stage_show: McpToolAccess.actsAsCaller(
     ({
       kind,
+      observe = false,
       path,
       turnId,
       artifactId,
@@ -183,30 +194,34 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
       rows,
       ...lines
     }) =>
-      change("t3_stage_show", (stage, threadId) => {
-        const where = { pane, layout, rows };
-        switch (kind) {
-          case "file":
-            return path === undefined
-              ? Effect.fail(invalid("A file needs a `path`."))
-              : stage.show(threadId, { kind, path, title, ...lines, ...where });
-          case "diff":
-            return stage.show(threadId, { kind, path, turnId, ...where });
-          case "html":
-            return artifactId === undefined
-              ? Effect.fail(invalid("An html page needs the `artifactId` html_render returned."))
-              : stage.show(threadId, { kind, artifactId, title, ...where });
-          case "diagram":
-            return stage.show(threadId, {
-              kind,
-              source,
-              title,
-              highlightNodes,
-              sketch,
-              ...where,
-            });
-        }
-      }),
+      change(
+        "t3_stage_show",
+        (stage, threadId) => {
+          const where = { pane, layout, rows };
+          switch (kind) {
+            case "file":
+              return path === undefined
+                ? Effect.fail(invalid("A file needs a `path`."))
+                : stage.show(threadId, { kind, path, title, ...lines, ...where });
+            case "diff":
+              return stage.show(threadId, { kind, path, turnId, ...where });
+            case "html":
+              return artifactId === undefined
+                ? Effect.fail(invalid("An html page needs the `artifactId` html_render returned."))
+                : stage.show(threadId, { kind, artifactId, title, ...where });
+            case "diagram":
+              return stage.show(threadId, {
+                kind,
+                source,
+                title,
+                highlightNodes,
+                sketch,
+                ...where,
+              });
+          }
+        },
+        { observe },
+      ),
   ),
   t3_stage_layout: McpToolAccess.actsAsCaller(({ pane, swapPanes, ...arrangement }) =>
     change(
@@ -234,7 +249,7 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
             ...(first === undefined || second === undefined ? {} : { swapPanes: [first, second] }),
           });
         }),
-      arrangement,
+      { requested: arrangement },
     ),
   ),
   t3_stage_close: McpToolAccess.actsAsCaller(({ pane, path, all }) =>
@@ -259,7 +274,10 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
       const snapshot = yield* stage.get(thread.threadId);
       const { layout, activePane, panes, selection, rows, scale = 1 } = snapshot;
       const tracks = stageTracks(panes.length, rows);
-      const viewport = yield* stage.viewport(thread.threadId);
+      const viewport = yield* stage.viewport(thread.threadId, {
+        revision: snapshot.revision,
+        wait: true,
+      });
       const chatWidthPct =
         viewport?.chatWidthPct ??
         snapshot.chatWidthPct ??
@@ -276,14 +294,13 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
         rowRatios: viewport?.rowRatios ?? stageRatios(tracks.rows, snapshot.rowRatios),
         scale,
         ...(yield* sidebarFeedback(stage, snapshot)),
-        ...(viewport === null
-          ? {}
-          : {
-              viewport,
-              charsPerPane: viewport.panes.map(({ widthPx, codeWidthPx }) =>
-                Math.floor((codeWidthPx ?? widthPx) / (fontSize * 0.6)),
-              ),
-            }),
+        ...(stageViewportPending(snapshot, viewport) && { viewportPending: true }),
+        ...(viewport && {
+          viewport,
+          charsPerPane: viewport.panes.map(({ widthPx, codeWidthPx }) =>
+            Math.floor((codeWidthPx ?? widthPx) / (fontSize * 0.6)),
+          ),
+        }),
       };
     }),
   ),

@@ -14,6 +14,8 @@ vi.mock(import("../../hooks/useTheme"), async (original) => ({
 
 import { buildFileDiffEntries, getRenderablePatch } from "../../lib/diffRendering";
 import { getDiffHeaderClickAction, getDiffHeaderFileKey } from "./diffHeaderClick";
+import { countTextEdges, panePixels } from "../../../test/stageCapture";
+import { measureStageViewport } from "../chat/stageViewport";
 import { StyledDiffCodeView } from "./StyledDiffCodeView";
 
 /** Records each worker pool's initialization so the test can wait for highlighting. */
@@ -203,6 +205,79 @@ function withoutSelectionApis(shadowSelection: boolean) {
     },
   };
 }
+
+function stageDiff(overflow: "scroll" | "wrap" = "scroll") {
+  const lines = (label: string, count: number) =>
+    Array.from({ length: count }, (_, i) => `const ${label}_${i} = calculateTotal(${i});\n`).join(
+      "",
+    );
+  const diff = (name: string, before: string, after: string) => ({
+    type: "diff" as const,
+    id: name,
+    fileDiff: parseDiffFromFile({ name, contents: before }, { name, contents: after }),
+  });
+  const original = lines("original", 400);
+  return (
+    <div data-stage-pane="1" data-stage-item="diff" style={{ width: 800 }}>
+      <StyledDiffCodeView
+        style={{ height: 300, width: 800, overflow: "auto" }}
+        items={[
+          diff("a.txt", "", lines("first", 2)),
+          diff("b.txt", original, lines("inserted", 200) + original),
+        ]}
+        options={{ theme: "pierre-dark", diffStyle: "split", expandUnchanged: true, overflow }}
+      />
+    </div>
+  );
+}
+
+it("omits a Stage diff range when rows from two files are visible", async () => {
+  await using screen = await render(stageDiff());
+  const measured = () => measureStageViewport(screen.container, null)?.panes[0];
+  await vi.waitFor(() => expect(measured()?.visibleRows).toBeGreaterThan(4));
+  expect(measured()?.visibleLines).toBeUndefined();
+});
+
+async function scrollDiff(container: HTMLElement) {
+  const scroller = await vi.waitFor(() => {
+    const surface = container.querySelector(".diff-render-surface")!;
+    expect(surface.scrollHeight).toBeGreaterThan(6000);
+    return surface;
+  });
+  scroller.scrollTop = 5000;
+  await vi.waitFor(() => {
+    const row = scroller
+      .querySelector("diffs-container")
+      ?.shadowRoot?.querySelector('[data-additions] [data-line="250"]');
+    expect(row).toBeTruthy();
+    expect(row!.getBoundingClientRect().bottom).toBeGreaterThan(
+      scroller.getBoundingClientRect().top,
+    );
+    expect(row!.getBoundingClientRect().top).toBeLessThan(scroller.getBoundingClientRect().bottom);
+  });
+}
+
+it.each(["scroll", "wrap"] as const)(
+  "measures one Stage diff column and only new lines after a large insertion with %s overflow",
+  async (overflow) => {
+    await using screen = await render(stageDiff(overflow));
+    await scrollDiff(screen.container);
+    const measured = measureStageViewport(screen.container, null)!.panes[0]!;
+    expect(measured.visibleLines?.startLine).toBeGreaterThan(200);
+    expect(measured.visibleRows).toBe(
+      measured.visibleLines!.endLine - measured.visibleLines!.startLine + 1,
+    );
+    expect(measured.codeWidthPx).toBeLessThan(400);
+    expect(measured.codeWidthPx).toBeGreaterThan(300);
+  },
+);
+
+it("captures a scrolled Stage diff with code below the file header", async () => {
+  await using screen = await render(stageDiff());
+  await scrollDiff(screen.container);
+  const context = await panePixels();
+  expect(countTextEdges(context.getImageData(100, 80, 200, 180))).toBeGreaterThan(500);
+});
 
 it.each([
   ["with composed ranges", () => null],

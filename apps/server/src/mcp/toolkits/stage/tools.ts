@@ -14,6 +14,8 @@ import {
   StageArtifactId,
   StageFoldedRanges,
   StageLayout,
+  StageLineRange,
+  StagePaneViewport,
   StagePaneIndex,
   StagePath,
   StageQuote,
@@ -77,9 +79,14 @@ const StageSummary = Schema.Struct({
 const StageShowTool = Tool.make("t3_stage_show", {
   ...shared,
   description:
-    "Show the user a file, the diff, an html_render page, or a Mermaid diagram on the Stage beside the chat, at once. Use it when they ask to see something or when pointing at code helps. What is already open is updated, not opened twice.",
+    "Show or update a file, diff, html_render page or Mermaid diagram beside chat. The same pane keeps other tabs in the background. Use t3_stage_close only when asked to close.",
   parameters: Schema.Struct({
     kind: Schema.Literals(["file", "diff", "html", "diagram"]),
+    observe: Schema.optional(
+      Schema.Boolean.annotate({
+        description: "Wait for visible lines and missed or partial highlights.",
+      }),
+    ),
     path: Schema.optional(
       StagePath.annotate({
         description: "From the workspace root. Required for file. For diff, shows only that file.",
@@ -142,12 +149,12 @@ const StageShowTool = Tool.make("t3_stage_show", {
     highlightNodes: Schema.optional(
       StageDiagramNodes.pipe(
         described(
-          "diagram: node ids to light up, such as A in `A[Start]`. The rest fades. [] clears. Draw once, then walk through it with this.",
+          "diagram: light up node ids (A in `A[Start]`). [] clears. Prefer updating highlightNodes over regenerating source.",
         ),
       ),
     ),
     sketch: Schema.optional(
-      Schema.Boolean.annotate({ description: "diagram: hand-drawn look. Default true." }),
+      Schema.Boolean.annotate({ description: "diagram: hand-drawn. Default false." }),
     ),
     title: Schema.optional(
       StageText.pipe(described("A diagram's also names it: the same title updates that one.")),
@@ -162,7 +169,14 @@ const StageShowTool = Tool.make("t3_stage_show", {
       Schema.Literals(["split", "stage"]).annotate({ description: "stage hides the chat." }),
     ),
   }),
-  success: StageSummary,
+  success: Schema.Struct({
+    ...StageSummary.fields,
+    viewportPending: Schema.optional(Schema.Boolean),
+    visibleLines: StagePaneViewport.fields.visibleLines,
+    visibleRows: StagePaneViewport.fields.visibleRows,
+    missingHighlights: Schema.optional(Schema.Array(StageLineRange)),
+    partiallyVisibleHighlights: Schema.optional(Schema.Array(StageLineRange)),
+  }),
 })
   .annotate(Tool.Title, "Show on the Stage")
   .annotate(Tool.Readonly, true)
@@ -252,7 +266,7 @@ const StageCloseTool = Tool.make("t3_stage_close", {
 const StageReadTool = Tool.make("t3_stage_read", {
   ...shared,
   description:
-    "Read Stage panes, highlights, selection, ratios, scale and thread sidebar state. After the screen settles, viewport shows widths and visible lines. charsPerPane estimates code columns in viewport pane order.",
+    "Read panes, highlights, selection, sizing and thread sidebar. Waits briefly for viewport widths and visible lines. charsPerPane estimates code columns in viewport order.",
   success: Schema.Struct({
     layout: StageSnapshot.fields.layout,
     activePane: StageSnapshot.fields.activePane,
@@ -266,6 +280,7 @@ const StageReadTool = Tool.make("t3_stage_read", {
     ...sidebarFeedback,
     rows: StageSnapshot.fields.rows,
     viewport: Schema.optional(StageViewport),
+    viewportPending: Schema.optional(Schema.Boolean),
   }),
 })
   .annotate(Tool.Title, "Read the Stage")

@@ -96,13 +96,13 @@ const HighlightedSourceLine = function HighlightedSourceLine(props: {
       className={cn(
         "flex-row",
         props.highlighted && (props.quotes ? "bg-primary/5" : "bg-primary/20"),
-        props.dimmed && "opacity-40",
       )}
       style={{ minHeight: props.codeSurface.rowHeight }}
     >
       <NativeText
         className="select-none pr-3 text-right font-mono text-foreground-tertiary"
         style={{
+          opacity: props.dimmed ? 0.62 : 1,
           width: props.codeSurface.gutterWidth,
           fontSize: props.codeSurface.lineNumberFontSize,
           lineHeight: props.codeSurface.rowHeight,
@@ -116,6 +116,7 @@ const HighlightedSourceLine = function HighlightedSourceLine(props: {
         numberOfLines={props.wordBreak ? undefined : 1}
         className="flex-1 font-mono font-normal text-foreground"
         style={{
+          opacity: props.dimmed ? 0.75 : 1,
           fontSize: props.codeSurface.fontSize,
           lineHeight: props.codeSurface.rowHeight,
           minWidth: props.wordBreak ? undefined : 320,

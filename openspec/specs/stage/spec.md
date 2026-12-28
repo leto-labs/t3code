@@ -85,16 +85,17 @@ the ids is drawn, nothing MUST fade.
 - **THEN** that edge stays lit
 - **AND** `A_B --> C` does not light up for A and B_C, though both edges have one id
 
-### Requirement: the hand-drawn look
+### Requirement: clean diagrams by default
 
-A diagram MUST look drawn by hand on web and desktop unless its `sketch` is false. Labels MUST stay sharp,
-and the look MUST NOT animate. A client whose platform cannot draw it, such as the Android app, MUST
-draw clean lines.
+A new diagram MUST use clean lines and standard shapes by default. On web and desktop an agent
+MAY request a hand-drawn look with `sketch: true`. Labels MUST stay sharp and the look MUST NOT
+animate. Clients without sketch support MUST keep clean lines.
 
 #### Scenario: a precise diagram
 
-- **WHEN** an agent shows a diagram with `sketch: false`
-- **THEN** its lines are straight
+- **WHEN** an agent opens a diagram without specifying `sketch`
+- **THEN** the diagram uses clean lines
+- **AND** updating that diagram with `sketch: true` gives it the hand-drawn look on web and desktop
 
 ### Requirement: flexible pane grids
 
@@ -293,8 +294,9 @@ workspace to look one up, also through a link.
 
 ### Requirement: fading what is not highlighted
 
-An agent MUST be able to fade a file's lines without a highlight to about 40 percent, together with a
-highlight or alone, which keeps the highlight. A scroll or a fold MUST keep it, and other highlights MUST start
+An agent MUST be able to fade unhighlighted code to 75 percent opacity
+and its line numbers to 62 percent. The agent MAY request fading with a highlight or alone,
+which keeps the highlight. A scroll or a fold MUST keep it, and other highlights MUST start
 without it. A file without a highlight MUST NOT fade.
 
 #### Scenario: attention on one expression
@@ -415,10 +417,10 @@ read-only sandboxes MUST allow them. An agent from outside a thread MUST NOT be 
 
 ### Requirement: the agent knows what is on screen
 
-While the Stage is in view with something open, every turn and every steer of the thread
-MUST carry a short note on its layout, panes, highlighted lines and the user's selection, on every
-provider. The note MUST NOT be part of the message the thread shows. An adapter MAY leave out a note
-only when it is the last one the conversation was given. Without anything in view there MUST be no note.
+While the Stage is visible and nonempty, every turn and steer on every provider MUST carry a
+short note on layout, panes, highlights, selection and measured visible lines per active tab
+when available. The thread MUST NOT display the note. An adapter MAY omit it only if the
+conversation last received the same note. An empty or hidden Stage MUST supply no note.
 
 #### Scenario: the user asks about selected lines
 
@@ -438,10 +440,16 @@ only when it is the last one the conversation was given. Without anything in vie
 
 ### Requirement: the agent knows what the screen measures
 
-A client that may change the Stage MUST report what it shows once the view has been still for a
-moment, and only when that differs from its last report. A report has the window's width, the chat's
-share, and each visible pane's width, open file tree, lines in view, HTML page height, and whether a page
-has loaded or a diagram is drawn. The Android app MUST NOT report, because its sheet has no panes to squeeze.
+Clients that may change the Stage MUST report changes after the view settles. Reports include
+window width, chat share, pane widths, file tree visibility, HTML height and page or diagram
+readiness. File and diff panes MUST report visible source line bounds and count visible code
+rows, excluding folded gaps and counting split rows once. The Android sheet MUST NOT report.
+
+#### Scenario: a split diff crosses file boundaries
+
+- **WHEN** a split diff shows rows from two files
+- **THEN** the report counts the visible rows and measures one code column but omits line bounds
+- **AND** when only one file is in view, the bounds use only the new side
 
 #### Scenario: panes are too narrow
 
@@ -458,12 +466,7 @@ has loaded or a diagram is drawn. The Android app MUST NOT report, because its s
 A report MUST NOT count as a revision, reach subscribers, or be taken as an arrangement. It MUST be
 dropped once anything but the user's selection changes, and clients MUST then measure again, even when
 the result is the same. One measured before that change MUST be ignored. A report with a pane twice or an impossible size MUST be refused.
-`t3_stage_read` MUST say nothing about the screen while the Stage is not in view or has no report.
-
-#### Scenario: the agent reads right after showing another file
-
-- **WHEN** the agent shows a file in pane 2 and reads the Stage before the screen was measured again
-- **THEN** it gets no measurements, rather than those from before
+An empty or hidden Stage MUST return immediately without measurements.
 
 #### Scenario: a report arrives late
 
@@ -474,6 +477,42 @@ the result is the same. One measured before that change MUST be ignored. A repor
 
 - **WHEN** a file is closed and opened again in the same pane
 - **THEN** what was measured before it closed is gone, and the client reports it anew
+
+### Requirement: wait for the requested arrangement
+
+With an open Stage and a connected web or desktop viewer, `t3_stage_read` and `t3_stage_show`
+with `observe: true` MUST wait up to 1.5 seconds for a report for the requested arrangement.
+They MUST return as soon as the active pane is measured and MUST NOT wait without a workspace viewer.
+If superseded or still waiting at timeout, they MUST return `viewportPending: true`
+without borrowing measurements from another arrangement.
+
+#### Scenario: the agent reads right after showing another file
+
+- **WHEN** the agent shows a file in pane 2 and reads the Stage before the screen was measured again
+- **THEN** the read returns the report as soon as the viewer measures the new arrangement
+
+#### Scenario: the code takes longer to paint than the pane
+
+- **WHEN** a file or diff reports its width while its rows are still loading
+- **THEN** observation continues within the same deadline
+- **AND** a highlighted file remains pending until both line bounds and highlight visibility are measured
+
+#### Scenario: a viewer does not respond
+
+- **WHEN** no matching report arrives within 1.5 seconds
+- **THEN** the read returns with `viewportPending: true` and no stale measurements
+
+### Requirement: show and observe in one call
+
+An observed show MUST give the active pane's measured `visibleLines` and `visibleRows` when available.
+For measured highlights it MUST list the requested ranges missing from the screen in `missingHighlights`
+and those only partly shown in `partiallyVisibleHighlights`. An ordinary show MUST NOT wait and MAY
+include these diagnostics when already measured.
+
+#### Scenario: an agent checks a reveal in one call
+
+- **WHEN** the agent shows lines 10–20 and 50–51 with `observe: true` and only lines 14–40 are visible
+- **THEN** the result lists 10–20 as partially visible and 50–51 as missing
 
 ### Requirement: the Stage fits the client
 
@@ -610,6 +649,11 @@ folds gaps longer than ten lines with three lines of context per side. Each fold
 and expand on activation. Folds MUST exclude all highlights. Scrolling to a hidden line MUST
 reveal it. `foldedRanges: []` MUST expand all folds without clearing highlights. Reports MUST give
 active folds and the visible parts of highlights in original line numbers.
+
+#### Scenario: the agent changes only the folds
+
+- **WHEN** an agent updates folds on a highlighted file without a scroll target
+- **THEN** the viewer MUST reveal the first existing highlight again
 
 #### Scenario: comparing two parts of one file
 

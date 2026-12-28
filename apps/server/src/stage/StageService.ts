@@ -7,6 +7,7 @@ import {
   StageSnapshot,
   stageItemId,
   stageSidebarRequest,
+  stageViewportPending,
   type StageAlignment,
   type StageItem,
   type StageLayout,
@@ -22,6 +23,7 @@ import {
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -307,7 +309,10 @@ export class StageService extends Context.Service<
      * What the user's screen measured since the Stage last changed. Null while it is not in view
      * or no client has reported since.
      */
-    readonly viewport: (threadId: ThreadId) => Effect.Effect<StageViewport | null>;
+    readonly viewport: (
+      threadId: ThreadId,
+      observation?: { revision: number; wait: boolean },
+    ) => Effect.Effect<StageViewport | null>;
     /**
      * Whether the user's window shows the thread list, in view or not: as a client last reported,
      * or as the agent asked since. Undefined when neither happened.
@@ -369,14 +374,21 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const htmlRenders = yield* HtmlRenderOwners.HtmlRenderOwners;
   const stages = new Map<ThreadId, StageSnapshot>();
-  const viewports = new Map<ThreadId, StageViewport>();
+  const actions = yield* StageActions.make;
+  // Selection-only revisions keep the same geometry and share the same wait.
+  const measurements = new Map<
+    ThreadId,
+    {
+      revision: number;
+      ready?: Deferred.Deferred<void>;
+      viewport?: StageViewport;
+    }
+  >();
   /** What clients reported, each with the revision it was seen on. */
   const sidebars = new Map<
     ThreadId,
     { revision: number; visible?: boolean | undefined; sidebar?: StageSidebarReport | undefined }
   >();
-  /** The revision of each Stage's last change to more than the selection. */
-  const arrangedAt = new Map<ThreadId, number>();
   const changes = yield* PubSub.unbounded<StageSnapshot>();
 
   const current = (threadId: ThreadId): StageSnapshot =>
@@ -406,8 +418,9 @@ const make = Effect.gen(function* () {
       if (skipUnchanged && isSameStage(before, next)) return Effect.succeed(before);
       // Only a selection moves nothing on screen. After anything else, clients measure again.
       if (!isSameStage(before, { ...next, selection: before.selection })) {
-        viewports.delete(threadId);
-        arrangedAt.set(threadId, revision + 1);
+        const previous = measurements.get(threadId);
+        if (previous?.ready) Deferred.doneUnsafe(previous.ready, Effect.void);
+        measurements.set(threadId, { revision: revision + 1 });
       }
       const committed = { ...next, revision: revision + 1, updatedAt };
       stages.set(threadId, committed);
@@ -656,8 +669,9 @@ const make = Effect.gen(function* () {
         (scrollToLine === undefined || scrollToLine < startLine || scrollToLine > endLine) &&
         !marks.some((mark) => mark.startLine <= endLine && mark.endLine >= startLine),
     );
+    const restoreHighlight = foldChange && first === undefined;
     const revealLine =
-      scrollToLine ?? (input.revealAlignment === undefined ? undefined : first?.startLine);
+      scrollToLine ?? (restoreHighlight || input.revealAlignment ? marks[0]?.startLine : undefined);
     const shownTitle = input.title ?? title;
     return Result.succeed({
       id,
@@ -846,17 +860,23 @@ const make = Effect.gen(function* () {
         sidebar,
         revision: baseRevision,
       });
+    const measurement = measurements.get(threadId);
     if (
+      measurement &&
       viewport !== undefined &&
       baseRevision !== undefined &&
-      baseRevision >= (arrangedAt.get(threadId) ?? 0) &&
+      baseRevision >= measurement.revision &&
       baseRevision <= latest
     ) {
       // A pane can have a tab in front that only this client has, such as a terminal.
       const measured = viewport.panes.filter(({ paneIndex, itemId }) =>
         open.some((pane) => pane.paneIndex === paneIndex && pane.activeItemId === itemId),
       );
-      viewports.set(threadId, { ...viewport, panes: measured });
+      measurement.viewport = { ...viewport, panes: measured };
+      if (measurement.ready && !stageViewportPending(snapshot, measurement.viewport)) {
+        Deferred.doneUnsafe(measurement.ready, Effect.void);
+        delete measurement.ready;
+      }
     }
     if (selection === undefined && panes === undefined && Object.keys(arranged).length === 0)
       return current(threadId);
@@ -889,12 +909,21 @@ const make = Effect.gen(function* () {
   });
 
   const viewport: StageService["Service"]["viewport"] = Effect.fn("StageService.viewport")(
-    function* (threadId) {
-      return yield* Effect.sync(() => {
-        const { layout, panes } = current(threadId);
-        if (layout === "chat" || panes.length === 0) return null;
-        return viewports.get(threadId) ?? null;
-      });
+    function* (threadId, observation) {
+      const snapshot = current(threadId);
+      const measurement = measurements.get(threadId);
+      if (!measurement || snapshot.layout === "chat" || snapshot.panes.length === 0) return null;
+      if (observation && observation.revision < measurement.revision) return null;
+      if (
+        observation?.wait &&
+        stageViewportPending(snapshot, measurement.viewport) &&
+        actions.hasWorkspaceViewer(threadId)
+      ) {
+        measurement.ready ??= Deferred.makeUnsafe();
+        yield* Deferred.await(measurement.ready).pipe(Effect.timeoutOption("1500 millis"));
+      }
+      // A newer arrangement also releases waiters, but its report belongs to a different snapshot.
+      return measurements.get(threadId) === measurement ? (measurement.viewport ?? null) : null;
     },
   );
 
@@ -929,13 +958,13 @@ const make = Effect.gen(function* () {
       if (stage.panes.length === 0 || stage.layout === "chat") return null;
       return [
         `The Stage is open ${stage.layout === "split" ? "beside the chat" : "over the chat"}${stage.rows && stage.rows > 1 && stage.panes.length > 1 ? `, its panes in ${stage.rows === 2 ? "two" : stage.rows} rows` : ""}. t3_stage_read has its latest state.`,
-        ...describeStage(stage),
+        ...describeStage(stage, measurements.get(threadId)?.viewport),
       ].join("\n");
     });
   });
 
   return StageService.of({
-    actions: yield* StageActions.make,
+    actions,
     get,
     subscribe,
     show,

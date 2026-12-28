@@ -13,12 +13,12 @@ diffs-container {
   --diffs-line-bg: light-dark(
     color-mix(
       in lab,
-      var(--diffs-computed-diff-line-bg) 82%,
+      var(--diffs-computed-diff-line-bg) 78%,
       var(--diffs-bg-selection-override, var(--diffs-selection-base))
     ),
     color-mix(
       in lab,
-      var(--diffs-computed-diff-line-bg) 75%,
+      var(--diffs-computed-diff-line-bg) 70%,
       var(--diffs-bg-selection-override, var(--diffs-selection-base))
     )
   ) !important;
@@ -58,6 +58,10 @@ diffs-container {
   text-decoration: underline 2px var(--diffs-bg-selection-override, var(--diffs-selection-base));
 }
 
-:host([data-stage-dim]) :is([data-line], [data-column-number]):not([data-file-link-reveal]) {
-  opacity: 0.4;
+:host([data-stage-dim]) [data-line]:not([data-file-link-reveal]) {
+  opacity: 0.75;
+}
+
+:host([data-stage-dim]) [data-column-number]:not([data-file-link-reveal]) {
+  opacity: 0.62;
 }

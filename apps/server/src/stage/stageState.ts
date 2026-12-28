@@ -3,6 +3,7 @@ import {
   STAGE_SCALE,
   stageRatios,
   stageTracks,
+  stageViewportPending,
   STAGE_MAX_PANE_ITEMS,
   STAGE_MAX_PANES,
   type StageItem,
@@ -14,6 +15,7 @@ import {
   type StageRows,
   type StageSnapshot,
   type StageSyncInput,
+  type StageViewport,
 } from "@t3tools/contracts/stage";
 
 export type StageState = Pick<
@@ -405,19 +407,48 @@ const describeStageItem = (item: StageItem): string => {
   }
 };
 
+const measuredPane = (pane: StagePane, viewport?: StageViewport | null) =>
+  viewport?.panes.find(
+    ({ paneIndex, itemId }) => paneIndex === pane.paneIndex && itemId === pane.activeItemId,
+  );
+
+export function showFeedback(stage: StageState, viewport: StageViewport | null) {
+  const pane = stage.panes[stage.activePane - 1];
+  const measured = pane && measuredPane(pane, viewport);
+  if (!measured || stageViewportPending(stage, viewport)) return { viewportPending: true };
+  const { visibleLines, visibleRows, visibleHighlights } = measured;
+  const item = pane.items.find(({ id }) => id === measured.itemId);
+  const feedback = { viewportPending: false, visibleLines, visibleRows };
+  if (item?.kind !== "file" || !visibleHighlights) return feedback;
+  const marks = item.highlights ?? (item.highlight ? [item.highlight] : []);
+  const missingHighlights: StageLineRange[] = [];
+  const partiallyVisibleHighlights: StageLineRange[] = [];
+  for (const { startLine, endLine } of marks) {
+    if (visibleHighlights.some((range) => range.startLine <= startLine && range.endLine >= endLine))
+      continue;
+    const partial = visibleHighlights.some(
+      (range) => range.startLine <= endLine && range.endLine >= startLine,
+    );
+    (partial ? partiallyVisibleHighlights : missingHighlights).push({ startLine, endLine });
+  }
+  return { ...feedback, missingHighlights, partiallyVisibleHighlights };
+}
+
 /** What is open and selected, one line each, whether or not the Stage is in view. */
-export const describeStage = ({
-  activePane,
-  panes,
-  selection,
-}: StageState): ReadonlyArray<string> => [
-  ...panes.map(({ paneIndex, activeItemId, items }) => {
+export const describeStage = (
+  { activePane, panes, selection }: StageState,
+  viewport?: StageViewport,
+): ReadonlyArray<string> => [
+  ...panes.map((pane) => {
+    const { paneIndex, activeItemId, items } = pane;
+    const lines = measuredPane(pane, viewport)?.visibleLines;
     const focused = panes.length > 1 && paneIndex === activePane ? " (focused)" : "";
     const active = items.find(({ id }) => id === activeItemId);
     const tabs = items.filter((item) => item !== active);
     const more = tabs.length > CONTEXT_TABS ? ` and ${tabs.length - CONTEXT_TABS} more` : "";
     return [
       `Pane ${paneIndex}${focused}: ${active === undefined ? "nothing" : describeStageItem(active)}`,
+      ...(lines ? [`visible ${describeLines(lines)}`] : []),
       ...(tabs.length === 0
         ? []
         : [`other tabs: ${tabs.slice(0, CONTEXT_TABS).map(describeStageItem).join(", ")}${more}`]),

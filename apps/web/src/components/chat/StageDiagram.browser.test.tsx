@@ -30,7 +30,8 @@ const parts = (svg: SVGSVGElement) =>
 it("lights the nodes an agent names in the drawing that is there, without moving anything", async () => {
   await using screen = await render(pane({ source: FLOW }));
   const drawing = () => screen.container.querySelector<SVGSVGElement>("svg.pele")!;
-  await vi.waitFor(() => expect(drawing()?.dataset.stageDiagram).toBeDefined());
+  await expect.element(screen.getByText("Read", { exact: true })).toBeVisible();
+  expect(drawing().dataset.stageDiagram).toBeDefined();
   const svg = drawing();
   const boxes = () =>
     [...svg.querySelectorAll("rect,path,text")].map((shape) => {
@@ -39,8 +40,9 @@ it("lights the nodes an agent names in the drawing that is there, without moving
     });
   const before = boxes();
   expect(new Set(Object.values(parts(svg)))).toEqual(new Set([1]));
-  // Drawn by hand unless told otherwise. A straight line alone has no height to filter.
   const edges = svg.querySelector(".pele-edges")!;
+  expect(getComputedStyle(edges).filter).toBe("none");
+  await screen.rerender(pane({ source: FLOW, sketch: true }));
   expect(getComputedStyle(edges).filter).toContain(`#${svg.dataset.stageDiagram}`);
   expect(getComputedStyle(edges.querySelector("path")!).filter).toBe("none");
   expect(getComputedStyle(svg.querySelector("text")!).filter).toBe("none");

@@ -1,5 +1,5 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { StageSnapshot, StageSyncInput } from "@t3tools/contracts/stage";
+import type { StageSnapshot, StageSyncInput, StageViewport } from "@t3tools/contracts/stage";
 import { expect, it, vi } from "vite-plus/test";
 
 import { settleStagePanes } from "./stage.ts";
@@ -156,7 +156,7 @@ it("keeps a file opened before the server confirms that a stacked Stage was clos
 
 it("reports a viewport once it is still, and not again until it differs or the server drops it", async () => {
   vi.useFakeTimers();
-  const viewport = (startLine: number) => ({
+  const viewport = (startLine: number): StageViewport => ({
     viewportWidth: 1600,
     chatWidthPct: 35,
     panes: [
@@ -213,11 +213,26 @@ it("reports a viewport once it is still, and not again until it differs or the s
         sidebarControls: { revision: 3, widthScale: 0.5 },
       }),
     ).toBe(8);
+
+    // A file first paints at 1.2 s, after the width report but within the 1.5 s observation.
+    measure.mockReturnValueOnce({
+      viewport: {
+        ...viewport(1),
+        panes: [{ paneIndex: 1, itemId: "file:readme.md", widthPx: 900 }],
+      },
+      sidebarVisible: true,
+    });
+    reporter.receive({ ...stage, revision: 4 });
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(send).toHaveBeenCalledTimes(9);
+    reporter.changed();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(send).toHaveBeenLastCalledWith({ viewport: viewport(21), sidebarVisible: true }, 4);
     stop();
     line = 40;
     reporter.changed();
     await vi.advanceTimersByTimeAsync(500);
-    expect(send).toHaveBeenCalledTimes(8);
+    expect(send).toHaveBeenCalledTimes(10);
   } finally {
     vi.useRealTimers();
   }

@@ -1,5 +1,6 @@
 import {
   stageSidebarRequest,
+  stageViewportPending,
   type StageSnapshot,
   type StageSyncInput,
 } from "@t3tools/contracts/stage";
@@ -8,6 +9,7 @@ import { sameData } from "../state/sameData.ts";
 import { sameStageArrangement } from "./stage.ts";
 
 const SETTLE_MS = 500;
+const POST_LOAD_MS = 100;
 
 /** What a client tells the agent about its window. It changes nothing on the Stage. */
 export type StageReport = Pick<StageSyncInput, "viewport" | "sidebarVisible" | "sidebar">;
@@ -22,12 +24,13 @@ export function createStageViewportReporter(
   let measure: (() => StageReport | null) | undefined;
   let sent: StageReport | undefined;
   let stage: StageSnapshot | undefined;
+  let settleMs = SETTLE_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const changed = () => {
     clearTimeout(timer);
     // oxlint-disable-next-line effecttsgo/global-timers -- owned by the mounted Stage, which clears it on release
-    timer = measure && setTimeout(report, SETTLE_MS);
+    timer = measure && setTimeout(report, settleMs);
   };
   const report = () => {
     timer = undefined;
@@ -35,6 +38,9 @@ export function createStageViewportReporter(
     if (stage === undefined) return;
     const next = measure?.() ?? null;
     if (next === null || sameData(next, sent)) return;
+    // A slow file may paint near the end of the agent's observation window.
+    settleMs =
+      next.viewport && stageViewportPending(stage, next.viewport) ? POST_LOAD_MS : SETTLE_MS;
     sent = next;
     void send(next, stage.revision).then((taken) => {
       if (!taken && sent === next) sent = undefined;
@@ -67,6 +73,7 @@ export function createStageViewportReporter(
       )
         return;
       sent = undefined;
+      settleMs = SETTLE_MS;
       changed();
     },
   };

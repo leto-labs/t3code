@@ -324,7 +324,7 @@ function RowPage(
             aria-rowindex={props.source ? undefined : index + 1}
             className={
               props.source
-                ? `flex font-mono ${isMarked(line) ? "bg-primary/18 dark:bg-primary/25" : fades ? "opacity-40" : ""}`
+                ? `flex font-mono ${isMarked(line) ? "bg-primary/22 dark:bg-primary/30" : fades ? "*:opacity-75 [&>:first-child]:opacity-62" : ""}`
                 : `flex border-b border-border/60 ${(index - (props.header ? 1 : 0)) % 2 ? "bg-muted/30" : ""}`
             }
             style={{ ...sourceText, minHeight: rowMinHeight }}

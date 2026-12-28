@@ -130,6 +130,7 @@ import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { serverEnvironment } from "../state/server";
+import { noteStageViewChange } from "../state/stage";
 import { reviewEnvironment } from "../state/review";
 import { filesystemEnvironment } from "../state/filesystem";
 import { vcsEnvironment } from "../state/vcs";
@@ -1129,6 +1130,7 @@ export default function DiffPanel({
   const flushCodeView = useStableCallback(() => {
     codeViewScroll.flushAfterRender();
     codeViewReveal.flush();
+    if (visible && threadRef && mode === "embedded") noteStageViewChange(threadRef);
   });
   const revealDiffFile = (filePath: string) => {
     const index = renderableFileEntries.findIndex(

@@ -96,7 +96,12 @@ function snapshot(view: Window & typeof globalThis, root: HTMLElement) {
         return value && !value.includes("url(") ? key + ":" + value : "";
       })
       .join(";");
-    clone.setAttribute("style", css);
+    // Pierre's mounted window already follows a spacer. Sticky positioning in the unscrolled
+    // copy would move it again before the scroll translation below.
+    const sticky =
+      style.position === "sticky" &&
+      node.closest(".file-preview-virtualizer, .diff-render-surface");
+    clone.setAttribute("style", sticky ? css + ";position:static;inset:auto" : css);
     if (node.namespaceURI === "http://www.w3.org/2000/svg") {
       for (const key of [
         "viewBox",

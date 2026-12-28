@@ -1,3 +1,4 @@
+import { countTextEdges, panePixels } from "../../../test/stageCapture";
 import { StagePaneSplit } from "../chat/StagePaneSplit";
 import { captureStage } from "../chat/stageScreenshot";
 import { measureStageViewport } from "../chat/stageViewport";
@@ -849,7 +850,6 @@ describe("source file scroll", () => {
       document
         .querySelector("diffs-container")
         ?.shadowRoot?.querySelector<HTMLElement>(`[data-line="${line}"]`);
-    const measured = () => measureStageViewport(document.body, null)?.panes[0];
     await using screen = await render(
       pane([
         { startLine: 7, endLine: 20 },
@@ -860,6 +860,14 @@ describe("source file scroll", () => {
     await expect
       .element(screen.getByRole("button", { name: "Expand folded lines (40)" }))
       .toBeVisible();
+    const scroller = () =>
+      screen.container.querySelector<HTMLElement>(".file-preview-virtualizer")!;
+    const visible = () => measureStageViewport(screen.container, null)?.panes[0]?.visibleLines;
+    // A nonzero anchor makes restoration after the remount observable.
+    scroller().scrollTop =
+      row(4)!.getBoundingClientRect().top - row(1)!.getBoundingClientRect().top;
+    await vi.waitFor(() => expect(visible()?.startLine).toBe(4));
+
     // Another client had them as two, and opened one.
     const left = [
       { startLine: 21, endLine: 46 },
@@ -870,13 +878,12 @@ describe("source file scroll", () => {
       expect(row(10)?.textContent).toContain("row 10");
       expect(row(30)).toBeNull();
       expect(measureStageViewport(screen.container, null)?.panes[0]?.foldedRanges).toEqual(left);
+      expect(visible()?.startLine).toBe(4);
     });
-    expect(measured()).toBeUndefined();
 
-    const scroller = () =>
-      screen.container.querySelector<HTMLElement>(".file-preview-virtualizer")!;
+    // A wheel event releases the reveal guard holding the restored line in place.
+    scroller().dispatchEvent(new WheelEvent("wheel"));
     scroller().scrollTop = 1500;
-    const visible = () => measureStageViewport(screen.container, null)?.panes[0]?.visibleLines;
     await vi.waitFor(() => expect(visible()?.startLine).toBeGreaterThan(80));
     const top = visible()!.startLine;
     await screen.rerender(pane([{ startLine: 30, endLine: 46 }]));
@@ -1007,6 +1014,60 @@ describe("source file scroll", () => {
     });
   });
 
+  it("captures code below the toolbar after scrolling a folded Rust file to distant highlights", async () => {
+    using _settings = setup();
+    await page.viewport(1000, 600);
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["rust"] });
+    const contents = Array.from(
+      { length: 1200 },
+      (_, i) => `fn count_${i}() -> usize { 12345 }`,
+    ).join("\n");
+    state.file = {
+      relativePath: "count.rs",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+    const highlights = [
+      { startLine: 500, endLine: 501 },
+      { startLine: 900, endLine: 901 },
+    ];
+    await using screen = await render(
+      <div data-stage-pane="1" data-stage-item="file:count.rs" style={{ width: 900 }}>
+        <style>{appCss}</style>
+        <div
+          data-right-panel-kept-surface
+          style={{ height: 400, display: "flex", flexDirection: "column" }}
+        >
+          {filePreview("count.rs", null, null, threadRef, false, {
+            highlight: highlights[0]!,
+            highlights,
+            foldedRanges: [{ startLine: 505, endLine: 896 }],
+            reveal: { line: 500, requestId: 1, alignment: "upper" },
+            treeCollapsed: true,
+          })}
+        </div>
+      </div>,
+    );
+    await vi.waitFor(() => {
+      expect(measureStageViewport(screen.container, null)?.panes[0]?.visibleHighlights).toEqual(
+        highlights,
+      );
+    });
+    const scroller = screen.container.querySelector<HTMLElement>(".file-preview-virtualizer")!;
+    expect(scroller.scrollTop).toBeGreaterThan(5000);
+    const pane = screen.container.querySelector("[data-stage-pane]")!.getBoundingClientRect();
+    const box = scroller.getBoundingClientRect();
+    const context = await panePixels();
+    const pixels = context.getImageData(
+      Math.round(box.left - pane.left) + 100,
+      Math.round(box.top - pane.top) + 10,
+      180,
+      Math.floor(box.height) - 20,
+    );
+    expect(countTextEdges(pixels)).toBeGreaterThan(500);
+  });
+
   it("keeps a quote's paint in a browser's own capture, and leaves the file's rows alone", async () => {
     using _settings = setup();
     // Wide enough that the line does not wrap.
@@ -1061,20 +1122,11 @@ describe("source file scroll", () => {
     const pane = screen.container.querySelector("[data-stage-pane]")!.getBoundingClientRect();
     const box = range!.getBoundingClientRect();
     using serialize = vi.spyOn(XMLSerializer.prototype, "serializeToString");
-    const signal = new AbortController().signal;
-    const capture = await captureStage(window, { scope: "pane", pane: 1 }, signal);
-    if (capture.kind !== "screenshot") throw new Error("Missing pane capture");
+    const context = await panePixels();
+    const { canvas } = context;
     expect(code.innerHTML).toBe(markup);
     expect(quotedText()).toEqual([quote.text, inner.text]);
 
-    const image = new Image();
-    image.src = `data:image/jpeg;base64,${capture.screenshot.data}`;
-    await image.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = image.width;
-    canvas.height = image.height;
-    const context = canvas.getContext("2d")!;
-    context.drawImage(image, 0, 0);
     // A line of pixels over most letters. An image has no web fonts, so nothing is exactly in place.
     const y = Math.round(box.top - pane.top + 2);
     const { data } = context.getImageData(0, y, canvas.width, 1);
@@ -1139,12 +1191,12 @@ describe("source file scroll", () => {
     );
     await vi.waitFor(() =>
       expect(rows()).toEqual({
-        1: "- 0.4",
+        1: "- 0.75",
         2: "text 1",
         3: "text 1",
         4: "text 1",
         5: "text 1",
-        6: "- 0.4",
+        6: "- 0.75",
       }),
     );
     expect(quotedText()).toEqual([quote.text, "if b {", "    c();", "  }"]);

@@ -3,6 +3,8 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { StageSnapshot } from "@t3tools/contracts/stage";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -173,6 +175,106 @@ const call = Effect.fnUntraced(function* (
     : result.structuredContent;
 });
 
+it.effect(
+  "observes only the requested arrangement and bounds the wait for a workspace viewer",
+  () =>
+    Effect.gen(function* () {
+      const stage = yield* StageService.StageService;
+      const show = { kind: "file", path: "a.ts", observe: true };
+      // A phone can navigate the chat but cannot measure a workspace.
+      yield* stage.actions
+        .subscribe(threadId, "navigation")
+        .pipe(Stream.runDrain, Effect.forkScoped({ startImmediately: true }));
+      expect(yield* call("t3_stage_show", show)).toMatchObject({ viewportPending: true });
+      yield* stage.actions
+        .subscribe(threadId)
+        .pipe(Stream.runDrain, Effect.forkScoped({ startImmediately: true }));
+      const changes = yield* Queue.unbounded<StageSnapshot>();
+      yield* stage.subscribe(threadId).pipe(
+        Stream.runForEach((snapshot) => Queue.offer(changes, snapshot)),
+        Effect.forkScoped,
+      );
+      const previous = yield* Queue.take(changes);
+      const partial = { startLine: 10, endLine: 20 };
+      const missing = { startLine: 50, endLine: 51 };
+      const visibleLines = { startLine: 14, endLine: 40 };
+      const showing = yield* call("t3_stage_show", {
+        ...show,
+        highlights: [partial, { startLine: 30 }, missing],
+      }).pipe(Effect.forkScoped);
+      const next = yield* Queue.take(changes);
+      const reading = yield* call("t3_stage_read").pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const viewport = {
+        viewportWidth: 1200,
+        chatWidthPct: 40,
+        panes: [
+          {
+            paneIndex: 1 as const,
+            itemId: "file:a.ts",
+            widthPx: 700,
+            visibleLines,
+            visibleRows: 27,
+            visibleHighlights: [
+              { startLine: 14, endLine: 20 },
+              { startLine: 30, endLine: 30 },
+            ],
+          },
+        ],
+      };
+      yield* stage.syncFromClient(threadId, { baseRevision: previous.revision, viewport });
+      yield* TestClock.adjust("500 millis");
+      const loading = {
+        ...viewport,
+        panes: [{ paneIndex: 1 as const, itemId: "file:a.ts", widthPx: 700, visibleRows: 0 }],
+      };
+      yield* stage.syncFromClient(threadId, { baseRevision: next.revision, viewport: loading });
+      yield* TestClock.adjust("500 millis");
+      expect(showing.pollUnsafe()).toBeUndefined();
+      expect(reading.pollUnsafe()).toBeUndefined();
+      yield* stage.syncFromClient(threadId, { baseRevision: next.revision, viewport });
+      expect(yield* Fiber.join(showing)).toMatchObject({
+        viewportPending: false,
+        visibleLines,
+        visibleRows: 27,
+        missingHighlights: [missing],
+        partiallyVisibleHighlights: [partial],
+      });
+      expect(yield* Fiber.join(reading)).toMatchObject({ viewport });
+      const pending = yield* call("t3_stage_show", { ...show, startLine: 42 }).pipe(
+        Effect.forkScoped,
+      );
+      const { revision } = yield* Queue.take(changes);
+      yield* stage.syncFromClient(threadId, { baseRevision: revision, viewport: loading });
+      const waiting = yield* call("t3_stage_read").pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* TestClock.adjust("1500 millis");
+      expect(yield* Fiber.join(waiting)).toMatchObject({ viewportPending: true });
+      expect(yield* Fiber.join(pending)).toMatchObject({ viewportPending: true });
+
+      const diff = yield* call("t3_stage_show", { kind: "diff", observe: true }).pipe(
+        Effect.forkScoped,
+      );
+      const shownDiff = yield* Queue.take(changes);
+      const reportDiff = (visibleRows: number) =>
+        stage.syncFromClient(threadId, {
+          baseRevision: shownDiff.revision,
+          viewport: {
+            ...viewport,
+            panes: [{ paneIndex: 1, itemId: "diff", widthPx: 700, visibleRows }],
+          },
+        });
+      yield* reportDiff(0);
+      yield* TestClock.adjust("500 millis");
+      expect(diff.pollUnsafe()).toBeUndefined();
+      // A multi-file diff has rows but no single source range.
+      yield* reportDiff(12);
+      expect(yield* Fiber.join(diff)).toMatchObject({ viewportPending: false, visibleRows: 12 });
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.effect("shows a client each change before the call that made it returns", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
@@ -252,6 +354,7 @@ it.effect("shows a client each change before the call that made it returns", () 
       rowRatios: [0.5, 0.5],
       scale: 1,
       charsPerPane: [],
+      viewportPending: true,
       // As the user's screen shows it, whatever was asked for last.
       sidebarVisible: true,
       panes: [
@@ -407,6 +510,7 @@ it.effect("tells the agent what each part of t3_stage_show is for", () =>
       "source",
       "highlightNodes",
       "sketch",
+      "observe",
       "title",
       "pane",
       "rows",

@@ -186,5 +186,10 @@ export const make = Effect.gen(function* () {
     return { ...target, ...result };
   });
 
-  return { subscribe, reply, navigate, screenshot };
+  const hasWorkspaceViewer = (threadId: ThreadId) =>
+    Array.from(viewers.get(threadId) ?? []).some(
+      ({ capabilities }) => capabilities === "workspace",
+    );
+
+  return { subscribe, reply, navigate, screenshot, hasWorkspaceViewer };
 });

@@ -204,7 +204,7 @@ export const StageDiagramItem = Schema.Struct({
   title: Schema.optional(StageText),
   /** Node ids from `source`. The rest fades, unless none of them is drawn. */
   highlightNodes: Schema.optional(StageDiagramNodes),
-  /** Drawn as if by hand, where the client can. True without it. */
+  /** Drawn as if by hand, where the client can. False without it. */
   sketch: Schema.optional(Schema.Boolean),
 });
 export type StageDiagramItem = typeof StageDiagramItem.Type;
@@ -340,7 +340,10 @@ export const StagePaneViewport = Schema.Struct({
   widthPx: StagePixels,
   codeWidthPx: Schema.optional(StagePixels),
   fileTreeVisible: Schema.optional(Schema.Boolean),
+  /** New-side bounds for a diff, omitted when more than one file is in view. */
   visibleLines: Schema.optional(StageLineRange),
+  /** Source rows in view, excluding folded gaps and counting side-by-side rows once. */
+  visibleRows: Schema.optional(NonNegativeInt),
   visibleHighlights: Schema.optional(
     Schema.Array(StageLineRange).check(Schema.isMaxLength(2 * STAGE_MAX_HIGHLIGHTS)),
   ),
@@ -369,6 +372,25 @@ export const StageViewport = Schema.Struct({
   ),
 });
 export type StageViewport = typeof StageViewport.Type;
+
+/** A pane can report its width before the code viewer has mounted any rows. */
+export function stageViewportPending(
+  stage: Pick<StageSnapshot, "activePane" | "panes" | "layout">,
+  viewport: StageViewport | null | undefined,
+) {
+  const pane = stage.panes[stage.activePane - 1];
+  if (!pane || stage.layout === "chat") return false;
+  const measured = viewport?.panes.find(
+    ({ paneIndex, itemId }) => paneIndex === pane.paneIndex && itemId === pane.activeItemId,
+  );
+  if (!measured) return true;
+  const item = pane.items.find(({ id }) => id === measured.itemId);
+  if (item?.kind === "diff") return !measured.visibleLines && !measured.visibleRows;
+  if (item?.kind !== "file") return false;
+  if (item.highlight || item.highlights?.length)
+    return !measured.visibleLines || !measured.visibleHighlights;
+  return !measured.visibleLines && !measured.foldedRanges?.length;
+}
 
 /** What the user changed by hand. A field left out stays as it is. */
 export const StageSyncInput = Schema.Struct({

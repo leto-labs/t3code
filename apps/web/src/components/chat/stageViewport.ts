@@ -14,27 +14,31 @@ function visibleLines(pane: HTMLElement) {
   const plainRows = pane.querySelectorAll<HTMLElement>(
     `${SHOWN_FILE} [data-preview-row]:not([role="row"])`,
   );
+  const diff = pane.dataset.stageItem?.startsWith("diff");
   const scroller =
     plainRows[0]?.closest("[tabindex]") ??
-    pane.querySelector(`${SHOWN_FILE} .file-preview-virtualizer`);
-  const root = scroller?.querySelector("diffs-container")?.shadowRoot;
-  const rows = plainRows.length ? plainRows : root?.querySelectorAll<HTMLElement>("[data-line]");
+    pane.querySelector(
+      diff ? ".diff-render-surface:not([inert] *)" : `${SHOWN_FILE} .file-preview-virtualizer`,
+    );
+  // A diff can have several mounted files, each with its own shadow root.
+  const hosts = scroller?.querySelectorAll("diffs-container");
+  const mountedRows = (host: Element) =>
+    host.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]");
+  const rows = plainRows.length
+    ? plainRows
+    : hosts && hosts.length > 1
+      ? [...hosts].flatMap((host) => [...(mountedRows(host) ?? [])])
+      : hosts?.[0] && mountedRows(hosts[0]);
   const raw = pane.querySelector<HTMLElement>(`${SHOWN_FILE} [data-stage-folds]`)?.dataset
     .stageFolds;
   const foldedRanges = raw ? decodeFolds(raw) : [];
   // A file that is folded away has no rows, and that is what there is to tell.
   if (!scroller || !rows) return foldedRanges.length > 0 ? { foldedRanges } : {};
-  const plainCode = [...plainRows].find((row) => row.tagName !== "BUTTON")?.lastElementChild;
-  const code = plainCode ?? rows[0];
-  const numbers = plainCode?.previousElementSibling ?? root?.querySelector("[data-gutter]");
-  const gutter = numbers?.getBoundingClientRect().width ?? 0;
-  const style = code && getComputedStyle(code);
-  const padding = style
-    ? Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight)
-    : 0;
-  const codeWidthPx = Math.max(0, Math.round(scroller.clientWidth - gutter - padding));
   const visibleHighlights: Array<{ startLine: number; endLine: number }> = [];
   const { top, bottom } = scroller.getBoundingClientRect();
+  const offsets = new Set<number>();
+  let firstVisible: HTMLElement | undefined;
+  let multipleFiles = false;
   let startLine = Infinity;
   let endLine = 0;
   for (const row of rows) {
@@ -42,6 +46,13 @@ function visibleLines(pane: HTMLElement) {
     const box = row.getBoundingClientRect();
     const middle = (box.top + box.bottom) / 2;
     if (box.height === 0 || middle < top || middle > bottom) continue;
+    offsets.add(box.top);
+    firstVisible ??= row;
+    if (diff) {
+      // Distinct mounted files have independent line numbers, as do the two sides of a diff.
+      if (row.getRootNode() !== firstVisible.getRootNode()) multipleFiles = true;
+      if (row.dataset.lineType === "change-deletion" || row.closest("[data-deletions]")) continue;
+    }
     const line = Number(
       row.dataset.line ?? row.dataset.sourceLine ?? Number(row.dataset.previewRow) + 1,
     );
@@ -53,11 +64,29 @@ function visibleLines(pane: HTMLElement) {
     startLine = Math.min(startLine, line);
     endLine = Math.max(endLine, line);
   }
+  const sample = firstVisible ?? rows[0];
+  const plainCode = plainRows.length ? sample?.lastElementChild : null;
+  const code = plainCode ?? sample;
+  const column = sample?.closest<HTMLElement>("[data-code]");
+  const numbers = plainCode?.previousElementSibling ?? column?.querySelector("[data-gutter]");
+  const gutter = numbers?.getBoundingClientRect().width ?? 0;
+  const style = code && getComputedStyle(code);
+  const padding = style
+    ? Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight)
+    : 0;
+  const width = diff && column ? column.clientWidth : scroller.clientWidth;
+  // Wrapped split diffs use display: contents on [data-code]. The content box excludes the gutter.
+  const contentWidth =
+    diff && width === 0 ? (sample?.closest("[data-content]")?.clientWidth ?? 0) : width - gutter;
+  const codeWidthPx = Math.max(0, Math.round(contentWidth - padding));
   return {
     codeWidthPx,
+    visibleRows: offsets.size,
     visibleHighlights,
     foldedRanges,
-    ...(endLine >= startLine && startLine >= 1 ? { visibleLines: { startLine, endLine } } : {}),
+    ...(!multipleFiles && endLine >= startLine && startLine >= 1
+      ? { visibleLines: { startLine, endLine } }
+      : {}),
   };
 }
 
