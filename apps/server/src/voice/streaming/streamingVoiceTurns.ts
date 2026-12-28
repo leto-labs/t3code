@@ -50,6 +50,9 @@ const NOTICES = {
 /** How long a run that was cut can wait for the one that goes on with it, as on a Codex call. */
 const CONTINUATION_WAIT_MS = 30 * 60 * 1_000;
 
+/** More than anyone leaves unanswered by talking on. */
+const MAX_WAITING_REQUESTS = 100;
+
 /** OpenAI's Computer Use plugin has agents send this as a message of its own. It is a signal. */
 const BROWSER_COMPLETE = "::browser-complete{";
 
@@ -93,6 +96,8 @@ interface SpokenMessage {
   text: string;
   spoken: boolean;
   done: boolean;
+  /** It began while a typed message was on its way, which it can be the answer to. */
+  waiting: boolean;
   reply: ReplyWriter | undefined;
 }
 
@@ -106,9 +111,13 @@ interface RunTrack {
   /** The prompts its agent has read, and when the last one was sent. */
   readonly read: Set<MessageId>;
   lastSentAt: number;
+  /** What the user typed into it and its agent can have read without this call knowing yet. */
+  readonly typed: Set<MessageId>;
   readonly messages: Map<MessageId, SpokenMessage>;
   /** Set once it has ended. */
   run: OrchestrationV2Run | undefined;
+  /** Whether the user was told that it failed. */
+  toldFailure: boolean;
 }
 
 const millis = (at: DateTime.Utc | null): number => (at === null ? 0 : DateTime.toEpochMillis(at));
@@ -129,6 +138,8 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   readonly forgottenCallId: string | undefined;
   readonly output: StreamingVoiceOutput;
   readonly presentationNote: Effect.Effect<string | undefined>;
+  /** Called once more requests wait than this call will ever get answered. */
+  readonly onOverload: () => void;
 }) {
   const { callId, output, projectId, threadId } = input;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -238,13 +249,14 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
         text: "",
         spoken: false,
         done: answers?.heard.has(item.messageId) === true,
+        waiting: track.typed.size > 0,
         reply: undefined,
       };
       track.messages.set(item.messageId, message);
     }
     message.item = item;
     const { filter, turn } = message;
-    if (turn === undefined || turn.silenced || message.done) return;
+    if (turn === undefined || turn.silenced || message.done || message.waiting) return;
     const text = item.text.trimStart();
     if (text.startsWith(BROWSER_COMPLETE)) return;
     if (item.streaming && BROWSER_COMPLETE.startsWith(text)) return;
@@ -360,8 +372,10 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
         taken: new Set(startedFor === undefined ? [] : [startedFor]),
         read: new Set(),
         lastSentAt: 0,
+        typed: new Set(),
         messages: new Map(),
         run: undefined,
+        toldFailure: false,
       };
       // What was steered into it before this call began to follow it.
       for (const item of run === undefined ? [] : yield* readItems(runId)) {
@@ -380,7 +394,8 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     track: RunTrack,
     run: OrchestrationV2Run,
   ) {
-    const { messages, startedFor, taken } = track;
+    const { messages, startedFor, taken, typed } = track;
+    typed.clear();
     if (run.status === "completed" && taken.size > 0) {
       // What this call missed answers the prompt that the thread shows above it.
       let answers = startedFor;
@@ -388,12 +403,26 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
         if (item.type === "user_message" && item.status === "completed") {
           answers = item.messageId === run.userMessageId ? startedFor : turns.get(item.messageId);
           if (answers !== undefined) taken.add(answers);
-        } else if (item.type === "assistant_message")
+        } else if (item.type === "assistant_message") {
+          const message = messages.get(item.messageId);
+          if (message?.waiting === true) {
+            message.waiting = false;
+            if (message.turn !== undefined) message.turn = answers;
+          }
           yield* hear(track, { ...item, streaming: false }, answers);
+        }
       }
     }
     for (const { reply } of messages.values()) reply?.end();
     const waiting = Array.from(taken).filter((turn) => turn.end === undefined);
+    const latest = latestTurn();
+    // An interruption silences the answer, but the user still has to know that there is none.
+    const isLatest = latest !== undefined && latest.silenced && taken.has(latest);
+    if (run.status === "failed" && !track.toldFailure && (waiting.length > 0 || isLatest)) {
+      track.toldFailure = true;
+      output.send({ type: "error", message: NOTICES.failed });
+      yield* announce(NOTICES.failed);
+    }
     if (waiting.length === 0) return;
     const spoken = new Set(
       Array.from(messages.values()).flatMap((message) =>
@@ -403,14 +432,11 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     const unheard = waiting.filter(
       (turn) => turn.heard.size === 0 && !spoken.has(turn) && turn.presented !== true,
     );
-    if (run.status === "failed") {
-      output.send({ type: "error", message: NOTICES.failed });
-      yield* announce(NOTICES.failed);
-    } else if (run.status === "completed" && unheard[0] !== undefined)
+    if (run.status === "completed" && unheard[0] !== undefined)
       // A presentation of its answer can still be about to begin, which then takes this back.
       yield* announce(NOTICES.silent, unheard[0]);
     // A provider can stop a turn to take the next request.
-    else if (run.status === "interrupted" && unheard.some((turn) => turn === latestTurn()))
+    else if (run.status === "interrupted" && unheard.some((turn) => turn === latest))
       yield* announce(NOTICES.stopped);
     for (const turn of waiting) settle(turn, run.status);
   });
@@ -428,7 +454,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     const track = yield* trackOf(runId);
     if (track.read.has(messageId)) return;
     track.read.add(messageId);
-    if (!exact && sentAt < track.lastSentAt) return;
+    if (!exact && sentAt < track.lastSentAt) return yield* settleTyped(track, messageId);
     track.lastSentAt = sentAt;
     const turn = turns.get(messageId);
     track.turn = turn;
@@ -439,7 +465,31 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     if (!exact)
       for (const message of Array.from(track.messages.values()))
         if (millis(message.item.startedAt) >= sentAt) yield* giveMessage(track, message, turn);
+    yield* settleTyped(track, messageId);
     if (track.run !== undefined) yield* concludeRun(track, track.run);
+  });
+
+  /** Speaks what waited for a typed message, unless it turned out to answer that. */
+  const settleTyped = Effect.fn("StreamingVoice.settleTyped")(function* (
+    track: RunTrack,
+    messageId: MessageId,
+  ) {
+    if (!track.typed.delete(messageId) || track.typed.size > 0) return;
+    for (const message of track.messages.values()) {
+      if (!message.waiting) continue;
+      message.waiting = false;
+      yield* hear(track, message.item);
+    }
+  });
+
+  /** Follows a message that was sent into a running turn, by voice or by hand. */
+  const expectPrompt = Effect.fn("StreamingVoice.expectPrompt")(function* (
+    messageId: MessageId,
+    runId: RunId,
+  ) {
+    const track = yield* trackOf(runId);
+    if (!turns.has(messageId) && !track.read.has(messageId)) track.typed.add(messageId);
+    yield* followPrompt(messageId, runId);
   });
 
   const findPrompt = Effect.fn("StreamingVoice.findPrompt")(function* (messageId: MessageId) {
@@ -454,17 +504,21 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     function* (messageId: MessageId, runId: RunId) {
       yield* threads.awaitActiveSteerDelivery(threadId, { messageId, runId });
       const item = yield* findPrompt(messageId);
-      if (item === undefined || item.runId !== runId) return;
-      const delivery = (yield* threads.getSteerDeliveries(threadId, [item])).get(messageId);
-      if (delivery === "read")
+      const delivery =
+        item?.runId === runId
+          ? (yield* threads.getSteerDeliveries(threadId, [item])).get(messageId)
+          : "undelivered";
+      if (delivery === "read" && item !== undefined)
         yield* inOrder(
           readPrompt({ messageId, runId, sentAt: millis(item.startedAt), exact: false }),
         );
       if (delivery === "undelivered") {
         // It gets a run of its own.
         const track = tracks.get(runId);
+        if (track === undefined) return;
         const turn = turns.get(messageId);
-        if (turn !== undefined && track?.turn === turn) track.turn = undefined;
+        if (turn !== undefined && track.turn === turn) track.turn = undefined;
+        yield* inOrder(settleTyped(track, messageId));
       }
     },
     Effect.catchCause(warn("Streaming voice lost track of a request.")),
@@ -557,6 +611,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
         event.turnItem.threadId === threadId;
 
   const followSession = yield* makeSessionFollower({
+    callId,
     threadId,
     accept: concernsReplies,
     onEvent: (event) => inOrder(handleProviderEvent(event)),
@@ -571,7 +626,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
       presentation === undefined ? SPOKEN_NOTE : `${SPOKEN_NOTE}\n\n${presentation}`,
     );
     const commandId = CommandId.make(messageId);
-    const { delivery } = yield* settings.sendWith(commandId, (options) =>
+    const { delivery } = yield* settings.sendWith((options) =>
       threads.sendToThread({
         ...options,
         projectId,
@@ -654,7 +709,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     event.payload.runId !== null &&
     (event.payload.inputIntent === "steer" ||
       event.payload.inputIntent === "promoted_queued_to_steer")
-      ? followPrompt(event.payload.messageId, event.payload.runId)
+      ? inOrder(expectPrompt(event.payload.messageId, event.payload.runId))
       : Effect.void,
   );
   yield* followStored("runtime-request.updated", (event) =>
@@ -685,6 +740,8 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
       // An "okay" becomes one only if it does not just mean go on.
       if (!isLiveVoiceBackchannel(request.text)) addTurn(request);
       Queue.offerUnsafe(asks, request);
+      const open = Array.from(turns.values()).filter(({ end }) => end === undefined).length;
+      if (Math.max(open, Queue.sizeUnsafe(asks)) > MAX_WAITING_REQUESTS) input.onOverload();
     },
     /** Requests whose answer the user has not heard whole and did not interrupt. */
     unanswered: () => Array.from(turns.values()).filter((turn) => !turn.silenced && !isOver(turn)),

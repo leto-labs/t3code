@@ -14,15 +14,19 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
  */
 export const makeSessionFollower = Effect.fn("StreamingVoice.makeSessionFollower")(
   function* (input: {
+    readonly callId: string;
     readonly threadId: ThreadId;
     readonly accept: (event: ProviderAdapter.ProviderAdapterEvent) => boolean;
     readonly onEvent: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<unknown>;
     readonly warn: (message: string) => (cause: Cause.Cause<unknown>) => Effect.Effect<void>;
   }) {
-    const { threadId, warn } = input;
+    const { callId, threadId, warn } = input;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const scope = yield* Effect.scope;
+    // One of its own, since a call can still be unwinding when the next one holds the session. As a
+    // negative number it reads as a turn from before all others, which Force stop does not spare.
+    const holdKey = `-${BigInt(`0x${callId.replaceAll("-", "")}`)}`;
     const followed = new Set<ProviderAdapter.ProviderAdapterSessionRuntime>();
 
     const holdSession = Effect.fnUntraced(
@@ -33,11 +37,10 @@ export const makeSessionFollower = Effect.fn("StreamingVoice.makeSessionFollower
             candidate.providerSessionId === providerSessionId && candidate.appThreadId === threadId,
         );
         if (providerThread !== undefined)
-          // This key reads as a turn of the thread's own, so Force stop can still end the session.
           yield* sessions.keepAlive({
             providerSessionId,
             providerThreadId: providerThread.id,
-            key: "0",
+            key: holdKey,
           });
         return yield* Effect.never;
       },

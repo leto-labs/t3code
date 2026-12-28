@@ -5,6 +5,7 @@ import type { StreamingVoiceCommand } from "@t3tools/contracts/streamingVoice";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -33,6 +34,7 @@ import { makeStreamingVoiceTurns, type StreamingVoiceTurn } from "./streamingVoi
 
 /** How long the next call still speaks what the last one owed, as on a Codex call. */
 const OWED_MS = 15 * 60 * 1_000;
+const OVERLOADED = "The call fell too far behind and ended. The thread has everything.";
 
 /** A rejoin found another client's call on the thread. The words are those of a Codex call. */
 export class StreamingVoiceOnAnotherDeviceError extends Schema.TaggedError<StreamingVoiceOnAnotherDeviceError>()(
@@ -182,9 +184,15 @@ const make = Effect.gen(function* () {
     const callId = yield* random.uuidV4();
     const scope = yield* Scope.fork(serviceScope);
     const microphone = makeMicrophone();
+    const overloaded = yield* Deferred.make<void>();
+    const onOverload = () => {
+      Deferred.doneUnsafe(overloaded, Effect.void);
+    };
     const { output, turns } = yield* Effect.gen(function* () {
-      const output = yield* makeStreamingVoiceOutput(callId, () =>
-        presentation?.onInterruption(call),
+      const output = yield* makeStreamingVoiceOutput(
+        callId,
+        () => presentation?.onInterruption(call),
+        onOverload,
       );
       const turns = yield* makeStreamingVoiceTurns({
         callId,
@@ -198,6 +206,7 @@ const make = Effect.gen(function* () {
         forgottenCallId: rejoinOf === undefined || past.has(rejoinOf) ? undefined : rejoinOf,
         output,
         presentationNote: presentation?.describe(threadId, callId) ?? Effect.undefined,
+        onOverload,
       });
       return { output, turns };
     }).pipe(
@@ -272,6 +281,7 @@ const make = Effect.gen(function* () {
     yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
     yield* listen({ callId, microphone: microphone.take, onConnected, onEvent }).pipe(
       Effect.provide(engine),
+      Effect.raceFirst(Effect.as(Deferred.await(overloaded), OVERLOADED)),
       // It runs in the call's scope, which cannot close before it is over.
       Effect.flatMap((error) =>
         Effect.forkIn(endCall(call, { error, dropped: true }), serviceScope),

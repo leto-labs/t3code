@@ -21,6 +21,8 @@ import {
 
 /** About three minutes of audio. Past it, speech waits at the provider for a slow client. */
 const MAX_WAITING_BYTES = 8 * 1024 * 1024;
+/** Far more than a client that takes them ever leaves waiting. */
+const MAX_WAITING_EVENTS = 1_000;
 /** How long an interruption can take to arrive after the client got the words that cause it. */
 const INTERRUPT_GRACE = "2 seconds";
 /** An "okay" answers a reply that ends this soon after it, and otherwise only says go on. */
@@ -84,6 +86,8 @@ export type Say = (text: string, answer?: ReplyOwner) => Effect.Effect<"played" 
 export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(function* (
   callId: string,
   onInterruption: () => void,
+  /** Called once more waits for the client than it will ever catch up with. */
+  onOverload: () => void,
 ) {
   const tts = yield* StreamingTts;
   const scope = yield* Effect.scope;
@@ -100,6 +104,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
   const quiet = Latch.makeUnsafe(true);
   const connecting = yield* Semaphore.make(1);
   let waitingBytes = 0;
+  let waitingTexts = 0;
   let begun = 0;
   /** The client ignores everything that comes before `ready`, so nothing may. */
   let isReady = false;
@@ -134,6 +139,8 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     if (waitingBytes < MAX_WAITING_BYTES) room.openUnsafe();
     if (playing.size === 0) quiet.openUnsafe();
     sendable.openUnsafe();
+    if (events.length + waitingTexts + replies.length + held.length > MAX_WAITING_EVENTS)
+      onOverload();
     return result;
   };
 
@@ -147,7 +154,9 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
 
   /** This and the next three are steps of a change. */
   const settle = (reply: Reply, outcome: ReplyOutcome) => {
-    for (const item of reply.items) if (typeof item !== "string") waitingBytes -= item.byteLength;
+    for (const item of reply.items)
+      if (typeof item === "string") waitingTexts -= 1;
+      else waitingBytes -= item.byteLength;
     reply.items = [];
     replies = replies.filter((other) => other !== reply);
     held = held.filter((other) => other !== reply);
@@ -187,6 +196,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     }
     const item = reply.items.shift();
     if (typeof item === "string") {
+      waitingTexts -= 1;
       const { messageId } = reply;
       const row = messageId === undefined ? {} : { messageId };
       return { type: "reply-text", replyId, delta: item, ...row };
@@ -270,7 +280,10 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     speaking = { speech: connected, contextId: spoken.contextId, reply, finished };
     yield* Stream.concat(Stream.make(first), Stream.fromQueue(reply.sentences)).pipe(
       Stream.runForEach((sentences) => {
-        reply.items.push(sentences);
+        change(() => {
+          reply.items.push(sentences);
+          waitingTexts += 1;
+        });
         return Effect.andThen(spoken.write(sentences), spoken.flush);
       }),
       Effect.andThen(spoken.finish),
