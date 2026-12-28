@@ -1,5 +1,6 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { StageItem, StageSnapshot } from "@t3tools/contracts/stage";
+import { liveVoicePlaybackCommand, normalizeLiveVoiceCommand } from "@t3tools/shared/liveVoiceText";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -42,13 +43,14 @@ class LiveVoiceDecisionError extends Schema.TaggedError<LiveVoiceDecisionError>(
   }
 }
 
-interface LiveVoiceDecision {
-  readonly apply: Effect.Effect<number | undefined, StageService.StageError>;
-  /** What the call says once it has moved. */
-  readonly confirmation: string;
-  /** Whether the request also asks for something only the agent can do. */
-  readonly needsAgent: boolean;
-}
+type LiveVoiceDecision = { readonly needsAgent: boolean } & (
+  | {
+      readonly kind: "stage";
+      readonly apply: Effect.Effect<number | undefined, StageService.StageError>;
+      readonly confirmation: string;
+    }
+  | { readonly kind: "pause" | "resume" | "switch_thread" }
+);
 
 export interface DecisionDetails {
   readonly decisionsEnabled: boolean;
@@ -91,12 +93,45 @@ function fallback(
   };
 }
 
-interface ViewportChoice {
+interface StageChoice {
   readonly value: string;
   readonly description: string;
   readonly confirmation: string;
   readonly apply: Effect.Effect<StageSnapshot, StageService.StageError>;
 }
+
+const CALL_CHOICES = [
+  {
+    value: "pause",
+    description: "Pause or stop the voice's narration while keeping the call open",
+  },
+  { value: "switch_thread", description: "Move this live call to a named thread or project" },
+] as const;
+
+const ROW_LAYOUTS = [
+  { rows: 1, value: "layout_one_row", label: "one row" },
+  { rows: 2, value: "layout_two_rows", label: "two rows" },
+  { rows: 3, value: "layout_three_rows", label: "three rows" },
+  { rows: 4, value: "layout_four_rows", label: "four rows" },
+] as const;
+
+const EXACT_ACTIONS = new Map<string, string>([
+  ["hide sidebar", "sidebar_hide"],
+  ["show sidebar", "sidebar_show"],
+  ["open sidebar", "sidebar_show"],
+  ["clear folds", "clear_folds"],
+  ["close stage", "layout_chat"],
+  ["show chat", "layout_split"],
+  ["full screen stage", "layout_stage"],
+  ...ROW_LAYOUTS.flatMap(({ rows, value, label }) => [
+    [`${rows} ${rows === 1 ? "row" : "rows"}`, value] as const,
+    [label, value] as const,
+  ]),
+  ["balance panes", "equalize_panes"],
+  ["equalize panes", "equalize_panes"],
+  ["equal width panes", "equalize_panes"],
+  ["rebalance them to be all equal width", "equalize_panes"],
+]);
 
 const itemName = (item: StageItem): string => {
   switch (item.kind) {
@@ -108,22 +143,27 @@ const itemName = (item: StageItem): string => {
         : `the diff of ${item.path.split("/").at(-1) ?? item.path}`;
     case "html":
       return item.title ?? "the page";
+    case "diagram":
+      return item.title ?? "the diagram";
   }
 };
 
 /** What the request may choose. Panes and items are offered only while they are open. */
 const viewportChoices = (
   stage: StageService.StageService["Service"],
-  { threadId, activePane, panes, revision }: StageSnapshot,
-): ReadonlyArray<ViewportChoice> => {
+  { threadId, activePane, panes, revision, layout }: StageSnapshot,
+): ReadonlyArray<StageChoice> => {
   // "The focused pane" means the one the user saw when they spoke.
   const seen = { expectedRevision: revision };
   // An empty Stage must not cover the chat. The agent can find something to show instead.
-  const whenOpen = (apply: ViewportChoice["apply"]): ViewportChoice["apply"] =>
+  const whenOpen = (apply: StageChoice["apply"]): StageChoice["apply"] =>
     panes.length > 0
       ? apply
       : Effect.fail(new StageService.StageTargetError({ threadId, target: "pane", openPanes: 0 }));
   const inFocus = panes.find(({ paneIndex }) => paneIndex === activePane)?.activeItemId;
+  const focusedFile = panes
+    .find(({ paneIndex }) => paneIndex === activePane)
+    ?.items.find((item) => item.id === inFocus && item.kind === "file");
   const items = panes
     .flatMap(({ paneIndex, items }) => items.map((item) => ({ item, paneIndex })))
     // Someone who names an item rarely means the one they are on, so it is the first left out.
@@ -138,16 +178,54 @@ const viewportChoices = (
     },
     {
       value: "layout_split",
-      description: "Show chat and code stage side by side",
+      description: "Bring up the chat panel beside the visible Stage, or show both side by side",
       confirmation: "The chat and the Stage are side by side now.",
       apply: whenOpen(stage.setLayout(threadId, { layout: "split", ...seen })),
     },
     {
       value: "layout_chat",
-      description: "Close or hide the code stage and focus on chat",
+      description: "Hide the Stage or explicitly show only the chat",
       confirmation: "The Stage is hidden. You are back on the chat.",
       apply: stage.setLayout(threadId, { layout: "chat", ...seen }),
     },
+    ...([true, false] as const).map((sidebarVisible) => ({
+      value: sidebarVisible ? "sidebar_show" : "sidebar_hide",
+      description: sidebarVisible ? "Show the thread-list sidebar" : "Hide the thread-list sidebar",
+      confirmation: sidebarVisible ? "The sidebar is open." : "The sidebar is hidden.",
+      apply: stage.setLayout(threadId, { sidebarRequest: { visible: sidebarVisible }, ...seen }),
+    })),
+    ...ROW_LAYOUTS.map(({ rows, value, label }) => ({
+      value,
+      description: `Arrange the Stage panes in ${label}`,
+      confirmation: `The Stage is set to ${label}.`,
+      apply: whenOpen(stage.setLayout(threadId, { rows, ...seen })),
+    })),
+    ...(panes.length >= 2
+      ? [
+          {
+            value: "equalize_panes",
+            description: "Balance the open Stage panes so they have equal widths and heights",
+            confirmation: "The Stage panes are evenly sized.",
+            apply: stage.setLayout(threadId, { equalize: true, ...seen }),
+          },
+        ]
+      : []),
+    ...(layout !== "chat" && focusedFile?.kind === "file"
+      ? [
+          {
+            value: "clear_folds",
+            description: "Unfold all lines in the focused Stage file",
+            confirmation: "The focused file is unfolded.",
+            apply: stage.show(threadId, {
+              kind: "file",
+              path: focusedFile.path,
+              pane: activePane,
+              foldedRanges: [],
+              ...seen,
+            }),
+          },
+        ]
+      : []),
     {
       value: "open_diff",
       description: "Open the git diff view",
@@ -183,7 +261,7 @@ const viewportChoices = (
 
 const decisionRequest = (
   stage: StageSnapshot,
-  choices: ReadonlyArray<ViewportChoice>,
+  choices: ReadonlyArray<StageChoice>,
   request: string,
 ) => ({
   model: DECISIONS_MODEL,
@@ -197,17 +275,18 @@ const decisionRequest = (
       type: "choice",
       name: "viewport_action",
       instructions:
-        "The user talks to a coding agent. The stage is the part of their screen that shows code, diffs and pages beside the chat. Which one change to the stage does the user ask for? Choose none if they ask for no such change, for another thread or project, or for a file that is not open yet.",
+        "Which one Stage, sidebar, or live-call action does the user ask for? The Stage shows code, diffs, pages, and diagrams. Only choose switch_thread for a request to move the call to a named thread or project. Choose pause only to stop the voice from speaking. Choose none for unlisted actions or files that are not open.",
       choices: [
-        { value: "none", description: "No change to the stage, or one that is not listed" },
+        { value: "none", description: "No listed action" },
         ...choices.map(({ value, description }) => ({ value, description })),
+        ...CALL_CHOICES,
       ],
     },
     {
       type: "predicate",
       name: "needs_coding_agent",
       instructions:
-        "Does the user ask for anything beyond that single viewport action (e.g., searching/opening a new file, reading/explaining code, editing files, running commands, or answering a technical question)?",
+        "Does the user ask for anything beyond that single action, such as opening a new file, explaining code, editing files, running commands, or answering a technical question?",
     },
   ],
 });
@@ -313,16 +392,56 @@ const make = Effect.gen(function* () {
 
   const decide: LiveVoiceDecisions["Service"]["decide"] = Effect.fn("LiveVoiceDecisions.decide")(
     function* (threadId, request) {
+      const playback = liveVoicePlaybackCommand(request);
+      const command = normalizeLiveVoiceCommand(request);
+      const exact = playback ?? EXACT_ACTIONS.get(command);
       const { cloudSpeechCredentials, liveVoiceDecisionsEnabled } =
         yield* settings.getSettings.pipe(
-          Effect.mapError(
-            (cause) => new LiveVoiceDecisionError({ threadId, reason: "settings", cause }),
+          Effect.catch((cause) =>
+            exact === undefined
+              ? Effect.fail(new LiveVoiceDecisionError({ threadId, reason: "settings", cause }))
+              : Effect.succeed({
+                  cloudSpeechCredentials: { openai: false },
+                  liveVoiceDecisionsEnabled: false,
+                }),
           ),
         );
-      if (!liveVoiceDecisionsEnabled) return fallback("disabled", "disabled");
-      if (!cloudSpeechCredentials.openai) return fallback("skipped", "no_api_key");
+      if (exact === undefined && !liveVoiceDecisionsEnabled)
+        return fallback("disabled", "disabled");
+      if (exact === undefined && !cloudSpeechCredentials.openai)
+        return fallback("skipped", "no_api_key");
       const shown = yield* stage.get(threadId);
       const choices = viewportChoices(stage, shown);
+      const stageDecision = (chosen: StageChoice, needsAgent: boolean): LiveVoiceDecision => ({
+        kind: "stage",
+        confirmation: chosen.confirmation,
+        needsAgent,
+        apply: Effect.map(chosen.apply, (applied) =>
+          applied.revision === shown.revision ? undefined : applied.revision,
+        ),
+      });
+      if (exact !== undefined) {
+        const action = command === "show chat" && shown.layout === "chat" ? "layout_chat" : exact;
+        const chosen = choices.find(({ value }) => value === action);
+        const decision =
+          playback !== undefined
+            ? { kind: playback, needsAgent: false }
+            : chosen === undefined
+              ? null
+              : stageDecision(chosen, false);
+        return {
+          details: {
+            decisionsEnabled: liveVoiceDecisionsEnabled,
+            decisionsStatus: "skipped" as const,
+            decisionsLatencyMs: null,
+            selectedAction: action,
+            actionConfidence: null,
+            needsAgentProbability: null,
+            skipReason: decision === null ? "action_unavailable" : "exact_match",
+          },
+          decision,
+        };
+      }
       const started = yield* Clock.currentTimeMillis;
       const response = yield* ask(threadId, decisionRequest(shown, choices, request)).pipe(
         Effect.timeoutOrElse({
@@ -338,12 +457,13 @@ const make = Effect.gen(function* () {
       }
       const { action, agent } = response.success;
       const chosen = choices.find(({ value }) => value === action.choice);
+      const callAction = CALL_CHOICES.find(({ value }) => value === action.choice)?.value;
       // Item ids contain paths. Never forward an unrecognized upstream string to logs.
       const selectedAction = chosen?.value.startsWith("focus_item:")
         ? "focus_item"
-        : (chosen?.value ?? (action.choice === "none" ? "none" : null));
+        : (chosen?.value ?? callAction ?? (action.choice === "none" ? "none" : null));
       const skipReason =
-        chosen === undefined
+        chosen === undefined && callAction === undefined
           ? selectedAction === "none"
             ? "no_action"
             : "unknown_action"
@@ -361,15 +481,13 @@ const make = Effect.gen(function* () {
           skipReason,
         },
         decision:
-          chosen === undefined || skipReason !== null
+          skipReason !== null
             ? null
-            : {
-                confirmation: chosen.confirmation,
-                needsAgent: agent.probability >= AGENT_PROBABILITY,
-                apply: Effect.map(chosen.apply, (applied) =>
-                  applied.revision === shown.revision ? undefined : applied.revision,
-                ),
-              },
+            : chosen !== undefined
+              ? stageDecision(chosen, agent.probability >= AGENT_PROBABILITY)
+              : callAction !== undefined
+                ? { kind: callAction, needsAgent: agent.probability >= AGENT_PROBABILITY }
+                : null,
       };
     },
     (effect) =>

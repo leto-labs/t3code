@@ -27,6 +27,14 @@ const MESSAGE_MAX_BYTES = 6_000;
 /** Most messages of a long turn are progress notes that are dropped after the read. */
 export const STARTUP_READ_LIMIT = 200;
 
+export const VOICE_HANDOFF_CONTEXT =
+  "\n\n[Your final reply will be spoken aloud on a live voice call. Use 1–4 short, conversational sentences unless the user asks for detail. Summarize file references, line numbers and tables in plain language. Give delegated results in 1–2 sentences. Apply requested Stage updates before replying.]";
+
+export const withLiveVoicePromptNote = (messageId: MessageId | undefined, text: string): string =>
+  messageId !== undefined && isLiveVoiceMessageId(messageId)
+    ? `${text}${VOICE_HANDOFF_CONTEXT}`
+    : text;
+
 const utf8 = new TextEncoder();
 const estimateTokens = (text: string): number => Math.ceil(utf8.encode(text).byteLength / 4);
 

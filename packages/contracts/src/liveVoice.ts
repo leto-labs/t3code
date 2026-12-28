@@ -111,10 +111,10 @@ export type LiveVoiceSwitchThreadInput = typeof LiveVoiceSwitchThreadInput.Type;
 
 export const LiveVoiceSwitchThreadResult = Schema.Struct({
   /** Only "switched" moved the call. */
-  status: Schema.Literals(["switched", "already-there", "ambiguous", "not-found"]),
+  status: Schema.Literals(["switched", "already-there", "unsure", "ambiguous", "not-found"]),
   /** The thread the call is on now. Absent when nothing was chosen. */
   thread: Schema.optional(LiveVoiceThread),
-  /** With "ambiguous": the best matches, for the user to choose from. */
+  /** With "unsure" or "ambiguous": matches for the user to confirm or choose from. */
   candidates: Schema.optional(Schema.Array(LiveVoiceThread)),
   /** With "switched": whether Codex confirmed that the call knows the new thread's context. */
   contextUpdated: Schema.optional(Schema.Boolean),
@@ -188,11 +188,15 @@ const LiveVoiceHandoffFields = {
   deliveredByServer: Schema.optional(Schema.Boolean),
 };
 
+const LiveVoicePlayback = Schema.Literals(["paused", "ready", "resumed"]);
+
 export const LiveVoiceCallSnapshot = Schema.Struct({
   threadId: ThreadId,
   callId: TrimmedNonEmptyString,
   status: LiveVoiceCallStatus,
   ...LiveVoiceSeat,
+  playback: Schema.optional(LiveVoicePlayback),
+  playbackRevision: Schema.optional(Schema.Int),
   /** Latest update per handoff, so a reconnecting client can still deliver results. */
   handoffs: Schema.Array(Schema.Struct(LiveVoiceHandoffFields)),
 });
@@ -210,6 +214,8 @@ export const LiveVoiceEvent = Schema.Union([
     callId: TrimmedNonEmptyString,
     status: LiveVoiceCallStatus,
     ...LiveVoiceSeat,
+    playback: Schema.optional(LiveVoicePlayback),
+    playbackRevision: Schema.optional(Schema.Int),
     error: Schema.optional(Schema.String),
     /** With "closed": the connection or Codex ended the call, so its client can offer to rejoin. */
     dropped: Schema.optional(Schema.Boolean),

@@ -161,7 +161,9 @@ it.effect("a request that only moves the Stage needs no agent", () =>
     expect(decision).toMatchObject({ needsAgent: false, confirmation: "Showing a.ts." });
     // Deciding alone moves nothing.
     expect((yield* stage.get(threadId)).activePane).toBe(2);
-    yield* decision!.apply;
+    expect(decision?.kind).toBe("stage");
+    if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+    yield* decision.apply;
     expect((yield* stage.get(threadId)).activePane).toBe(1);
 
     expect(sent).toHaveLength(1);
@@ -183,6 +185,13 @@ it.effect("a request that only moves the Stage needs no agent", () =>
       "layout_stage",
       "layout_split",
       "layout_chat",
+      "sidebar_show",
+      "sidebar_hide",
+      "layout_one_row",
+      "layout_two_rows",
+      "layout_three_rows",
+      "layout_four_rows",
+      "equalize_panes",
       "open_diff",
       "close_active_pane",
       "close_all_panes",
@@ -190,8 +199,111 @@ it.effect("a request that only moves the Stage needs no agent", () =>
       "focus_pane_2",
       "focus_item:file:src/a.ts",
       "focus_item:diff",
+      "pause",
+      "switch_thread",
     ]);
     expect(logged.join()).not.toContain(KEY);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("routes exact commands without a Decisions request or key", () =>
+  Effect.gen(function* () {
+    const { stage, decide, sent } = yield* makeHarness({ settings: {} });
+    yield* stage.show(threadId, {
+      kind: "file",
+      path: "src/a.ts",
+      foldedRanges: [{ startLine: 2, endLine: 10 }],
+    });
+    for (const command of [
+      "Hide Sidebar!",
+      "open sidebar",
+      "2 rows",
+      "clear folds",
+      "full screen stage",
+      "show chat",
+      "close stage",
+    ]) {
+      const { decision, details } = yield* decide(command);
+      expect(details).toMatchObject({ decisionsEnabled: false, skipReason: "exact_match" });
+      if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+      yield* decision.apply;
+      if (command === "Hide Sidebar!" || command === "open sidebar") {
+        const snapshot = yield* stage.get(threadId);
+        expect(snapshot.sidebarRequest).toMatchObject({
+          visible: command === "open sidebar",
+          revision: snapshot.revision,
+        });
+      }
+      if (command === "2 rows") expect((yield* stage.get(threadId)).rows).toBe(2);
+      if (command === "clear folds")
+        expect((yield* stage.get(threadId)).panes[0]?.items[0]).not.toHaveProperty("foldedRanges");
+      if (command === "full screen stage")
+        expect((yield* stage.get(threadId)).layout).toBe("stage");
+      if (command === "show chat") expect((yield* stage.get(threadId)).layout).toBe("split");
+      if (command === "close stage") expect((yield* stage.get(threadId)).layout).toBe("chat");
+    }
+    expect((yield* decide("Stop, please.")).decision).toMatchObject({
+      kind: "pause",
+      needsAgent: false,
+    });
+    expect((yield* decide("don't stop the loop")).decision).toBeNull();
+    expect(sent).toHaveLength(0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("only balances multiple Stage panes and keeps their contents and scale", () =>
+  Effect.gen(function* () {
+    const { stage, decide, sent } = yield* makeHarness({ settings: {} });
+    yield* stage.show(threadId, {
+      kind: "diagram",
+      title: "Flow",
+      source: "flowchart LR\n A --> B",
+    });
+    expect(yield* decide("balance panes")).toMatchObject({
+      details: { selectedAction: "equalize_panes", skipReason: "action_unavailable" },
+      decision: null,
+    });
+    for (const path of ["a.ts", "b.ts", "c.ts"]) {
+      yield* stage.show(threadId, { kind: "file", path, pane: "new" });
+    }
+    for (const command of [
+      "Balance panes",
+      "equalize panes",
+      "equal width panes",
+      "Rebalance them to be all equal width.",
+    ]) {
+      const before = yield* stage.setLayout(threadId, {
+        rows: 2,
+        columnRatios: [6, 4],
+        rowRatios: [7, 3],
+        scale: 1.5,
+      });
+      const { decision, details } = yield* decide(command);
+      expect(details).toMatchObject({
+        selectedAction: "equalize_panes",
+        skipReason: "exact_match",
+      });
+      if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+      expect(decision.needsAgent).toBe(false);
+      expect(yield* decision.apply).toBe(before.revision + 1);
+      expect(yield* stage.get(threadId)).toMatchObject({
+        columnRatios: [0.5, 0.5],
+        rowRatios: [0.5, 0.5],
+        scale: 1.5,
+        panes: before.panes,
+      });
+    }
+    for (const [command, rows] of [
+      ["three rows", 3],
+      ["4 rows", 4],
+    ] as const) {
+      const { decision } = yield* decide(command);
+      if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+      yield* decision.apply;
+      expect((yield* stage.get(threadId)).rows).toBe(rows);
+    }
+    expect((yield* decide("balance panes and run the tests")).decision).toBeNull();
+    expect(sent).toHaveLength(0);
   }).pipe(Effect.scoped),
 );
 
@@ -209,7 +321,9 @@ it.effect.each([
     upstream.reply = () => Effect.succeed(Response.json(answers(choice, 0.7, 0.25)));
     const { decision } = yield* decide("Do that and run the tests");
     expect(decision?.needsAgent).toBe(true);
-    yield* decision!.apply;
+    expect(decision?.kind).toBe("stage");
+    if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+    yield* decision.apply;
     expect(yield* stage.get(threadId)).toMatchObject(expected);
   }).pipe(Effect.scoped),
 );
@@ -219,15 +333,16 @@ it.effect("an empty Stage never covers the chat, so the agent finds something to
     const { stage, upstream, decide, body } = yield* makeHarness({});
     for (const choice of ["layout_stage", "layout_split", "close_active_pane", "close_all_panes"]) {
       upstream.reply = () => Effect.succeed(Response.json(answers(choice, 1, 0)));
-      expect(
-        (yield* Effect.flip((yield* decide("Maximize the code")).decision!.apply))._tag,
-        choice,
-      ).toBe("StageTargetError");
+      const { decision } = yield* decide("Maximize the code");
+      if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+      expect((yield* Effect.flip(decision.apply))._tag, choice).toBe("StageTargetError");
     }
     expect(body().input).toContain("Nothing is open on the stage.");
     expect((yield* stage.get(threadId)).revision).toBe(0);
     upstream.reply = () => Effect.succeed(Response.json(answers("open_diff", 1, 0)));
-    yield* (yield* decide("Show me the diff")).decision!.apply;
+    const { decision } = yield* decide("Show me the diff");
+    if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+    yield* decision.apply;
   }).pipe(Effect.scoped),
 );
 
@@ -370,7 +485,8 @@ it.effect("does nothing once the Stage has changed since the user spoke", () =>
       const { decision } = yield* decide("Close that one");
       // The agent opens a file while OpenAI decides, so another pane has the focus now.
       const after = yield* stage.show(threadId, { kind: "file", path: "src/b.ts", pane: 1 });
-      expect((yield* Effect.flip(decision!.apply))._tag, choice).toBe("StageChangedError");
+      if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+      expect((yield* Effect.flip(decision.apply))._tag, choice).toBe("StageChangedError");
       expect(yield* stage.get(threadId), choice).toEqual(after);
     }
   }).pipe(Effect.scoped),

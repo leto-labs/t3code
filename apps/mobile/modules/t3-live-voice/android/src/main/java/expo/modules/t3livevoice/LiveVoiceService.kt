@@ -91,6 +91,10 @@ class LiveVoiceService : Service() {
 
   internal fun send(message: String) = peer?.send(message)
 
+  internal fun setPlaybackDuck(ducked: Boolean) = peer?.setPlaybackDuck(ducked)
+
+  internal fun setPlaybackPaused(paused: Boolean) = peer?.setPlaybackPaused(paused)
+
   internal fun getMicrophoneLevel(promise: Promise) {
     val connection = peer
     if (!ready || held || connection == null) promise.resolve(0)

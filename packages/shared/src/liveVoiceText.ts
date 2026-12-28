@@ -8,6 +8,21 @@ const LONGEST_WORD = 24;
 const utf8 = new TextEncoder();
 const PIECES = /[A-Z]?[a-z]+|[A-Z]+|\d{1,3}|\s+|./gsu;
 
+export const normalizeLiveVoiceCommand = (text: string): string =>
+  text
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?,…]+$/u, "")
+    .trimEnd()
+    .replace(/\s+/gu, " ");
+
+export function liveVoicePlaybackCommand(text: string): "pause" | "resume" | undefined {
+  const command = normalizeLiveVoiceCommand(text);
+  if (/^(?:please )?(?:pause|stop|wait|shut up|hold on|be quiet)(?:,? please)?$/u.test(command))
+    return "pause";
+  if (/^(?:please )?resume(?:,? please)?$/u.test(command)) return "resume";
+}
+
 function pieceTokens(piece: string): number {
   const code = piece.codePointAt(0)!;
   if (code <= 0x7f) return /^[a-z]/i.test(piece) ? Math.ceil(piece.length / 3) : 1;
