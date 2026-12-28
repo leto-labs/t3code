@@ -1,7 +1,14 @@
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  createLiveVoiceRegistry,
+  EMPTY_LIVE_VOICE_SERVER_STATE,
+  reduceLiveVoiceEvent,
+  type LiveVoiceServerState,
+} from "@t3tools/client-runtime/live-voice";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { LiveVoiceEvent } from "@t3tools/contracts/liveVoice";
 
 import { fakeTimers } from "../../test/render";
 import { startLiveVoiceCall } from "../state/liveVoice";
@@ -186,48 +193,76 @@ it("asks for the chime's sound within the click on Call, before the microphone a
   await vi.waitFor(() => expect(call.close).toHaveBeenCalledOnce());
 });
 
-it("tries to cancel a reply only on an open channel, until the provider knows no such event", () => {
+it("keeps Codex v3 barge-in local and restores audio for an okay and the next reply", async () => {
   using call = fakeCall();
-  const types: string[] = [];
-  const peer = createLiveVoicePeer({
-    onFailed: vi.fn(),
-    onReconnecting: vi.fn(),
-    onMediaEvent: (type) => types.push(type),
+  using send = vi.spyOn(RTCDataChannel.prototype, "send").mockReturnValue(undefined);
+  using _open = vi.spyOn(RTCDataChannel.prototype, "readyState", "get").mockReturnValue("open");
+  const audio = new Audio();
+  using _audio = vi.spyOn(globalThis, "Audio").mockImplementation(function () {
+    return audio;
   });
+  const target = { environmentId: EnvironmentId.make("barge-in"), threadId: ThreadId.make("call") };
+  const microphone = new MediaStream();
+  let publishState: ((state: LiveVoiceServerState) => void) | undefined;
+  let state = EMPTY_LIVE_VOICE_SERVER_STATE;
+  const tell = (event: LiveVoiceEvent) => {
+    state = reduceLiveVoiceEvent(state, event);
+    publishState?.(state);
+  };
+  const registry = createLiveVoiceRegistry({
+    acquireMedia: async () => ({ stream: microphone, tracks: [] }),
+    createPeer: (events) => ({
+      ...createLiveVoicePeer(events),
+      createOffer: async () => ({ sdp: "offer" }),
+      setLocalDescription: async () => {},
+      waitForIceGathering: async () => {},
+      setRemoteDescription: async () => {},
+    }),
+    startMeter: () => () => {},
+    newAttemptId: () => "attempt",
+    prepare: async () => {},
+    start: async () => ({ callId: "call", answerSdp: "answer" }),
+    configure: async () => {},
+    sendText: async () => {},
+    stop: async () => {},
+    followServerState: (_, onState) => {
+      publishState = onState;
+      return () => {};
+    },
+    reportDropped: vi.fn(),
+  });
+  await registry.start(target);
   try {
-    const channel = call.channel();
-    using send = vi.spyOn(channel, "send").mockReturnValue(undefined);
+    using _timers = fakeTimers();
     const receive = (frame: unknown) =>
-      channel.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) }));
-    peer.cancelReply();
-    using open = vi.spyOn(channel, "readyState", "get").mockReturnValue("open");
-    // Nothing waits for the channel to open.
-    channel.dispatchEvent(new Event("open"));
-    expect(send).not.toHaveBeenCalled();
-    const sent = () => {
-      const frames = send.mock.calls.map(([frame]) => JSON.parse(String(frame)));
-      send.mockClear();
-      return frames;
-    };
-    peer.cancelReply();
-    const [cancel, clear] = sent();
-    expect([cancel.type, clear.type]).toEqual(["response.cancel", "output_audio_buffer.clear"]);
-    // The reply ended just before, which is no reason to give up on the next one.
-    receive({
-      type: "error",
-      error: { code: "response_cancel_not_active", event_id: cancel.event_id },
+      call.channel().dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) }));
+    const phrase = { type: "transcript", threadId: target.threadId, callId: "call" } as const;
+    tell({
+      type: "snapshot",
+      calls: [{ threadId: target.threadId, callId: "call", status: "active", handoffs: [] }],
     });
-    peer.cancelReply();
-    expect(sent()).toHaveLength(2);
-    receive({ type: "error", error: { code: "unknown_event", event_id: cancel.event_id } });
-    receive({ type: "error", error: { code: "unknown_event", event_id: clear.event_id } });
-    peer.cancelReply();
-    expect(sent()).toEqual([]);
-    expect(types).toEqual(["error", "error", "error"]);
-    open.mockReturnValue("closed");
-    expect(() => peer.cancelReply()).not.toThrow();
+
+    receive({ type: "response.started", response: { id: "first" } });
+    tell({ ...phrase, role: "assistant", text: "The build runs in three", done: false });
+    receive({ type: "input_audio.speech_started", item_id: "okay" });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(audio.muted).toBe(true);
+    tell({ ...phrase, role: "user", text: " Okay.", done: false });
+    tell({ ...phrase, role: "user", text: "Okay.", done: true, messageId: MessageId.make("okay") });
+    expect(audio.muted).toBe(false);
+
+    tell({ ...phrase, role: "user", text: "Wait, change the build", done: false });
+    expect(audio.muted).toBe(true);
+    receive({ type: "output_audio.playback.started", response_id: "first" });
+    receive({ type: "response.completed", response: { id: "first" } });
+    receive({ type: "output_audio.playback.stopped", response_id: "first" });
+    expect(audio.muted).toBe(true);
+    receive({ type: "output_audio.playback.started", response_id: "second" });
+    expect(audio.muted).toBe(false);
+
+    expect(send).not.toHaveBeenCalled();
   } finally {
-    peer.close();
+    await registry.stop(target);
   }
 });
 

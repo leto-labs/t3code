@@ -42,10 +42,6 @@ class T3LiveVoiceModule : Module() {
       LiveVoiceService.call(id)?.send(message)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("cancelReply") { id: String ->
-      LiveVoiceService.call(id)?.cancelReply()
-    }.runOnQueue(Queues.MAIN)
-
     AsyncFunction("setPlaybackMuted") { id: String, muted: Boolean ->
       LiveVoiceService.call(id)?.setPlaybackMuted(muted)
     }.runOnQueue(Queues.MAIN)

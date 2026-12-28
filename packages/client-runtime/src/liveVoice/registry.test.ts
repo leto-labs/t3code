@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { LiveVoiceCall } from "./call.ts";
 import {
   createLiveVoiceRegistry,
-  LiveVoiceReplyCancel,
   EMPTY_LIVE_VOICE_SERVER_STATE,
   liveVoiceKey,
   readLiveVoiceMediaEvent,
@@ -32,7 +31,6 @@ function fakePeer() {
     localDescriptionSdp: vi.fn((): string | undefined => "gathered-offer"),
     setRemoteDescription: vi.fn(async () => undefined),
     sendRealtimeEvent: vi.fn((_message: string) => undefined),
-    cancelReply: vi.fn(),
     setPlaybackMuted: vi.fn((_muted: boolean) => undefined),
     hold: vi.fn(),
     resume: vi.fn(),
@@ -208,11 +206,10 @@ describe("barge-in", () => {
     await call.mic(0.3, 50);
     expect(call.peer.setPlaybackMuted.mock.calls).toEqual([[true]]);
     expect(call.leg(environmentA, threadA).media.tracks[0]!.enabled).toBe(true);
-    // It could still be an "okay". A canceled reply cannot be brought back.
-    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+    expect(call.peer.sendRealtimeEvent).not.toHaveBeenCalled();
     await call.mic(0, 500);
     call.say("user", "Wait, not that one");
-    expect(call.peer.cancelReply).toHaveBeenCalledOnce();
+    expect(call.peer.sendRealtimeEvent).not.toHaveBeenCalled();
     // The call goes on with the same sentence, as Codex splits it.
     call.finish("assistant", "First, the fee table");
     call.say("assistant", " which holds every venue");
@@ -241,7 +238,7 @@ describe("barge-in", () => {
     await call.mic(0.08, 50);
     call.say("user", "Hang");
     expect(call.peer.setPlaybackMuted.mock.calls).toEqual([[true]]);
-    expect(call.peer.cancelReply).toHaveBeenCalledOnce();
+    expect(call.peer.sendRealtimeEvent).not.toHaveBeenCalled();
   });
 
   it("brings the reply back when a loud voice turns out to say only okay", async () => {
@@ -252,7 +249,7 @@ describe("barge-in", () => {
     call.say("user", " Okay.");
     call.finish("user", "Okay.");
     expect(call.muted()).toBe(false);
-    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+    expect(call.peer.sendRealtimeEvent).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -262,7 +259,7 @@ describe("barge-in", () => {
     [[" Y"], "Yeah."],
     // Codex can add it to what the user had said before.
     [[" O", "k"], "Run the tests. Okay."],
-  ])("never cancels for an okay that arrives in pieces: %j", async (pieces, finished) => {
+  ])("restores playback for an okay that arrives in pieces: %j", async (pieces, finished) => {
     using call = await talk();
     call.say("assistant", "The build runs in three");
     await call.mic(0.4, 300);
@@ -272,7 +269,7 @@ describe("barge-in", () => {
     }
     call.finish("user", finished);
     expect(call.muted()).toBe(false);
-    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+    expect(call.peer.sendRealtimeEvent).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -280,20 +277,17 @@ describe("barge-in", () => {
     [[" Okay", ", h", "old"], undefined],
     [[" O"], "Open it."],
     [[" Go"], "Go."],
-  ])("cancels once %j can be no okay anymore", async (pieces, finished) => {
+  ])("keeps playback muted once %j can be no okay anymore", async (pieces, finished) => {
     using call = await talk();
     call.say("assistant", "The build runs in three");
     await call.mic(0.4, 300);
     for (const piece of pieces) {
-      expect(call.peer.cancelReply).not.toHaveBeenCalled();
       call.say("user", piece);
     }
-    if (finished !== undefined) {
-      expect(call.peer.cancelReply).not.toHaveBeenCalled();
-      call.finish("user", finished);
-    }
+    if (finished !== undefined) call.finish("user", finished);
+    await call.mic(0, 1_600);
     expect(call.muted()).toBe(true);
-    expect(call.peer.cancelReply).toHaveBeenCalledOnce();
+    expect(call.peer.sendRealtimeEvent).not.toHaveBeenCalled();
   });
 
   it.each(["is timed", "is being measured"])(
@@ -311,20 +305,20 @@ describe("barge-in", () => {
       level.resolve(0.4);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(call.peer.setPlaybackMuted).not.toHaveBeenCalled();
-      expect(call.peer.cancelReply).not.toHaveBeenCalled();
+      expect(call.peer.sendRealtimeEvent).not.toHaveBeenCalled();
     },
   );
 
   it("stops for a voice that insists, before any of its words arrive", async () => {
     using call = await talk();
     call.say("assistant", "The build runs in three");
-    await call.mic(0.5, 1_000);
-    expect(call.peer.cancelReply).not.toHaveBeenCalled();
-    await call.mic(0.5, 600);
-    expect(call.peer.cancelReply).toHaveBeenCalledOnce();
+    await call.mic(0.5, 1_600);
+    await call.mic(0, 1_600);
+    expect(call.muted()).toBe(true);
+    expect(call.peer.sendRealtimeEvent).not.toHaveBeenCalled();
   });
 
-  it("recovers from hearing itself, never cancels for that, and learns how loud it is", async () => {
+  it("recovers from hearing itself and learns how loud it is", async () => {
     using call = await talk();
     call.say("assistant", "The build runs in three");
     // The laptop's own speaker, through what echo cancellation leaves: 0.04 with a gain of 4.
@@ -335,16 +329,18 @@ describe("barge-in", () => {
     expect(call.muted()).toBe(false);
     await call.mic(0.16, 5_000);
     expect(call.peer.setPlaybackMuted.mock.calls).toEqual([[true], [false]]);
-    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+    expect(call.peer.sendRealtimeEvent).not.toHaveBeenCalled();
     await call.mic(0.4, 250);
     expect(call.muted()).toBe(true);
   });
 
-  it("never cancels for a low noise that goes on while the speaker is silent", async () => {
+  it("restores playback after a low noise that goes on while the speaker is silent", async () => {
     using call = await talk();
     call.say("assistant", "The build runs in three");
     await call.mic(0.16, 6_000);
-    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+    await call.mic(0, 1_600);
+    expect(call.muted()).toBe(false);
+    expect(call.peer.sendRealtimeEvent).not.toHaveBeenCalled();
   });
 
   it.each<readonly [string, (call: Awaited<ReturnType<typeof talk>>) => void]>([
@@ -420,43 +416,13 @@ describe("barge-in", () => {
     receive({ type: "response.output_audio.delta", response_id: "one" });
     expect(onReply).toHaveBeenCalledOnce();
     // The first event of a reply can be any of them.
-    receive({ type: "output_audio_buffer.started", response_id: "two" });
-    receive({ type: "response.done", response: { id: "two" } });
+    receive({ type: "response.private_text.delta", response_id: "fake" });
+    expect(onReply).toHaveBeenCalledOnce();
+    receive({ type: "output_audio.playback.started", response_id: "two" });
+    receive({ type: "response.started", response: { id: "two" } });
+    receive({ type: "response.completed", response: { id: "two" } });
+    receive({ type: "output_audio.playback.stopped", response_id: "two" });
     expect(onReply).toHaveBeenCalledTimes(2);
-  });
-
-  it("gives up only a cancel that the provider does not know", () => {
-    const types = (cancel: LiveVoiceReplyCancel) =>
-      cancel.frames().map((frame) => (JSON.parse(frame) as { type: string }).type);
-    const both = ["response.cancel", "output_audio_buffer.clear"];
-    const cancel = new LiveVoiceReplyCancel();
-    const ids = cancel
-      .frames()
-      .map((frame) => (JSON.parse(frame) as { event_id: string }).event_id);
-    expect(new Set(ids).size).toBe(2);
-    const error = (details: Record<string, unknown>) =>
-      cancel.hear({ type: "error", event_id: "server-side", error: details });
-    // The reply had just ended, so there was nothing to cancel. The next one can need it.
-    error({ code: "response_cancel_not_active", event_id: ids[0] });
-    error({ code: "response_cancel_not_active" });
-    error({ code: "invalid_value", param: "session.voice", event_id: ids[0] });
-    // Another event of the client was unknown.
-    error({ code: "unknown_event", event_id: "delegation-1" });
-    expect(types(cancel)).toEqual(both);
-    error({ code: "unknown_event", event_id: ids[1] });
-    expect(types(cancel)).toEqual(["response.cancel"]);
-    // Without an id, only an error that names an event is about it.
-    error({ code: "unknown_event" });
-    error({
-      code: "invalid_value",
-      param: "type",
-      message: "Invalid value: 'response.stop'. Supported values are: 'response.cancel'.",
-    });
-    error({ message: "Something about response.cancel went wrong." });
-    expect(types(cancel)).toEqual(["response.cancel"]);
-    error({ message: "Unknown event type: response.cancel." });
-    expect(types(cancel)).toEqual([]);
-    expect(types(new LiveVoiceReplyCancel())).toEqual(both);
   });
 
   it("does not take the late words of a question for an interruption of its answer", async () => {
@@ -536,13 +502,23 @@ describe("barge-in", () => {
     receive({ type: "response.audio.delta", delta: "secret" });
     receive({ type: "response.audio.delta", delta: "secret" });
     receive({ item: { type: "secret.path" }, type: "response.audio.delta" });
-    receive({ item: { type: "secret.path" } });
-    receive({ type: "secret.path" });
+    receive({ type: "input_audio.paused", text: "secret" });
+    receive({ type: "delegation.created", item: { text: "secret" } });
+    receive({ type: "session.private_text" });
+    receive({ type: "response.private_text.delta" });
     readLiveVoiceMediaEvent('{"type":"secret.path"', events, {});
     await registry.stop(request(environmentB, threadB));
     expect(reportTiming).toHaveBeenCalledExactlyOnceWith(environmentB, {
       attemptId: "attempt-2",
-      media: { events: { "response.audio.delta": 3, unknown: 3 }, bargeIns: 0 },
+      media: {
+        events: {
+          "response.audio.delta": 3,
+          "input_audio.paused": 1,
+          "delegation.created": 1,
+          unknown: 3,
+        },
+        bargeIns: 0,
+      },
     });
   });
 });
@@ -557,7 +533,7 @@ it("follows the provider's own speech events, once they last", async () => {
   receive("input_audio_buffer.speech_stopped");
   await vi.advanceTimersByTimeAsync(500);
   expect(call.muted()).toBe(false);
-  receive("input_audio_buffer.speech_started");
+  receive("input_audio.speech_started");
   await vi.advanceTimersByTimeAsync(200);
   expect(call.muted()).toBe(true);
 });

@@ -1,5 +1,4 @@
 import {
-  LiveVoiceReplyCancel,
   readLiveVoiceMediaEvent,
   type LiveVoiceMediaState,
   type LiveVoicePeerEvents,
@@ -132,7 +131,6 @@ export function createLiveVoicePeer(
   let playbackMuted = false;
   let connected = false;
   let chime: ConnectedChime | undefined;
-  const cancel = new LiveVoiceReplyCancel();
   let reconnectTimer: number | undefined;
 
   const flush = () => {
@@ -163,8 +161,7 @@ export function createLiveVoicePeer(
   const media: LiveVoiceMediaState = {};
   const onMessage = (event: MessageEvent<unknown>) => {
     if (typeof event.data !== "string") return;
-    const frame = readLiveVoiceMediaEvent(event.data, events, media);
-    if (frame !== undefined) cancel.hear(frame);
+    readLiveVoiceMediaEvent(event.data, events, media);
   };
   const listen = () => {
     channel.addEventListener("open", flush);
@@ -231,15 +228,6 @@ export function createLiveVoicePeer(
     sendRealtimeEvent: (message: string) => {
       pending.push(message);
       flush();
-    },
-    cancelReply: () => {
-      // Sent later, it would cut off the next reply.
-      if (channel.readyState !== "open") return;
-      try {
-        for (const frame of cancel.frames()) channel.send(frame);
-      } catch {
-        // The channel closed just now, and the speaker is silent anyway.
-      }
     },
     setPlaybackMuted: (muted: boolean) => {
       playbackMuted = muted;

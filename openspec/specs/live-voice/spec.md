@@ -543,28 +543,19 @@ call.
 - **WHEN** Android suspends the app's JavaScript while the speaker is silent
 - **THEN** the speaker is on again within a few seconds
 
-### Requirement: asking the provider to stop
+### Requirement: local-only barge-in for Codex v3
 
-A client MAY also ask the provider over the data channel to cancel the interrupted reply, once it is sure
-of the interruption, since a canceled reply cannot be brought back. That MUST NOT be needed for the
-silence, MUST NOT be sent later than that, and MUST NOT end or disturb the call. Each such event MUST have
-an id. A client MUST stop sending one only when an error says that the provider does not know that very
-event, by its id or its name.
+Barge-in on Codex v3 MUST use the local speaker mute at 0% playback. Clients MUST NOT send
+`response.cancel` or `output_audio_buffer.clear` over the WebRTC data channel. Codex v3 rejects both
+event types and closes the call on `response.cancel`. Clients MUST keep reading incoming lifecycle
+events. Web and desktop MUST report media diagnostics using only known event names and counts.
 
-#### Scenario: the provider knows no such event
+#### Scenario: the user interrupts a Codex v3 reply
 
-- **WHEN** the provider answers the cancel with an error about an unknown event
-- **THEN** the interrupted reply is silent all the same and the client does not send that event again
-
-#### Scenario: the reply had just ended
-
-- **WHEN** the provider answers that no reply was active
-- **THEN** the client asks again at the next interruption
-
-#### Scenario: the user says okay
-
-- **WHEN** the user says "okay" loud enough to silence the speaker, also when it arrives as "O" and "kay"
-- **THEN** the provider is not asked to stop
+- **WHEN** the user interrupts a reply on a Codex v3 call
+- **THEN** the client mutes the local speaker and keeps the microphone on
+- **AND** the client sends neither cancellation nor buffer-clear frames
+- **AND** the speaker comes back when the next reply begins
 
 ### Requirement: connected chime
 

@@ -148,10 +148,12 @@ const LiveVoiceTimingMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximu
 
 const LiveVoiceCount = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_000_000 }));
 
-/** Every event a realtime session is documented to send. */
+/** Known incoming event names for Realtime and Codex v3 calls. */
 const LIVE_VOICE_EVENT_TYPES: ReadonlySet<unknown> = new Set([
   "error",
+  "session.closed",
   "session.created",
+  "session.started",
   "session.updated",
   "conversation.created",
   ...["added", "created", "deleted", "done", "retrieved", "truncated"].map(
@@ -163,8 +165,23 @@ const LIVE_VOICE_EVENT_TYPES: ReadonlySet<unknown> = new Set([
   ...["cleared", "committed", "speech_started", "speech_stopped", "timeout_triggered"].map(
     (name) => `input_audio_buffer.${name}`,
   ),
+  "input_audio.paused",
+  "input_audio.resumed",
+  "input_audio.speech_started",
+  "input_audio.speech_stopped",
   ...["cleared", "started", "stopped"].map((name) => `output_audio_buffer.${name}`),
+  "output_audio.playback.started",
+  "output_audio.playback.stopped",
+  "output_audio.delta",
+  "input_transcript.added",
+  "output_transcript.added",
+  "turn.done",
+  "delegation.created",
+  "conversation.handoff.requested",
   "response.created",
+  "response.started",
+  "response.cancelled",
+  "response.completed",
   "response.done",
   "response.output_item.added",
   "response.output_item.done",

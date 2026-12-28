@@ -1658,7 +1658,16 @@ it.effect("logs a voice that loops, and what the client counted, without a word 
     yield* service
       .reportTiming({
         attemptId,
-        media: { events: { "session.created": 1, "secret.path": 2, unknown: 3 }, bargeIns: 2 },
+        media: {
+          events: {
+            "session.started": 1,
+            "output_audio.playback.started": 2,
+            "delegation.created": 1,
+            "response.secret.delta": 2,
+            unknown: 3,
+          },
+          bargeIns: 2,
+        },
       })
       .pipe(Effect.provide(logging));
     yield* service.stop(attempt).pipe(Effect.provide(logging));
@@ -1667,7 +1676,16 @@ it.effect("logs a voice that loops, and what the client counted, without a word 
     assert.deepInclude(find("live_voice.speech.anomaly")[0], { kind: "loop", attemptId });
     assert.deepInclude(find("live_voice.call.speech")[0], { loops: 1, turns: 1, dropped: false });
     assert.deepEqual(find("live_voice.media.diagnostics"), [
-      { attemptId, events: { "session.created": 1, unknown: 5 }, bargeIns: 2 },
+      {
+        attemptId,
+        events: {
+          "session.started": 1,
+          "output_audio.playback.started": 2,
+          "delegation.created": 1,
+          unknown: 5,
+        },
+        bargeIns: 2,
+      },
     ]);
     assert.notMatch(JSON.stringify(logged), /secret| uh/);
   }).pipe(Effect.scoped),

@@ -76,7 +76,6 @@ interface NativeLiveVoice {
   setReady(id: string): Promise<void>;
   getMicrophoneLevel?(id: string): Promise<number>;
   getPlaybackLevel?(id: string): Promise<number | null>;
-  cancelReply?(id: string): Promise<void>;
   setPlaybackMuted?(id: string, muted: boolean): Promise<void>;
   setHeld(id: string, held: boolean): Promise<boolean>;
   stop(id: string): Promise<void>;
@@ -220,9 +219,6 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
           void module.sendRealtimeEvent(id, message).catch(() => {});
         },
         readPlaybackLevel: async () => (await module.getPlaybackLevel?.(id)) ?? null,
-        cancelReply: () => {
-          void module.cancelReply?.(id).catch(() => {});
-        },
         setPlaybackMuted: (muted) => {
           clearInterval(renewal);
           renewal = muted ? setInterval(() => mute(true), MUTE_RENEWAL_MS) : undefined;

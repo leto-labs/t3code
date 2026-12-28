@@ -253,54 +253,6 @@ const isRecord = (value: unknown): value is Frame => typeof value === "object" &
 const text = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;
 
-/** What a session answers that does not know an event. Any other refusal is about that moment. */
-const UNKNOWN_EVENT_CODES: ReadonlySet<unknown> = new Set([
-  "invalid_event_type",
-  "unknown_event",
-  "unknown_event_type",
-  "unsupported_event",
-  "unsupported_event_type",
-]);
-const CANCEL_EVENTS = ["response.cancel", "output_audio_buffer.clear"] as const;
-
-/** Whether an error says that the session does not know some event. */
-const isUnknownEvent = ({ code, message, param }: Frame): boolean =>
-  UNKNOWN_EVENT_CODES.has(code) ||
-  (code === "invalid_value" && param === "type") ||
-  (code == null && /unknown|unsupported|unrecogni[sz]ed/iu.test(text(message) ?? ""));
-
-/** Which events an error is about by its own words, and not the ones it lists as supported. */
-const eventsNamedIn = ({ message, param }: Frame): ReadonlyArray<string> =>
-  `${text(param) ?? ""} ${(text(message) ?? "").split(/supported (?:values|events|types)/iu, 1)[0]}`.match(
-    /[a-z_]+(?:\.[a-z_]+)+/gu,
-  ) ?? [];
-
-/** The frames that ask a realtime session to stop its reply, as long as it knows them. */
-export class LiveVoiceReplyCancel {
-  private readonly refused = new Set<number>();
-  private attempts = 0;
-
-  frames(): ReadonlyArray<string> {
-    this.attempts += 1;
-    return CANCEL_EVENTS.flatMap((type, index) =>
-      this.refused.has(index)
-        ? []
-        : [JSON.stringify({ type, event_id: `t3-cancel-${this.attempts}-${index}` })],
-    );
-  }
-
-  /** Learns from an error. That there was no reply left to cancel says nothing about the next. */
-  hear(frame: Frame): void {
-    if (frame.type !== "error" || !isRecord(frame.error)) return;
-    if (!isUnknownEvent(frame.error)) return;
-    const about = text(frame.error.event_id);
-    const named = about === undefined ? eventsNamedIn(frame.error) : [];
-    const index = /^t3-cancel-\d+-(\d)$/u.exec(about ?? "")?.[1];
-    for (const [at, type] of CANCEL_EVENTS.entries())
-      if (String(at) === index || named.includes(type)) this.refused.add(at);
-  }
-}
-
 /** What the data channel has told of the call so far. */
 export interface LiveVoiceMediaState {
   latestItem?: string | undefined;
@@ -308,7 +260,8 @@ export interface LiveVoiceMediaState {
 }
 
 /** Events that begin or carry a reply, any of which can be the first to name it. */
-const REPLY_EVENT = /^(?:response\.(?:created|.+\.delta)|output_audio_buffer\.started)$/u;
+const REPLY_START = new Set(["response.created", "response.started"]);
+const REPLY_EVENT = /^(?:response\..+\.delta|output_audio(?:_buffer|\.playback)\.started)$/u;
 const LONGEST_FRAME = 256 * 1024;
 
 const parseFrame = (message: string): Frame | undefined => {
@@ -321,34 +274,33 @@ const parseFrame = (message: string): Frame | undefined => {
   }
 };
 
-/**
- * Local media events arrive directly from WebRTC, without a trip through the T3 server. Returns the
- * frame, for what else its peer has to know.
- */
+/** Local media events arrive directly from WebRTC, without a trip through the T3 server. */
 export function readLiveVoiceMediaEvent(
   message: string,
   events: LiveVoicePeerEvents,
   state: LiveVoiceMediaState,
-): Frame | undefined {
+): void {
   const frame = parseFrame(message);
-  events.onMediaEvent?.(liveVoiceEventName(frame?.type));
-  if (frame === undefined) return undefined;
-  const type = text(frame.type) ?? "";
+  const type = liveVoiceEventName(frame?.type);
+  events.onMediaEvent?.(type);
+  if (frame === undefined) return;
   const item = text(frame.item_id);
-  if (type === "input_audio_buffer.speech_started") {
+  if (type === "input_audio_buffer.speech_started" || type === "input_audio.speech_started") {
     state.latestItem = item;
     events.onSpeech?.("started");
-  } else if (type === "input_audio_buffer.speech_stopped") {
+  } else if (
+    type === "input_audio_buffer.speech_stopped" ||
+    type === "input_audio.speech_stopped"
+  ) {
     if (!item || !state.latestItem || item === state.latestItem) events.onSpeech?.("stopped");
-  } else if (REPLY_EVENT.test(type)) {
+  } else if (REPLY_START.has(type) || REPLY_EVENT.test(type)) {
     const response =
       text(frame.response_id) ?? (isRecord(frame.response) ? text(frame.response.id) : undefined);
-    if (response === undefined ? type === "response.created" : response !== state.latestResponse) {
+    if (response === undefined ? REPLY_START.has(type) : response !== state.latestResponse) {
       state.latestResponse = response;
       events.onReply?.();
     }
   }
-  return frame;
 }
 
 export interface LiveVoicePlatform<Stream> {
@@ -449,8 +401,8 @@ interface Voice {
 }
 
 /**
- * A voice alone silences the speaker at once, but can turn out to say only "okay", or to be the
- * call's own. So the provider is asked to stop only once it is `confirmed`, which it cannot undo.
+ * A voice alone silences the speaker at once. If it turns out to be only "okay" or the call's
+ * own echo, the speaker can come back before the next reply.
  */
 interface BargeIn {
   /** The call's `replies` then. With any other count, that reply is over. */
@@ -690,7 +642,6 @@ export function createLiveVoiceRegistry<Stream>(
     }
     if (!confirmed || entry.bargeIn.confirmed) return;
     entry.bargeIn.confirmed = true;
-    entry.call.cancelReply();
     entry.telemetry?.bargeIn();
   };
 

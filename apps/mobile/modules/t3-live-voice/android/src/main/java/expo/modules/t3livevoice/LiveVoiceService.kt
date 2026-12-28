@@ -91,8 +91,6 @@ class LiveVoiceService : Service() {
 
   internal fun send(message: String) = peer?.send(message)
 
-  internal fun cancelReply() = peer?.cancelReply()
-
   internal fun setPlaybackMuted(muted: Boolean) = peer?.setPlaybackMuted(muted)
 
   internal fun getMicrophoneLevel(promise: Promise) {
