@@ -42,12 +42,12 @@ class T3LiveVoiceModule : Module() {
       LiveVoiceService.call(id)?.send(message)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("setPlaybackDuck") { id: String, ducked: Boolean ->
-      LiveVoiceService.call(id)?.setPlaybackDuck(ducked)
+    AsyncFunction("cancelReply") { id: String ->
+      LiveVoiceService.call(id)?.cancelReply()
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("setPlaybackPaused") { id: String, paused: Boolean ->
-      LiveVoiceService.call(id)?.setPlaybackPaused(paused)
+    AsyncFunction("setPlaybackMuted") { id: String, muted: Boolean ->
+      LiveVoiceService.call(id)?.setPlaybackMuted(muted)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("getMicrophoneLevel") { id: String, promise: Promise ->

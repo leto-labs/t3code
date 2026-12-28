@@ -10,16 +10,23 @@ const SAMPLE_WINDOW_MS = 5_000;
 const SPEECH_WINDOW_MS = 10_000;
 const QUIET_MS = 200;
 const SPEECH_LEVEL = 0.09;
-const PLAYBACK_LEVEL = 0.012;
+/** Anything the speaker plays that someone could hear. */
+export const PLAYBACK_LEVEL = 0.012;
 const MAX_HANDOFFS = 128;
+/** Enough for a burst of changes, of which the app may paint only the last. */
 const MAX_PAINTS = 16;
+/** Often enough to have the numbers of a call whose client vanishes. */
+const MEDIA_REPORT_MS = 60_000;
 
 interface HandoffTiming {
   readonly noticedAt: number;
   microphoneReady: boolean;
   done?: true;
-  stagePaint?: string;
+  /** Stage changes nobody has seen painted yet, until the first one is. */
+  readonly stagePaints: Set<string>;
   stageReported?: true;
+  /** The last move it told of. */
+  switchedTo?: ThreadId;
 }
 
 /** Each thread's Stage counts its own revisions, and a call can move between threads. */
@@ -28,6 +35,16 @@ const paintKey = (threadId: ThreadId, revision: number) => `${threadId}:${revisi
 export class LiveVoiceClientTelemetry {
   private readonly handoffs = new Map<string, HandoffTiming>();
   private readonly paints = new Map<string, number>();
+  /**
+   * The last move of the call, until its thread is on screen and the handoff that made it is known.
+   * The server tells of a move before it says which handoff made it, so no claim is for a later one.
+   */
+  private move:
+    | { readonly to: ThreadId; readonly at: number; shownAt?: number; handoffId?: string }
+    | undefined;
+  private readonly mediaEvents = new Map<string, number>();
+  private bargeIns = 0;
+  private mediaReportedAt: number | undefined;
   private speechStoppedAt: number | undefined;
   private quietSince: number | undefined;
   private speaking = false;
@@ -94,7 +111,7 @@ export class LiveVoiceClientTelemetry {
     if (!handoff) {
       // A reconnect snapshot can contain results that were spoken long ago.
       if (done) return;
-      handoff = { noticedAt: now, microphoneReady };
+      handoff = { noticedAt: now, microphoneReady, stagePaints: new Set() };
       if (this.handoffs.size === MAX_HANDOFFS)
         this.handoffs.delete(this.handoffs.keys().next().value!);
       this.handoffs.set(handoffId, handoff);
@@ -116,8 +133,18 @@ export class LiveVoiceClientTelemetry {
       }
     }
     if (stageRevision !== undefined && stageThreadId !== undefined) {
-      handoff.stagePaint = paintKey(stageThreadId, stageRevision);
-      this.reportStagePaint(handoffId, handoff);
+      if (!handoff.stageReported) {
+        const { stagePaints } = handoff;
+        if (stagePaints.size === MAX_PAINTS) stagePaints.delete(stagePaints.values().next().value!);
+        stagePaints.add(paintKey(stageThreadId, stageRevision));
+        this.reportStagePaint(handoffId, handoff);
+      }
+    }
+    // Every later update repeats it, which is no second move.
+    if (timing.switchedThreadId !== undefined && handoff.switchedTo !== timing.switchedThreadId) {
+      handoff.switchedTo = timing.switchedThreadId;
+      if (this.move?.to === timing.switchedThreadId) this.move.handoffId = handoffId;
+      this.reportSwitch();
     }
     if (handoff.done) return;
     handoff.microphoneReady &&= microphoneReady;
@@ -138,21 +165,67 @@ export class LiveVoiceClientTelemetry {
     if (this.paints.size === MAX_PAINTS) this.paints.delete(this.paints.keys().next().value!);
     this.paints.set(paint, this.now());
     for (const [handoffId, handoff] of this.handoffs) {
-      if (handoff.stagePaint === paint) this.reportStagePaint(handoffId, handoff);
+      if (handoff.stagePaints.has(paint)) this.reportStagePaint(handoffId, handoff);
     }
   }
 
+  /** The call has moved, and the app begins to show its new thread. */
+  switched(to: ThreadId): void {
+    this.move = { to, at: this.now() };
+  }
+
+  threadShown(threadId: ThreadId): void {
+    if (this.move?.to !== threadId || this.move.shownAt !== undefined) return;
+    this.move.shownAt = this.now();
+    this.reportSwitch();
+  }
+
+  bargeIn(): void {
+    this.bargeIns += 1;
+  }
+
+  /** Counts what arrives on the data channel, by `liveVoiceEventName`. */
+  mediaEvent(type: string): void {
+    this.mediaEvents.set(type, (this.mediaEvents.get(type) ?? 0) + 1);
+    this.mediaReportedAt ??= this.now();
+    if (this.now() - this.mediaReportedAt >= MEDIA_REPORT_MS) this.reportMedia();
+  }
+
+  private reportMedia(): void {
+    this.mediaReportedAt = this.now();
+    if (this.mediaEvents.size === 0 && this.bargeIns === 0) return;
+    this.report({
+      media: { events: Object.fromEntries(this.mediaEvents), bargeIns: this.bargeIns },
+    });
+  }
+
+  private reportSwitch(): void {
+    const { move } = this;
+    if (move?.shownAt === undefined || move.handoffId === undefined) return;
+    this.move = undefined;
+    this.report({
+      handoffId: move.handoffId,
+      threadSwitchUiReadyMs: Math.round(move.shownAt - move.at),
+    });
+  }
+
   close(): void {
+    this.reportMedia();
     this.stopPlaybackWatch?.();
     this.handoffs.clear();
     this.paints.clear();
   }
 
   private reportStagePaint(handoffId: string, handoff: HandoffTiming): void {
-    if (handoff.stageReported || handoff.stagePaint === undefined) return;
-    const paintedAt = this.paints.get(handoff.stagePaint);
-    if (paintedAt === undefined || paintedAt < handoff.noticedAt) return;
+    if (handoff.stageReported) return;
+    let paintedAt: number | undefined;
+    for (const paint of handoff.stagePaints) {
+      const at = this.paints.get(paint);
+      if (at !== undefined && at >= handoff.noticedAt) paintedAt = Math.min(paintedAt ?? at, at);
+    }
+    if (paintedAt === undefined) return;
     handoff.stageReported = true;
+    handoff.stagePaints.clear();
     this.report({ handoffId, stagePaintMs: Math.round(paintedAt - handoff.noticedAt) });
   }
 

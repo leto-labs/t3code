@@ -33,7 +33,9 @@ const SwitchThreadTool = Tool.make("t3_live_voice_switch_thread", {
   parameters: Schema.Struct({
     threadId: Schema.optional(ThreadId),
     query: LiveVoiceSwitchThreadInput.fields.query.pipe(
-      Schema.annotateEncoded({ description: "The thread or project as the user named it." }),
+      Schema.annotateEncoded({
+        description: 'The thread or project as the user named it, or "the previous thread".',
+      }),
     ),
   }),
   success: LiveVoiceSwitchThreadResult,

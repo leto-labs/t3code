@@ -26,7 +26,11 @@ import { useEnvironmentQuery } from "../../state/query";
 import { SourceFileSurface } from "../files/SourceFileSurface";
 import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
 import { prepareSourceFileDocument } from "../files/source-file-document";
-import { liveVoiceBlocksDictation, reportMobileLiveVoiceStagePaint } from "../live-voice/liveVoice";
+import {
+  liveVoiceBlocksDictation,
+  reportMobileLiveVoiceStagePaint,
+  reportMobileLiveVoiceThreadShown,
+} from "../live-voice/liveVoice";
 import { StageReview } from "../review/ReviewSheet";
 import { HtmlRenderWebView } from "./HtmlRenderWebView";
 import { StageDiagram } from "./StageDiagram";
@@ -200,6 +204,17 @@ export function ThreadStage({
     });
     return () => cancelAnimationFrame(frame);
   }, [environmentId, focusedThread, stageRevision, threadId]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure the frame that first shows the thread a call has moved to
+  useEffect(() => {
+    if (!focusedThread || !liveVoiceBlocksDictation()) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        if (AppState.currentState === "active")
+          reportMobileLiveVoiceThreadShown({ environmentId, threadId });
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [environmentId, focusedThread, threadId]);
   if (!focusedThread || !view || view.snapshot.panes.length === 0) return null;
   const { snapshot, open } = view;
   const items = snapshot.panes.flatMap((pane) => pane.items);

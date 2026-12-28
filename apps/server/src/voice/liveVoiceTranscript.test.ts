@@ -5,10 +5,14 @@ import { LiveVoiceTranscript, type LiveVoiceRow } from "./liveVoiceTranscript.ts
 
 type Line =
   | readonly [seconds: number, role: "user" | "assistant", text: string]
-  /** The user's words, and later the transcript that Codex finishes them with. */
-  | readonly [seconds: number, "user begins" | "user ends", text: string]
+  /** Someone's words, and later the transcript that Codex finishes them with. */
+  | readonly [
+      seconds: number,
+      "user begins" | "user ends" | "assistant begins" | "assistant ends",
+      text: string,
+    ]
   /** What Codex asks for, and what the thread should be asked instead. */
-  | readonly [seconds: number, "handoff", input: string, request: string | "repeat"]
+  | readonly [seconds: number, "handoff", input: string, request: string | "repeat" | "noise"]
   | readonly [seconds: number, "answer", text: string];
 
 /** Plays a call the way Codex 0.180 reports it and returns the rows it leaves, oldest first. */
@@ -24,11 +28,13 @@ const play = (lines: ReadonlyArray<Line>): ReadonlyArray<string> => {
     if (line[1] === "answer") transcript.willReadBack(line[2], at);
     else if (line[1] === "handoff") {
       const request = transcript.request(line[2], at);
-      expect(request.type === "repeat" ? request.type : request.text).toBe(line[3]);
+      expect(request.type === "request" ? request.text : request.type).toBe(line[3]);
       if (request.type === "request")
         rows.set(request.messageId ?? `handoff at ${at}`, `request: ${request.text}`);
-    } else if (line[1] === "user begins") save(transcript.hear("user", line[2], at));
-    else if (line[1] === "user ends") save(transcript.finish("user", line[2], at));
+    } else if (line[1] === "user begins" || line[1] === "assistant begins")
+      save(transcript.hear(line[1] === "user begins" ? "user" : "assistant", line[2], at));
+    else if (line[1] === "user ends" || line[1] === "assistant ends")
+      save(transcript.finish(line[1] === "user ends" ? "user" : "assistant", line[2], at));
     else {
       // A turn's words arrive before Codex calls it done, over about a third of a second each.
       const start = at - line[2].split(" ").length * 300;
@@ -39,6 +45,14 @@ const play = (lines: ReadonlyArray<Line>): ReadonlyArray<string> => {
   transcript.end((lines.at(-1)?.[0] ?? 0) * 1_000).forEach(save);
   return Array.from(rows.values());
 };
+
+const at = (time: string) => {
+  const [hours = 0, minutes = 0, seconds = 0] = time.split(":").map(Number);
+  return hours * 3_600 + minutes * 60 + seconds;
+};
+const REDRAW =
+  "Okay, that's much cleaner. Okay. I want to see editing this and moving things around very quickly";
+const SHARED = "Okay, and do we have a shared type for like the core shared, uh, fields";
 
 const REQUEST = "Okay, two issues. You should send an agent to the codebase to find the button";
 
@@ -326,8 +340,287 @@ describe("LiveVoiceTranscript", () => {
       ],
       ["assistant: Good question, let me separate the voice model from the image handling."],
     ],
+    // From here on, the user's words and what Codex handed over are from one recorded call.
+    [
+      "asks only for what a request adds to the one before it",
+      [
+        [at("9:26:10.5"), "user begins", ` ${REDRAW}`],
+        [at("9:26:11.123"), "handoff", REDRAW, REDRAW],
+        [at("9:26:14.2"), "user begins", " .I want to see how quickly things can move"],
+        [
+          at("9:26:14.621"),
+          "handoff",
+          `${REDRAW} .I want to see how quickly things can move`,
+          "I want to see how quickly things can move",
+        ],
+        [at("9:26:15.266"), "user ends", ` ${REDRAW} .I want to see how quickly things can move`],
+      ],
+      [`request: ${REDRAW}`, "request: I want to see how quickly things can move"],
+    ],
+    [
+      "asks only for what is new each time a request grows",
+      [
+        [at("9:59:45.5"), "user begins", ` ${SHARED}`],
+        [at("9:59:46.054"), "handoff", SHARED, SHARED],
+        [at("9:59:50.2"), "user begins", " somewhere in the code base"],
+        [
+          at("9:59:50.66"),
+          "handoff",
+          `${SHARED} somewhere in the code base`,
+          "somewhere in the code base",
+        ],
+        [at("9:59:52"), "handoff", `${SHARED} somewhere in the code base`, "repeat"],
+        [at("9:59:57.57"), "user ends", ` ${SHARED} somewhere in the code base`],
+      ],
+      [`request: ${SHARED}`, "request: somewhere in the code base"],
+    ],
+    [
+      "hands over what the user has just asked in place of a click",
+      [
+        [at("9:55:47.483"), "user", " Uh"],
+        [at("9:55:52"), "user", " Pull that up"],
+        [at("9:55:56"), "assistant", " The two mappings differ in where they keep the names."],
+        [at("9:56:05"), "user", " Pull that up the pane"],
+        [at("9:56:09"), "assistant", " One keeps them in the lake."],
+        [at("9:56:18.5"), "user begins", " [click"],
+        [at("9:56:18.905"), "handoff", "[click", "Pull that up the pane"],
+        [at("9:56:24.151"), "user ends", " [click"],
+      ],
+      [
+        "user: Uh Pull that up",
+        "assistant: The two mappings differ in where they keep the names.",
+        "request: Pull that up the pane",
+        "assistant: One keeps them in the lake.",
+      ],
+    ],
+    [
+      "hands over nothing for a click that follows no request",
+      [
+        [10, "user", " Pull that up"],
+        [10.1, "handoff", "Pull that up", "Pull that up"],
+        [21, "user", " Uh"],
+        [22, "handoff", "[click", "noise"],
+        [60, "user", " Check the logs"],
+        [85, "handoff", "[grunt", "noise"],
+      ],
+      ["request: Pull that up", "user: Uh", "user: Check the logs"],
+    ],
+    [
+      "never joins two answers across a request, also when the first one breaks off",
+      [
+        [
+          at("9:54:55"),
+          "assistant begins",
+          " Yes. Lake name maps headers. For example, local timestamp becomes available",
+        ],
+        [
+          at("9:55:02.683"),
+          "assistant ends",
+          " Yes. Lake name maps headers. For example, local timestamp becomes available",
+        ],
+        [at("9:55:03"), "assistant begins", " nanoseconds, and amount becomes quantity. It"],
+        [
+          at("9:55:06"),
+          "user begins",
+          " So can you pull up how we do this for like Datab ento, for example",
+        ],
+        [
+          at("9:55:07.181"),
+          "user ends",
+          " So can you pull up how we do this for like Datab ento, for example",
+        ],
+        [
+          at("9:55:07.901"),
+          "handoff",
+          "So can you pull up how we do this for like Databento, for example",
+          "So can you pull up how we do this for like Datab ento, for example",
+        ],
+        [at("9:55:09"), "assistant begins", "\n\n"],
+        [at("9:55:09.101"), "assistant ends", " nanoseconds, and amount becomes quantity. It\n\n"],
+        [at("9:55:10"), "assistant begins", " I’ll pull up the Databento path"],
+        [
+          at("9:55:27.482"),
+          "assistant ends",
+          " I’ll pull up the Databento path and compare its normalization with Tardis.",
+        ],
+      ],
+      [
+        "assistant: Yes. Lake name maps headers. For example, local timestamp becomes available nanoseconds, and amount becomes quantity. It",
+        "request: So can you pull up how we do this for like Datab ento, for example",
+        "assistant: I’ll pull up the Databento path and compare its normalization with Tardis.",
+      ],
+    ],
+    [
+      "keeps a request whole when Codex names its end once more after the answer",
+      [
+        [at("10:01:05.8"), "user begins", " Switch threads"],
+        [at("10:01:06.013"), "user ends", " Switch threads"],
+        [at("10:01:08.257"), "handoff", "threads", "Switch threads"],
+        [at("10:01:17.841"), "handoff", "threads", "repeat"],
+      ],
+      ["request: Switch threads"],
+    ],
+    [
+      "asks for what follows a request that was only punctuation",
+      [
+        [0.1, "user", " Run the build"],
+        [0.101, "handoff", "...", "Run the build"],
+        [0.2, "handoff", "Explain this", "Explain this"],
+      ],
+      ["request: Run the build", "request: Explain this"],
+    ],
+    [
+      "never takes a click for something older than the last request",
+      [
+        [10, "user", " Delete the branch."],
+        [11, "handoff", "Delete that branch", "Delete that branch"],
+        [13, "handoff", "[click", "noise"],
+      ],
+      ["user: Delete the branch.", "request: Delete that branch"],
+    ],
+    [
+      "never takes a click for what the user has taken back",
+      [
+        [10, "user", " Run the build"],
+        [12, "assistant", " Shall I use the release profile?"],
+        [14, "user", " Never mind."],
+        [15, "handoff", "[click", "noise"],
+        [30, "user", " Run the build"],
+        [31, "user", " no, forget it"],
+        [32, "handoff", "[click", "noise"],
+        [50, "user", " Run the build, actually never mind"],
+        [51, "handoff", "...", "noise"],
+        [70, "user", " Don't stop the build"],
+        [71, "handoff", "[click", "Don't stop the build"],
+      ],
+      [
+        "user: Run the build",
+        "assistant: Shall I use the release profile?",
+        "user: Never mind.",
+        "user: Run the build no, forget it",
+        "user: Run the build, actually never mind",
+        "request: Don't stop the build",
+      ],
+    ],
+    [
+      "never takes a click for older words that Codex has not finished, or finishes later",
+      [
+        [10, "user begins", " Delete the branch."],
+        [11, "handoff", "Delete that branch", "Delete that branch"],
+        [11.5, "handoff", "[click", "noise"],
+        [12, "user begins", " [click"],
+        [12.5, "handoff", "[click", "noise"],
+        [13, "user ends", " Delete the branch. [click"],
+        [13.5, "handoff", "[click", "noise"],
+      ],
+      ["request: Delete that branch", "user: Delete the branch. [click"],
+    ],
+    [
+      "never takes a click for a sentence that began before the last request",
+      [
+        [10, "user", " Check the logs"],
+        [11, "assistant", " They are long. Which part?"],
+        [13, "user", " Delete the branch"],
+        [13.5, "handoff", "Check the logs", "Check the logs"],
+        [15, "user begins", " and the tag"],
+        [15.5, "handoff", "[click", "noise"],
+        [16, "user ends", " and the tag"],
+        [16.5, "handoff", "[click", "noise"],
+      ],
+      [
+        "request: Check the logs",
+        "assistant: They are long. Which part?",
+        "user: Delete the branch and the tag",
+      ],
+    ],
+    [
+      "takes each click for what was said since the one before it",
+      [
+        [10, "user", " Pull up the logs"],
+        [11, "handoff", "[click", "Pull up the logs"],
+        [12, "handoff", "[click", "noise"],
+        [14, "user", " Run the build"],
+        [15, "handoff", "[click", "Run the build"],
+        [17, "user begins", " Show the diff"],
+        [18, "handoff", "[click", "Show the diff"],
+        [19, "user ends", " Show the diff"],
+        [20, "handoff", "[click", "noise"],
+        [21, "handoff", "click the first tab", "click the first tab"],
+      ],
+      [
+        "request: Pull up the logs",
+        "request: Run the build",
+        "request: Show the diff",
+        "request: click the first tab",
+      ],
+    ],
+    [
+      "takes the same words as a new request when they are said again at once",
+      [
+        [10, "user", " Run tests"],
+        [10.1, "handoff", "Run tests", "Run tests"],
+        [11, "user", " Run tests"],
+        [11.1, "handoff", "Run tests", "Run tests"],
+        [12, "handoff", "Run tests", "repeat"],
+      ],
+      ["request: Run tests", "request: Run tests"],
+    ],
+    [
+      "does not cut a name in two for beginning like the last request",
+      [
+        [10, "handoff", "Run tests", "Run tests"],
+        [12, "handoff", "Run tests.ts", "Run tests.ts"],
+        [14, "handoff", "Run tests.ts, then lint", "then lint"],
+      ],
+      ["request: Run tests", "request: Run tests.ts", "request: then lint"],
+    ],
+    [
+      "keeps an answer apart when the request for it is handed over only during or after it",
+      [
+        [10, "assistant", " The table has nine rows. It"],
+        [11, "assistant begins", " also"],
+        [11.2, "user begins", " Open lib"],
+        [11.4, "assistant ends", " also"],
+        [11.6, "user ends", " Open lib"],
+        [12, "assistant", " I’ll open the library."],
+        [12.5, "handoff", "Open lib", "Open lib"],
+        [14, "assistant begins", " Then"],
+        [14.2, "assistant ends", " Then"],
+        [15, "assistant begins", " Here are the logs."],
+        [15.5, "handoff", "Show logs", "Show logs"],
+        [16, "assistant ends", " Here are the logs."],
+      ],
+      [
+        "assistant: The table has nine rows. It also",
+        "request: Open lib",
+        "assistant: I’ll open the library.",
+        "assistant: Then",
+        "request: Show logs",
+        "assistant: Here are the logs.",
+      ],
+    ],
   ])("%s", (_, lines, rows) => {
     expect(play(lines)).toEqual(rows);
+  });
+
+  it("orders a request and an answer by which came first, also when the clock steps back", () => {
+    let said = 0;
+    const transcript = new LiveVoiceTranscript(() => liveVoiceMessageId("call", (said += 1)));
+    transcript.finish("assistant", " The build ran. It", 5_000);
+    expect(transcript.request("Open lib", 4_000)).toMatchObject({ text: "Open lib" });
+    expect(transcript.finish("assistant", " Opening the library.", 4_500)?.text).toBe(
+      "Opening the library.",
+    );
+  });
+
+  it("knows a request again after a move, but asks the new thread for all of a longer one", () => {
+    const transcript = new LiveVoiceTranscript(() => liveVoiceMessageId("call", 1));
+    transcript.request("switch back", 1_000);
+    const { next } = transcript.leave(1_100);
+    expect(next.request("switch back", 1_500)).toEqual({ type: "repeat" });
+    expect(next.request("switch back to stage verification V8", 3_000)).toMatchObject({
+      text: "switch back to stage verification V8",
+    });
   });
 
   it("saves only what a request left out when the user kept talking", () => {
@@ -360,72 +653,6 @@ describe("LiveVoiceTranscript", () => {
       expect(transcript.end(2_000).map(({ text }) => text)).toEqual([`${final} do not deploy`]);
     },
   );
-
-  // Each Stop is one more pause, as in a call.
-  const paused = () => {
-    let [said, pauses] = [0, 0];
-    const transcript = new LiveVoiceTranscript(
-      () => liveVoiceMessageId("call", (said += 1)),
-      () => pauses,
-    );
-    return {
-      transcript,
-      hear: (text: string, at: number) => transcript.hear("user", text, at),
-      finish: (text: string, at: number) => transcript.finish("user", text, at),
-      stop: (at: number) => {
-        transcript.hear("user", "Stop", at - 200);
-        transcript.finish("user", "Stop", at);
-        pauses += 1;
-      },
-    };
-  };
-
-  it.each([
-    ["a finished Stop", true],
-    ["a Stop that is still being said", false],
-  ])("knows that a clipped request was made before %s", (_, finished) => {
-    const { transcript, hear, finish, stop } = paused();
-    hear("Could you run the tests", 1_000);
-    const row = finish("Could you run the tests", 1_500);
-    if (finished) stop(2_200);
-    else hear("Stop", 2_000);
-    expect(transcript.request("Run the tests", 2_500)).toEqual({
-      type: "request",
-      messageId: row?.messageId,
-      text: "Could you run the tests",
-      heardIn: 0,
-    });
-    // An open Stop is newer than that request, so it must still count.
-    if (!finished) finish("Stop", 2_600);
-    expect(transcript.finishedLate).toBe(false);
-  });
-
-  it("does not take a clipped request for one the user has moved on from", () => {
-    const { transcript, hear, finish, stop } = paused();
-    hear("Could you run the tests", 1_000);
-    finish("Could you run the tests", 1_500);
-    stop(2_200);
-    hear("Show my branch", 2_500);
-    finish("Show my branch", 2_800);
-    expect(transcript.request("Run the tests", 3_000)).toMatchObject({
-      messageId: null,
-      heardIn: 1,
-    });
-  });
-
-  it.each([
-    [" ", false],
-    ["... ", false],
-    ["Please", true],
-  ])("tells by words before a request whether a Stop is late, given %j", (before, late) => {
-    const { transcript, hear, finish, stop } = paused();
-    stop(1_000);
-    hear(before, 1_500);
-    expect(transcript.request("What passed?", 1_600)).toMatchObject({ heardIn: 1 });
-    hear(late ? " no" : "Please no", 2_000);
-    finish(`${late ? "" : before}Please no`, 2_300);
-    expect(transcript.finishedLate).toBe(late);
-  });
 
   it("starts the next turn with words that came before Codex finished this one", () => {
     let said = 0;

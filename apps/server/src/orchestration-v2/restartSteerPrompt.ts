@@ -8,6 +8,7 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import * as Effect from "effect/Effect";
 
 import { withLiveVoicePromptNote } from "../voice/liveVoiceContext.ts";
+import * as LiveVoiceHandoffContext from "../voice/LiveVoiceHandoffContext.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -55,10 +56,15 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
-    const promptText = promptMessages
-      .map((part, index) => {
+    const voiceContext = yield* LiveVoiceHandoffContext.LiveVoiceHandoffContext;
+    const promptParts = yield* Effect.forEach(promptMessages, (part) => {
+      const messageId = "type" in part ? part.messageId : part.id;
+      return Effect.map(voiceContext.get(messageId), (unseen) => ({ part, messageId, unseen }));
+    });
+    const promptText = promptParts
+      .map(({ part, messageId, unseen }, index) => {
         const text = withLiveVoicePromptNote(
-          "type" in part ? part.messageId : part.id,
+          messageId,
           withMessageSenderNote(
             part,
             projectComposerContextForProvider({
@@ -66,6 +72,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
               records: part.context?.records ?? [],
             }),
           ),
+          unseen,
         );
         return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"
           ? `User message:\n${text}`

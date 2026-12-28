@@ -7,11 +7,19 @@ import type {
   LiveVoiceHandoffTiming,
   LiveVoiceReportTimingInput,
 } from "@t3tools/contracts/liveVoice";
-import { liveVoicePlaybackCommand, splitLiveVoiceText } from "@t3tools/shared/liveVoiceText";
+import { liveVoiceEventName } from "@t3tools/contracts/liveVoice";
+import {
+  endsSentence,
+  isLiveVoiceBackchannel,
+  isLiveVoiceHum,
+  mayBeLiveVoiceBackchannel,
+  splitLiveVoiceText,
+  startsMidSentence,
+} from "@t3tools/shared/liveVoiceText";
 
 import { toServerClock } from "../clock.ts";
 import { LiveVoiceCall, type LiveVoiceMedia, type LiveVoicePeer } from "./call.ts";
-import { LiveVoiceClientTelemetry } from "./telemetry.ts";
+import { LiveVoiceClientTelemetry, PLAYBACK_LEVEL } from "./telemetry.ts";
 
 interface LiveVoiceHandoff {
   readonly kind: "handoff" | "checkin";
@@ -20,8 +28,6 @@ interface LiveVoiceHandoff {
   readonly deliveredByServer?: boolean | undefined;
   readonly timing?: LiveVoiceHandoffTiming | undefined;
 }
-
-type Playback = NonNullable<Extract<LiveVoiceEvent, { readonly type: "status" }>["playback"]>;
 
 export interface LiveVoicePhrase {
   readonly role: "user" | "assistant";
@@ -38,9 +44,13 @@ export interface LiveVoiceServerCall {
   readonly error?: string;
   /** Closed on its own rather than by someone. */
   readonly dropped?: boolean;
-  readonly playback?: Playback;
-  readonly playbackRevision?: number;
   readonly handoffs: ReadonlyMap<string, LiveVoiceHandoff>;
+  /** How many turns the call has begun to speak. Codex ends one at every interruption. */
+  readonly turns: number;
+  /** How many of them by their words began a reply, rather than went on with an interrupted one. */
+  readonly replies: number;
+  /** Whether its last words left a sentence open. */
+  readonly unfinished: boolean;
   /** Phrases in progress, then the last few finished ones until their rows load. */
   readonly phrases: ReadonlyArray<LiveVoicePhrase>;
 }
@@ -58,6 +68,31 @@ export const EMPTY_LIVE_VOICE_SERVER_STATE: LiveVoiceServerState = {
 };
 
 const KEPT_FINISHED_PHRASES = 4;
+
+const openPhrase = (
+  phrases: ReadonlyArray<LiveVoicePhrase>,
+  role: LiveVoicePhrase["role"],
+): LiveVoicePhrase | undefined =>
+  phrases.find((phrase) => phrase.role === role && phrase.messageId === undefined);
+
+/** Counts what the call begins to say. The sound of listening is none of it. */
+const countTurns = (
+  { phrases, replies, turns, unfinished }: LiveVoiceServerCall,
+  event: Extract<LiveVoiceEvent, { readonly type: "transcript" }>,
+): Pick<LiveVoiceServerCall, "replies" | "turns" | "unfinished"> => {
+  if (event.role !== "assistant") return { replies, turns, unfinished };
+  const open = openPhrase(phrases, "assistant");
+  const before = open?.text ?? "";
+  // A turn can come only once it is complete, and then without its words when the thread has them.
+  const after = event.done ? before || event.text : before + event.text;
+  const begins = isLiveVoiceHum(before) && (!isLiveVoiceHum(after) || (event.done && !open));
+  const continues = after === "" || (unfinished && startsMidSentence(after));
+  return {
+    turns: turns + (begins ? 1 : 0),
+    replies: replies + (begins && !continues ? 1 : 0),
+    unfinished: isLiveVoiceHum(after) ? unfinished : !endsSentence(after),
+  };
+};
 
 function appendPhrase(
   phrases: ReadonlyArray<LiveVoicePhrase>,
@@ -99,10 +134,10 @@ export function reduceLiveVoiceEvent(
               ? {}
               : { providerInstanceId: call.providerInstanceId }),
             handoffs: new Map(call.handoffs.map(({ handoffId, ...rest }) => [handoffId, rest])),
-            ...(call.playback === undefined ? {} : { playback: call.playback }),
-            ...(call.playbackRevision === undefined
-              ? {}
-              : { playbackRevision: call.playbackRevision }),
+            // Goes on from the last count, so a reconnect is never taken for a new reply.
+            turns: state.calls.get(call.threadId)?.turns ?? 0,
+            replies: state.calls.get(call.threadId)?.replies ?? 0,
+            unfinished: state.calls.get(call.threadId)?.unfinished ?? false,
             phrases: [],
           },
         ]),
@@ -123,6 +158,9 @@ export function reduceLiveVoiceEvent(
     callId: event.callId,
     status: "active",
     handoffs: new Map(),
+    turns: 0,
+    replies: 0,
+    unfinished: false,
     phrases: [],
   };
   const next: LiveVoiceServerCall =
@@ -135,15 +173,6 @@ export function reduceLiveVoiceEvent(
             : { providerInstanceId: event.providerInstanceId }),
           ...(event.error === undefined ? {} : { error: event.error }),
           ...(event.dropped === undefined ? {} : { dropped: event.dropped }),
-          ...(event.playback !== undefined &&
-          (event.playbackRevision ?? 0) >= (base.playbackRevision ?? 0)
-            ? {
-                playback: event.playback,
-                ...(event.playbackRevision === undefined
-                  ? {}
-                  : { playbackRevision: event.playbackRevision }),
-              }
-            : {}),
         }
       : event.type === "handoff"
         ? {
@@ -156,7 +185,11 @@ export function reduceLiveVoiceEvent(
               timing: event.timing,
             }),
           }
-        : { ...base, phrases: appendPhrase(base.phrases, event) };
+        : {
+            ...base,
+            ...countTurns(base, event),
+            phrases: appendPhrase(base.phrases, event),
+          };
   return { ...state, calls: new Map(state.calls).set(event.threadId, next) };
 }
 
@@ -207,54 +240,128 @@ export interface LiveVoicePeerEvents {
   /** The media connection cannot recover. */
   readonly onFailed: () => void;
   readonly onReconnecting: (reconnecting: boolean) => void;
-  readonly onSpeech?: (event: "started" | "stopped", alreadyApplied?: boolean) => void;
-  readonly onPlayback?: (event: "paused" | "resumed") => void;
+  readonly onSpeech?: (event: "started" | "stopped") => void;
+  /** The provider began a reply. Its words can come later, or not tell that it is a new one. */
+  readonly onReply?: () => void;
+  /** Each event on the provider's data channel, by its type alone. */
+  readonly onMediaEvent?: (type: string) => void;
 }
 
-/** Local media events arrive directly from WebRTC, without a trip through the T3 server. */
+type Frame = Readonly<Record<string, unknown>>;
+
+const isRecord = (value: unknown): value is Frame => typeof value === "object" && value !== null;
+const text = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
+
+/** What a session answers that does not know an event. Any other refusal is about that moment. */
+const UNKNOWN_EVENT_CODES: ReadonlySet<unknown> = new Set([
+  "invalid_event_type",
+  "unknown_event",
+  "unknown_event_type",
+  "unsupported_event",
+  "unsupported_event_type",
+]);
+const CANCEL_EVENTS = ["response.cancel", "output_audio_buffer.clear"] as const;
+
+/** Whether an error says that the session does not know some event. */
+const isUnknownEvent = ({ code, message, param }: Frame): boolean =>
+  UNKNOWN_EVENT_CODES.has(code) ||
+  (code === "invalid_value" && param === "type") ||
+  (code == null && /unknown|unsupported|unrecogni[sz]ed/iu.test(text(message) ?? ""));
+
+/** Which events an error is about by its own words, and not the ones it lists as supported. */
+const eventsNamedIn = ({ message, param }: Frame): ReadonlyArray<string> =>
+  `${text(param) ?? ""} ${(text(message) ?? "").split(/supported (?:values|events|types)/iu, 1)[0]}`.match(
+    /[a-z_]+(?:\.[a-z_]+)+/gu,
+  ) ?? [];
+
+/** The frames that ask a realtime session to stop its reply, as long as it knows them. */
+export class LiveVoiceReplyCancel {
+  private readonly refused = new Set<number>();
+  private attempts = 0;
+
+  frames(): ReadonlyArray<string> {
+    this.attempts += 1;
+    return CANCEL_EVENTS.flatMap((type, index) =>
+      this.refused.has(index)
+        ? []
+        : [JSON.stringify({ type, event_id: `t3-cancel-${this.attempts}-${index}` })],
+    );
+  }
+
+  /** Learns from an error. That there was no reply left to cancel says nothing about the next. */
+  hear(frame: Frame): void {
+    if (frame.type !== "error" || !isRecord(frame.error)) return;
+    if (!isUnknownEvent(frame.error)) return;
+    const about = text(frame.error.event_id);
+    const named = about === undefined ? eventsNamedIn(frame.error) : [];
+    const index = /^t3-cancel-\d+-(\d)$/u.exec(about ?? "")?.[1];
+    for (const [at, type] of CANCEL_EVENTS.entries())
+      if (String(at) === index || named.includes(type)) this.refused.add(at);
+  }
+}
+
+/** What the data channel has told of the call so far. */
+export interface LiveVoiceMediaState {
+  latestItem?: string | undefined;
+  latestResponse?: string | undefined;
+}
+
+/** Events that begin or carry a reply, any of which can be the first to name it. */
+const REPLY_EVENT = /^(?:response\.(?:created|.+\.delta)|output_audio_buffer\.started)$/u;
+const LONGEST_FRAME = 256 * 1024;
+
+const parseFrame = (message: string): Frame | undefined => {
+  if (message.length > LONGEST_FRAME) return undefined;
+  try {
+    const frame: unknown = JSON.parse(message);
+    return isRecord(frame) ? frame : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Local media events arrive directly from WebRTC, without a trip through the T3 server. Returns the
+ * frame, for what else its peer has to know.
+ */
 export function readLiveVoiceMediaEvent(
   message: string,
   events: LiveVoicePeerEvents,
-  speech: { latestItem?: string | undefined },
-): void {
-  if (message.length > 16_384 || !/speech_|transcription\.completed/u.test(message)) return;
-  try {
-    const frame: unknown = JSON.parse(message);
-    if (frame === null || typeof frame !== "object" || !("type" in frame)) return;
-    const item =
-      "item_id" in frame && typeof frame.item_id === "string" ? frame.item_id : undefined;
-    switch (frame.type) {
-      case "input_audio_buffer.speech_started":
-        speech.latestItem = item;
-        events.onSpeech?.("started");
-        break;
-      case "input_audio_buffer.speech_stopped":
-        if (!item || !speech.latestItem || item === speech.latestItem) events.onSpeech?.("stopped");
-        break;
-      case "conversation.item.input_audio_transcription.completed": {
-        if (
-          !("transcript" in frame) ||
-          typeof frame.transcript !== "string" ||
-          !frame.transcript.trim()
-        )
-          return;
-        if (item && speech.latestItem && item !== speech.latestItem) return;
-        // Anything else keeps a pause: the server ends it once there is a new reply to hear.
-        const command = liveVoicePlaybackCommand(frame.transcript);
-        if (command !== undefined) events.onPlayback?.(command === "pause" ? "paused" : "resumed");
-        break;
-      }
+  state: LiveVoiceMediaState,
+): Frame | undefined {
+  const frame = parseFrame(message);
+  events.onMediaEvent?.(liveVoiceEventName(frame?.type));
+  if (frame === undefined) return undefined;
+  const type = text(frame.type) ?? "";
+  const item = text(frame.item_id);
+  if (type === "input_audio_buffer.speech_started") {
+    state.latestItem = item;
+    events.onSpeech?.("started");
+  } else if (type === "input_audio_buffer.speech_stopped") {
+    if (!item || !state.latestItem || item === state.latestItem) events.onSpeech?.("stopped");
+  } else if (REPLY_EVENT.test(type)) {
+    const response =
+      text(frame.response_id) ?? (isRecord(frame.response) ? text(frame.response.id) : undefined);
+    if (response === undefined ? type === "response.created" : response !== state.latestResponse) {
+      state.latestResponse = response;
+      events.onReply?.();
     }
-  } catch {
-    // The channel also carries frames unrelated to playback.
   }
+  return frame;
 }
 
 export interface LiveVoicePlatform<Stream> {
   readonly acquireMedia: () => Promise<LiveVoiceMedia<Stream>>;
   readonly createPeer: (events: LiveVoicePeerEvents) => LiveVoicePeer<Stream>;
-  /** Reports the microphone's loudness, 0 to 1, at a steady pace until stopped. */
-  readonly startMeter: (stream: Stream, onLevel: (level: number) => void) => () => void;
+  /**
+   * Reports the microphone's loudness, 0 to 1, at a steady pace until stopped. `level` is eased for
+   * a meter, which stretches a click into something like a word, and `loudness` is not.
+   */
+  readonly startMeter: (
+    stream: Stream,
+    onLevel: (level: number, loudness?: number) => void,
+  ) => () => void;
   readonly newAttemptId: () => string;
   readonly prepare: (target: LiveVoiceAttempt) => Promise<void>;
   readonly start: (
@@ -293,15 +400,30 @@ interface Entry<Stream> {
   seen: boolean;
   providerInstanceId: ProviderInstanceId | null;
   peerReconnecting: boolean;
-  serverPlayback: Playback | undefined;
-  playbackPaused: boolean;
-  /** The peer says itself when the user speaks, which is sooner than their first words. */
-  reportsSpeech: boolean;
-  /** What the user was last heard saying, while it lasts. */
+  /** The reply the user talked over, whose rest nobody hears. */
+  bargeIn: BargeIn | undefined;
+  /** The user's voice while it is loud enough to be meant for the call. */
+  voice: Voice | undefined;
+  /** How loud that is. Raised when the call turns out to have heard itself. */
+  voiceLevel: number;
+  /** Counts the replies that ended a silence, so nothing begun before one silences it. */
+  heardAgain: number;
+  /** Runs from when the provider hears speech until it has lasted. */
+  speechTimer: ReturnType<typeof setTimeout> | undefined;
+  /** What the user was last heard saying, while it lasts, and what they last finished. */
   userPhrase: LiveVoicePhrase | undefined;
-  /** Runs while the speaker is lowered for that phrase. */
-  duckTimer: ReturnType<typeof setTimeout> | undefined;
-  serverPlaybackRevision: number;
+  userRow: LiveVoicePhrase | undefined;
+  /** Whether they began it while the call was talking. Words can also arrive late. */
+  talksOver: boolean;
+  /** When the reply began that the call is in the middle of, by its words. */
+  replyingSince: number | undefined;
+  /** When the microphone was last measured, and when it last heard anything like a voice. */
+  measuredAt: number;
+  voiceHeardAt: number;
+  /** The call's `turns` and what it was last saying, and when that last changed. */
+  turns: number;
+  assistantPhrase: LiveVoicePhrase | undefined;
+  assistantAt: number;
   handoffConfig: LiveVoiceHandoffConfig | undefined;
   sentConfig: string | null;
   configuring: { retryOnFailure: boolean } | null;
@@ -311,7 +433,32 @@ interface Entry<Stream> {
   view: LiveVoiceCallView | null;
   readonly delivered: Set<string>;
   readonly telemetry: LiveVoiceClientTelemetry | undefined;
-  timingHandoffs: LiveVoiceServerCall["handoffs"] | undefined;
+  /** As the server last told them, to see what is new. */
+  handoffs: LiveVoiceServerCall["handoffs"] | undefined;
+}
+
+interface Voice {
+  readonly since: number;
+  at: number;
+  samples: number;
+  playing: boolean;
+  peak: number;
+  /** Since when, and until when, it is as loud as someone who means to be heard. */
+  highSince: number | undefined;
+  highAt: number;
+}
+
+/**
+ * A voice alone silences the speaker at once, but can turn out to say only "okay", or to be the
+ * call's own. So the provider is asked to stop only once it is `confirmed`, which it cannot undo.
+ */
+interface BargeIn {
+  /** The call's `replies` then. With any other count, that reply is over. */
+  readonly replies: number;
+  readonly at: number;
+  confirmed: boolean;
+  voiceAt: number;
+  peak: number;
 }
 
 /** More levels than any meter draws at once. */
@@ -319,11 +466,47 @@ const LEVEL_HISTORY = 128;
 const SILENT_LEVELS = new Float32Array(LEVEL_HISTORY);
 /** Room noise below this draws as silence. */
 const SILENCE = 0.015;
-/** Words arrive in bursts. A longer gap means the user has stopped talking. */
-const DUCK_RELEASE_MS = 1_200;
+/** Louder than what is left of the call's own voice after echo cancellation, or than typing. */
+const BARGE_IN_LEVEL = 0.15;
+/** Someone who goes on talking this loud, for longer than any "okay", means to interrupt. */
+const INSISTING_LEVEL = 0.3;
+const INSISTING_MS = 1_200;
+/** A voice that nothing confirmed for this long after it ended was no interruption. */
+const UNCONFIRMED_MS = 1_500;
+/** A voice that ends this soon once the speaker is silent came from the speaker. */
+const ECHO_MS = 300;
+const HIGHEST_VOICE_LEVEL = 0.5;
+/** After a longer silence the call no longer goes on with what it was saying. */
+const CONTINUATION_MS = 3_000;
+/** A quiet voice, which counts only together with words. */
+const VOICE_LEVEL = 0.05;
+/** Words arrive within this long of being said. */
+const WORDS_LATE_MS = 3_000;
+/** A meter that has said nothing for this long is not running. */
+const METER_SILENT_MS = 1_000;
+/** Speech lasts longer than a click or a cough begins. */
+const BARGE_IN_MS = 200;
+const BARGE_IN_SAMPLES = 3;
+/** Syllables have gaps. */
+const VOICE_GAP_MS = 150;
+/** Reading the speaker's level costs a statistics report, so one burst of speech asks this often. */
+const PLAYBACK_READS = 8;
 
 export const liveVoiceKey = (environmentId: EnvironmentId, threadId: ThreadId): string =>
   `${environmentId}:${threadId}`;
+
+/**
+ * Whether the user turns out to have only agreed. `finished` is their row, which can correct what
+ * was heard before, and can have it after what they had said already.
+ */
+const saysOnlyBackchannel = (heard: string, finished: string | undefined): boolean =>
+  finished === undefined
+    ? isLiveVoiceBackchannel(heard)
+    : isLiveVoiceBackchannel(finished) ||
+      (mayBeLiveVoiceBackchannel(heard) &&
+        isLiveVoiceBackchannel(
+          /(?:^|[.!?…,;]\s+)([^.!?…,;]+)[.!?…]*\s*$/u.exec(finished)?.[1] ?? finished,
+        ));
 
 /**
  * Calls this client owns, kept outside any view so they survive navigation.
@@ -391,10 +574,11 @@ export function createLiveVoiceRegistry<Stream>(
     const metering =
       entry.state === "active" && stream !== undefined && entries.get(entry.key) === entry;
     if (metering && entry.stopMeter === null) {
-      entry.stopMeter = platform.startMeter(stream, (level) => {
+      entry.stopMeter = platform.startMeter(stream, (level, loudness = level) => {
         if (entry.call.microphoneReady && !entry.peerReconnecting)
           entry.telemetry?.microphoneLevel(level);
         else entry.telemetry?.microphoneUnavailable();
+        hearVoice(entry, loudness);
         addLevel(entry, level);
       });
     } else if (!metering && entry.stopMeter !== null) {
@@ -414,7 +598,7 @@ export function createLiveVoiceRegistry<Stream>(
   /** Ends what is left of a call that is no longer one of the entries. */
   const discard = (entry: Entry<Stream>) => {
     syncMeter(entry);
-    clearTimeout(entry.duckTimer);
+    clearTimeout(entry.speechTimer);
     entry.telemetry?.close();
     entry.call.close();
     const environmentHasCalls = Array.from(entries.values()).some(
@@ -446,7 +630,11 @@ export function createLiveVoiceRegistry<Stream>(
   };
 
   const release = (entry: Entry<Stream>) => {
-    if (entry.state === "held") entry.state = "active";
+    if (entry.state === "held") {
+      entry.state = "active";
+      // Someone who comes back to the call wants to hear it.
+      hearAgain(entry);
+    }
     entry.call.resume();
     syncMeter(entry);
   };
@@ -465,43 +653,206 @@ export function createLiveVoiceRegistry<Stream>(
       // Codex acknowledges a request itself, so progress from an older server is not passed on.
       if (!handoff.done || handoff.text === "" || handoff.deliveredByServer === true) continue;
       if (entry.delivered.has(handoffId)) continue;
-      if (entry.playbackPaused) continue;
       entry.delivered.add(handoffId);
       for (const frame of encodeHandoffResult(handoffId, handoff.text))
         entry.call.sendRealtimeEvent(frame);
     }
   };
 
-  const playbackEvent = (entry: Entry<Stream>, event: Playback) => {
-    entry.playbackPaused = event === "paused";
-    entry.call.setPlaybackPaused(entry.playbackPaused);
+  const callOf = (entry: Entry<Stream>): LiveVoiceServerCall | undefined => {
+    const call = serverStates.get(entry.environmentId)?.calls.get(entry.threadId);
+    return call?.callId === entry.callId ? call : undefined;
   };
 
-  const unduck = (entry: Entry<Stream>) => {
-    clearTimeout(entry.duckTimer);
-    entry.duckTimer = undefined;
-    entry.call.setPlaybackDuck(false);
+  const hearAgain = (entry: Entry<Stream>) => {
+    if (entry.bargeIn === undefined) return;
+    entry.bargeIn = undefined;
+    entry.call.setPlaybackMuted(false);
+  };
+
+  /** A new reply is heard from its beginning. A voice that spoke before it is no longer over it. */
+  const hearReply = (entry: Entry<Stream>) => {
+    entry.heardAgain += 1;
+    clearTimeout(entry.speechTimer);
+    entry.voice = undefined;
+    hearAgain(entry);
+  };
+
+  /** Silences the reply the user talks over, whatever the provider goes on to say of it. */
+  const interrupt = (entry: Entry<Stream>, confirmed: boolean) => {
+    if (entry.state !== "active" || entry.callId === null) return;
+    if (entry.bargeIn === undefined) {
+      const at = performance.now();
+      const peak = entry.voice?.peak ?? 0;
+      const replies = callOf(entry)?.replies ?? 0;
+      entry.bargeIn = { replies, at, confirmed: false, voiceAt: at, peak };
+      entry.call.setPlaybackMuted(true);
+    }
+    if (!confirmed || entry.bargeIn.confirmed) return;
+    entry.bargeIn.confirmed = true;
+    entry.call.cancelReply();
+    entry.telemetry?.bargeIn();
+  };
+
+  /** Ends a silence that no words and no lasting voice confirmed. */
+  const giveUpInterruption = (entry: Entry<Stream>) => {
+    const { bargeIn } = entry;
+    if (bargeIn === undefined || bargeIn.confirmed) return;
+    if (bargeIn.voiceAt - bargeIn.at < ECHO_MS)
+      entry.voiceLevel = Math.min(
+        HIGHEST_VOICE_LEVEL,
+        Math.max(entry.voiceLevel, bargeIn.peak * 1.25),
+      );
+    hearAgain(entry);
   };
 
   /**
-   * Lowers the speaker while the user talks. Codex's v3 lane sends no speech events, so their first
-   * words are the first sign of it. Codex can finish a phrase late, so a gap in them also ends it.
+   * Whether the call can be heard, in the reply it was asked about. Its words arrive ahead of its
+   * voice, so those do not tell.
    */
-  const duckForSpeech = (entry: Entry<Stream>, call: LiveVoiceServerCall) => {
-    const phrase = call.phrases.find(
-      ({ messageId, role }) => role === "user" && messageId === undefined,
-    );
-    if (phrase === entry.userPhrase || entry.reportsSpeech) return;
-    entry.userPhrase = phrase;
-    if (phrase === undefined) {
-      if (entry.duckTimer !== undefined) unduck(entry);
+  const isPlaying = async (entry: Entry<Stream>): Promise<boolean> => {
+    const { heardAgain } = entry;
+    const level = await entry.call.readPlaybackLevel?.().catch(() => null);
+    return typeof level === "number" && level >= PLAYBACK_LEVEL && entry.heardAgain === heardAgain;
+  };
+
+  /** Takes a voice that lasts for an interruption, sooner than any of its words arrive. */
+  const hearVoice = (entry: Entry<Stream>, loudness: number) => {
+    const now = performance.now();
+    entry.measuredAt = now;
+    if (loudness >= VOICE_LEVEL) entry.voiceHeardAt = now;
+    if (loudness < entry.voiceLevel) {
+      if (entry.voice !== undefined && now - entry.voice.at > VOICE_GAP_MS) entry.voice = undefined;
+      if (entry.bargeIn !== undefined && now - entry.bargeIn.voiceAt >= UNCONFIRMED_MS)
+        giveUpInterruption(entry);
       return;
     }
-    // Repeated with every word: Android ends a duck by itself when this client is suspended.
-    entry.call.setPlaybackDuck(true);
-    clearTimeout(entry.duckTimer);
-    // oxlint-disable-next-line effecttsgo/global-timers -- The registry runs outside an Effect runtime.
-    entry.duckTimer = setTimeout(() => unduck(entry), DUCK_RELEASE_MS);
+    const voice = (entry.voice ??= {
+      since: now,
+      at: now,
+      samples: 0,
+      playing: false,
+      peak: 0,
+      highSince: undefined,
+      highAt: now,
+    });
+    voice.at = now;
+    voice.samples += 1;
+    voice.peak = Math.max(voice.peak, loudness);
+    if (loudness >= INSISTING_LEVEL) {
+      if (now - voice.highAt > VOICE_GAP_MS) voice.highSince = undefined;
+      voice.highSince ??= now;
+      voice.highAt = now;
+    }
+    if (entry.bargeIn !== undefined) {
+      entry.bargeIn.voiceAt = now;
+      entry.bargeIn.peak = voice.peak;
+      if (
+        voice.highSince !== undefined &&
+        voice.highAt === now &&
+        now - Math.max(voice.highSince, entry.bargeIn.at) >= INSISTING_MS
+      )
+        interrupt(entry, true);
+      return;
+    }
+    if (entry.replyingSince === undefined && !voice.playing && voice.samples <= PLAYBACK_READS)
+      void isPlaying(entry).then((playing) => {
+        if (playing) voice.playing = true;
+      });
+    if (
+      (entry.replyingSince !== undefined || voice.playing) &&
+      voice.samples >= BARGE_IN_SAMPLES &&
+      // The end of a question can overlap the first word of its answer.
+      now - Math.max(voice.since, entry.replyingSince ?? 0) >= BARGE_IN_MS
+    )
+      interrupt(entry, false);
+  };
+
+  /**
+   * Whether words that arrive now were said since then. The words of a question can come after its
+   * answer has begun, which must not silence that answer. Without a meter, only the words tell.
+   */
+  const saidSince = (entry: Entry<Stream>, since: number): boolean => {
+    const now = performance.now();
+    return (
+      now - entry.measuredAt > METER_SILENT_MS ||
+      entry.voiceHeardAt >= Math.max(since, now - WORDS_LATE_MS)
+    );
+  };
+
+  /** Follows what both sides say, to silence a reply at the user's words and end that at the next. */
+  const followSpeech = (entry: Entry<Stream>, call: LiveVoiceServerCall) => {
+    const { bargeIn, userPhrase: before } = entry;
+    const { replyingSince } = entry;
+    const phrase = openPhrase(call.phrases, "user");
+    entry.userPhrase = phrase;
+    const now = performance.now();
+    const spoken = openPhrase(call.phrases, "assistant");
+    if (isLiveVoiceHum(spoken?.text ?? "")) entry.replyingSince = undefined;
+    else entry.replyingSince ??= now;
+    const begins = call.turns !== entry.turns;
+    const goesOn = now - entry.assistantAt <= CONTINUATION_MS;
+    if (begins || spoken !== entry.assistantPhrase) entry.assistantAt = now;
+    entry.turns = call.turns;
+    entry.assistantPhrase = spoken;
+    const row = call.phrases.findLast(
+      ({ messageId, role }) => role === "user" && messageId !== undefined,
+    );
+    const { userRow } = entry;
+    entry.userRow = row;
+    if (bargeIn !== undefined && (call.replies !== bargeIn.replies || (begins && !goesOn)))
+      hearReply(entry);
+    // An "okay" is no interruption, however loud it was.
+    else if (
+      bargeIn?.confirmed === false &&
+      before !== undefined &&
+      phrase === undefined &&
+      saysOnlyBackchannel(before.text, row === userRow ? undefined : row?.text)
+    )
+      return hearAgain(entry);
+    if (phrase === before) return;
+    // Until a word is complete, "O" can be the beginning of "Okay". Once it is, nothing follows.
+    const isWaiting = before === undefined || mayBeLiveVoiceBackchannel(before.text);
+    if (phrase === undefined) {
+      if (row === undefined || row === userRow || !isWaiting) return;
+      if (saysOnlyBackchannel(before?.text ?? "", row.text)) return;
+    } else {
+      if (before === undefined) entry.talksOver = replyingSince !== undefined;
+      if (mayBeLiveVoiceBackchannel(phrase.text)) return;
+    }
+    if (entry.bargeIn?.confirmed === true) return;
+    if (entry.bargeIn !== undefined) {
+      if (saidSince(entry, entry.bargeIn.at - BARGE_IN_MS)) interrupt(entry, true);
+      return;
+    }
+    if (entry.talksOver) {
+      if (saidSince(entry, replyingSince ?? 0)) interrupt(entry, true);
+      return;
+    }
+    // The rest of a reply can still be playing once all of its words are here.
+    if (isWaiting)
+      void isPlaying(entry).then((playing) => {
+        if (
+          playing &&
+          (phrase === undefined || entry.userPhrase !== undefined) &&
+          callOf(entry)?.replies === call.replies &&
+          saidSince(entry, 0)
+        )
+          interrupt(entry, true);
+      });
+  };
+
+  /** A new result is worth hearing, unless the reply it follows is still going on. */
+  const hearResults = (entry: Entry<Stream>, { handoffs }: LiveVoiceServerCall) => {
+    if (
+      entry.bargeIn === undefined ||
+      entry.replyingSince !== undefined ||
+      entry.handoffs === handoffs
+    )
+      return;
+    for (const [id, { done, kind, text }] of handoffs)
+      if (done && kind === "handoff" && text !== "" && entry.handoffs?.get(id)?.done === false)
+        return hearAgain(entry);
   };
 
   const sendConfig = (entry: Entry<Stream>) => {
@@ -576,6 +927,7 @@ export function createLiveVoiceRegistry<Stream>(
     for (const { entry, from, to } of arrived) {
       for (const listener of levelListeners.get(from) ?? []) listener();
       notifyLevel(entry);
+      entry.telemetry?.switched(to);
       const show = entry.state !== "held" && entry.state !== "stopping";
       for (const listener of moveListeners) listener({ environmentId, threadId: to, show });
     }
@@ -597,20 +949,11 @@ export function createLiveVoiceRegistry<Stream>(
         : remove(entry);
     }
     entry.providerInstanceId = call.providerInstanceId ?? entry.providerInstanceId;
-    const revision = call.playbackRevision;
-    if (
-      call.playback !== undefined &&
-      (revision === undefined
-        ? entry.serverPlaybackRevision === 0 && call.playback !== entry.serverPlayback
-        : revision > entry.serverPlaybackRevision)
-    ) {
-      entry.serverPlayback = call.playback;
-      entry.serverPlaybackRevision = revision ?? 0;
-      playbackEvent(entry, call.playback);
-    }
-    if (entry.telemetry && entry.timingHandoffs !== call.handoffs) {
+    followSpeech(entry, call);
+    hearResults(entry, call);
+    if (entry.telemetry && entry.handoffs !== call.handoffs) {
       for (const [id, handoff] of call.handoffs) {
-        if (handoff.timing === undefined || entry.timingHandoffs?.get(id) === handoff) continue;
+        if (handoff.timing === undefined || entry.handoffs?.get(id) === handoff) continue;
         entry.telemetry.observe(
           handoff.timing,
           handoff.done,
@@ -618,9 +961,8 @@ export function createLiveVoiceRegistry<Stream>(
           entry.call.readPlaybackLevel,
         );
       }
-      entry.timingHandoffs = call.handoffs;
     }
-    duckForSpeech(entry, call);
+    entry.handoffs = call.handoffs;
     deliverHandoffs(entry, call);
   };
 
@@ -689,25 +1031,29 @@ export function createLiveVoiceRegistry<Stream>(
             if (entry.callId === null) void entry.call.stop(true);
             else drop(entry, entry.callId);
           },
-          onSpeech: (event, alreadyApplied) => {
-            entry.reportsSpeech = true;
-            clearTimeout(entry.duckTimer);
-            if (!alreadyApplied) entry.call.setPlaybackDuck(event === "started");
+          onSpeech: (event) => {
+            clearTimeout(entry.speechTimer);
+            // oxlint-disable-next-line effecttsgo/global-timers -- The registry runs outside an Effect runtime.
+            entry.speechTimer = setTimeout(
+              () => {
+                if (event === "stopped") return giveUpInterruption(entry);
+                if (entry.replyingSince !== undefined) return interrupt(entry, false);
+                void isPlaying(entry).then((playing) => {
+                  if (playing) interrupt(entry, false);
+                });
+              },
+              event === "started" ? BARGE_IN_MS : UNCONFIRMED_MS,
+            );
             if (entry.state === "active" && !entry.peerReconnecting && entry.call.microphoneReady)
               entry.telemetry?.speech(event);
           },
-          onPlayback: (event) => {
-            if (entry.playbackPaused === (event === "paused")) return;
-            playbackEvent(entry, event);
-            const call = serverStates.get(entry.environmentId)?.calls.get(entry.threadId);
-            if (event === "resumed" && call?.status === "active" && call.callId === entry.callId)
-              deliverHandoffs(entry, call);
-          },
+          onReply: () => hearReply(entry),
+          onMediaEvent: (type) => entry.telemetry?.mediaEvent(type),
           onReconnecting: (reconnecting) => {
             if (entry.peerReconnecting === reconnecting) return;
             entry.peerReconnecting = reconnecting;
             if (reconnecting) {
-              unduck(entry);
+              hearAgain(entry);
               entry.telemetry?.microphoneUnavailable();
             }
             publish();
@@ -750,12 +1096,20 @@ export function createLiveVoiceRegistry<Stream>(
       seen: false,
       providerInstanceId: null,
       peerReconnecting: false,
-      serverPlayback: undefined,
-      playbackPaused: false,
-      reportsSpeech: false,
+      bargeIn: undefined,
+      voice: undefined,
+      voiceLevel: BARGE_IN_LEVEL,
+      heardAgain: 0,
+      speechTimer: undefined,
       userPhrase: undefined,
-      duckTimer: undefined,
-      serverPlaybackRevision: 0,
+      userRow: undefined,
+      talksOver: false,
+      replyingSince: undefined,
+      measuredAt: Number.NEGATIVE_INFINITY,
+      voiceHeardAt: Number.NEGATIVE_INFINITY,
+      turns: 0,
+      assistantPhrase: undefined,
+      assistantAt: Number.NEGATIVE_INFINITY,
       handoffConfig: request.handoffConfig,
       sentConfig: null,
       configuring: null,
@@ -775,7 +1129,7 @@ export function createLiveVoiceRegistry<Stream>(
             () => toServerClock(target.environmentId, Date.now()),
           )
         : undefined,
-      timingHandoffs: undefined,
+      handoffs: undefined,
     };
     entries.set(key, entry);
     // Subscribe before starting so no server event for this call is missed.
@@ -851,6 +1205,9 @@ export function createLiveVoiceRegistry<Stream>(
       moveListeners.add(listener);
       return () => moveListeners.delete(listener);
     },
+    /** The thread's view is on screen, which ends the wait for a call that moved there. */
+    reportThreadShown: (target: LiveVoiceTarget): void =>
+      entryFor(target)?.telemetry?.threadShown(target.threadId),
     reportStagePaint: (target: LiveVoiceTarget, revision: number): void =>
       entryFor(target)?.telemetry?.painted(target.threadId, revision),
     /** The server's view of an owned call, for its live phrases and handoff progress. */

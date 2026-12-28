@@ -1,8 +1,11 @@
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+
 import { fakeTimers } from "../../test/render";
-import { createLiveVoicePeer, sampleLevel } from "./liveVoicePeer";
+import { startLiveVoiceCall } from "../state/liveVoice";
+import { createLiveVoicePeer, prepareConnectedChime, sampleLevel } from "./liveVoicePeer";
 
 /** Browsers play and measure audio only after a click, which starting a call always takes. */
 const allowAudio = () => userEvent.click(document.body);
@@ -60,63 +63,173 @@ it("mutes the active call audio in place and resumes it immediately", async () =
   expect(audio.srcObject).toBe(stream);
 });
 
-it("changes speaker gain and mute independently of the active microphone", async () => {
+it("silences the speaker completely and leaves the microphone on", async () => {
   await using call = await connectCall();
   const { peer, audio, microphone } = call;
-  peer.setPlaybackDuck(true);
-  expect(audio.volume).toBe(0.15);
-  peer.setPlaybackPaused(true);
-  peer.setPlaybackDuck(false);
+  peer.setPlaybackMuted(true);
   expect(audio.muted).toBe(true);
-  expect(audio.volume).toBe(1);
   expect(microphone.enabled).toBe(true);
   peer.hold();
   peer.resume();
   expect(audio.muted).toBe(true);
-  peer.setPlaybackPaused(false);
+  peer.setPlaybackMuted(false);
   expect(audio.muted).toBe(false);
 });
 
-it.each(["enabled", "disabled", "blocked"] as const)(
-  "handles the ready chime when sound is %s",
+/** A connection whose state and channel the test plays, and what the browser is asked for sound. */
+function fakeCall() {
+  const stack = new DisposableStack();
+  const NativeConnection = globalThis.RTCPeerConnection;
+  const connection = new NativeConnection();
+  let state: RTCPeerConnectionState = "new";
+  let channel: RTCDataChannel | undefined;
+  const createDataChannel = connection.createDataChannel.bind(connection);
+  stack.use(
+    vi
+      .spyOn(connection, "createDataChannel")
+      .mockImplementation((label) => (channel = createDataChannel(label))),
+  );
+  stack.use(
+    vi.spyOn(globalThis, "RTCPeerConnection").mockImplementation(function () {
+      return connection;
+    }),
+  );
+  stack.use(
+    vi.spyOn(NativeConnection.prototype, "connectionState", "get").mockImplementation(() => state),
+  );
+  return {
+    channel: () => channel!,
+    changeState: (next: RTCPeerConnectionState) => {
+      state = next;
+      connection.dispatchEvent(new Event("connectionstatechange"));
+    },
+    close: stack.use(vi.spyOn(AudioContext.prototype, "close")),
+    resume: stack.use(vi.spyOn(AudioContext.prototype, "resume")),
+    start: stack.use(vi.spyOn(OscillatorNode.prototype, "start")),
+    warn: stack.use(vi.spyOn(console, "warn").mockReturnValue(undefined)),
+    debug: stack.use(vi.spyOn(console, "debug").mockReturnValue(undefined)),
+    [Symbol.dispose]: () => stack.dispose(),
+  };
+}
+
+it.each(["allowed", "blocked", "on hold"] as const)(
+  "chimes once when a call connects and its sound is %s",
   async (sound) => {
     await allowAudio();
-    let state: RTCPeerConnectionState = "new";
-    const NativeConnection = globalThis.RTCPeerConnection;
-    const connection = new NativeConnection();
-    using _connection = vi.spyOn(globalThis, "RTCPeerConnection").mockImplementation(function () {
-      return connection;
-    });
-    using _state = vi
-      .spyOn(NativeConnection.prototype, "connectionState", "get")
-      .mockImplementation(() => state);
-    using close = vi.spyOn(AudioContext.prototype, "close");
-    using resume = vi.spyOn(AudioContext.prototype, "resume");
-    using start = vi.spyOn(OscillatorNode.prototype, "start");
-    if (sound === "blocked")
-      resume.mockRejectedValueOnce(new DOMException("Audio blocked", "NotAllowedError"));
-    const events = { onFailed: vi.fn(), onReconnecting: vi.fn() };
-    const preference = vi.fn(() => sound !== "disabled");
-    const peer = createLiveVoicePeer(events, preference);
-    try {
-      const changeState = (next: RTCPeerConnectionState) => {
-        state = next;
-        connection.dispatchEvent(new Event("connectionstatechange"));
-      };
-      changeState("connected");
-      if (sound !== "disabled") await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
-      expect(resume).toHaveBeenCalledTimes(sound === "disabled" ? 0 : 1);
-      expect(start).toHaveBeenCalledTimes(sound === "enabled" ? 2 : 0);
-      changeState("disconnected");
-      changeState("connected");
-      expect(preference).toHaveBeenCalledOnce();
-      expect(events.onReconnecting.mock.calls).toEqual([[false], [true], [false]]);
-      expect(events.onFailed).not.toHaveBeenCalled();
-    } finally {
-      peer.close();
+    using call = fakeCall();
+    if (sound === "blocked") {
+      call.resume.mockRejectedValue(new DOMException("Audio blocked", "NotAllowedError"));
+      using _state = vi.spyOn(AudioContext.prototype, "state", "get").mockReturnValue("suspended");
+      await connects();
+    } else await connects();
+
+    async function connects() {
+      const events = { onFailed: vi.fn(), onReconnecting: vi.fn() };
+      const chime = prepareConnectedChime();
+      // Asked for in the click, long before anything connects.
+      expect(call.resume).toHaveBeenCalledOnce();
+      const peer = createLiveVoicePeer(events, () => chime);
+      try {
+        peer.addMedia(new MediaStream());
+        if (sound === "on hold") peer.hold();
+        call.changeState("connected");
+        await vi.waitFor(() => expect(call.close).toHaveBeenCalledOnce());
+        expect(call.start).toHaveBeenCalledTimes(sound === "allowed" ? 2 : 0);
+        // Silence always says why.
+        expect(call.warn).toHaveBeenCalledTimes(sound === "blocked" ? 1 : 0);
+        expect(call.debug).toHaveBeenCalledTimes(sound === "on hold" ? 1 : 0);
+        call.changeState("disconnected");
+        call.changeState("connected");
+        await Promise.resolve();
+        expect(call.start).toHaveBeenCalledTimes(sound === "allowed" ? 2 : 0);
+        expect(events.onReconnecting.mock.calls).toEqual([[false], [true], [false]]);
+        expect(events.onFailed).not.toHaveBeenCalled();
+      } finally {
+        peer.close();
+      }
     }
   },
 );
+
+it("waits two seconds for slow audio, and leaves none running for a call that never connects", async () => {
+  await allowAudio();
+  using call = fakeCall();
+  let state: AudioContextState = "suspended";
+  using _state = vi.spyOn(AudioContext.prototype, "state", "get").mockImplementation(() => state);
+  call.resume.mockReturnValue(new Promise(() => undefined));
+  using _timers = fakeTimers();
+  const chime = prepareConnectedChime()!;
+  const playing = chime.play(() => true);
+  await vi.advanceTimersByTimeAsync(1_900);
+  expect(call.close).not.toHaveBeenCalled();
+  state = "running";
+  await vi.advanceTimersByTimeAsync(100);
+  await playing;
+  expect(call.start).toHaveBeenCalledTimes(2);
+
+  prepareConnectedChime();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(call.close).toHaveBeenCalledTimes(2);
+});
+
+it("asks for the chime's sound within the click on Call, before the microphone answers", async () => {
+  using call = fakeCall();
+  using microphone = vi
+    .spyOn(navigator.mediaDevices, "getUserMedia")
+    .mockRejectedValue(new DOMException("No microphone", "NotFoundError"));
+  startLiveVoiceCall({
+    environmentId: EnvironmentId.make("chime"),
+    threadId: ThreadId.make("chime"),
+  });
+  expect(call.resume).toHaveBeenCalledOnce();
+  expect(microphone).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(call.close).toHaveBeenCalledOnce());
+});
+
+it("tries to cancel a reply only on an open channel, until the provider knows no such event", () => {
+  using call = fakeCall();
+  const types: string[] = [];
+  const peer = createLiveVoicePeer({
+    onFailed: vi.fn(),
+    onReconnecting: vi.fn(),
+    onMediaEvent: (type) => types.push(type),
+  });
+  try {
+    const channel = call.channel();
+    using send = vi.spyOn(channel, "send").mockReturnValue(undefined);
+    const receive = (frame: unknown) =>
+      channel.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) }));
+    peer.cancelReply();
+    using open = vi.spyOn(channel, "readyState", "get").mockReturnValue("open");
+    // Nothing waits for the channel to open.
+    channel.dispatchEvent(new Event("open"));
+    expect(send).not.toHaveBeenCalled();
+    const sent = () => {
+      const frames = send.mock.calls.map(([frame]) => JSON.parse(String(frame)));
+      send.mockClear();
+      return frames;
+    };
+    peer.cancelReply();
+    const [cancel, clear] = sent();
+    expect([cancel.type, clear.type]).toEqual(["response.cancel", "output_audio_buffer.clear"]);
+    // The reply ended just before, which is no reason to give up on the next one.
+    receive({
+      type: "error",
+      error: { code: "response_cancel_not_active", event_id: cancel.event_id },
+    });
+    peer.cancelReply();
+    expect(sent()).toHaveLength(2);
+    receive({ type: "error", error: { code: "unknown_event", event_id: cancel.event_id } });
+    receive({ type: "error", error: { code: "unknown_event", event_id: clear.event_id } });
+    peer.cancelReply();
+    expect(sent()).toEqual([]);
+    expect(types).toEqual(["error", "error", "error"]);
+    open.mockReturnValue("closed");
+    expect(() => peer.cancelReply()).not.toThrow();
+  } finally {
+    peer.close();
+  }
+});
 
 it.each([
   { finds: "an outside address", candidates: ["host", "srflx"], after: 200 },

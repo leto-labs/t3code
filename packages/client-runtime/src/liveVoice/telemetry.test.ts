@@ -81,6 +81,54 @@ describe("Live Voice client telemetry", () => {
     ]);
   });
 
+  it("credits each move to the request that made it, also when the call goes back and forth", () => {
+    const report = vi.fn();
+    let at = 0;
+    const tracker = new LiveVoiceClientTelemetry(report, () => at);
+    const [a, b] = [ThreadId.make("a"), ThreadId.make("b")];
+    const moves = [
+      [handoffId, b],
+      ["d1f01300-a297-461a-928e-048dd1d33515", a],
+      ["d1f01300-a297-461a-928e-048dd1d33516", b],
+    ] as const;
+    for (const [index, [id, to]] of moves.entries()) {
+      at = index * 1_000;
+      tracker.observe({ handoffId: id }, false, true, undefined);
+      tracker.switched(to);
+      // Every update of an earlier request still says where that one moved the call.
+      for (const [earlier, there] of moves.slice(0, index + 1))
+        tracker.observe({ handoffId: earlier, switchedThreadId: there }, false, true, undefined);
+      // The first move is gone before its thread is ever shown.
+      if (index === 0) continue;
+      at += 100 * index;
+      tracker.threadShown(to);
+      tracker.threadShown(to);
+    }
+    expect(report.mock.calls).toEqual([
+      [{ handoffId: moves[1][0], threadSwitchUiReadyMs: 100 }],
+      [{ handoffId: moves[2][0], threadSwitchUiReadyMs: 200 }],
+    ]);
+  });
+
+  it.each([
+    { painted: [2], ms: 50 },
+    { painted: [4], ms: 50 },
+    { painted: [3, 4], ms: 50 },
+    { painted: [9], ms: undefined },
+  ])("times the first paint of rapid Stage changes when it is of $painted", ({ painted, ms }) => {
+    const report = vi.fn();
+    let at = 0;
+    const tracker = new LiveVoiceClientTelemetry(report, () => at);
+    tracker.observe({ handoffId }, false, true, undefined);
+    for (const stageRevision of [2, 3, 4])
+      tracker.observe({ handoffId, stageRevision, stageThreadId }, false, true, undefined);
+    for (const revision of painted) {
+      at += 50;
+      tracker.painted(stageThreadId, revision);
+    }
+    expect(report.mock.calls).toEqual(ms === undefined ? [] : [[{ handoffId, stagePaintMs: ms }]]);
+  });
+
   it("subtracts handoff notification transit using the existing host clock estimate", () => {
     const report = vi.fn();
     let at = 100;

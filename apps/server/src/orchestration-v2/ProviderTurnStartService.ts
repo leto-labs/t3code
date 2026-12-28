@@ -81,6 +81,7 @@ import {
 } from "./BackgroundCompaction.ts";
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
+import * as LiveVoiceHandoffContext from "../voice/LiveVoiceHandoffContext.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
@@ -493,6 +494,7 @@ export const layer: Layer.Layer<
   | RunExecutionService.RunExecutionServiceV2
   | RuntimePolicy.RuntimePolicyV2
   | TurnItemPositionStore.TurnItemPositionStoreV2
+  | LiveVoiceHandoffContext.LiveVoiceHandoffContext
   | TaskFolders.TaskFolders
   | ThreadWorktreeRestore
 > = Layer.effect(
@@ -521,6 +523,7 @@ export const layer: Layer.Layer<
     );
     const findRemovedWorktree = yield* makeFindRemovedWorktree();
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const voiceContext = yield* LiveVoiceHandoffContext.LiveVoiceHandoffContext;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
 
@@ -2018,7 +2021,10 @@ export const layer: Layer.Layer<
         providerMessage: promptMessage,
         manualResume,
         session,
-      }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
+      }).pipe(
+        Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+        Effect.provideService(LiveVoiceHandoffContext.LiveVoiceHandoffContext, voiceContext),
+      );
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)

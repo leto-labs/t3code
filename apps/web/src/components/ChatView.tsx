@@ -1380,6 +1380,19 @@ export default function ChatView(props: ChatViewProps) {
     });
     return () => view.cancelAnimationFrame(frame);
   }, [backgroundThread, embedded, environmentId, paintedStageRevision, threadId, view]);
+  const threadShown = isServerThread && !threadDetailLoading;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure the frame that first shows the thread a call has moved to
+  useEffect(() => {
+    if (embedded || backgroundThread || !threadShown || liveVoiceCalls.getSnapshot().size === 0)
+      return;
+    let frame = view.requestAnimationFrame(() => {
+      frame = view.requestAnimationFrame(() => {
+        if (view.document.visibilityState === "visible")
+          liveVoiceCalls.reportThreadShown({ environmentId, threadId });
+      });
+    });
+    return () => view.cancelAnimationFrame(frame);
+  }, [backgroundThread, embedded, environmentId, threadId, threadShown, view]);
   const renderedRightPanelSurfaces = renderedRightPanelState?.surfaces ?? [];
   const renderedRightPanelSurface =
     renderedRightPanelSurfaces.find(

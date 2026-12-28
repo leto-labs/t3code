@@ -25,8 +25,12 @@ export interface LiveVoicePeer<Stream> {
   }) => Promise<void>;
   /** Queued until the provider's data channel opens. */
   readonly sendRealtimeEvent: (message: string) => void;
-  readonly setPlaybackDuck: (ducked: boolean) => void;
-  readonly setPlaybackPaused: (paused: boolean) => void;
+  /**
+   * Asks the provider to stop the reply it is saying. Whether it does is unknown, so this is only
+   * tried, never queued and never relied on: the muted speaker is what the user hears.
+   */
+  readonly cancelReply: () => void;
+  readonly setPlaybackMuted: (muted: boolean) => void;
   readonly hold: () => void;
   readonly resume: () => void;
   readonly close: () => void;
@@ -148,12 +152,12 @@ export class LiveVoiceCall<Stream> {
     this.peer?.sendRealtimeEvent(message);
   }
 
-  setPlaybackDuck(ducked: boolean): void {
-    this.peer?.setPlaybackDuck(ducked);
+  cancelReply(): void {
+    this.peer?.cancelReply();
   }
 
-  setPlaybackPaused(paused: boolean): void {
-    this.peer?.setPlaybackPaused(paused);
+  setPlaybackMuted(muted: boolean): void {
+    this.peer?.setPlaybackMuted(muted);
   }
 
   /**

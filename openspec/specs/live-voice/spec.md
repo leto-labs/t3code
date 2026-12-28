@@ -304,6 +304,7 @@ A thread MAY be named by its id, or by words from its title or its project's nam
 them. When the words fit several threads equally, or fit only in part, the server MUST NOT move the call
 and MUST return `ambiguous` with the best few candidates, or `unsure` with the one partial match. Settled
 threads MUST NOT count when an open one fits, nor the call's own thread when another that counts fits.
+Words around the name, such as "All right, let's", MUST NOT change what it matches.
 
 #### Scenario: a project has several threads
 
@@ -315,6 +316,39 @@ threads MUST NOT count when an open one fits, nor the call's own thread when ano
 
 - **WHEN** only part of the spoken name fits one thread
 - **THEN** the call asks whether the user meant that thread and stays in place
+
+### Requirement: going back to the previous thread
+
+The server MUST remember which thread a call was on before its last move, also when the call drops and is
+rejoined. A request to switch back, or to go to the previous or last thread, MUST move the call there. When
+there is none, or it can no longer take the call, the thread's agent MUST get the request, and Decisions
+MUST NOT be asked.
+
+#### Scenario: the user switches there and back
+
+- **WHEN** the user moves the call to another thread and then says "Alright, switch back"
+- **THEN** the same call goes on with the thread it came from
+
+#### Scenario: the previous thread is gone
+
+- **WHEN** the user says "Switch back" after the previous thread was archived, with the Stage in view
+- **THEN** the call and the Stage stay as they are and the agent gets the request
+
+### Requirement: a switch is announced once it is true
+
+The call MUST be told that it switched only while it is on that thread, checked right before it is told.
+A confirmation that a newer switch has overtaken MUST be dropped, also when a later call would repeat it. No
+other confirmation may read like one: hiding the Stage MUST be confirmed as just that.
+
+#### Scenario: a newer switch comes first
+
+- **WHEN** the call moves on to a third thread before it is told of the second
+- **THEN** it is not told that it is on the second, and the agent gets no request about it
+
+#### Scenario: the call cannot move
+
+- **WHEN** the user asks for a thread that is on a call of its own
+- **THEN** the call is not told that it switched
 
 ### Requirement: a thread that can take the call
 
@@ -430,8 +464,8 @@ user MAY hold a call. Environments MUST NOT affect each other.
 ### Requirement: Hold and Resume
 
 Hold MUST keep the call connected while muting its local microphone and remote audio.
-Other audio on the device MUST keep playing. Resume MUST restore the microphone immediately and
-restore the speaker according to the call's playback state. The client MUST NOT record or replay
+Other audio on the device MUST keep playing. Resume MUST restore the microphone and the speaker
+immediately, also when the user had interrupted the call before the hold. The client MUST NOT record or replay
 audio heard on hold.
 
 #### Scenario: a held call answers
@@ -439,93 +473,116 @@ audio heard on hold.
 - **WHEN** the remote side speaks during a hold and the user resumes
 - **THEN** the microphone and the current remote audio are on immediately
 
-### Requirement: interrupting playback
+### Requirement: barge-in
 
-Web, desktop, and Android MUST lower speaker gain as soon as they learn that the user is speaking: from
-the media peer when it reports speech, else from the first words of the user's live transcript. They
-MUST restore it when speech stops, when the phrase ends, or after a short gap in the words.
+Web, desktop and Android MUST silence the speaker completely as soon as the user talks over a reply:
+when the microphone hears a voice for about 200 ms while the call talks, or when the first real words of
+the user arrive. The microphone MUST stay on, and no spoken command is needed. A click MUST NOT silence
+the call. Neither MUST words that only show the user listens, such as "okay", "mm-hmm" or "got it", nor
+words that arrive after the answer to them has begun.
 
 #### Scenario: the user interrupts the call
 
-- **WHEN** the user starts speaking while the call is talking
-- **THEN** the last audio gets quieter with their first words
-- **AND** it gets louder again once they have stopped, also while Android suspends the app's JavaScript
+- **WHEN** the user starts talking while the call is in the middle of a reply
+- **THEN** the speaker is silent within a fraction of a second, not only quieter
+- **AND** the call keeps listening
 
-### Requirement: spoken pause commands
+#### Scenario: the user only agrees
 
-A whole utterance of “pause”, “stop”, “wait”, “shut up”, “hold on”, “be quiet”, “stop talking”, “please
-no” or “enough”, also when repeated or said with “please”, MUST mute the speaker while the microphone
-remains live. The server MUST stop sending in-flight narration after a pause.
+- **WHEN** the user says "okay" or "mm-hmm" while the call talks
+- **THEN** the reply can be heard, also when that was loud enough to silence it at first
 
-#### Scenario: the user silences the call
+#### Scenario: the words of a question arrive late
 
-- **WHEN** the user says “shut up, shut up”
-- **THEN** the speaker is muted without putting the call on hold or waking the coding agent
+- **WHEN** the call has begun to answer before the words of the question arrive
+- **THEN** the answer can be heard
 
-#### Scenario: the user gives a technical instruction
+### Requirement: an interruption that was none
 
-- **WHEN** the user says “don't stop the loop”
-- **THEN** playback is not paused and the utterance remains a request for the agent
+A voice alone MUST silence the speaker only until it proves to be an interruption: by real words, or by
+going on loud for over a second. When it ends without either, or its words only agree, the reply MUST be
+heard again. A voice that ends as soon as the speaker is silent was the call's own. The client MUST then
+take a louder one to silence that call again.
 
-### Requirement: ending a pause
+#### Scenario: a laptop hears its own speaker
 
-A pause MUST last until the user says “resume” or there is a new reply to hear: the result of a request
-the user made since the last pause, or the call's next turn after a typed message since then. A request
-counts from when the user said it, not from when Codex hands it over. Other speech MUST NOT end a
-pause, nor the rest of what the call was saying when it was silenced.
+- **WHEN** what is left of the call's voice after echo cancellation is loud enough to silence it
+- **THEN** the reply comes back shortly after, and the same echo does not silence it again
 
-#### Scenario: the user repeats themselves
+### Requirement: hearing the call again
 
-- **WHEN** the user says “shut up” and then “please no” or anything else without asking for work
-- **THEN** the speaker stays muted
+An interrupted reply MUST stay silent to its end, also when the provider goes on with the same sentence
+after the interruption. The speaker MUST come back when the provider reports a new reply or the call
+begins one, when a new handoff result arrives after the interrupted reply has ended, or when the user
+holds and resumes the call. Only words that go on with an open sentence within three seconds MAY be taken
+for the old reply. The sound of listening is no new reply.
 
-#### Scenario: the user asks for something new
+#### Scenario: the voice goes on with its sentence
 
-- **WHEN** the user says “stop” and then asks a question that is handed over
-- **THEN** the speaker comes back once its result is ready
+- **WHEN** the user interrupts "First, the fee table" and the call goes on with "which holds every venue"
+- **THEN** the rest of the sentence is silent
+- **AND** the next reply can be heard from its beginning
 
-#### Scenario: the user stops the call again
+#### Scenario: the user was still talking when the reply began
 
-- **WHEN** the user says “stop” once more before the new result is ready
-- **THEN** the speaker stays muted and that result waits too
+- **WHEN** the provider reports a new reply while the client still waits to see if a voice lasts
+- **THEN** that voice does not silence the new reply
 
-#### Scenario: Codex hands over an earlier request late
+#### Scenario: a new reply does not look like one
 
-- **WHEN** the user says “run the tests” and then “stop”, and Codex hands over the request only then
-- **THEN** the speaker stays muted when its result is ready
+- **WHEN** a later reply begins with a small letter, or its words arrive only once it is complete
+- **THEN** it can be heard
 
-### Requirement: results during paused playback
+### Requirement: silence while Android suspends the app
 
-Agent work MUST continue while playback is paused. Codex can speak any text added to a call, so the
-server MUST add nothing of its own then: results, check-ins, typed turns and context snapshots MUST wait
-until the pause ends, after the reply that ended it. A result that a pause cuts short waits the same way.
-What still waits when the call drops MUST be given to the next call if that starts soon after.
+The Android app MUST turn the speaker back on by itself when the system suspends the code that follows the
+call.
 
-#### Scenario: a run finishes after a spoken pause
+#### Scenario: the phone is locked after an interruption
 
-- **WHEN** a result or check-in is ready while the speaker is paused
-- **THEN** Codex receives nothing about it
-- **AND** the call says it once the user says “resume”
+- **WHEN** Android suspends the app's JavaScript while the speaker is silent
+- **THEN** the speaker is on again within a few seconds
 
-#### Scenario: the call drops while a result waits
+### Requirement: asking the provider to stop
 
-- **WHEN** a call drops during a pause and the user rejoins
-- **THEN** the new call says the result and the check-in that waited
+A client MAY also ask the provider over the data channel to cancel the interrupted reply, once it is sure
+of the interruption, since a canceled reply cannot be brought back. That MUST NOT be needed for the
+silence, MUST NOT be sent later than that, and MUST NOT end or disturb the call. Each such event MUST have
+an id. A client MUST stop sending one only when an error says that the provider does not know that very
+event, by its id or its name.
 
-#### Scenario: the context is refreshed during a pause
+#### Scenario: the provider knows no such event
 
-- **WHEN** an agent refreshes the call's context while the speaker is paused
-- **THEN** it learns that the context is not updated yet, and the call gets it after the pause
+- **WHEN** the provider answers the cancel with an error about an unknown event
+- **THEN** the interrupted reply is silent all the same and the client does not send that event again
 
-### Requirement: media readiness sound
+#### Scenario: the reply had just ended
 
-Web and desktop MUST play a two-tone chime when the media peer first connects if notification sounds
-are enabled and playback is audible. Blocked Web Audio and subsequent reconnects MUST be silent.
+- **WHEN** the provider answers that no reply was active
+- **THEN** the client asks again at the next interruption
 
-#### Scenario: the peer connects and then reconnects
+#### Scenario: the user says okay
 
-- **WHEN** a call connects with notification sounds enabled
-- **THEN** it chimes once and the call can continue through reconnections
+- **WHEN** the user says "okay" loud enough to silence the speaker, also when it arrives as "O" and "kay"
+- **THEN** the provider is not asked to stop
+
+### Requirement: connected chime
+
+Web and desktop MUST play a short two-tone chime once when a call first connects, whatever the
+notification settings are. The sound MUST be prepared within the user's own click on Call, so the browser
+allows it, and MAY start up to two seconds late. A call that is on hold when it connects MUST NOT chime,
+nor MUST a reconnect or an answer. A client that skips the chime MUST log why. A call that never connects
+MUST leave no audio running.
+
+#### Scenario: the call connects and then reconnects
+
+- **WHEN** a call connects while notification sounds are off, and later loses and regains its connection
+- **THEN** it chimes once, when it first connects
+
+#### Scenario: the browser blocks the sound
+
+- **WHEN** the browser does not start the audio in time
+- **THEN** the call goes on without a chime and the client logs a warning
 
 ### Requirement: quick call setup
 
@@ -581,7 +638,8 @@ provider switch. What was still being said when the call ended MUST be saved.
 
 When the provider ends a phrase only because the other side made a sound or acknowledged it,
 what follows MUST extend the same row. It MUST NOT once the other side has replied, so that two
-requests never become one, also when the provider finishes the first only later. Sounds the call makes while it listens MUST NOT get rows. What the
+requests never become one, also when the provider finishes the first only later. Two replies MUST NOT
+become one across a request, also when the first one broke off or was still being said then. Sounds the call makes while it listens MUST NOT get rows. What the
 user says MUST, also when it is only "uh-huh".
 
 #### Scenario: an acknowledgement interrupts a sentence
@@ -595,6 +653,11 @@ user says MUST, also when it is only "uh-huh".
 - **WHEN** the user says "Show my branch", the call answers, and the user says "Run the tests"
 - **THEN** the thread's agent is asked only to run the tests
 - **AND** "Show my branch" has a row of its own, even if the provider has not finished it yet
+
+#### Scenario: the user asks while a reply breaks off
+
+- **WHEN** the call's reply ends with "It", the user asks for something meanwhile, and the call answers
+- **THEN** the answer has a row of its own
 
 #### Scenario: both talk at once
 
@@ -641,12 +704,55 @@ without restarting media.
 The coding agent MUST be told that its final reply will be spoken. It MUST be asked for one to four
 short, conversational sentences unless the user asks for detail, to summarize file references and
 tables naturally, to give a short summary of delegated work, and to apply requested Stage changes
-before it replies.
+before it replies. In a walkthrough it MUST be asked to show one coherent visual step per reply and to
+explain that one, and to prefer highlighting nodes of a diagram that is open over drawing another.
 
 #### Scenario: a spoken request reaches a coding agent
 
 - **WHEN** a handoff starts or steers a turn
 - **THEN** the agent receives the spoken request and instructions for a concise spoken reply
+
+### Requirement: what the agent has not heard
+
+A spoken request MUST reach the coding agent together with the latest of what was said on the call that
+its thread's agent has not been given: at most six rows and about 1,200 characters, oldest first, marked
+as recent voice context that asks for nothing by itself, also from other threads the call was on. It MUST
+be what had been said when the request was made. This context MUST be only in the prompt
+the provider gets, never in the message the thread shows, nor in what the thread is named after.
+
+#### Scenario: the provider hands over only the end of a conversation
+
+- **WHEN** the user says "Switch back to stage verification V8", the call answers something else, and the
+  provider then hands over only "Switch threads"
+- **THEN** the agent gets "Switch threads" with both earlier lines in front of it
+- **AND** the thread shows "Switch threads"
+
+#### Scenario: another request follows
+
+- **WHEN** the next request is handed over with nothing said in between
+- **THEN** the agent gets that request alone
+
+### Requirement: each word is given to an agent once
+
+The server MUST count as given to a thread's agent only the words that a prompt really carries. What was
+too long or too much for one request, what is said later in the same row, and everything beside a slash
+command MUST stay for the next one. Requests that overlap MUST NOT both carry the same words, and a
+request that could not be handed over MUST give them back.
+
+#### Scenario: a row grows
+
+- **WHEN** a row was given to the agent and the call then goes on in it
+- **THEN** the next request carries only the new words
+
+#### Scenario: a request fails after another took the rest
+
+- **WHEN** one request carries the first part of a long row, the next one the rest, and the first one fails
+- **THEN** the request after them carries the first part
+
+#### Scenario: two requests overlap
+
+- **WHEN** a second request is made while the first is still being handed over
+- **THEN** only the first carries what was said before both
 
 ### Requirement: a handoff is what the user said
 
@@ -665,6 +771,25 @@ made, without anything new from the user, MUST NOT start another run.
 
 - **WHEN** the provider hands over the same speech again under another id
 - **THEN** one run answers it, once
+
+#### Scenario: the provider asks again with more
+
+- **WHEN** the provider hands over a request and, within seconds, the same request with more words after it
+- **THEN** the agent is asked only for what was added
+- **AND** all of it is asked for when that only makes a name longer, or when the call has moved since
+
+#### Scenario: the user says the same again
+
+- **WHEN** the user says "Run tests" twice within a second and the provider hands over both
+- **THEN** the agent is asked twice
+
+#### Scenario: the provider hands over a sound
+
+- **WHEN** the provider hands over "[click" or "..." soon after a request that nobody took
+- **THEN** the agent gets that request
+- **AND** nothing is sent when the last thing asked was handed over already or taken back, or was said before
+  the last request, also when the provider finishes it only later
+- **AND** a second "[click" gets what was asked since the first one
 
 #### Scenario: the user changes their mind
 
@@ -879,8 +1004,8 @@ request was never sent. The check-in is then published unmarked.
 ### Requirement: asking OpenAI about Stage and call actions is opt-in
 
 With the setting on and an OpenAI key saved for speech, the server MUST ask OpenAI's Decisions API
-whether a spoken request changes the Stage, its rows or folds, the sidebar, the call's current thread,
-or narration, and whether the request asks for anything else. The setting MUST be off by default.
+whether a spoken request changes the Stage, its rows, folds, text size or scroll position, the sidebar, or
+the call's current thread, and whether the request asks for anything else. The setting MUST be off by default.
 Requests that need Decisions MUST use one call with a 1,500 ms deadline.
 
 #### Scenario: the setting is off
@@ -888,17 +1013,46 @@ Requests that need Decisions MUST use one call with a 1,500 ms deadline.
 - **WHEN** the user says "maximize the code" while the setting is off
 - **THEN** the thread's agent gets the request without a delay
 
+### Requirement: only actions that change something
+
+The server MUST NOT offer Decisions an action that is already in effect: a layout or row count the Stage
+has, a sidebar that is shown or hidden so already, or a zoom or scroll at its end. A Stage out of view
+MUST NOT be offered to be hidden. Giving the chat and the Stage half the width each,
+moving a background tab into a new Stage pane, and switching threads MUST be separate actions. Zooming
+needs a file in view, and scrolling a client's word on which lines are.
+
+#### Scenario: the user wants to switch back on a hidden Stage
+
+- **WHEN** the Stage is hidden or empty and the user asks to go back to another thread
+- **THEN** hiding the Stage is not among the actions Decisions can choose
+
+#### Scenario: the user wants another pane
+
+- **WHEN** a pane has two tabs and the user says "split the screen, open up another pane"
+- **THEN** the background tab gets a pane of its own, with its highlights
+
+#### Scenario: the user scrolls by voice
+
+- **WHEN** lines 1 to 40 of a file are in view and the user says "scroll down"
+- **THEN** line 40 becomes the first line in view, and the highlight stays
+
 ### Requirement: direct spoken commands
 
-The server MUST resolve whole-utterance playback commands, and a yes or no to a thread it asked about,
-without Decisions, even with no API key or with Decisions off. It MUST NOT match other requests by fixed
-phrases: people rarely say those exactly, so Stage, sidebar and thread requests go to Decisions, or to
-the agent when that is off.
+The server MUST resolve a plain request to switch to a thread it can tell apart, a request to switch back,
+and a yes or no to a thread it asked about, without Decisions, even with no API key or with Decisions off.
+A request that could be about something on the Stage MUST NOT be taken for a thread. Other Stage and
+sidebar requests go to Decisions, or to the agent when that is off. There are no spoken commands for the
+speaker, since talking over the call silences it.
 
-#### Scenario: the user stops the voice
+#### Scenario: the user names a thread in passing words
 
-- **WHEN** the user says “stop, please”
-- **THEN** T3 mutes the speaker without a Decisions request or an agent turn
+- **WHEN** the user says "All right, let's switch to Markets-RS"
+- **THEN** the call moves without a Decisions request or an agent turn
+
+#### Scenario: the user asks for something on the Stage
+
+- **WHEN** the user says "switch to the diff"
+- **THEN** no thread is looked up and Decisions or the agent gets the request
 
 #### Scenario: the user asks for a layout in their own words
 
@@ -1034,8 +1188,7 @@ The owning client MAY report timing asynchronously via `liveVoice.reportTiming`.
 The server MUST accept only reports matching the handoff and call attempt. Durations
 MUST be finite non-negative integers no greater than 3,600,000 ms and correlation IDs
 MUST be bounded UUIDs. The client MAY also report whether the microphone stayed ready
-while it observed the work and how long a thread switch took to render. Unobservable
-or ambiguous milestones MUST be omitted.
+while it observed the work. Unobservable or ambiguous milestones MUST be omitted.
 
 #### Scenario: a client observes speech, paint and playback
 
@@ -1049,6 +1202,51 @@ or ambiguous milestones MUST be omitted.
 - **WHEN** a call moves to another thread before a handoff of the earlier thread settles
 - **THEN** its client's timing reports still reach that handoff
 - **AND** a Stage paint of the thread it moved to is never taken for the earlier thread's, even at the same revision
+
+### Requirement: timing what the agent shows
+
+While the turn of a spoken request runs, the server MUST tell the owning client each Stage revision that
+changes what is in view, so that Stage paint is timed for the agent's changes as for direct ones. The Stage
+does not record who changed it, so a change the user makes by hand meanwhile counts too. A client MUST
+report the first of them that it paints, also when it skips others.
+
+#### Scenario: the agent opens a file
+
+- **WHEN** the turn of a spoken request shows a file on the Stage
+- **THEN** the handoff's telemetry has the time until that revision was painted
+
+### Requirement: timing a switch
+
+When a handoff moved the call, the owning client MUST report the time from when it learned of the move to
+the first frame that shows the new thread, once and for the handoff that made that very move. It MUST NOT when the thread was already on screen.
+
+#### Scenario: the user switches by voice
+
+- **WHEN** a spoken request moves the call and the app opens the thread
+- **THEN** the handoff's telemetry has how long that took
+
+### Requirement: call diagnostics
+
+The server MUST log at INFO how long each interruption of a turn on the Codex thread behind a call took,
+and for each call that ends how its speech arrived: turns, pieces, stalls, loops and the longest gap. It
+MUST warn at once, and once per turn, when words stall for three seconds or repeat many times. None of
+this MAY contain words, payloads or paths.
+
+#### Scenario: the voice loops
+
+- **WHEN** the call says "uh uh uh uh uh uh"
+- **THEN** the log has one warning for that turn with the number of repeats and not the word
+
+### Requirement: media diagnostics
+
+Web and desktop MUST report how often the user interrupted a reply, and how many events of each type came
+on the provider's data channel. Only an event's own type counts, and client and server MUST each count one
+that is not a documented type as unknown.
+
+#### Scenario: an event has an unexpected type
+
+- **WHEN** an event's type, or that of something inside it, is a path
+- **THEN** the log counts an unknown event and has no path
 
 ### Requirement: handoff telemetry privacy
 

@@ -1,6 +1,13 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { StageItem, StageSnapshot } from "@t3tools/contracts/stage";
-import { liveVoicePlaybackCommand } from "@t3tools/shared/liveVoiceText";
+import {
+  STAGE_MAX_PANES,
+  STAGE_SCALE,
+  type StageItem,
+  type StageLineRange,
+  type StagePane,
+  type StagePaneIndex,
+  type StageSnapshot,
+} from "@t3tools/contracts/stage";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -27,6 +34,8 @@ const AGENT_PROBABILITY = 0.25;
 /** Two answers take under a kilobyte. */
 const MAX_ANSWER_BYTES = 64 * 1024;
 const MAX_ITEM_CHOICES = 8;
+/** One spoken step in text size. */
+const SCALE_STEP = 1.25;
 
 /** Logs name only its reason and status: a cause can hold the request, its key and its answer. */
 class LiveVoiceDecisionError extends Schema.TaggedError<LiveVoiceDecisionError>()(
@@ -49,7 +58,7 @@ type LiveVoiceDecision = { readonly needsAgent: boolean } & (
       readonly apply: Effect.Effect<number | undefined, StageService.StageError>;
       readonly confirmation: string;
     }
-  | { readonly kind: "pause" | "resume" | "switch_thread" }
+  | { readonly kind: "switch_thread" }
 );
 
 export interface DecisionDetails {
@@ -100,13 +109,11 @@ interface StageChoice {
   readonly apply: Effect.Effect<StageSnapshot, StageService.StageError>;
 }
 
-const CALL_CHOICES = [
-  {
-    value: "pause",
-    description: "Pause or stop the voice's narration while keeping the call open",
-  },
-  { value: "switch_thread", description: "Move this live call to a named thread or project" },
-] as const;
+const SWITCH_THREAD = {
+  value: "switch_thread",
+  description:
+    "Move this live call to another thread or project, or back to one. Never about showing the chat",
+} as const;
 
 const ROW_LAYOUTS = [
   { rows: 1, value: "layout_one_row", label: "one row" },
@@ -115,7 +122,7 @@ const ROW_LAYOUTS = [
   { rows: 4, value: "layout_four_rows", label: "four rows" },
 ] as const;
 
-const itemName = (item: StageItem): string => {
+export const itemName = (item: StageItem): string => {
   switch (item.kind) {
     case "file":
       return item.title ?? item.path.split("/").at(-1) ?? item.path;
@@ -130,11 +137,68 @@ const itemName = (item: StageItem): string => {
   }
 };
 
-/** What the request may choose. Panes and items are offered only while they are open. */
-const viewportChoices = (
+/** Moves a tab nobody sees now into a pane of its own, with all it has marked. */
+const splitPane = (
   stage: StageService.StageService["Service"],
   { threadId, activePane, panes, revision, layout }: StageSnapshot,
+): StageChoice | undefined => {
+  const hasMore = ({ items }: StagePane) => items.length >= 2;
+  const source =
+    panes.find((pane) => pane.paneIndex === activePane && hasMore(pane)) ?? panes.find(hasMore);
+  const item = source?.items.findLast(({ id }) => id !== source.activeItemId);
+  if (source === undefined || item === undefined || panes.length === STAGE_MAX_PANES)
+    return undefined;
+  const paneIndex = (panes.length + 1) as StagePaneIndex;
+  return {
+    value: "split_stage_pane",
+    description: `Split the Stage itself: open another Stage pane, with ${describeStageItem(item)} from a background tab`,
+    confirmation: `${itemName(item)} has its own pane now.`,
+    apply: stage
+      .syncFromClient(threadId, {
+        baseRevision: revision,
+        layout: layout === "chat" ? "split" : layout,
+        activePane: paneIndex,
+        panes: [
+          ...panes.map((pane) =>
+            pane === source ? { ...pane, items: pane.items.filter((open) => open !== item) } : pane,
+          ),
+          { paneIndex, activeItemId: item.id, items: [item] },
+        ],
+      })
+      .pipe(
+        // An arrangement made on an older revision is not taken, and that is no error to a client.
+        Effect.filterOrFail(
+          (next) => next.panes[paneIndex - 1]?.activeItemId === item.id,
+          (next) =>
+            new StageService.StageChangedError({
+              threadId,
+              expectedRevision: revision,
+              revision: next.revision,
+            }),
+        ),
+      ),
+  };
+};
+
+/** What the user's screen shows, as far as a client has reported it. */
+interface Screen {
+  readonly sidebarVisible: boolean | undefined;
+  /** The lines of the focused file. */
+  readonly visibleLines: StageLineRange | undefined;
+}
+
+/**
+ * What the request may choose: only what would change something, because a model that is offered
+ * what is already so picks it, and the call then says that it happened.
+ */
+const viewportChoices = (
+  stage: StageService.StageService["Service"],
+  shown: StageSnapshot,
+  screen: Screen,
 ): ReadonlyArray<StageChoice> => {
+  const { threadId, activePane, panes, revision, layout, chatWidthPct, rows: shownRows } = shown;
+  const { scale = 1 } = shown;
+  const isOpen = panes.length > 0;
   // "The focused pane" means the one the user saw when they spoke.
   const seen = { expectedRevision: revision };
   // An empty Stage must not cover the chat. The agent can find something to show instead.
@@ -151,37 +215,100 @@ const viewportChoices = (
     // Someone who names an item rarely means the one they are on, so it is the first left out.
     .toSorted((left, right) => Number(left.item.id === inFocus) - Number(right.item.id === inFocus))
     .slice(0, MAX_ITEM_CHOICES);
+  const newPane = splitPane(stage, shown);
+  const file = layout !== "chat" && focusedFile?.kind === "file" ? focusedFile : undefined;
+  const scaleTo = (value: string, factor: number, description: string, confirmation: string) => {
+    const next = Math.min(
+      STAGE_SCALE.max,
+      Math.max(STAGE_SCALE.min, Math.round(scale * factor * 100) / 100),
+    );
+    return file === undefined || next === scale
+      ? []
+      : [
+          {
+            value,
+            description,
+            confirmation,
+            apply: stage.setLayout(threadId, { scale: next, ...seen }),
+          },
+        ];
+  };
+  const { visibleLines } = screen;
+  const scrollTo = (
+    value: string,
+    description: string,
+    target: { readonly scrollToLine: number; readonly revealAlignment: "top" | "bottom" },
+  ) =>
+    file === undefined
+      ? []
+      : [
+          {
+            value,
+            description,
+            confirmation: "Scrolled.",
+            apply: stage.show(threadId, { kind: "file", path: file.path, ...target, ...seen }),
+          },
+        ];
   return [
-    {
-      value: "layout_stage",
-      description: "Maximize the code stage / hide chat",
-      confirmation: "The Stage fills the screen now.",
-      apply: whenOpen(stage.setLayout(threadId, { layout: "stage", ...seen })),
-    },
-    {
-      value: "layout_split",
-      description: "Bring up the chat panel beside the visible Stage, or show both side by side",
-      confirmation: "The chat and the Stage are side by side now.",
-      apply: whenOpen(stage.setLayout(threadId, { layout: "split", ...seen })),
-    },
-    {
-      value: "layout_chat",
-      description: "Hide the Stage or explicitly show only the chat",
-      confirmation: "The Stage is hidden. You are back on the chat.",
-      apply: stage.setLayout(threadId, { layout: "chat", ...seen }),
-    },
-    ...([true, false] as const).map((sidebarVisible) => ({
-      value: sidebarVisible ? "sidebar_show" : "sidebar_hide",
-      description: sidebarVisible ? "Show the thread-list sidebar" : "Hide the thread-list sidebar",
-      confirmation: sidebarVisible ? "The sidebar is open." : "The sidebar is hidden.",
-      apply: stage.setLayout(threadId, { sidebarRequest: { visible: sidebarVisible }, ...seen }),
-    })),
-    ...ROW_LAYOUTS.map(({ rows, value, label }) => ({
-      value,
-      description: `Arrange the Stage panes in ${label}`,
-      confirmation: `The Stage is set to ${label}.`,
-      apply: whenOpen(stage.setLayout(threadId, { rows, ...seen })),
-    })),
+    ...(layout === "stage" && isOpen
+      ? []
+      : [
+          {
+            value: "layout_stage",
+            description: "Maximize the code stage / hide chat",
+            confirmation: "The Stage fills the screen now.",
+            apply: whenOpen(stage.setLayout(threadId, { layout: "stage", ...seen })),
+          },
+        ]),
+    ...(layout === "split" && isOpen
+      ? []
+      : [
+          {
+            value: "layout_split",
+            description:
+              "Bring up the chat panel beside the visible Stage, or show both side by side",
+            confirmation: "The chat and the Stage are side by side now.",
+            apply: whenOpen(stage.setLayout(threadId, { layout: "split", ...seen })),
+          },
+        ]),
+    ...(!isOpen || (layout === "split" && chatWidthPct === 50)
+      ? []
+      : [
+          {
+            value: "layout_split_half",
+            description:
+              "Give the chat and the Stage half of the screen width each, 50/50. Adds no Stage pane",
+            confirmation: "The chat and the Stage have half the width each now.",
+            apply: stage.setLayout(threadId, { layout: "split", chatWidthPct: 50, ...seen }),
+          },
+        ]),
+    ...(layout === "chat" || !isOpen
+      ? []
+      : [
+          {
+            value: "layout_chat",
+            description: "Hide the Stage, so only the chat is in view. Never a switch of threads",
+            confirmation: "The Stage is hidden.",
+            apply: stage.setLayout(threadId, { layout: "chat", ...seen }),
+          },
+        ]),
+    ...([true, false] as const)
+      .filter((visible) => visible !== screen.sidebarVisible)
+      .map((visible) => ({
+        value: visible ? "sidebar_show" : "sidebar_hide",
+        description: visible ? "Show the thread-list sidebar" : "Hide the thread-list sidebar",
+        confirmation: visible ? "The sidebar is open." : "The sidebar is hidden.",
+        apply: stage.setLayout(threadId, { sidebarRequest: { visible }, ...seen }),
+      })),
+    ...ROW_LAYOUTS.filter(({ rows }) => rows !== (shownRows ?? 1)).map(
+      ({ rows, value, label }) => ({
+        value,
+        description: `Arrange the Stage panes in ${label}`,
+        confirmation: `The Stage is set to ${label}.`,
+        apply: whenOpen(stage.setLayout(threadId, { rows, ...seen })),
+      }),
+    ),
+    ...(newPane === undefined ? [] : [newPane]),
     ...(panes.length >= 2
       ? [
           {
@@ -192,22 +319,42 @@ const viewportChoices = (
           },
         ]
       : []),
-    ...(layout !== "chat" && focusedFile?.kind === "file"
-      ? [
+    ...(file === undefined
+      ? []
+      : [
           {
             value: "clear_folds",
             description: "Unfold all lines in the focused Stage file",
             confirmation: "The focused file is unfolded.",
             apply: stage.show(threadId, {
               kind: "file",
-              path: focusedFile.path,
+              path: file.path,
               pane: activePane,
               foldedRanges: [],
               ...seen,
             }),
           },
-        ]
-      : []),
+        ]),
+    ...scaleTo("stage_scale_up", SCALE_STEP, "Zoom in: larger code text", "The text is larger."),
+    ...scaleTo(
+      "stage_scale_down",
+      1 / SCALE_STEP,
+      "Zoom out: smaller code text",
+      "The text is smaller.",
+    ),
+    // One screen at a time, with the last line in view as the first of the next.
+    ...(visibleLines === undefined
+      ? []
+      : scrollTo("stage_scroll_down", "Scroll the focused Stage file down", {
+          scrollToLine: visibleLines.endLine,
+          revealAlignment: "top",
+        })),
+    ...(visibleLines === undefined || visibleLines.startLine === 1
+      ? []
+      : scrollTo("stage_scroll_up", "Scroll the focused Stage file up", {
+          scrollToLine: visibleLines.startLine,
+          revealAlignment: "bottom",
+        })),
     {
       value: "open_diff",
       description: "Open the git diff view",
@@ -257,11 +404,11 @@ const decisionRequest = (
       type: "choice",
       name: "viewport_action",
       instructions:
-        "Which one Stage, sidebar, or live-call action does the user ask for? The Stage shows code, diffs, pages, and diagrams. Only choose switch_thread for a request to move the call to a named thread or project. Choose pause only to stop the voice from speaking. Choose none for unlisted actions or files that are not open.",
+        "Which one Stage, sidebar, or live-call action does the user ask for? The Stage shows code, diffs, pages, and diagrams. Only choose switch_thread for a request to move the call to another thread or project, and never a layout for one. An action that is already in effect is not listed. Choose none for unlisted actions or files that are not open.",
       choices: [
         { value: "none", description: "No listed action" },
         ...choices.map(({ value, description }) => ({ value, description })),
-        ...CALL_CHOICES,
+        SWITCH_THREAD,
       ],
     },
     {
@@ -374,23 +521,6 @@ const make = Effect.gen(function* () {
 
   const decide: LiveVoiceDecisions["Service"]["decide"] = Effect.fn("LiveVoiceDecisions.decide")(
     function* (threadId, request) {
-      const playback = liveVoicePlaybackCommand(request);
-      if (playback !== undefined)
-        return {
-          details: {
-            decisionsEnabled: yield* settings.getSettings.pipe(
-              Effect.map(({ liveVoiceDecisionsEnabled }) => liveVoiceDecisionsEnabled),
-              Effect.orElseSucceed(() => false),
-            ),
-            decisionsStatus: "skipped" as const,
-            decisionsLatencyMs: null,
-            selectedAction: playback,
-            actionConfidence: null,
-            needsAgentProbability: null,
-            skipReason: "exact_match",
-          },
-          decision: { kind: playback, needsAgent: false },
-        };
       const { cloudSpeechCredentials, liveVoiceDecisionsEnabled } =
         yield* settings.getSettings.pipe(
           Effect.mapError(
@@ -400,7 +530,15 @@ const make = Effect.gen(function* () {
       if (!liveVoiceDecisionsEnabled) return fallback("disabled", "disabled");
       if (!cloudSpeechCredentials.openai) return fallback("skipped", "no_api_key");
       const shown = yield* stage.get(threadId);
-      const choices = viewportChoices(stage, shown);
+      const viewport = yield* stage.viewport(threadId);
+      const focused = shown.panes.find(({ paneIndex }) => paneIndex === shown.activePane);
+      const choices = viewportChoices(stage, shown, {
+        sidebarVisible: yield* stage.sidebarVisible(threadId),
+        visibleLines: viewport?.panes.find(
+          ({ paneIndex, itemId }) =>
+            paneIndex === shown.activePane && itemId === focused?.activeItemId,
+        )?.visibleLines,
+      });
       const started = yield* Clock.currentTimeMillis;
       const response = yield* ask(threadId, decisionRequest(shown, choices, request)).pipe(
         Effect.timeoutOrElse({
@@ -416,7 +554,7 @@ const make = Effect.gen(function* () {
       }
       const { action, agent } = response.success;
       const chosen = choices.find(({ value }) => value === action.choice);
-      const callAction = CALL_CHOICES.find(({ value }) => value === action.choice)?.value;
+      const callAction = action.choice === SWITCH_THREAD.value ? SWITCH_THREAD.value : undefined;
       // Item ids contain paths. Never forward an unrecognized upstream string to logs.
       const selectedAction = chosen?.value.startsWith("focus_item:")
         ? "focus_item"
