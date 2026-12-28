@@ -37,7 +37,14 @@ internal class LiveVoicePeer(
   private var ducked = false
   private var playbackPaused = false
   private var latestSpeechItem: String? = null
+  private var foundReflexive = false
+  private var gatheredEnough = false
   private val gatheringTimeout = Runnable(::finishGathering)
+  private val gatheringGrace = Runnable {
+    gatheredEnough = true
+    finishGathering()
+  }
+  private val duckRecovery = Runnable { applyDuck(false) }
   private val reconnectTimeout = Runnable { emit("failed") }
 
   init {
@@ -87,7 +94,15 @@ internal class LiveVoicePeer(
     override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
     override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) = Unit
     override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
-    override fun onIceCandidate(candidate: IceCandidate) = Unit
+    override fun onIceCandidate(candidate: IceCandidate) {
+      if (!ReflexiveUdp.containsMatchIn(candidate.sdp)) return
+      main.post {
+        if (closed || foundReflexive) return@post
+        // One address works from outside, so others have only this long to join it.
+        foundReflexive = true
+        main.postDelayed(gatheringGrace, 200)
+      }
+    }
     override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
     override fun onAddStream(stream: MediaStream) = Unit
     override fun onRemoveStream(stream: MediaStream) = Unit
@@ -143,7 +158,8 @@ internal class LiveVoicePeer(
 
   fun gatherLocalDescription(promise: Promise) {
     gathering = promise
-    if (peer?.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE) finishGathering()
+    if (gatheredEnough || peer?.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE)
+      finishGathering()
     else main.postDelayed(gatheringTimeout, 2_500)
   }
 
@@ -151,6 +167,7 @@ internal class LiveVoicePeer(
     val promise = gathering ?: return
     gathering = null
     main.removeCallbacks(gatheringTimeout)
+    main.removeCallbacks(gatheringGrace)
     promise.resolve(peer?.localDescription?.description)
   }
 
@@ -178,20 +195,22 @@ internal class LiveVoicePeer(
     when (frame.optString("type")) {
       "input_audio_buffer.speech_started" -> {
         latestSpeechItem = item
-        setPlaybackDuck(true)
+        main.removeCallbacks(duckRecovery)
+        applyDuck(true)
         emit("speech-started")
       }
       "input_audio_buffer.speech_stopped" -> {
         if (item != null && latestSpeechItem != null && item != latestSpeechItem) return
-        setPlaybackDuck(false)
+        main.removeCallbacks(duckRecovery)
+        applyDuck(false)
         emit("speech-stopped")
       }
       "conversation.item.input_audio_transcription.completed" -> {
         if (item != null && latestSpeechItem != null && item != latestSpeechItem) return
         val transcript = frame.opt("transcript") as? String ?: return
-        val command = transcript.trim().lowercase()
-          .trimEnd('.', '!', '?', ',', '…').trimEnd().replace(Whitespace, " ")
-        if (command.isNotEmpty()) setPlaybackPaused(PauseCommand.matches(command))
+        val command = transcript.lowercase().replace(BetweenWords, " ").trim()
+        if (PauseCommand.matches(command)) setPlaybackPaused(true)
+        else if (ResumeCommand.matches(command)) setPlaybackPaused(false)
       }
     }
   }
@@ -259,7 +278,14 @@ internal class LiveVoicePeer(
     applyPlaybackGain()
   }
 
+  /** From JS, which repeats it with every word and can be suspended before it ends the duck. */
   fun setPlaybackDuck(ducked: Boolean) {
+    main.removeCallbacks(duckRecovery)
+    applyDuck(ducked)
+    if (ducked && !closed) main.postDelayed(duckRecovery, 1_500)
+  }
+
+  private fun applyDuck(ducked: Boolean) {
     if (this.ducked == ducked) return
     this.ducked = ducked
     applyPlaybackGain()
@@ -283,6 +309,8 @@ internal class LiveVoicePeer(
     if (closed) return
     closed = true
     main.removeCallbacks(gatheringTimeout)
+    main.removeCallbacks(gatheringGrace)
+    main.removeCallbacks(duckRecovery)
     main.removeCallbacks(reconnectTimeout)
     gathering?.reject("ERR_LIVE_VOICE_ENDED", "The call ended.", null)
     negotiation?.reject("ERR_LIVE_VOICE_ENDED", "The call ended.", null)
@@ -298,8 +326,12 @@ internal class LiveVoicePeer(
   }
 
   private companion object {
-    val Whitespace = Regex("\\s+")
+    val ReflexiveUdp = Regex(" udp .* typ srflx\\b", RegexOption.IGNORE_CASE)
+    val BetweenWords = Regex("[\\s\\p{P}]+")
     // Same whole-utterance controls as liveVoicePlaybackCommand, even when JS is suspended.
-    val PauseCommand = Regex("(?:please )?(?:pause|stop|wait|shut up|hold on|be quiet)(?:,? please)?")
+    val PauseCommand = Regex(
+      "(?!(?:please ?)+$)(?:(?:please no|please|pause|stop talking|stop|wait|shut up|hold on|be quiet|enough)(?: |$))+",
+    )
+    val ResumeCommand = Regex("(?!(?:please ?)+$)(?:(?:please|resume)(?: |$))+")
   }
 }

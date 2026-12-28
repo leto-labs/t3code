@@ -239,8 +239,9 @@ export function readLiveVoiceMediaEvent(
         )
           return;
         if (item && speech.latestItem && item !== speech.latestItem) return;
+        // Anything else keeps a pause: the server ends it once there is a new reply to hear.
         const command = liveVoicePlaybackCommand(frame.transcript);
-        events.onPlayback?.(command === "pause" ? "paused" : "resumed");
+        if (command !== undefined) events.onPlayback?.(command === "pause" ? "paused" : "resumed");
         break;
       }
     }
@@ -294,6 +295,12 @@ interface Entry<Stream> {
   peerReconnecting: boolean;
   serverPlayback: Playback | undefined;
   playbackPaused: boolean;
+  /** The peer says itself when the user speaks, which is sooner than their first words. */
+  reportsSpeech: boolean;
+  /** What the user was last heard saying, while it lasts. */
+  userPhrase: LiveVoicePhrase | undefined;
+  /** Runs while the speaker is lowered for that phrase. */
+  duckTimer: ReturnType<typeof setTimeout> | undefined;
   serverPlaybackRevision: number;
   handoffConfig: LiveVoiceHandoffConfig | undefined;
   sentConfig: string | null;
@@ -312,6 +319,8 @@ const LEVEL_HISTORY = 128;
 const SILENT_LEVELS = new Float32Array(LEVEL_HISTORY);
 /** Room noise below this draws as silence. */
 const SILENCE = 0.015;
+/** Words arrive in bursts. A longer gap means the user has stopped talking. */
+const DUCK_RELEASE_MS = 1_200;
 
 export const liveVoiceKey = (environmentId: EnvironmentId, threadId: ThreadId): string =>
   `${environmentId}:${threadId}`;
@@ -405,6 +414,7 @@ export function createLiveVoiceRegistry<Stream>(
   /** Ends what is left of a call that is no longer one of the entries. */
   const discard = (entry: Entry<Stream>) => {
     syncMeter(entry);
+    clearTimeout(entry.duckTimer);
     entry.telemetry?.close();
     entry.call.close();
     const environmentHasCalls = Array.from(entries.values()).some(
@@ -465,6 +475,33 @@ export function createLiveVoiceRegistry<Stream>(
   const playbackEvent = (entry: Entry<Stream>, event: Playback) => {
     entry.playbackPaused = event === "paused";
     entry.call.setPlaybackPaused(entry.playbackPaused);
+  };
+
+  const unduck = (entry: Entry<Stream>) => {
+    clearTimeout(entry.duckTimer);
+    entry.duckTimer = undefined;
+    entry.call.setPlaybackDuck(false);
+  };
+
+  /**
+   * Lowers the speaker while the user talks. Codex's v3 lane sends no speech events, so their first
+   * words are the first sign of it. Codex can finish a phrase late, so a gap in them also ends it.
+   */
+  const duckForSpeech = (entry: Entry<Stream>, call: LiveVoiceServerCall) => {
+    const phrase = call.phrases.find(
+      ({ messageId, role }) => role === "user" && messageId === undefined,
+    );
+    if (phrase === entry.userPhrase || entry.reportsSpeech) return;
+    entry.userPhrase = phrase;
+    if (phrase === undefined) {
+      if (entry.duckTimer !== undefined) unduck(entry);
+      return;
+    }
+    // Repeated with every word: Android ends a duck by itself when this client is suspended.
+    entry.call.setPlaybackDuck(true);
+    clearTimeout(entry.duckTimer);
+    // oxlint-disable-next-line effecttsgo/global-timers -- The registry runs outside an Effect runtime.
+    entry.duckTimer = setTimeout(() => unduck(entry), DUCK_RELEASE_MS);
   };
 
   const sendConfig = (entry: Entry<Stream>) => {
@@ -583,6 +620,7 @@ export function createLiveVoiceRegistry<Stream>(
       }
       entry.timingHandoffs = call.handoffs;
     }
+    duckForSpeech(entry, call);
     deliverHandoffs(entry, call);
   };
 
@@ -652,6 +690,8 @@ export function createLiveVoiceRegistry<Stream>(
             else drop(entry, entry.callId);
           },
           onSpeech: (event, alreadyApplied) => {
+            entry.reportsSpeech = true;
+            clearTimeout(entry.duckTimer);
             if (!alreadyApplied) entry.call.setPlaybackDuck(event === "started");
             if (entry.state === "active" && !entry.peerReconnecting && entry.call.microphoneReady)
               entry.telemetry?.speech(event);
@@ -667,7 +707,7 @@ export function createLiveVoiceRegistry<Stream>(
             if (entry.peerReconnecting === reconnecting) return;
             entry.peerReconnecting = reconnecting;
             if (reconnecting) {
-              entry.call.setPlaybackDuck(false);
+              unduck(entry);
               entry.telemetry?.microphoneUnavailable();
             }
             publish();
@@ -712,6 +752,9 @@ export function createLiveVoiceRegistry<Stream>(
       peerReconnecting: false,
       serverPlayback: undefined,
       playbackPaused: false,
+      reportsSpeech: false,
+      userPhrase: undefined,
+      duckTimer: undefined,
       serverPlaybackRevision: 0,
       handoffConfig: request.handoffConfig,
       sentConfig: null,

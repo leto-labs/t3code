@@ -126,6 +126,7 @@ import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -1986,6 +1987,17 @@ function codexMcpServerNames(config: {
     defaultCompactLimit,
   };
 }
+
+/** All the voice model is told, since it replaces the prompt Codex would send. */
+export const LIVE_VOICE_PROMPT = `You are the voice of T3 Code, on a live call about one of the user's coding threads. T3's coding agent does the work. You reach it only by delegating, and you have no files, tools or facts of your own.
+
+Handle greetings, small talk and questions about what was already said yourself. Be natural and brief, in the user's language.
+
+Delegate everything else at once, with the user's whole request in their own words. Do not guess, ask permission or announce it first. That includes anything that needs real work, facts, files, code, commands, tools or subagents. It also includes changes to the Stage, its panes, diffs or the sidebar, changes to the agent's model or settings, moving this call to another thread or project, and refreshing this call's context. When T3 had you ask which thread the user means, delegate the answer too, even a plain yes or no.
+
+T3 returns results as text about the user's request. Say each one in one or two short sentences, keep its outcomes, numbers and negations exact, and stop. Do not ramble, repeat yourself, add to it, or read out code, paths or links. Never say work is done before its result arrives.
+
+Text marked "Context only" is background for you. Do not speak it, answer it or delegate it. When the user only says to stop, pause, wait or be quiet, say nothing.`;
 
 export function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
@@ -7276,6 +7288,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         yield* client.handleServerNotification("turn/started", (payload) =>
           Effect.gen(function* () {
             if (input.turnless === true) {
+              const startedAt = yield* Clock.currentTimeMillis;
               // The reader must stay free to receive the interrupt's reply and Realtime events.
               yield* client
                 .request("turn/interrupt", {
@@ -7283,7 +7296,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   turnId: payload.turn.id,
                 })
                 .pipe(
-                  Effect.andThen(Effect.logDebug("live_voice.shadow_turn.interrupted")),
+                  Effect.andThen(Clock.currentTimeMillis),
+                  Effect.tap((endedAt) =>
+                    Effect.logDebug("live_voice.shadow_turn.interrupted", {
+                      interruptSendMs: endedAt - startedAt,
+                    }),
+                  ),
                   Effect.timeout("10 seconds"),
                   Effect.catchCause(() =>
                     Effect.logWarning("live_voice.shadow_turn.interrupt_failed"),
@@ -11015,8 +11033,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 // Codex would add this thread's native history and other recent threads, which
                 // brings back what the user cleared or undid in T3.
                 includeStartupContext: false,
-                realtimeStartInstructions:
-                  "Use the client delegation handoff for any request that needs real work, facts, files, tools, or subagents, that moves this call to another thread or project, or that refreshes its context. Keep small talk in voice. The T3 application executes delegated work and returns the result.",
+                prompt: LIVE_VOICE_PROMPT,
+                delegationAckFiller: false,
                 ...(startInput.initialItems === undefined || startInput.initialItems.length === 0
                   ? {}
                   : { initialItems: startInput.initialItems }),
@@ -11168,6 +11186,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
                       ? "subagent"
                       : "user",
+                    // Its only turns are ones T3 interrupts, which would otherwise pile up on disk.
+                    ...(input.turnless === true ? { ephemeral: true } : {}),
                   })
                   .pipe(
                     Effect.tap((response) =>

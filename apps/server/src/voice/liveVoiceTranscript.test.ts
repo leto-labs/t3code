@@ -361,6 +361,72 @@ describe("LiveVoiceTranscript", () => {
     },
   );
 
+  // Each Stop is one more pause, as in a call.
+  const paused = () => {
+    let [said, pauses] = [0, 0];
+    const transcript = new LiveVoiceTranscript(
+      () => liveVoiceMessageId("call", (said += 1)),
+      () => pauses,
+    );
+    return {
+      transcript,
+      hear: (text: string, at: number) => transcript.hear("user", text, at),
+      finish: (text: string, at: number) => transcript.finish("user", text, at),
+      stop: (at: number) => {
+        transcript.hear("user", "Stop", at - 200);
+        transcript.finish("user", "Stop", at);
+        pauses += 1;
+      },
+    };
+  };
+
+  it.each([
+    ["a finished Stop", true],
+    ["a Stop that is still being said", false],
+  ])("knows that a clipped request was made before %s", (_, finished) => {
+    const { transcript, hear, finish, stop } = paused();
+    hear("Could you run the tests", 1_000);
+    const row = finish("Could you run the tests", 1_500);
+    if (finished) stop(2_200);
+    else hear("Stop", 2_000);
+    expect(transcript.request("Run the tests", 2_500)).toEqual({
+      type: "request",
+      messageId: row?.messageId,
+      text: "Could you run the tests",
+      heardIn: 0,
+    });
+    // An open Stop is newer than that request, so it must still count.
+    if (!finished) finish("Stop", 2_600);
+    expect(transcript.finishedLate).toBe(false);
+  });
+
+  it("does not take a clipped request for one the user has moved on from", () => {
+    const { transcript, hear, finish, stop } = paused();
+    hear("Could you run the tests", 1_000);
+    finish("Could you run the tests", 1_500);
+    stop(2_200);
+    hear("Show my branch", 2_500);
+    finish("Show my branch", 2_800);
+    expect(transcript.request("Run the tests", 3_000)).toMatchObject({
+      messageId: null,
+      heardIn: 1,
+    });
+  });
+
+  it.each([
+    [" ", false],
+    ["... ", false],
+    ["Please", true],
+  ])("tells by words before a request whether a Stop is late, given %j", (before, late) => {
+    const { transcript, hear, finish, stop } = paused();
+    stop(1_000);
+    hear(before, 1_500);
+    expect(transcript.request("What passed?", 1_600)).toMatchObject({ heardIn: 1 });
+    hear(late ? " no" : "Please no", 2_000);
+    finish(`${late ? "" : before}Please no`, 2_300);
+    expect(transcript.finishedLate).toBe(late);
+  });
+
   it("starts the next turn with words that came before Codex finished this one", () => {
     let said = 0;
     const transcript = new LiveVoiceTranscript(() => liveVoiceMessageId("call", (said += 1)));

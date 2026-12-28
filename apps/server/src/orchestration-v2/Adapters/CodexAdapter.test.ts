@@ -2876,6 +2876,8 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
         clientManagedHandoffs: true,
         // Codex's own startup context would bring back what the user cleared or undid in T3.
         includeStartupContext: false,
+        prompt: CodexAdapter.LIVE_VOICE_PROMPT,
+        delegationAckFiller: false,
         transport: { type: "webrtc", sdp: "v=0\r\n" },
       };
       assert.deepInclude(sent[0]![1], {
@@ -2884,6 +2886,8 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
         initialItems: [{ role: "assistant", text: "Done." }],
       });
       assert.deepInclude(sent[1]![1], start);
+      // These reach the Codex thread behind the call, not the voice.
+      assert.notProperty(sent[1]![1], "realtimeStartInstructions");
       assert.notProperty(sent[1]![1], "initialItems");
       // Without a model, Codex uses its own default. It takes the voice from the account.
       assert.notProperty(sent[1]![1], "model");
@@ -3000,7 +3004,11 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       yield* Deferred.succeed(acknowledge, undefined);
       assert.isFalse(controller.requests().some(({ method }) => method === "thread/realtime/stop"));
       const start = controller.requests().find(({ method }) => method === "thread/start");
-      assert.deepInclude(start?.params, { sandbox: "read-only", approvalPolicy: "never" });
+      assert.deepInclude(start?.params, {
+        sandbox: "read-only",
+        approvalPolicy: "never",
+        ephemeral: true,
+      });
       assert.include(JSON.stringify(start?.params), '"web_search":"disabled"');
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );

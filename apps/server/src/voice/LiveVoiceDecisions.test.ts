@@ -206,104 +206,53 @@ it.effect("a request that only moves the Stage needs no agent", () =>
   }).pipe(Effect.scoped),
 );
 
-it.effect("routes exact commands without a Decisions request or key", () =>
+it.effect("only playback commands skip Decisions", () =>
   Effect.gen(function* () {
-    const { stage, decide, sent } = yield* makeHarness({ settings: {} });
-    yield* stage.show(threadId, {
-      kind: "file",
-      path: "src/a.ts",
-      foldedRanges: [{ startLine: 2, endLine: 10 }],
-    });
-    for (const command of [
-      "Hide Sidebar!",
-      "open sidebar",
-      "2 rows",
-      "clear folds",
-      "full screen stage",
-      "show chat",
-      "close stage",
-    ]) {
-      const { decision, details } = yield* decide(command);
-      expect(details).toMatchObject({ decisionsEnabled: false, skipReason: "exact_match" });
-      if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
-      yield* decision.apply;
-      if (command === "Hide Sidebar!" || command === "open sidebar") {
-        const snapshot = yield* stage.get(threadId);
-        expect(snapshot.sidebarRequest).toMatchObject({
-          visible: command === "open sidebar",
-          revision: snapshot.revision,
-        });
-      }
-      if (command === "2 rows") expect((yield* stage.get(threadId)).rows).toBe(2);
-      if (command === "clear folds")
-        expect((yield* stage.get(threadId)).panes[0]?.items[0]).not.toHaveProperty("foldedRanges");
-      if (command === "full screen stage")
-        expect((yield* stage.get(threadId)).layout).toBe("stage");
-      if (command === "show chat") expect((yield* stage.get(threadId)).layout).toBe("split");
-      if (command === "close stage") expect((yield* stage.get(threadId)).layout).toBe("chat");
-    }
-    expect((yield* decide("Stop, please.")).decision).toMatchObject({
-      kind: "pause",
-      needsAgent: false,
-    });
-    expect((yield* decide("don't stop the loop")).decision).toBeNull();
+    const { stage, decide, sent } = yield* makeHarness({});
+    yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
+    for (const [command, kind] of [
+      ["Stop, please.", "pause"],
+      ["Shut up, shut up!", "pause"],
+      ["Resume.", "resume"],
+    ] as const)
+      expect(yield* decide(command)).toMatchObject({
+        details: { decisionsEnabled: true, skipReason: "exact_match" },
+        decision: { kind, needsAgent: false },
+      });
     expect(sent).toHaveLength(0);
+    for (const command of ["hide sidebar", "two rows", "don't stop the loop"])
+      expect((yield* decide(command)).details.decisionsStatus).toBe("ok");
+    expect(sent).toHaveLength(3);
   }).pipe(Effect.scoped),
 );
 
-it.effect("only balances multiple Stage panes and keeps their contents and scale", () =>
+it.effect("balances several Stage panes and keeps their contents and scale", () =>
   Effect.gen(function* () {
-    const { stage, decide, sent } = yield* makeHarness({ settings: {} });
-    yield* stage.show(threadId, {
-      kind: "diagram",
-      title: "Flow",
-      source: "flowchart LR\n A --> B",
-    });
-    expect(yield* decide("balance panes")).toMatchObject({
-      details: { selectedAction: "equalize_panes", skipReason: "action_unavailable" },
+    const { stage, decide, upstream } = yield* makeHarness({});
+    upstream.reply = () => Effect.succeed(Response.json(answers("equalize_panes", 0.9, 0)));
+    yield* stage.show(threadId, { kind: "file", path: "a.ts" });
+    // With one pane there is nothing to balance.
+    expect(yield* decide("Can you even those out?")).toMatchObject({
+      details: { skipReason: "unknown_action" },
       decision: null,
     });
-    for (const path of ["a.ts", "b.ts", "c.ts"]) {
+    for (const path of ["b.ts", "c.ts"])
       yield* stage.show(threadId, { kind: "file", path, pane: "new" });
-    }
-    for (const command of [
-      "Balance panes",
-      "equalize panes",
-      "equal width panes",
-      "Rebalance them to be all equal width.",
-    ]) {
-      const before = yield* stage.setLayout(threadId, {
-        rows: 2,
-        columnRatios: [6, 4],
-        rowRatios: [7, 3],
-        scale: 1.5,
-      });
-      const { decision, details } = yield* decide(command);
-      expect(details).toMatchObject({
-        selectedAction: "equalize_panes",
-        skipReason: "exact_match",
-      });
-      if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
-      expect(decision.needsAgent).toBe(false);
-      expect(yield* decision.apply).toBe(before.revision + 1);
-      expect(yield* stage.get(threadId)).toMatchObject({
-        columnRatios: [0.5, 0.5],
-        rowRatios: [0.5, 0.5],
-        scale: 1.5,
-        panes: before.panes,
-      });
-    }
-    for (const [command, rows] of [
-      ["three rows", 3],
-      ["4 rows", 4],
-    ] as const) {
-      const { decision } = yield* decide(command);
-      if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
-      yield* decision.apply;
-      expect((yield* stage.get(threadId)).rows).toBe(rows);
-    }
-    expect((yield* decide("balance panes and run the tests")).decision).toBeNull();
-    expect(sent).toHaveLength(0);
+    const before = yield* stage.setLayout(threadId, {
+      rows: 2,
+      columnRatios: [6, 4],
+      rowRatios: [7, 3],
+      scale: 1.5,
+    });
+    const { decision } = yield* decide("Can you even those out?");
+    if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+    expect(yield* decision.apply).toBe(before.revision + 1);
+    expect(yield* stage.get(threadId)).toMatchObject({
+      columnRatios: [0.5, 0.5],
+      rowRatios: [0.5, 0.5],
+      scale: 1.5,
+      panes: before.panes,
+    });
   }).pipe(Effect.scoped),
 );
 
@@ -314,6 +263,8 @@ it.effect.each([
   ["close_active_pane", { layout: "chat", panes: [] }],
   ["close_all_panes", { layout: "chat", panes: [] }],
   ["focus_pane_1", { activePane: 1 }],
+  ["sidebar_hide", { sidebarRequest: { visible: false } }],
+  ["layout_three_rows", { rows: 3 }],
 ] as const)("moves the Stage for %s, also when the agent has more to do", ([choice, expected]) =>
   Effect.gen(function* () {
     const { stage, upstream, decide } = yield* makeHarness({});

@@ -1,6 +1,6 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { StageItem, StageSnapshot } from "@t3tools/contracts/stage";
-import { liveVoicePlaybackCommand, normalizeLiveVoiceCommand } from "@t3tools/shared/liveVoiceText";
+import { liveVoicePlaybackCommand } from "@t3tools/shared/liveVoiceText";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -114,24 +114,6 @@ const ROW_LAYOUTS = [
   { rows: 3, value: "layout_three_rows", label: "three rows" },
   { rows: 4, value: "layout_four_rows", label: "four rows" },
 ] as const;
-
-const EXACT_ACTIONS = new Map<string, string>([
-  ["hide sidebar", "sidebar_hide"],
-  ["show sidebar", "sidebar_show"],
-  ["open sidebar", "sidebar_show"],
-  ["clear folds", "clear_folds"],
-  ["close stage", "layout_chat"],
-  ["show chat", "layout_split"],
-  ["full screen stage", "layout_stage"],
-  ...ROW_LAYOUTS.flatMap(({ rows, value, label }) => [
-    [`${rows} ${rows === 1 ? "row" : "rows"}`, value] as const,
-    [label, value] as const,
-  ]),
-  ["balance panes", "equalize_panes"],
-  ["equalize panes", "equalize_panes"],
-  ["equal width panes", "equalize_panes"],
-  ["rebalance them to be all equal width", "equalize_panes"],
-]);
 
 const itemName = (item: StageItem): string => {
   switch (item.kind) {
@@ -393,55 +375,32 @@ const make = Effect.gen(function* () {
   const decide: LiveVoiceDecisions["Service"]["decide"] = Effect.fn("LiveVoiceDecisions.decide")(
     function* (threadId, request) {
       const playback = liveVoicePlaybackCommand(request);
-      const command = normalizeLiveVoiceCommand(request);
-      const exact = playback ?? EXACT_ACTIONS.get(command);
-      const { cloudSpeechCredentials, liveVoiceDecisionsEnabled } =
-        yield* settings.getSettings.pipe(
-          Effect.catch((cause) =>
-            exact === undefined
-              ? Effect.fail(new LiveVoiceDecisionError({ threadId, reason: "settings", cause }))
-              : Effect.succeed({
-                  cloudSpeechCredentials: { openai: false },
-                  liveVoiceDecisionsEnabled: false,
-                }),
-          ),
-        );
-      if (exact === undefined && !liveVoiceDecisionsEnabled)
-        return fallback("disabled", "disabled");
-      if (exact === undefined && !cloudSpeechCredentials.openai)
-        return fallback("skipped", "no_api_key");
-      const shown = yield* stage.get(threadId);
-      const choices = viewportChoices(stage, shown);
-      const stageDecision = (chosen: StageChoice, needsAgent: boolean): LiveVoiceDecision => ({
-        kind: "stage",
-        confirmation: chosen.confirmation,
-        needsAgent,
-        apply: Effect.map(chosen.apply, (applied) =>
-          applied.revision === shown.revision ? undefined : applied.revision,
-        ),
-      });
-      if (exact !== undefined) {
-        const action = command === "show chat" && shown.layout === "chat" ? "layout_chat" : exact;
-        const chosen = choices.find(({ value }) => value === action);
-        const decision =
-          playback !== undefined
-            ? { kind: playback, needsAgent: false }
-            : chosen === undefined
-              ? null
-              : stageDecision(chosen, false);
+      if (playback !== undefined)
         return {
           details: {
-            decisionsEnabled: liveVoiceDecisionsEnabled,
+            decisionsEnabled: yield* settings.getSettings.pipe(
+              Effect.map(({ liveVoiceDecisionsEnabled }) => liveVoiceDecisionsEnabled),
+              Effect.orElseSucceed(() => false),
+            ),
             decisionsStatus: "skipped" as const,
             decisionsLatencyMs: null,
-            selectedAction: action,
+            selectedAction: playback,
             actionConfidence: null,
             needsAgentProbability: null,
-            skipReason: decision === null ? "action_unavailable" : "exact_match",
+            skipReason: "exact_match",
           },
-          decision,
+          decision: { kind: playback, needsAgent: false },
         };
-      }
+      const { cloudSpeechCredentials, liveVoiceDecisionsEnabled } =
+        yield* settings.getSettings.pipe(
+          Effect.mapError(
+            (cause) => new LiveVoiceDecisionError({ threadId, reason: "settings", cause }),
+          ),
+        );
+      if (!liveVoiceDecisionsEnabled) return fallback("disabled", "disabled");
+      if (!cloudSpeechCredentials.openai) return fallback("skipped", "no_api_key");
+      const shown = yield* stage.get(threadId);
+      const choices = viewportChoices(stage, shown);
       const started = yield* Clock.currentTimeMillis;
       const response = yield* ask(threadId, decisionRequest(shown, choices, request)).pipe(
         Effect.timeoutOrElse({
@@ -484,7 +443,14 @@ const make = Effect.gen(function* () {
           skipReason !== null
             ? null
             : chosen !== undefined
-              ? stageDecision(chosen, agent.probability >= AGENT_PROBABILITY)
+              ? {
+                  kind: "stage" as const,
+                  confirmation: chosen.confirmation,
+                  needsAgent: agent.probability >= AGENT_PROBABILITY,
+                  apply: Effect.map(chosen.apply, (applied) =>
+                    applied.revision === shown.revision ? undefined : applied.revision,
+                  ),
+                }
               : callAction !== undefined
                 ? { kind: callAction, needsAgent: agent.probability >= AGENT_PROBABILITY }
                 : null,

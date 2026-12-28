@@ -88,7 +88,9 @@ const ManualSchemas: Record<string, Schema.Json> = {
       version: { type: "string", enum: ["v1", "v2", "v3"] },
       model: { type: "string" },
       includeStartupContext: { anyOf: [{ type: "boolean" }, { type: "null" }] },
-      realtimeStartInstructions: { type: "string" },
+      // What the voice model reads. `realtimeStartInstructions` goes to the Codex thread behind it.
+      prompt: { type: "string" },
+      delegationAckFiller: { type: "boolean" },
       initialItems: {
         type: "array",
         items: {

@@ -4,6 +4,9 @@ import {
 } from "@t3tools/client-runtime/live-voice";
 
 const ICE_GATHERING_LIMIT_MS = 2_500;
+/** Once one address works from outside, others have this long to join it. */
+const ICE_GRACE_MS = 200;
+const REFLEXIVE_UDP = / udp .* typ srflx\b/i;
 const RECONNECT_WINDOW_MS = 10_000;
 const DUCKED_VOLUME = 0.15;
 
@@ -90,6 +93,28 @@ export function createLiveVoicePeer(events: LiveVoicePeerEvents, playReadySound?
   const flush = () => {
     while (channel.readyState === "open" && pending.length > 0) channel.send(pending.shift()!);
   };
+  const gathered = Promise.withResolvers<void>();
+  let gathering = true;
+  let graceTimer: number | undefined;
+  let limitTimer: number | undefined;
+  const finishGathering = () => {
+    gathering = false;
+    window.clearTimeout(graceTimer);
+    window.clearTimeout(limitTimer);
+    connection.removeEventListener("icecandidate", onCandidate);
+    connection.removeEventListener("icegatheringstatechange", onGathering);
+    gathered.resolve();
+  };
+  const onCandidate = ({ candidate }: RTCPeerConnectionIceEvent) => {
+    if (candidate !== null && REFLEXIVE_UDP.test(candidate.candidate))
+      graceTimer ??= window.setTimeout(finishGathering, ICE_GRACE_MS);
+  };
+  const onGathering = () => {
+    if (connection.iceGatheringState === "complete") finishGathering();
+  };
+  connection.addEventListener("icecandidate", onCandidate);
+  connection.addEventListener("icegatheringstatechange", onGathering);
+
   const speech: { latestItem?: string | undefined } = {};
   const onMessage = (event: MessageEvent<unknown>) => {
     if (typeof event.data === "string") readLiveVoiceMediaEvent(event.data, events, speech);
@@ -137,6 +162,7 @@ export function createLiveVoicePeer(events: LiveVoicePeerEvents, playReadySound?
       window.clearTimeout(reconnectTimer);
       reconnectTimer = window.setTimeout(events.onFailed, RECONNECT_WINDOW_MS);
     } else if (state === "failed") {
+      finishGathering();
       events.onFailed();
     }
   });
@@ -148,21 +174,11 @@ export function createLiveVoicePeer(events: LiveVoicePeerEvents, playReadySound?
     createOffer: () => connection.createOffer(),
     setLocalDescription: (offer: { readonly sdp?: string | null | undefined }) =>
       connection.setLocalDescription({ type: "offer", ...(offer.sdp ? { sdp: offer.sdp } : {}) }),
-    waitForIceGathering: () =>
-      new Promise<void>((resolve) => {
-        if (connection.iceGatheringState === "complete") return resolve();
-        const done = () => {
-          window.clearTimeout(timer);
-          connection.removeEventListener("icegatheringstatechange", onChange);
-          resolve();
-        };
-        const onChange = () => {
-          if (connection.iceGatheringState === "complete") done();
-        };
-        // Gathering can stall on some networks; the candidates found so far still work.
-        const timer = window.setTimeout(done, ICE_GATHERING_LIMIT_MS);
-        connection.addEventListener("icegatheringstatechange", onChange);
-      }),
+    waitForIceGathering: () => {
+      // Without an outside address, as on a local network, the ones found by then still work.
+      if (gathering) limitTimer ??= window.setTimeout(finishGathering, ICE_GATHERING_LIMIT_MS);
+      return gathered.promise;
+    },
     localDescriptionSdp: () => connection.localDescription?.sdp,
     setRemoteDescription: (answer: { readonly type: "answer"; readonly sdp: string }) =>
       connection.setRemoteDescription(answer),
@@ -202,6 +218,7 @@ export function createLiveVoicePeer(events: LiveVoicePeerEvents, playReadySound?
     },
     close: () => {
       held = true;
+      finishGathering();
       window.clearTimeout(reconnectTimer);
       connection.close();
       audio.pause();

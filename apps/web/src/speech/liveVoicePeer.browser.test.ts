@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+import { fakeTimers } from "../../test/render";
 import { createLiveVoicePeer, sampleLevel } from "./liveVoicePeer";
 
 /** Browsers play and measure audio only after a click, which starting a call always takes. */
@@ -114,6 +115,99 @@ it.each(["enabled", "disabled", "blocked"] as const)(
     } finally {
       peer.close();
     }
+  },
+);
+
+it.each([
+  { finds: "an outside address", candidates: ["host", "srflx"], after: 200 },
+  { finds: "only local addresses", candidates: ["host", "tcp"], after: 2_500 },
+  { finds: "everything", candidates: ["host"], complete: true, after: 0 },
+])("offers after $after ms when it finds $finds", async ({ candidates, complete, after }) => {
+  const NativeConnection = globalThis.RTCPeerConnection;
+  const connection = new NativeConnection();
+  using _connection = vi.spyOn(globalThis, "RTCPeerConnection").mockImplementation(function () {
+    return connection;
+  });
+  let state: RTCIceGatheringState = "gathering";
+  using _state = vi
+    .spyOn(NativeConnection.prototype, "iceGatheringState", "get")
+    .mockImplementation(() => state);
+  using _timers = fakeTimers();
+  const peer = createLiveVoicePeer({ onFailed: vi.fn(), onReconnecting: vi.fn() });
+  try {
+    const find = (kind: string) =>
+      connection.dispatchEvent(
+        new RTCPeerConnectionIceEvent("icecandidate", {
+          candidate: new RTCIceCandidate({
+            sdpMid: "0",
+            candidate: {
+              host: "candidate:1 1 udp 2122260223 192.168.1.2 50000 typ host",
+              srflx:
+                "candidate:2 1 udp 1686052607 203.0.113.5 50000 typ srflx raddr 0.0.0.0 rport 0",
+              tcp: "candidate:3 1 tcp 1518280447 203.0.113.5 9 typ srflx raddr 0.0.0.0 rport 0 tcptype active",
+            }[kind]!,
+          }),
+        }),
+      );
+    const finished = vi.fn();
+    // Candidates can arrive before anyone waits for them.
+    for (const kind of candidates) find(kind);
+    const waiting = peer.waitForIceGathering().then(finished);
+    if (complete) {
+      state = "complete";
+      connection.dispatchEvent(new Event("icegatheringstatechange"));
+    }
+    if (after > 0) {
+      await vi.advanceTimersByTimeAsync(after - 1);
+      expect(finished).not.toHaveBeenCalled();
+      // Another one does not start the wait over.
+      if (after === 200) find("srflx");
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await waiting;
+    expect(finished).toHaveBeenCalledOnce();
+  } finally {
+    peer.close();
+  }
+});
+
+it.each(["closes", "fails"] as const)(
+  "stops waiting for addresses and drops its timers when the call %s",
+  async (ending) => {
+    let state: RTCPeerConnectionState = "new";
+    const NativeConnection = globalThis.RTCPeerConnection;
+    const connection = new NativeConnection();
+    using _connection = vi.spyOn(globalThis, "RTCPeerConnection").mockImplementation(function () {
+      return connection;
+    });
+    using _state = vi
+      .spyOn(NativeConnection.prototype, "connectionState", "get")
+      .mockImplementation(() => state);
+    using _timers = fakeTimers();
+    const peer = createLiveVoicePeer({ onFailed: vi.fn(), onReconnecting: vi.fn() });
+    const find = () =>
+      connection.dispatchEvent(
+        new RTCPeerConnectionIceEvent("icecandidate", {
+          candidate: new RTCIceCandidate({
+            sdpMid: "0",
+            candidate:
+              "candidate:2 1 udp 1686052607 203.0.113.5 50000 typ srflx raddr 0.0.0.0 rport 0",
+          }),
+        }),
+      );
+    const waiting = peer.waitForIceGathering();
+    find();
+    expect(vi.getTimerCount()).toBe(2);
+    if (ending === "closes") peer.close();
+    else {
+      state = "failed";
+      connection.dispatchEvent(new Event("connectionstatechange"));
+    }
+    await waiting;
+    find();
+    await peer.waitForIceGathering();
+    expect(vi.getTimerCount()).toBe(0);
+    peer.close();
   },
 );
 

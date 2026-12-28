@@ -14,7 +14,13 @@ export interface LiveVoiceRow {
 
 /** What a handoff asks for. `messageId` is null when no speech in this call says it. */
 export type LiveVoiceRequest =
-  | { readonly type: "request"; readonly messageId: MessageId | null; readonly text: string }
+  | {
+      readonly type: "request";
+      readonly messageId: MessageId | null;
+      readonly text: string;
+      /** How many pauses came before the user said it, however late Codex asks for it. */
+      readonly heardIn: number;
+    }
   /** Codex handed over speech that an earlier request already took. */
   | { readonly type: "repeat" };
 
@@ -26,6 +32,8 @@ interface Utterance {
   lastTurn: string;
   /** When its last word was heard. */
   endedAt: number;
+  /** How many pauses came before its last word. */
+  heardIn: number;
   /** A run has it as its prompt, so no row may repeat or extend it. */
   handedOff: boolean;
   /** Typed messages and earlier calls' speech are never continued. */
@@ -40,6 +48,10 @@ interface OpenTurn {
   startedAt: number;
   /** What the other side said between this side's previous words and what is not taken. */
   between: string;
+  /** How many pauses came before its last word, or null until what was said before it took effect. */
+  heardIn: number | null;
+  /** How much of `text` came before a request that Codex made ahead of its transcript. */
+  beforeRequest: number;
 }
 
 const other = (role: LiveVoiceRole): LiveVoiceRole => (role === "user" ? "assistant" : "user");
@@ -200,8 +212,14 @@ const READBACK_WINDOW_MS = 90_000;
  */
 export class LiveVoiceTranscript {
   private readonly nextMessageId: () => MessageId;
+  /** How many times playback has been paused. */
+  private readonly pauses: () => number;
+  /** Whether the user's last finished turn began before a request that Codex made ahead of it. */
+  finishedLate = false;
   private readonly open: Record<LiveVoiceRole, OpenTurn | null> = { user: null, assistant: null };
   private readonly lastSpokeAt: Record<LiveVoiceRole, number> = { user: 0, assistant: 0 };
+  /** The last word of the user's finished turns that were more than a playback command. */
+  private lastAskedAt = 0;
   /** What the other side has said since each side's last word. */
   private readonly since: Record<LiveVoiceRole, string> = { user: "", assistant: "" };
   /** Whether the call has begun and finished a reply since the user's last word. */
@@ -213,8 +231,9 @@ export class LiveVoiceTranscript {
   /** Words that requests took before their transcript arrived, oldest first. */
   private untranscribed: ReadonlyArray<{ readonly text: string; readonly at: number }> = [];
 
-  constructor(nextMessageId: () => MessageId) {
+  constructor(nextMessageId: () => MessageId, pauses = () => 0) {
     this.nextMessageId = nextMessageId;
+    this.pauses = pauses;
   }
 
   /**
@@ -225,7 +244,14 @@ export class LiveVoiceTranscript {
     const turn = this.open[role];
     let answered: LiveVoiceRow | null = null;
     if (turn === null)
-      this.open[role] = { text: delta, taken: 0, startedAt: at, between: this.since[role] };
+      this.open[role] = {
+        text: delta,
+        taken: 0,
+        startedAt: at,
+        between: this.since[role],
+        heardIn: this.pauses(),
+        beforeRequest: 0,
+      };
     else {
       if (role === "user" && this.hasReply(at)) {
         answered = this.say(role, this.withoutLateRequest(turn.text.slice(turn.taken), at), turn);
@@ -234,6 +260,7 @@ export class LiveVoiceTranscript {
         turn.between = this.since.user;
       }
       turn.text += delta;
+      if (!ONLY_PUNCTUATION.test(delta)) turn.heardIn = this.pauses();
     }
     if (role === "user") this.replied = false;
     this.lastSpokeAt[role] = at;
@@ -246,6 +273,11 @@ export class LiveVoiceTranscript {
   finish(role: LiveVoiceRole, final: string, at: number): LiveVoiceRow | null {
     if (this.open[role] === null) this.hear(role, final, at);
     const turn = this.open[role]!;
+    turn.heardIn ??= this.pauses();
+    if (role === "user") {
+      this.finishedLate = turn.beforeRequest > 0;
+      if (liveVoicePlaybackCommand(final) === undefined) this.lastAskedAt = this.lastSpokeAt.user;
+    }
     this.open[role] = null;
     if (role === "assistant" && turn.startedAt >= this.lastSpokeAt.user) this.replied = true;
     const text = role === "user" && ONLY_PUNCTUATION.test(final) ? turn.text : final;
@@ -259,6 +291,9 @@ export class LiveVoiceTranscript {
       this.open[role] = {
         text: next,
         taken: Math.max(0, turn.taken - end),
+        // Said after what just finished, which may be a Stop that has not taken effect yet.
+        heardIn: end > 0 ? null : turn.heardIn,
+        beforeRequest: Math.max(0, turn.beforeRequest - end),
         ...(turn.taken >= end
           ? { startedAt: turn.startedAt, between: turn.between }
           : { startedAt: this.lastSpokeAt[role], between: "" }),
@@ -285,31 +320,34 @@ export class LiveVoiceTranscript {
     readonly rows: ReadonlyArray<LiveVoiceRow>;
     readonly next: LiveVoiceTranscript;
   } {
-    const next = new LiveVoiceTranscript(this.nextMessageId);
+    const next = new LiveVoiceTranscript(this.nextMessageId, this.pauses);
     for (const role of ["user", "assistant"] as const) {
       const turn = this.open[role];
       if (turn !== null) next.open[role] = { ...turn, taken: turn.text.length };
       next.lastSpokeAt[role] = this.lastSpokeAt[role];
     }
     const rows = this.end(at);
+    next.lastAskedAt = this.lastAskedAt;
     next.lastRequest = this.lastRequest;
     next.untranscribed = this.untranscribed;
     return { rows, next };
   }
 
   /** Speech or typing with a row of its own that a request may turn out to be about. */
-  remember(messageId: MessageId, text: string, at: number, handedOff = false): void {
-    this.add({ messageId, role: "user", text, endedAt: at, closed: true, handedOff });
+  remember(
+    messageId: MessageId,
+    text: string,
+    at: number,
+    handedOff = false,
+    heardIn = this.pauses(),
+  ): void {
+    this.add({ messageId, role: "user", text, endedAt: at, heardIn, closed: true, handedOff });
     if (handedOff) this.lastRequest = { input: text, at };
   }
 
   /** An answer the call was given to say, which the thread already shows. */
   willReadBack(text: string, at: number): void {
     this.answers = [...this.answers.slice(1 - KEPT_ANSWERS), { text, at, heard: false }];
-  }
-
-  hasPendingRequestTranscript(at: number): boolean {
-    return this.untranscribed.some((request) => at - request.at <= LATE_TRANSCRIPT_MS);
   }
 
   /** Finds what a handoff is about and marks it as taken. */
@@ -319,6 +357,7 @@ export class LiveVoiceTranscript {
     const unsaid = turn === null ? "" : turn.text.slice(turn.taken);
     const pending = this.withoutLateRequest(unsaid, at);
     if (turn !== null) turn.taken += unsaid.length - pending.length;
+    const heardIn = turn?.heardIn ?? this.pauses();
     if (turn !== null && !isNoise("user", pending)) {
       const previous = this.continued("user", pending, turn);
       const text = previous === null ? fromFirstWord(pending) : joinSpeech(previous.text, pending);
@@ -331,13 +370,11 @@ export class LiveVoiceTranscript {
         turn.taken = turn.text.length;
         if (missing !== null) this.expectTranscript(input.slice(missing), at);
         const whole = heard ? text : previous === null ? input : joinSpeech(previous.text, input);
-        return this.handOff(
+        const utterance =
           previous ??
-            this.add({ messageId: this.nextMessageId(), role: "user", text, endedAt: at }),
-          whole,
-          input,
-          at,
-        );
+          this.add({ messageId: this.nextMessageId(), role: "user", text, endedAt: at, heardIn });
+        utterance.heardIn = heardIn;
+        return this.handOff(utterance, whole, input, at);
       }
     }
     if (
@@ -354,8 +391,17 @@ export class LiveVoiceTranscript {
     );
     if (said !== undefined) return this.handOff(said, said.text, input, at);
     this.expectTranscript(input, at);
+    // Transcripts come in order, so words that are still being transcribed were said before this.
+    if (turn !== null) turn.beforeRequest = turn.text.replace(/[\s\p{P}]+$/u, "").length;
     return this.handOff(
-      this.add({ messageId: null, role: "user", text: input, endedAt: at, closed: true }),
+      this.add({
+        messageId: null,
+        role: "user",
+        text: input,
+        endedAt: at,
+        heardIn: this.pauses(),
+        closed: true,
+      }),
       input,
       input,
       at,
@@ -375,8 +421,7 @@ export class LiveVoiceTranscript {
     const wanted = lettersOf(input);
     const age = at - endedAt;
     if (wanted === lettersOf(text) || wanted === lettersOf(lastTurn)) return age <= SAME_REQUEST_MS;
-    if (names === "whole" || age > CLIPPED_REQUEST_MS || endedAt < this.lastSpokeAt.user)
-      return false;
+    if (names === "whole" || age > CLIPPED_REQUEST_MS || endedAt < this.askedAt()) return false;
     const found = find(text, input);
     if (found === null || (names === "end" && lettersOf(text.slice(found.end)) !== ""))
       return false;
@@ -386,6 +431,16 @@ export class LiveVoiceTranscript {
       !wordsOf(text.slice(0, found.start)).some(isNegation) ||
       wordsOf(input).length === 1
     );
+  }
+
+  /** When the user last said more than a playback command, which a request is never about. */
+  private askedAt(): number {
+    const turn = this.open.user;
+    return turn === null ||
+      ONLY_PUNCTUATION.test(turn.text) ||
+      (turn.taken === 0 && liveVoicePlaybackCommand(turn.text) !== undefined)
+      ? this.lastAskedAt
+      : this.lastSpokeAt.user;
   }
 
   /** Whether the call has answered the user's last words, not just talked over them. */
@@ -407,7 +462,8 @@ export class LiveVoiceTranscript {
     utterance.text = text;
     utterance.handedOff = true;
     this.lastRequest = { input, at };
-    return { type: "request", messageId: utterance.messageId, text };
+    const { heardIn, messageId } = utterance;
+    return { type: "request", messageId, text, heardIn };
   }
 
   /**
@@ -440,16 +496,18 @@ export class LiveVoiceTranscript {
     if (role === "user" && wordsOf(text).length > INTERJECTION_WORDS)
       this.answers = this.answers.filter((answer) => !answer.heard);
     const endedAt = this.lastSpokeAt[role];
+    const heardIn = turn.heardIn ?? this.pauses();
     const previous = this.continued(role, text, turn);
     if (previous === null) {
       const messageId = this.nextMessageId();
       const begun = fromFirstWord(text);
-      this.add({ messageId, role, text: begun, endedAt });
+      this.add({ messageId, role, text: begun, endedAt, heardIn });
       return { messageId, role, text: begun };
     }
     previous.text = joinSpeech(previous.text, text);
     previous.lastTurn = text;
     previous.endedAt = endedAt;
+    previous.heardIn = heardIn;
     return previous.messageId === null
       ? null
       : { messageId: previous.messageId, role, text: previous.text };
@@ -489,7 +547,7 @@ export class LiveVoiceTranscript {
   }
 
   private add(
-    utterance: Pick<Utterance, "messageId" | "role" | "text" | "endedAt"> &
+    utterance: Pick<Utterance, "messageId" | "role" | "text" | "endedAt" | "heardIn"> &
       Partial<Pick<Utterance, "closed" | "handedOff">>,
   ): Utterance {
     const added = { closed: false, handedOff: false, lastTurn: utterance.text, ...utterance };
