@@ -124,6 +124,12 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
       | "reads late",
     /** Runs once, right after the call's start has read the thread's recent messages. */
     afterHistoryRead: undefined as Effect.Effect<void> | undefined,
+    /** Runs once, after a settings command reads the thread's position. */
+    afterSequenceRead: undefined as Effect.Effect<void> | undefined,
+    /** Runs once, before a handoff checks the turn's modes. */
+    beforeTurnModes: undefined as Effect.Effect<void> | undefined,
+    /** Refuses a mode update through the same error channel as the orchestrator. */
+    refuseMode: false,
     /** Runs once, before a typed message is given to the call. */
     beforeTyped: undefined as Effect.Effect<void> | undefined,
     beforeDispatch: Effect.void,
@@ -456,10 +462,33 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
           Effect.map(ThreadManagementService.ThreadManagementService, (threads) =>
             ThreadManagementService.ThreadManagementService.of({
               ...threads,
+              dispatch: (command) =>
+                script.refuseMode && command.type === "thread.runtime-mode.set"
+                  ? Effect.fail(
+                      new Orchestrator.OrchestratorDispatchError({
+                        commandId: command.commandId,
+                        commandType: command.type,
+                        cause: "Mode update was refused.",
+                      }),
+                    )
+                  : threads.dispatch(command),
               sendToThread: (input) =>
                 script.beforeDispatch.pipe(Effect.andThen(threads.sendToThread(input))),
+              getThreadEventSequence: (id) =>
+                threads.getThreadEventSequence(id).pipe(
+                  Effect.tap(() => {
+                    const hook = script.afterSequenceRead;
+                    script.afterSequenceRead = undefined;
+                    return hook ?? Effect.void;
+                  }),
+                ),
               getThreadRecords: (id, fields, filter) =>
                 Effect.suspend(() => {
+                  const modes = script.beforeTurnModes;
+                  if (modes !== undefined && fields.some((field) => field === "attempts")) {
+                    script.beforeTurnModes = undefined;
+                    return modes;
+                  }
                   const prompts = script.beforePrompts;
                   if (prompts !== undefined && filter?.turnItemTypes?.[0] === "user_message") {
                     script.beforePrompts = undefined;
@@ -626,6 +655,25 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
     settings,
     stage: Context.get(runtime, StageService.StageService),
     openai,
+    setThreadModes: Effect.fnUntraced(function* (
+      changeId: string,
+      runtimeMode: LiveVoiceHandoffConfig["runtimeMode"],
+      interactionMode: LiveVoiceHandoffConfig["interactionMode"],
+      id = threadId,
+    ) {
+      yield* orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make(`${changeId}:runtime`),
+        threadId: id,
+        runtimeMode,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.interaction-mode.set",
+        commandId: CommandId.make(`${changeId}:interaction`),
+        threadId: id,
+        interactionMode,
+      });
+    }),
     /** Has OpenAI choose this Stage change for every request, and say if the agent is needed. */
     decide: Effect.fnUntraced(function* (choice: string, agentProbability: number) {
       yield* settings.updateSettings({
@@ -2847,9 +2895,313 @@ it.effect("the next handoff uses the provider and permissions configured during 
     });
     yield* handoff("handoff-3");
     assert.deepEqual(sent[2]?.modelSelection, modelSelection);
+    yield* service.configure({
+      threadId,
+      handoffConfig: { ...handoffConfig("claude", "approval-required"), interactionMode: "plan" },
+    });
+    yield* handoff("handoff-4");
+    assert.deepEqual(sent[3]?.modelSelection, modelSelection);
+    assert.deepInclude(sent[3]?.appThread, {
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
     assert.equal(counts.starts, 1);
     assert.equal(counts.stops, 0);
   }).pipe(Effect.scoped),
+);
+
+it.effect.each(["before the first request", "between requests"] as const)(
+  "keeps thread modes tightened %s",
+  (when) =>
+    Effect.gen(function* () {
+      const { service, ask, sent, setThreadModes } = yield* makeHarness;
+      const { events } = yield* collect(service);
+      yield* service.start({
+        ...attempt,
+        offerSdp,
+        handoffConfig: handoffConfig("codex", "full-access"),
+      });
+      if (when === "between requests") {
+        yield* ask("first", "Run the tests");
+        yield* handoffResult(events);
+        assert.equal(sent[0]?.runtimePolicy.runtimeMode, "full-access");
+      }
+      yield* setThreadModes("desktop:tighten", "approval-required", "plan");
+      yield* ask("strict", "Check the fees");
+      yield* handoffResult(events);
+      assert.deepInclude(sent.at(-1)?.appThread, {
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+      });
+    }).pipe(Effect.scoped),
+);
+
+it.effect("uses thread modes set while start waits for the previous call to end", () =>
+  Effect.gen(function* () {
+    const { service, realtime, setThreadModes, ask, sent } = yield* makeHarness;
+    const { events } = yield* collect(service);
+    yield* service.start({ ...attempt, offerSdp });
+    const stopping = yield* Deferred.make<void>();
+    const stopped = yield* Deferred.make<void>();
+    const stop = realtime.stop;
+    realtime.stop = (input) =>
+      Deferred.succeed(stopping, undefined).pipe(
+        Effect.andThen(Deferred.await(stopped)),
+        Effect.andThen(stop(input)),
+      );
+    const replacing = yield* service
+      .start({
+        ...secondAttempt,
+        offerSdp,
+        handoffConfig: handoffConfig("codex", "full-access"),
+      })
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(stopping);
+    yield* setThreadModes("desktop:tighten", "approval-required", "plan");
+    yield* Deferred.succeed(stopped, undefined);
+    yield* Fiber.join(replacing);
+    yield* ask("strict", "Run the tests");
+    yield* handoffResult(events);
+    assert.deepInclude(sent[0]?.appThread, {
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a replaced call's late mode update leaves the new call's stricter pick in force", () =>
+  Effect.gen(function* () {
+    const { service, script, ask, sent, setThreadModes } = yield* makeHarness;
+    const { events } = yield* collect(service);
+    yield* setThreadModes("desktop:initial", "approval-required", "plan");
+    yield* service.start({
+      ...attempt,
+      offerSdp,
+      handoffConfig: handoffConfig("codex", "full-access"),
+    });
+    const picked = yield* Deferred.make<void>();
+    const replace = yield* Deferred.make<void>();
+    script.afterSequenceRead = Deferred.succeed(picked, undefined).pipe(
+      Effect.andThen(Deferred.await(replace)),
+    );
+    const replacing = yield* service
+      .start({
+        ...secondAttempt,
+        offerSdp,
+        handoffConfig: { ...handoffConfig("codex", "approval-required"), interactionMode: "plan" },
+      })
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(picked);
+    yield* ask("first", "Run the tests");
+    yield* handoffResult(events);
+    assert.deepInclude(sent[0]?.appThread, {
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    });
+    yield* Deferred.succeed(replace, undefined);
+    yield* Fiber.join(replacing);
+    yield* ask("second", "Check the fees");
+    yield* handoffResult(events);
+    assert.deepInclude(sent[1]?.appThread, {
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  { runtimeMode: "approval-required", interactionMode: "default", duringSend: false },
+  { runtimeMode: "full-access", interactionMode: "plan", duringSend: true },
+] as const)(
+  "queues a voice request when the running turn has different modes ($runtimeMode, $interactionMode)",
+  ({ runtimeMode, interactionMode, duringSend }) =>
+    Effect.gen(function* () {
+      const { service, type, holdTurns, ask, sent, steers, script, setThreadModes, orchestrator } =
+        yield* makeHarness;
+      const { events } = yield* collect(service);
+      yield* setThreadModes("desktop:initial", "full-access", "default");
+      yield* service.start({ ...attempt, offerSdp });
+      const release = yield* holdTurns;
+      yield* type("Run the tests", "running");
+      const tighten = setThreadModes("desktop:tighten", runtimeMode, interactionMode);
+      if (duringSend) {
+        const checking = yield* Deferred.make<void>();
+        const read = yield* Deferred.make<void>();
+        script.beforeTurnModes = Deferred.succeed(checking, undefined).pipe(
+          Effect.andThen(Deferred.await(read)),
+        );
+        yield* ask("strict", "Check the fees");
+        yield* Deferred.await(checking);
+        yield* tighten;
+        yield* Deferred.succeed(read, undefined);
+      } else {
+        yield* tighten;
+        yield* ask("strict", "Check the fees");
+      }
+      yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepInclude(runs[1], { status: "queued", explicitQueue: true });
+      assert.isUndefined(runs[1]?.steerWhenReadyRunId);
+      assert.lengthOf(steers, 0);
+      yield* release;
+      yield* handoffResult(events);
+      assert.deepInclude(sent[1]?.appThread, { runtimeMode, interactionMode });
+      assert.lengthOf(steers, 0);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("uses the thread's newer modes when configure waited for a handoff to send", () =>
+  Effect.gen(function* () {
+    const { service, ask, script, sent, setThreadModes } = yield* makeHarness;
+    const { events } = yield* collect(service);
+    const config = handoffConfig("codex", "full-access");
+    yield* service.start({ ...attempt, offerSdp, handoffConfig: config });
+    const sending = yield* Deferred.make<void>();
+    const send = yield* Deferred.make<void>();
+    script.beforeDispatch = Deferred.succeed(sending, undefined).pipe(
+      Effect.andThen(Deferred.await(send)),
+    );
+    yield* ask("first", "Run the tests");
+    yield* Deferred.await(sending);
+    const picked = yield* Deferred.make<void>();
+    script.afterSequenceRead = Deferred.succeed(picked, undefined);
+    const configure = yield* service
+      .configure({ threadId, handoffConfig: config })
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(picked);
+    assert.isUndefined(configure.pollUnsafe());
+    yield* setThreadModes("desktop:tighten", "approval-required", "plan");
+    yield* Deferred.succeed(send, undefined);
+    assert.deepEqual(yield* Fiber.join(configure), { configured: true });
+    yield* handoffResult(events);
+    yield* ask("second", "Check the fees");
+    yield* handoffResult(events);
+    assert.lengthOf(sent, 2);
+    for (const turn of sent)
+      assert.deepInclude(turn.appThread, {
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+      });
+  }).pipe(Effect.scoped),
+);
+
+it.effect("fails a handoff if it cannot apply the picked modes", () =>
+  Effect.gen(function* () {
+    const { service, ask, script, sent } = yield* makeHarness;
+    const { events } = yield* collect(service);
+    yield* service.start({
+      ...attempt,
+      offerSdp,
+      handoffConfig: handoffConfig("codex", "full-access"),
+    });
+    script.refuseMode = true;
+    yield* ask("refused", "Run the tests");
+    assert.match((yield* handoffResult(events)) ?? "", /T3 could not complete that request/);
+    assert.lengthOf(sent, 0);
+    script.refuseMode = false;
+    yield* ask("retry", "Check the fees");
+    yield* handoffResult(events);
+    assert.equal(sent[0]?.runtimePolicy.runtimeMode, "full-access");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("rejoining with stricter modes leaves the owed turn alone and queues new work", () =>
+  Effect.gen(function* () {
+    const { service, ask, sent, holdTurns, eventSink, orchestrator } = yield* makeHarness;
+    const { events } = yield* collect(service);
+    const { callId } = yield* service.start({
+      ...attempt,
+      offerSdp,
+      handoffConfig: handoffConfig("codex", "full-access"),
+    });
+    const release = yield* holdTurns;
+    yield* ask("owed", "Run the tests");
+    yield* eventSink.stream({ threadId, eventType: "provider-turn.updated" }).pipe(
+      Stream.takeUntil(
+        ({ event }) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      ),
+      Stream.runDrain,
+    );
+    yield* service.stop({ ...attempt, dropped: true });
+    const rejoined = yield* service.start({
+      ...secondAttempt,
+      offerSdp,
+      rejoinOf: callId,
+      handoffConfig: { ...handoffConfig("codex", "approval-required"), interactionMode: "plan" },
+    });
+    yield* takeUntil(
+      events,
+      (event) =>
+        event.type === "handoff" && event.callId === rejoined.callId && event.phase === "working",
+    );
+    yield* ask("new", "Check the fees");
+    yield* takeUntil(
+      events,
+      (event) => event.type === "handoff" && event.handoffId === "new" && event.phase === "working",
+    );
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(
+      runs.map(({ status }) => status),
+      ["running", "queued"],
+    );
+    assert.equal(sent[0]?.runtimePolicy.runtimeMode, "full-access");
+    yield* release;
+    yield* takeUntil(
+      events,
+      (event) => event.type === "handoff" && event.handoffId === "new" && event.done,
+    );
+    assert.deepInclude(sent[1]?.appThread, {
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
+    assert.lengthOf(sent, 2);
+  }).pipe(Effect.scoped),
+);
+
+const strictCallModes = {
+  ...handoffConfig("codex", "approval-required"),
+  interactionMode: "plan",
+} as const;
+const looseCallModes = handoffConfig("codex", "full-access");
+
+it.effect.each([
+  { pick: "looser", threadModes: strictCallModes, callModes: looseCallModes },
+  { pick: "stricter", threadModes: looseCallModes, callModes: strictCallModes },
+])(
+  "an owed request on the thread a call left keeps the stricter modes (with a $pick pick)",
+  ({ threadModes, callModes }) =>
+    Effect.gen(function* () {
+      const { service, addThread, ask, sent, decide, openai, setThreadModes } = yield* makeHarness;
+      const { events } = yield* collect(service);
+      const markets = yield* addThread("Markets RS", "markets-rs");
+      yield* setThreadModes(
+        "desktop:initial",
+        threadModes.runtimeMode,
+        threadModes.interactionMode,
+      );
+      yield* decide("none", 1);
+      const { callId } = yield* service.start({
+        ...attempt,
+        offerSdp,
+        handoffConfig: callModes,
+      });
+      const deciding = yield* Deferred.make<void>();
+      const { reply } = openai;
+      openai.reply = () => Deferred.succeed(deciding, undefined).pipe(Effect.andThen(Effect.never));
+      yield* ask("owed", "Run the tests");
+      yield* Deferred.await(deciding);
+      yield* service.switchThread({ threadId, callId, toThreadId: markets });
+      yield* service.stop({ ...attempt, dropped: true });
+      openai.reply = reply;
+      yield* service.start({ ...secondAttempt, threadId: markets, offerSdp, rejoinOf: callId });
+      assert.equal(yield* handoffResult(events), "The tests pass.");
+      assert.equal(sent[0]?.threadId, threadId);
+      assert.deepInclude(sent[0]?.appThread, {
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+      });
+      assert.lengthOf(sent, 1);
+    }).pipe(Effect.scoped),
 );
 
 it.effect("publishes partial phrases live and saves only the finished phrase", () =>
@@ -3892,6 +4244,17 @@ it.effect("a call moves to a thread named aloud and goes on there without a new 
     ]);
     assert.deepEqual(yield* harness.spokenOn(markets), []);
 
+    yield* service.configure({
+      threadId: markets,
+      handoffConfig: { ...handoffConfig("codex", "approval-required"), interactionMode: "plan" },
+    });
+    yield* ask("configured-markets", "Review the estimate");
+    yield* handoffResult(events);
+    assert.deepInclude(sent.at(-1)?.appThread, {
+      id: markets,
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
     assert.deepEqual([counts.starts, counts.stops], [connected.starts, connected.stops]);
     // A client that has not heard of the move ends the call as it knows it.
     assert.deepEqual(yield* service.stop(attempt), { stopped: true });

@@ -49,6 +49,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { StageSnapshot } from "@t3tools/contracts/stage";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
 import { readAutoPools, resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
@@ -222,6 +223,8 @@ interface Binding {
 interface HandoffConfig extends LiveVoiceHandoffConfig {
   /** The last thread event observed by the composer pick, or null once the thread supersedes it. */
   checkedThrough: number | null;
+  /** The thread's position when the modes were picked, or null once they have been resolved. */
+  modesAfter: number | null;
 }
 
 /**
@@ -237,6 +240,7 @@ interface Destination {
    */
   readonly followers: Scope.Closeable;
   readonly transcript: LiveVoiceTranscript;
+  readonly sending: Set<Deferred.Deferred<void>>;
   handoffConfig: HandoffConfig | undefined;
 }
 
@@ -468,6 +472,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const serviceScope = yield* Effect.scope;
   const locks = yield* KeyedLock.make<ThreadId>();
+  const handoffSettings = yield* KeyedLock.make<ThreadId>();
   const events = yield* PubSub.unbounded<LiveVoiceEvent>();
   const voices = new Map<ThreadId, ThreadVoice>();
   const telemetry = yield* makeLiveVoiceTelemetry;
@@ -1351,6 +1356,68 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const readHandoffSequence = Effect.fn("LiveVoiceService.readHandoffSequence")(function (
+    threadId: ThreadId,
+  ) {
+    return threads
+      .getThreadEventSequence(threadId)
+      .pipe(Effect.mapError((cause) => voiceError(threadId, "Could not read the thread.", cause)));
+  });
+
+  const applyHandoffModes = Effect.fn("LiveVoiceService.applyHandoffModes")(function* (
+    call: Call,
+    destination: Destination,
+  ) {
+    // A request sent after leaving a thread can still tighten its modes.
+    const ownsSettings = () => isCurrent(call) && destination === call.destination;
+    const config = destination.handoffConfig;
+    if (config === undefined || config.modesAfter === null) return;
+    const { threadId } = destination;
+    const { modesAfter: afterSequence, runtimeMode, interactionMode } = config;
+    const prefix = "live-voice:settings:";
+    const commandId = `${prefix}${call.callId}:${yield* random.uuidV4()}`;
+    const { thread } = yield* threads.getThreadRecords(threadId, []);
+    const modeChanged = Effect.fnUntraced(function* (
+      eventType: "thread.runtime-mode-updated" | "thread.interaction-mode-updated",
+    ) {
+      const throughSequence = yield* threads.getThreadEventSequence(threadId);
+      if (throughSequence <= afterSequence) return false;
+      return yield* threads
+        .streamStoredEventsFrom({ threadId, afterSequence, throughSequence, eventType })
+        .pipe(
+          // A request from this or a previous call can still apply an earlier pick.
+          Stream.filter((event) => !event.commandId?.startsWith(prefix)),
+          Stream.runHead,
+          Effect.map(Option.isSome),
+        );
+    });
+    if (
+      thread.runtimeMode !== runtimeMode &&
+      !(yield* modeChanged("thread.runtime-mode-updated")) &&
+      (ownsSettings() || isRuntimeModeAbove(thread.runtimeMode, runtimeMode))
+    ) {
+      yield* threads.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make(`${commandId}:runtime-mode`),
+        threadId,
+        runtimeMode,
+      });
+    }
+    if (
+      thread.interactionMode !== interactionMode &&
+      !(yield* modeChanged("thread.interaction-mode-updated")) &&
+      (ownsSettings() || interactionMode === "plan")
+    ) {
+      yield* threads.dispatch({
+        type: "thread.interaction-mode.set",
+        commandId: CommandId.make(`${commandId}:interaction-mode`),
+        threadId,
+        interactionMode,
+      });
+    }
+    config.modesAfter = null;
+  });
+
   const dispatchHandoff = Effect.fn("LiveVoiceService.dispatchHandoff")(function* (
     call: Call,
     handoff: Handoff,
@@ -1359,67 +1426,74 @@ const make = Effect.gen(function* () {
     const { threadId } = destination;
     // Deterministic, so a replayed or owed request reuses the run it already started.
     const commandId = liveVoiceHandoffMessageId(threadId, handoff.handoffId);
-    let modelSelection: ModelSelection | undefined;
-    const config = destination.handoffConfig;
-    if (config !== undefined) {
-      const { thread } = yield* threads.getThreadRecords(threadId, []);
-      // The orchestrator validates these like any client change; the turn clamps them.
-      if (thread.runtimeMode !== config.runtimeMode) {
-        yield* threads.dispatch({
-          type: "thread.runtime-mode.set",
-          commandId: CommandId.make(`${commandId}:runtime-mode`),
-          threadId,
-          runtimeMode: config.runtimeMode,
-        });
-      }
-      if (thread.interactionMode !== config.interactionMode) {
-        yield* threads.dispatch({
-          type: "thread.interaction-mode.set",
-          commandId: CommandId.make(`${commandId}:interaction-mode`),
-          threadId,
-          interactionMode: config.interactionMode,
-        });
-      }
-    }
-    // Decisions and permission updates can take time. Resolve the latest pick just before sending.
-    while (destination.handoffConfig) {
-      const pick = destination.handoffConfig;
-      if (pick.checkedThrough === null) break;
-      const { changed, throughSequence } = yield* selectionChangedSince(
-        threads,
+    const sent = yield* Deferred.make<void>();
+    return yield* Effect.gen(function* () {
+      const modelSelection = yield* handoffSettings.withLock(
         threadId,
-        pick.checkedThrough,
+        Effect.gen(function* () {
+          yield* applyHandoffModes(call, destination);
+          const pick = destination.handoffConfig;
+          let selected: ModelSelection | undefined;
+          if (pick !== undefined && pick.checkedThrough !== null) {
+            const { changed, throughSequence } = yield* selectionChangedSince(
+              threads,
+              threadId,
+              pick.checkedThrough,
+            );
+            pick.checkedThrough = changed ? null : throughSequence;
+            if (!changed) selected = pick.modelSelection;
+          }
+          destination.sending.add(sent);
+          return selected;
+        }),
       );
-      if (pick !== destination.handoffConfig) continue;
-      pick.checkedThrough = changed ? null : throughSequence;
-      if (!changed) modelSelection = pick.modelSelection;
-      break;
-    }
-    const now = yield* Clock.currentTimeMillis;
-    const left =
-      call.destination === destination
-        ? describeStepsLeft(
-            stepsLeft(call.deck).length,
-            waitingPresentations.get(threadId, now).steps.length,
-          )
-        : undefined;
-    const notes = [left, handoff.speech.note].filter((note) => note !== undefined);
-    if (notes.length > 0) yield* handoffContext.set(messageId, notes.join("\n\n"));
-    handoff.dispatchedAt ??= yield* Clock.currentTimeMillis;
-    if (modelSelection !== undefined) handoff.requestedSelection ??= modelSelection;
-    return yield* threads.sendToThread({
-      projectId: destination.projectId,
-      commandId: CommandId.make(commandId),
-      threadId,
-      messageId,
-      text: handoff.request,
-      attachments: [],
-      ...(modelSelection === undefined ? {} : { modelSelection }),
-      mode: "auto",
-      // The user's own words, whether a row of theirs moves into the run or this adds one.
-      createdBy: "user",
-      creationSource: "web",
-    });
+      const now = yield* Clock.currentTimeMillis;
+      const left =
+        call.destination === destination
+          ? describeStepsLeft(
+              stepsLeft(call.deck).length,
+              waitingPresentations.get(threadId, now).steps.length,
+            )
+          : undefined;
+      const notes = [left, handoff.speech.note].filter((note) => note !== undefined);
+      if (notes.length > 0) yield* handoffContext.set(messageId, notes.join("\n\n"));
+      handoff.dispatchedAt ??= yield* Clock.currentTimeMillis;
+      if (modelSelection !== undefined) handoff.requestedSelection ??= modelSelection;
+      const { thread, runs, attempts } = yield* threads.getThreadRecords(
+        threadId,
+        ["runs", "attempts"],
+        {
+          runStatuses: ["preparing", "starting", "running", "waiting"],
+          recentCommandRuns: { keepRunIds: [] },
+        },
+      );
+      const needsOwnTurn = runs.some((run) => {
+        const modes = attempts.find(({ id }) => id === run.activeAttemptId)?.startedModes;
+        return (
+          modes?.runtimeMode !== thread.runtimeMode ||
+          modes.interactionMode !== thread.interactionMode
+        );
+      });
+      return yield* threads.sendToThread({
+        projectId: destination.projectId,
+        commandId: CommandId.make(commandId),
+        threadId,
+        messageId,
+        text: handoff.request,
+        attachments: [],
+        ...(modelSelection === undefined ? {} : { modelSelection }),
+        mode: needsOwnTurn ? "queue" : "auto",
+        // The user's own words, whether a row of theirs moves into the run or this adds one.
+        createdBy: "user",
+        creationSource: "web",
+      });
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => destination.sending.delete(sent)).pipe(
+          Effect.andThen(Deferred.succeed(sent, undefined)),
+        ),
+      ),
+    );
   });
 
   /**
@@ -1807,27 +1881,32 @@ const make = Effect.gen(function* () {
 
   const configure: LiveVoiceServiceShape["configure"] = Effect.fn("LiveVoiceService.configure")(
     function* (input) {
-      return yield* locks.withLock(
+      const modesAfter = yield* readHandoffSequence(input.threadId);
+      const target = yield* locks.withLock(
+        input.threadId,
+        Effect.sync(() => {
+          const call = voices.get(input.threadId)?.call;
+          return call == null ? undefined : { call, destination: call.destination };
+        }),
+      );
+      if (target === undefined) return { configured: false };
+      const { call, destination } = target;
+      return yield* handoffSettings.withLock(
         input.threadId,
         Effect.gen(function* () {
-          const call = voices.get(input.threadId)?.call;
-          if (call == null) return { configured: false };
-          const { destination } = call;
+          yield* Effect.forEach(destination.sending, Deferred.await, { discard: true });
+          if (!isCurrent(call) || call.destination !== destination) return { configured: false };
           const previous = destination.handoffConfig;
           const config = input.handoffConfig;
-          if (previous && modelSelectionsEqual(previous.modelSelection, config.modelSelection)) {
-            destination.handoffConfig = { ...previous, ...config };
-            return { configured: true };
-          }
-          const checkedThrough = yield* threads
-            .getThreadEventSequence(input.threadId)
-            .pipe(
-              Effect.mapError((cause) =>
-                voiceError(input.threadId, "Could not read the thread.", cause),
-              ),
-            );
-          destination.handoffConfig = { ...config, checkedThrough };
-          recordComposerPick(input.threadId);
+          const sameModel =
+            previous !== undefined &&
+            modelSelectionsEqual(previous.modelSelection, config.modelSelection);
+          destination.handoffConfig = {
+            ...config,
+            checkedThrough: sameModel ? previous.checkedThrough : modesAfter,
+            modesAfter,
+          };
+          if (!sameModel) recordComposerPick(input.threadId);
           return { configured: true };
         }),
       );
@@ -2195,6 +2274,8 @@ const make = Effect.gen(function* () {
   const start: LiveVoiceServiceShape["start"] = Effect.fn("LiveVoiceService.start")(
     function* (input) {
       const { attemptId, rejoinOf } = input;
+      const modesAfter =
+        input.handoffConfig === undefined ? null : yield* readHandoffSequence(input.threadId);
       const left = rejoinOf === undefined ? undefined : movedTo.get(rejoinOf);
       const recovered =
         left !== undefined && (yield* Clock.currentTimeMillis) - left.at <= OWED_RESULT_MS
@@ -2254,9 +2335,11 @@ const make = Effect.gen(function* () {
             projectId,
             followers: yield* Scope.fork(scope),
             transcript: new LiveVoiceTranscript(() => liveVoiceMessageId(callId, (said += 1))),
+            sending: new Set(),
             handoffConfig: handoffConfig && {
               ...handoffConfig,
               checkedThrough: afterSequence,
+              modesAfter,
             },
           };
           const call: Call = {
@@ -2534,6 +2617,7 @@ const make = Effect.gen(function* () {
         projectId,
         followers,
         transcript: next,
+        sending: new Set(),
         handoffConfig: undefined,
       };
       call.previousThreadId = from.threadId;

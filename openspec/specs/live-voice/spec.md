@@ -693,16 +693,29 @@ MUST anything in doubt. The same words in another order can tell something else.
 
 ### Requirement: handoffs
 
-A handoff MUST run as one normal run on the thread using the run settings the
-client last configured: provider, model, options, permissions, and interaction
-mode. The settings MUST be snapshotted when the handoff starts and MUST change
-without restarting media.
+A handoff MUST use the thread's normal turn delivery. The call's picked provider, model, and
+options apply until superseded by a model selection on the thread.
 
 #### Scenario: the user changes the model during a call
 
 - **WHEN** the user picks another model in the composer while a call is live
 - **THEN** the next handoff runs on it
 - **AND** a running one keeps its own
+
+### Requirement: handoff permission and interaction modes
+
+A call MUST apply modes picked at start or configuration at most once, before the next handoff.
+A newer update on the thread supersedes the corresponding pick. A handoff that sees an active
+turn with different or unrecorded modes MUST queue for its own turn without deferring a steer.
+Moving a call leaves the destination thread's modes in effect until the call is configured there.
+If applying a mode fails, the handoff MUST report the failure and send no work to the agent.
+
+#### Scenario: a device tightens a thread's permissions while a call is live
+
+- **WHEN** a thread's mode changes after the call's last pick, including while the call is
+  connecting or waiting for an earlier send
+- **THEN** the next handoff keeps the thread's newer mode
+- **AND** if the current turn started with a different mode, the handoff queues separately
 
 ### Requirement: voice-aware handoff instructions
 
@@ -1603,7 +1616,11 @@ active call on another device. A call ended by the user MUST clear its recovery 
 #### Scenario: permissions are tightened before rejoining
 
 - **WHEN** the user picks stricter permissions in the composer after a call dropped, and calls again
-- **THEN** the new call hands over with the stricter permissions
+- **THEN** the new call applies the stricter permissions before handing over work, subject to
+  newer mode changes on the thread
+- **AND** it can report the result of a handoff already sent without running it again
+- **AND** an owed handoff on a thread the call left can still apply stricter picked modes,
+  subject to newer mode changes on that thread
 
 ### Requirement: recovering a call that moved
 
