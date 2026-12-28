@@ -47,7 +47,7 @@ export interface StreamingTtsConnection {
   readonly startReply: Effect.Effect<StreamingTtsReply>;
   /**
    * Audio of every reply, in order, for one consumer. Read it as fast as it comes rather than at
-   * playback speed: a consumer that falls behind pauses the connection, including the next reply.
+   * playback speed. A slow reader can delay later replies or exhaust the connection's read buffer.
    */
   readonly events: Stream.Stream<StreamingTtsEvent, StreamingSpeechError>;
 }

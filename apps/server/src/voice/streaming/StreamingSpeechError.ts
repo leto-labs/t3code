@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-const StreamingSpeechProvider = Schema.Literals(["elevenlabs"]);
+const StreamingSpeechProvider = Schema.Literals(["elevenlabs", "openai"]);
 
 // None of these carry the socket's own error or the provider's message. A `ws` error event holds
 // the request with its API key header, and a provider may quote the text it was sent.
