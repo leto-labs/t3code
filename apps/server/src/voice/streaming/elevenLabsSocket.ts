@@ -25,6 +25,10 @@ const REJECTED_KEY_CODES = new Set([
   "missing_api_key",
 ]);
 const QUOTA_CODES = new Set(["quota_exceeded", "insufficient_credits", "payment_required"]);
+/** ElevenLabs may also say it in a sentence. In doubt it counts: that only means a fallback. */
+const QUOTA_WORDS = /quota|credit/i;
+const USED_UP =
+  /exceed|used|\bout\b|insufficient|enough|exhaust|deplet|remain|reach|left|limit|require|\b(?:no|0|zero|low)\b/i;
 const RATE_CODES = new Set([
   "rate_limited",
   "rate_limit_error",
@@ -34,10 +38,13 @@ const RATE_CODES = new Set([
   "system_busy",
 ]);
 
-function accountError(code: string) {
+/** `words` may be anything, so they only choose the error and are never part of it. */
+function accountError(code: string, words = code) {
   if (REJECTED_KEY_CODES.has(code)) return new StreamingSpeechKeyRejectedError({ provider });
   if (QUOTA_CODES.has(code)) return new StreamingSpeechLimitError({ provider, limit: "quota" });
   if (RATE_CODES.has(code)) return new StreamingSpeechLimitError({ provider, limit: "rate" });
+  if (QUOTA_WORDS.test(words) && USED_UP.test(words))
+    return new StreamingSpeechLimitError({ provider, limit: "quota" });
   return undefined;
 }
 
@@ -48,6 +55,7 @@ const PROVIDER_FAILURES = new Set([
   "resource_exhausted",
   "service_unavailable",
   "transcriber_error",
+  "unaccepted_terms",
 ]);
 const OTHER_PROVIDER_CODES = new Set([
   "chunk_size_exceeded",
@@ -56,7 +64,6 @@ const OTHER_PROVIDER_CODES = new Set([
   "invalid_request",
   "not_found",
   "session_time_limit_exceeded",
-  "unaccepted_terms",
   "validation_error",
 ]);
 
@@ -64,8 +71,8 @@ export const isProviderFailure = (code: string) =>
   code === "unrecognized" || PROVIDER_FAILURES.has(code);
 
 /** Only documented provider codes can reach an error or trace. */
-export const providerError = (code: string): StreamingSpeechError =>
-  accountError(code) ??
+export const providerError = (code: string, words = code): StreamingSpeechError =>
+  accountError(code, words) ??
   new StreamingSpeechProviderError({
     provider,
     code: PROVIDER_FAILURES.has(code) || OTHER_PROVIDER_CODES.has(code) ? code : "unrecognized",
@@ -99,6 +106,7 @@ const keyError = (cause: CloudSpeechError) =>
 export const connect = Effect.fn("elevenLabsSocket.connect")(function* <Event>(input: {
   readonly path: string;
   readonly query: Readonly<Record<string, string | undefined>>;
+  readonly sizeOf: (event: Event) => number;
 }) {
   const cloudSpeech = yield* CloudSpeech.CloudSpeech;
   const key = yield* cloudSpeech.apiKey(provider).pipe(
@@ -117,5 +125,6 @@ export const connect = Effect.fn("elevenLabsSocket.connect")(function* <Event>(i
     url: url.toString(),
     headers: { "xi-api-key": Redacted.value(key) },
     mapError: socketError,
+    sizeOf: input.sizeOf,
   });
 });

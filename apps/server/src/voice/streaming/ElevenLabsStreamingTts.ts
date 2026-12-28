@@ -36,25 +36,27 @@ const decodeMessage = Schema.decodeUnknownOption(
       // What ElevenLabs calls it in the messages it receives.
       context_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
       audio: Schema.optionalKey(Schema.NullOr(Schema.String)),
-      alignment: Schema.optionalKey(
-        Schema.NullOr(
-          Schema.Struct({
-            chars: Schema.Array(Schema.String),
-            charStartTimesMs: Schema.Array(Schema.Finite),
-            charDurationsMs: Schema.Array(Schema.Finite),
-          }),
-        ),
-      ),
+      alignment: Schema.optionalKey(Schema.Unknown),
       isFinal: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
       // The guide reads the final marker by this name, the reference by the one above.
       is_final: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
-      error: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      error: Schema.optionalKey(Schema.Unknown),
     }),
   ),
 );
-type Message = NonNullable<
-  ReturnType<typeof decodeMessage> extends Option.Option<infer A> ? A : never
->;
+const Times = Schema.optionalKey(Schema.Array(Schema.Finite));
+// Decoded apart from the message, whose audio plays without them. ElevenLabs has spelled the
+// times both ways.
+const decodeAlignment = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chars: Schema.Array(Schema.String),
+    charStartTimesMs: Times,
+    charDurationsMs: Times,
+    char_start_times_ms: Times,
+    char_durations_ms: Times,
+    chars_durations_ms: Times,
+  }),
+);
 
 interface ReplyState {
   readonly contextId: string;
@@ -70,15 +72,15 @@ interface ReplyState {
 }
 
 /** The words an alignment completes. Its times start at its own audio, so `offsetMs` moves them. */
-function completedWords(
-  reply: ReplyState,
-  alignment: NonNullable<Message["alignment"]>,
-  offsetMs: number,
-) {
+function completedWords(reply: ReplyState, raw: unknown, offsetMs: number) {
   const words: StreamingTtsWord[] = [];
-  alignment.chars.forEach((character, index) => {
-    const start = alignment.charStartTimesMs[index];
-    const duration = alignment.charDurationsMs[index];
+  const alignment = Option.getOrUndefined(decodeAlignment(raw));
+  const starts = alignment?.charStartTimesMs ?? alignment?.char_start_times_ms;
+  const durations =
+    alignment?.charDurationsMs ?? alignment?.char_durations_ms ?? alignment?.chars_durations_ms;
+  alignment?.chars.forEach((character, index) => {
+    const start = starts?.[index];
+    const duration = durations?.[index];
     if (start === undefined || duration === undefined) return;
     if (/^\s*$/.test(character)) {
       if (reply.word) words.push(reply.word);
@@ -106,6 +108,7 @@ const make = Effect.gen(function* () {
         readonly event: StreamingTtsEvent;
       }>({
         path: `/v1/text-to-speech/${voice}/multi-stream-input`,
+        sizeOf: ({ event }) => (event.type === "audio" ? event.pcm.byteLength : 0),
         query: {
           model_id: MODEL,
           output_format: "pcm_24000",
@@ -137,7 +140,10 @@ const make = Effect.gen(function* () {
       /* Untraced: one per audio chunk. */
       const receive = Effect.fnUntraced(function* (raw: string) {
         const message = Option.getOrUndefined(decodeMessage(raw));
-        if (message?.error) return yield* ElevenLabsSocket.providerError(message.error);
+        if (message?.error)
+          return yield* ElevenLabsSocket.providerError(
+            typeof message.error === "string" ? message.error : "",
+          );
         const final = message?.isFinal === true || message?.is_final === true;
         if (!message || (!message.audio && !final)) {
           ignored++;
@@ -153,7 +159,7 @@ const make = Effect.gen(function* () {
           const pcm = Buffer.from(message.audio, "base64");
           const offsetMs = reply.audioBytes / BYTES_PER_MS;
           reply.audioBytes += pcm.byteLength;
-          const words = message.alignment ? completedWords(reply, message.alignment, offsetMs) : [];
+          const words = completedWords(reply, message.alignment, offsetMs);
           yield* socket.offer({ reply, event: { type: "audio", contextId, pcm, words } });
         }
         if (final && reply.ended) {
@@ -213,7 +219,13 @@ const make = Effect.gen(function* () {
           );
         };
         const inOrder = <E>(run: () => Effect.Effect<void, E>) =>
-          sending.withPermit(Effect.suspend(() => (reply.ended ? Effect.void : run())));
+          sending.withPermit(
+            Effect.suspend(() =>
+              reply.ended
+                ? Effect.void
+                : socket.ensureOpen.pipe(Effect.andThen(Effect.suspend(run))),
+            ),
+          );
         const flushHeld = () => {
           const text = reply.held;
           reply.held = "";
@@ -254,6 +266,7 @@ const make = Effect.gen(function* () {
             reply.cancelled = true;
             reply.ended = true;
             replies.delete(contextId);
+            socket.discard((queued) => queued.reply === reply);
             if (closing) return Effect.void;
             return sending
               .withPermit(

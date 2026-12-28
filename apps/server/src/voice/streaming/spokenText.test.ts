@@ -37,6 +37,16 @@ it.each([
   ["fences", "a\n````md\n```\nb. c\n```\n~~~\n````\nd", "a.\nd."],
   ["fences in lists and quotes", "1. a\n   ~~~\n   b\n   ~~~\n\n> ```\n> c\n> ```\n> d", "a.\nd."],
   ["an unclosed fence", "a\n```\nb\n\nc", "a."],
+  [
+    "code in a list",
+    "- Item\n\n      echo secret\n\n  \tAfter.\n\n1. a\n\n    - b",
+    "Item.\nAfter. a.\nb.",
+  ],
+  [
+    "abbreviations",
+    "Ask Dr. Li (e.g. today). No. Then go.",
+    "Ask Dr. Li (e.g. today). No. Then go.",
+  ],
   ["indented code", "a\n\n    b\n\n- c\n\n    d", "a.\nc.\nd."],
   ["tables", "| a | b |\n|---|:-:|\n| 1. x | 2 |\n\nc", "a, b.\n1. x, 2.\nc."],
   [
@@ -58,6 +68,8 @@ it("says a sentence as soon as the space after it arrives", () => {
   expect(filter.push(" Next")).toBe("The tests pass. ");
   expect(filter.push(", [open. it](https://x.c")).toBe("");
   expect(filter.push("om). Then")).toBe("Next, open. it. ");
+  expect(filter.push(" Mr. Li")).toBe("");
+  expect(filter.push(" left. ")).toBe("Then Mr. Li left. ");
 });
 
 it("never reads out image data, and holds back only so much text", () => {
@@ -69,4 +81,31 @@ it("never reads out image data, and holds back only so much text", () => {
   const said = filter.push(`[${words}`);
   expect(words.length - said.length).toBeLessThan(700);
   expect((said + filter.end()).trim()).toBe(`[${words.trim()}.`);
+});
+
+it("says unspaced text in pieces that end between words", () => {
+  const thai = "สวัสดีครับผมชื่อสมชาย".repeat(100);
+  const filter = makeSpokenTextFilter();
+  const pieces = thai.split("").map(filter.push).filter(Boolean);
+  const words = new Set(
+    [...new Intl.Segmenter("th", { granularity: "word" }).segment(thai)].map(({ index }) => index),
+  );
+  let at = 0;
+  for (const piece of pieces) {
+    expect(piece.length).toBeLessThanOrEqual(600);
+    at += piece.length;
+    expect(words.has(at)).toBe(true);
+  }
+  expect(thai.length - at).toBeLessThan(700);
+  expect(pieces.join("") + filter.end()).toBe(`${thai}. `);
+  const word = "𐐀é".repeat(250);
+  expect(speak(...word.split(""), " next")).toBe(`${word} next.`);
+  const family = "👩‍👩‍👧".repeat(200);
+  expect(speak(...family.split(""))).toBe(`${family}.`);
+});
+
+// Dots once took longer than a test may, and quotes and lists overflowed the parser's stack.
+it("gets through endless marks", () => {
+  for (const mark of [".", "。", ">", "1. ", "- ", "*", "`", "[", "<", "_", "(", "|"])
+    expect(() => speak(...mark.repeat(5_000).match(/.{1,40}/gsu)!)).not.toThrow();
 });

@@ -161,11 +161,21 @@ it.effect.each([
   ["quota_exceeded", { _tag: "StreamingSpeechLimitError", limit: "quota" }],
   ["rate_limited", { _tag: "StreamingSpeechLimitError", limit: "rate" }],
   ["transcriber_error", { _tag: "StreamingSpeechProviderError", code: "transcriber_error" }],
+  [
+    "transcriber_error",
+    { _tag: "StreamingSpeechLimitError", limit: "quota" },
+    "You have used all your credits",
+  ],
+  [
+    "transcriber_error",
+    { _tag: "StreamingSpeechProviderError", code: "transcriber_error" },
+    "Could not load the credits configuration",
+  ],
   ["sk_or_a_spoken_word", { _tag: "StreamingSpeechProviderError", code: "unrecognized" }],
-] as const)("ends transcription with a typed error on %s", ([message_type, expected]) =>
+] as const)("ends transcription with a typed error on %s", ([message_type, expected, words = ""]) =>
   Effect.gen(function* () {
     const { socket, connection } = yield* openStt();
-    socket.receive({ message_type, error: "You said: my private words" });
+    socket.receive({ message_type, error: `${words}: my private words` });
     const error = yield* Effect.flip(Stream.runDrain(connection.events));
     expect(error).toMatchObject(expected);
     expect(NodeUtil.inspect(error, { depth: 9 })).not.toContain("private words");
@@ -193,48 +203,67 @@ it.effect("needs a saved key", () =>
   }),
 );
 
+/** A real `ws` server, and the services that reach it instead of ElevenLabs. */
+const serve = Effect.fnUntraced(function* (options: NodeWS.ServerOptions = {}) {
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() => new NodeWS.WebSocketServer({ port: 0, ...options })),
+    (running) =>
+      Effect.promise(
+        () =>
+          new Promise<void>((resolve) => {
+            for (const client of running.clients) client.terminate();
+            running.close(() => resolve());
+          }),
+      ),
+  );
+  if (!server.address())
+    yield* Effect.promise(
+      () => new Promise<void>((resolve) => server.once("listening", () => resolve())),
+    );
+  const address = server.address();
+  if (typeof address !== "object" || !address) throw new Error("Missing port");
+  const sockets = Layer.effect(
+    Socket.WebSocketConstructor,
+    Effect.map(
+      Socket.WebSocketConstructor,
+      (open) => (_url, socketOptions) => open(`ws://127.0.0.1:${address.port}`, socketOptions),
+    ),
+  ).pipe(Layer.provide(NodeWS.layerWebSocketConstructor));
+  return { server, layer: Layer.merge(layerSavedKey, sockets) };
+});
+
 // `ws` reports the status only in a message, and its error holds the request and so the key.
 it.effect("reports a key the handshake rejects without exposing it", () =>
   Effect.gen(function* () {
-    const server = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          new NodeWS.WebSocketServer({
-            port: 0,
-            verifyClient: (_info, done) => done(false, 401),
-          }),
-      ),
-      (running) =>
-        Effect.promise(() => new Promise<void>((resolve) => running.close(() => resolve()))),
-    );
-    if (!server.address())
-      yield* Effect.promise(
-        () => new Promise<void>((resolve) => server.once("listening", () => resolve())),
-      );
-    const address = server.address();
-    if (typeof address !== "object" || !address) throw new Error("Missing port");
+    const { layer } = yield* serve({ verifyClient: (_info, done) => done(false, 401) });
     const tts = yield* StreamingTts.pipe(
-      Effect.provide(
-        ElevenLabsStreamingTts.layer.pipe(
-          Layer.provide(
-            Layer.merge(
-              layerSavedKey,
-              Layer.effect(
-                Socket.WebSocketConstructor,
-                Effect.map(
-                  Socket.WebSocketConstructor,
-                  (open) => (_url, options) => open(`ws://127.0.0.1:${address.port}`, options),
-                ),
-              ).pipe(Layer.provide(NodeWS.layerWebSocketConstructor)),
-            ),
-          ),
-        ),
-      ),
+      Effect.provide(ElevenLabsStreamingTts.layer.pipe(Layer.provide(layer))),
     );
     const error = yield* Effect.flip(tts.connect());
     expect(error._tag).toBe("StreamingSpeechKeyRejectedError");
     expect(NodeUtil.inspect(error, { depth: 9, showHidden: true })).not.toContain(KEY);
   }),
+);
+
+// Until the close completes, `ws` rejects writes, which must not hide the close's reason.
+it.effect.each(["quota_exceeded", "You have used all your credits. key=xi-secret-key"])(
+  "reports why ElevenLabs closed when a write meets the close: %s",
+  (reason) =>
+    Effect.gen(function* () {
+      const { server, layer } = yield* serve();
+      server.on("connection", (client) => {
+        client.send(JSON.stringify({ message_type: "session_started" }));
+        client.once("message", () => client.close(1008, reason));
+      });
+      const stt = yield* StreamingStt.pipe(
+        Effect.provide(ElevenLabsStreamingStt.layer.pipe(Layer.provide(layer))),
+      );
+      const connection = yield* stt.connect();
+      const error = yield* connection.send(pcm(1)).pipe(Effect.forever, Effect.flip);
+      expect(error).toMatchObject({ _tag: "StreamingSpeechLimitError", limit: "quota" });
+      expect(NodeUtil.inspect(error, { depth: 9, showHidden: true })).not.toContain(KEY);
+      expect(yield* Effect.flip(Stream.runDrain(connection.events))).toBe(error);
+    }),
 );
 
 it.effect("speaks a reply while it is being written", () =>
@@ -284,19 +313,22 @@ it.effect("speaks a reply while it is being written", () =>
       },
       {
         ...audio(contextId, pcm(7)),
-        alignment: { chars: ["o"], charStartTimesMs: [3], charDurationsMs: [4] },
+        alignment: { chars: ["o"], char_start_times_ms: [3], chars_durations_ms: [4] },
       },
+      { ...audio(contextId, pcm(8)), alignment: { chars: "oops" } },
       { contextId, isFinal: true },
     );
-    const events = yield* connection.events.pipe(Stream.take(3), Stream.runCollect);
+    const events = yield* connection.events.pipe(Stream.take(4), Stream.runCollect);
     expect(events).toMatchObject([
       { type: "audio", contextId, words: [{ text: "Hi", startMs: 0, endMs: 1 }] },
+      { type: "audio", contextId, words: [] },
       { type: "audio", contextId, words: [] },
       { type: "finished", contextId, words: [{ text: "yo", startMs: 2, endMs: 9 }] },
     ]);
     expect(events.map((event) => (event.type === "audio" ? base64(event.pcm) : ""))).toEqual([
       base64(first),
       base64(pcm(7)),
+      base64(pcm(8)),
       "",
     ]);
   }),
@@ -357,6 +389,8 @@ it.effect("reports a connection that drops while speaking", () =>
     expect(heard).toEqual(["audio"]);
     expect(error).toMatchObject({ _tag: "StreamingSpeechConnectionError", closeCode: 1006 });
     expect(yield* Effect.flip(reply.write("more "))).toBe(error);
+    expect(yield* Effect.flip(reply.write("half-a-wo"))).toBe(error);
+    expect(yield* Effect.flip(reply.flush)).toBe(error);
     yield* reply.cancel;
   }),
 );
@@ -380,21 +414,46 @@ it.effect("ends a connection whose audio nobody reads", () =>
     const { socket, connection } = yield* openTts;
     const reply = yield* connection.startReply;
     const { contextId } = reply;
-    // Lets the reader fill the queue, so nothing takes the last message off the socket.
-    for (let batch = 0; batch < 6; batch++) {
-      socket.receive(...Array.from({ length: 50 }, () => audio(contextId, pcm(1))));
+    yield* reply.write("Hello ");
+    yield* reply.finish;
+    const chunk = audio(contextId, new Uint8Array(1024 * 1024));
+    // Apart, so the reader takes each off the socket before the next.
+    for (let sent = 0; sent < 15; sent++) {
+      socket.receive(chunk);
       yield* TestClock.adjust(0);
     }
-    socket.receive(audio(contextId, new Uint8Array(12 * 1024 * 1024)));
-    const error = yield* Effect.flip(reply.write("more "));
+    // The last audio does not fit, so the reply must not seem complete.
+    socket.receive({ ...chunk, isFinal: true });
+    yield* TestClock.adjust(0);
+    const error = yield* Effect.flip((yield* connection.startReply).write("more "));
     expect(error).toMatchObject({ _tag: "StreamingSpeechConnectionError", closeCode: 1008 });
-    let heard = 0;
+    const heard: Array<string> = [];
     const ended = yield* connection.events.pipe(
-      Stream.runForEach(() => Effect.sync(() => heard++)),
+      Stream.runForEach((event) => Effect.sync(() => heard.push(event.type))),
       Effect.flip,
     );
-    expect(heard).toBe(301);
+    expect(heard).toEqual(Array(15).fill("audio"));
     expect(ended).toBe(error);
+  }),
+);
+
+it.effect("makes room for the next reply when one is canceled unread", () =>
+  Effect.gen(function* () {
+    const { socket, connection } = yield* openTts;
+    const canceled = yield* connection.startReply;
+    const next = yield* connection.startReply;
+    const receive = Effect.fnUntraced(function* (contextId: string) {
+      for (let sent = 0; sent < 10; sent++) {
+        socket.receive(audio(contextId, new Uint8Array(1024 * 1024)));
+        yield* TestClock.adjust(0);
+      }
+    });
+    yield* receive(canceled.contextId);
+    yield* canceled.cancel;
+    yield* receive(next.contextId);
+    yield* next.write("more ");
+    const events = yield* connection.events.pipe(Stream.take(10), Stream.runCollect);
+    expect(new Set(events.map(({ contextId }) => contextId))).toEqual(new Set([next.contextId]));
   }),
 );
 
@@ -408,6 +467,7 @@ it.effect("fails the listener when a write fails", () =>
     const error = yield* Effect.flip(connection.send(pcm(1)));
     expect(error._tag).toBe("StreamingSpeechConnectionError");
     expect(yield* Fiber.join(listening)).toBe(error);
+    expect(yield* Deferred.await(socket.closed)).toBe(1000);
   }),
 );
 
@@ -430,5 +490,54 @@ it.effect("fails writes once the socket closes behind a full queue", () =>
     );
     expect(heard).toBe(300);
     expect(ended).toBe(error);
+  }),
+);
+
+it.effect("reports a provider error that the close came right after", () =>
+  Effect.gen(function* () {
+    const { socket, connection } = yield* openStt();
+    socket.receive({ message_type: "quota_exceeded", error: "No credits" });
+    socket.drop(1008);
+    const error = yield* Effect.flip(connection.send(pcm(1)));
+    expect(error).toMatchObject({ _tag: "StreamingSpeechLimitError", limit: "quota" });
+    expect(yield* Effect.flip(Stream.runDrain(connection.events))).toBe(error);
+    expect(yield* Deferred.await(socket.closed)).toBe(1000);
+  }),
+);
+
+it.effect("reports a provider error that arrived before a write failed", () =>
+  Effect.gen(function* () {
+    const { socket, connection } = yield* openStt();
+    socket.receive(
+      { message_type: "partial_transcript", text: "hi" },
+      { message_type: "quota_exceeded", error: "No credits" },
+    );
+    socket.send = () => {
+      throw new Error("closing");
+    };
+    const error = yield* Effect.flip(connection.send(pcm(1)));
+    expect(error).toMatchObject({ _tag: "StreamingSpeechLimitError", limit: "quota" });
+  }),
+);
+
+it.effect("finishes an empty reply without holding up others when nobody reads", () =>
+  Effect.gen(function* () {
+    const { socket, connection } = yield* openTts;
+    const speaking = yield* connection.startReply;
+    for (let batch = 0; batch < 6; batch++) {
+      socket.receive(...Array.from({ length: 50 }, () => audio(speaking.contextId, pcm(1))));
+      yield* TestClock.adjust(0);
+    }
+    const empty = yield* connection.startReply;
+    const finishing = yield* Effect.forkChild(empty.finish);
+    yield* TestClock.adjust(0);
+    const writing = yield* Effect.forkChild(speaking.write("More "));
+    yield* TestClock.adjust(0);
+    expect(writing.pollUnsafe()).toEqual(Exit.void);
+    socket.drop(1006);
+    yield* Effect.exit(Fiber.join(finishing));
+    expect((yield* Effect.flip(speaking.write("more ")))._tag).toBe(
+      "StreamingSpeechConnectionError",
+    );
   }),
 );

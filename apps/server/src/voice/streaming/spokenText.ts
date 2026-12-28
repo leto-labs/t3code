@@ -17,12 +17,16 @@ const MAX_HELD = 600;
 /** After this many looks at whether an open link or code has closed, look less often. */
 const MAX_TRIES = 5;
 const RETRY_AFTER = 40;
-/** Parsing one endless word can take seconds. */
-const MAX_PARSED = 10_000;
+/** Characters looked at past a cut inside unspaced text, to find where its words end. */
+const LOOK_AHEAD = 64;
+/** Read Aloud calls itself for each nested quote and list, and runs out of stack. */
+const MAX_MARKERS = 64;
 /** No word is this long. Unfinished image data is, and would be read out letter by letter. */
-const UNSPEAKABLE = /[\x21-\x7e]{200,}/g;
+const MAX_WORD = 200;
+const UNSPEAKABLE = new RegExp(`[\\x21-\\x7e]{${MAX_WORD},}`, "g");
 
 const MARKERS = String.raw`(?:[ \t]|>|(?:[-+*]|\d{1,9}[.)])[ \t])*`;
+const LEADING_MARKERS = new RegExp(`^${MARKERS}`);
 /** The start of a line that more characters could still turn into another kind of block. */
 const UNDECIDED = new RegExp(
   `^${MARKERS}(?:[-+*]|\\d{1,9}[.)]?|\`{1,2}|~{1,2}|#{1,6}|<!?-?|<[a-z]{1,8})?$`,
@@ -35,11 +39,16 @@ const LEADING_TAGS = /^[ \t]*(?:<[^>]*>[ \t]*)+[^<\s]/;
 const QUOTE = /^[ \t]*> ?/;
 const RULE = /^[-*_=|: \t]*$/;
 const UNDECIDED_BLOCK = /^[ \t]*(?:#{1,6}|\d{1,9}[.)]?|`{1,2}|~{1,2}|\+|<(?:!-?|\/?[a-z\d]*))$/i;
-const LIST_ITEM = /^[ \t>]*(?:[-+*]|\d{1,9}[.)])\s/;
+const LIST_ITEM = /^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]{1,4}/;
 const HEADING = new RegExp(`^${MARKERS}#{1,6}\\s`);
 
-/** A sentence's end with a space after it, a full-width one with anything after, or a line's. */
-const CUT = /[.!?…]+["'”’)\]*_~`]*(?=\s)|[。！？]+["'”’）」』*_~`]*(?=[^。！？"'”’）」』*_~`])|\n/g;
+/** The end of a sentence, tried on the last few characters before a space. */
+const SENTENCE = /[.!?…。！？]["'”’)\]）」』*_~`]*$/;
+/** A full-width end needs no space after it, only the end of its marks. */
+const FULL_WIDTH = /[。！？]["'”’）」』*_~`]*$/;
+const FULL_WIDTH_MARK = /[。！？"'”’）」』*_~`]/;
+const ABBREVIATION = /(?:^|[\s("'“*_])(?:Mr|Mrs|Ms|Dr|Prof|vs|e\.g|i\.e)\.$/i;
+const LOOK_BEHIND = 12;
 const ATTRIBUTE = String.raw`\s+(?:[\w:@.-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)|open|checked|disabled|controls|hidden)`;
 const ELEMENTS =
   "a|abbr|article|b|big|blockquote|br|caption|center|cite|code|dd|del|details|div|dl|dt|em|figcaption|figure|font|h[1-6]|hr|i|iframe|img|input|ins|kbd|li|mark|ol|p|picture|pre|q|s|samp|section|small|source|span|strike|strong|sub|summary|sup|svg|table|tbody|td|tfoot|th|thead|tr|tt|u|ul|var|video";
@@ -64,15 +73,38 @@ const SENTENCE_END = /[.!?…:;。！？]["'”’)\]」』]*$/;
 /** Keeps text from the middle of a line from starting a list, heading or quote. */
 const MID_LINE = "\u2060 ";
 
+const segmenters = (["word", "grapheme"] as const).map(
+  (granularity) => new Intl.Segmenter(undefined, { granularity }),
+);
+
+/** The last end of a word, or else a character, in unspaced text such as Thai; 0 in ASCII. */
+function unspacedCut(text: string) {
+  let end = 0;
+  if (!/[^\0-\x7f]/.test(text)) return end;
+  for (const segmenter of segmenters) {
+    for (const { index } of segmenter.segment(text)) {
+      if (index > text.length - LOOK_AHEAD) break;
+      if (/[^\0-\x7f]/.test(text.slice(Math.max(index - 1, 0), index + 1))) end = index;
+    }
+    if (end) break;
+  }
+  return end;
+}
+
+/** The column after `indent`, whose tabs reach to the next multiple of four. */
+const widthOf = (indent: string) =>
+  [...indent].reduce((width, space) => width + (space === "\t" ? 4 - (width % 4) : 1), 0);
+
 const CODE_SPAN = /(`+)[^]*?[^`]\1(?!`)/g;
 
 /** What Read Aloud says for `markdown`, which follows `context` that was already said. */
 function speak(markdown: string, midLine: boolean, cutShort: boolean, context = "") {
-  const source = (markdown.length > MAX_PARSED ? markdown.replace(UNSPEAKABLE, "") : markdown)
+  const source = markdown
     .replace(NOT_HTML, (match, _code, bracket) =>
       bracket ? "\\<" : match.startsWith("[^") ? "" : match,
     )
-    .trim();
+    .trim()
+    .replace(LEADING_MARKERS, (markers) => (markers.length > MAX_MARKERS ? "" : markers));
   if (!context && RULE.test(source)) return "";
   const said = context ? readAloudSpeech(context, true).text.length : 0;
   const before = context + (midLine ? MID_LINE : "");
@@ -103,14 +135,13 @@ export function makeSpokenTextFilter(): SpokenTextFilter {
   let midLine = false;
   let heading = false;
   let quoted = false;
-  /** Indented lines belong to a list, or after a blank line are code. */
-  let list = false;
+  /** How far a list indents its text. After a blank line, four more columns make code. */
+  let indent = 0;
   let afterBlank = true;
-  /** Where to look for the next cut: everything before it was tried. */
+  /** The next character to look at for a cut: none before it is one. */
   let from = 0;
-  /** Text up to here still had a link or code open. */
-  let openUntil = 0;
-  let tries = 0;
+  /** Where a link or code was still open, and how far not to look again. */
+  let open = { at: 0, until: 0, tries: 0 };
   /** The header and rule of the current table, which each row needs to be parsed. */
   let table = "";
   let fence: { readonly close: RegExp; readonly quoted: boolean } | undefined;
@@ -122,19 +153,18 @@ export function makeSpokenTextFilter(): SpokenTextFilter {
     midLine = text.charAt(length - 1) !== "\n";
     text = text.slice(length);
     from = 0;
-    openUntil = 0;
-    tries = 0;
+    open = { at: 0, until: 0, tries: 0 };
     return "";
   };
-  const cut = (length: number, cutShort = false) => {
+  const cut = (length: number, cutShort = false, gap = " ") => {
     const said = speak(text.slice(0, length), midLine, cutShort);
     consume(length);
     if (!midLine) heading = false;
-    return said && said + (midLine ? " " : "\n");
+    return said && said + (midLine ? gap : "\n");
   };
 
-  /** What the next piece says, or undefined when it needs more text. */
-  const next = (): string | undefined => {
+  /** Skips or says a line that is no paragraph. Returns undefined to wait, or false for words. */
+  const block = (): string | undefined | false => {
     if (rawHtmlEnd) {
       const end = rawHtmlEnd.exec(text);
       if (end) {
@@ -147,97 +177,124 @@ export function makeSpokenTextFilter(): SpokenTextFilter {
     const lineEnd = text.indexOf("\n");
     const line = lineEnd === -1 ? text : text.slice(0, lineEnd);
     const whole = lineEnd !== -1 || final;
-    const lineLength = lineEnd === -1 ? text.length : lineEnd + 1;
+    const skipLine = () =>
+      whole ? consume(lineEnd === -1 ? text.length : lineEnd + 1) : undefined;
     if (fence) {
       if (fence.quoted && (/^[ \t]*[^>\s]/.test(line) || (whole && !line.trim()))) {
         fence = undefined;
         return "";
       }
-      if (!whole) return undefined;
-      if (fence.close.test(line)) fence = undefined;
-      return consume(lineLength);
+      if (whole && fence.close.test(line)) fence = undefined;
+      return skipLine();
     }
-    if (!midLine && from === 0) {
-      if (!whole && UNDECIDED.test(line)) return undefined;
-      const mark = FENCE.exec(line)?.[1];
-      if (mark) {
-        if (!whole) return undefined;
+    if (!whole && UNDECIDED.test(line)) return undefined;
+    const mark = FENCE.exec(line)?.[1];
+    if (mark) {
+      if (whole) {
         fence = {
           close: new RegExp(`^[ \\t>]*${mark.charAt(0)}{${mark.length},}[ \\t]*$`),
           quoted: line.trimStart().startsWith(">"),
         };
         table = "";
-        return consume(lineLength);
       }
-      const raw = RAW_HTML.exec(line);
-      if (raw) {
-        rawHtmlEnd = raw[1] ? new RegExp(`</${raw[1]}>`, "i") : /-->/;
-        return consume(raw[0].length);
-      }
-      if (!line.trim()) {
-        if (!whole) return undefined;
-        table = "";
-        html = false;
-        afterBlank = true;
-        return consume(lineLength);
-      }
-      if (!list && afterBlank && /^(?: {4}| {0,3}\t)/.test(line))
-        return whole ? consume(lineLength) : undefined;
-      if (LIST_ITEM.test(line)) list = true;
-      else if (afterBlank && /^\S/.test(line)) list = false;
-      afterBlank = false;
-      if (html) return whole ? consume(lineLength) : undefined;
-      if (table && !UNDECIDED_BLOCK.test(line) && BLOCK.test(line) && !/^[ \t]*\|/.test(line))
-        table = "";
-      if (table) {
-        if (!whole) return undefined;
-        const said = speak(line, false, false, table);
-        consume(lineLength);
-        return said && `${said}\n`;
-      }
-      if (/^[ \t]*<[a-z!/]/i.test(line)) {
-        const start = LEADING_TAGS.exec(line)?.[0] ?? line;
-        if (start === line && !whole && line.length <= MAX_HELD) return undefined;
-        // Read Aloud skips a block of HTML, but says a paragraph that starts with a tag.
-        html = start.length <= MAX_HELD && !speak(start, false, false);
-        if (html) return whole ? consume(lineLength) : "";
-      }
-      quoted = QUOTE.test(line);
-      heading = HEADING.test(line);
-      from = new RegExp(`^${MARKERS}`).exec(line)?.[0].length ?? 0;
+      return skipLine();
     }
-    CUT.lastIndex = from;
-    const found = CUT.exec(text);
-    const at = found ? found.index : text.length;
-    const space = text.slice(0, at).slice(Math.max(from, LONG_SENTENCE)).search(/[ \t]/);
-    if (space !== -1 || (found && found[0] !== "\n")) {
-      const end =
-        space === -1 ? at + (found?.[0].length ?? 0) : Math.max(from, LONG_SENTENCE) + space;
-      from = end + (space === -1 ? 0 : 1);
-      // A table's header may be this line, so its cells stay together until the rule under it.
-      const row = !midLine && text.slice(0, end).includes("|");
-      if (end > MAX_HELD) return cut(end, true);
-      if (row || end < openUntil) return "";
-      if (!OPEN.test(speak(text.slice(0, end), midLine, true))) return cut(end, true);
-      if (++tries > MAX_TRIES) openUntil = end + RETRY_AFTER;
-      return "";
+    const raw = RAW_HTML.exec(line);
+    if (raw) {
+      rawHtmlEnd = raw[1] ? new RegExp(`</${raw[1]}>`, "i") : /-->/;
+      return consume(raw[0].length);
     }
-    if (!found) {
-      // Only marks at the very end can still become a cut.
-      let end = text.length;
-      while (end > from && /[^\s\p{L}\p{N}]/u.test(text.charAt(end - 1))) end--;
-      from = end;
-      return undefined;
+    if (!line.trim()) {
+      table = "";
+      html = false;
+      afterBlank = true;
+      return skipLine();
     }
-    const end = at + 1;
-    if (RULE.test(text.slice(0, at))) return consume(end);
+    const width = widthOf(/^[ \t]*/.exec(line)?.[0] ?? "");
+    if (afterBlank && width >= indent + 4) return skipLine();
+    if (afterBlank) indent = Math.min(indent, width);
+    afterBlank = false;
+    const item = LIST_ITEM.exec(line)?.[0];
+    if (item) indent = widthOf(item);
+    if (html) return skipLine();
+    const row = /^[ \t]*\|/.test(line);
+    // A row is a line with cells, or else a long paragraph right under the table.
+    if (
+      (!row && BLOCK.test(line)) ||
+      (line.length > MAX_HELD && !line.slice(0, MAX_HELD).includes("|"))
+    )
+      table = "";
+    if (table) {
+      if (!whole) return undefined;
+      const said = speak(line, false, false, table);
+      skipLine();
+      return said && `${said}\n`;
+    }
+    if (/^[ \t]*<[a-z!/]/i.test(line)) {
+      const start = LEADING_TAGS.exec(line)?.[0] ?? line;
+      if (start === line && !whole && line.length <= MAX_HELD) return undefined;
+      // Read Aloud skips a block of HTML, but says a paragraph that starts with a tag.
+      html = start.length <= MAX_HELD && !speak(start, false, false);
+      if (html) return skipLine();
+    }
+    quoted = QUOTE.test(line);
+    heading = HEADING.test(line);
+    from = LEADING_MARKERS.exec(line)?.[0].length ?? 0;
+    return false;
+  };
+
+  /** Whether `from` ends a sentence, or a part of a long one. */
+  const endsSentence = (character: string) => {
+    const before = text.slice(Math.max(0, from - LOOK_BEHIND), from);
+    if (!/\s/.test(character))
+      return (
+        FULL_WIDTH_MARK.test(before.slice(-1)) &&
+        !FULL_WIDTH_MARK.test(character) &&
+        FULL_WIDTH.test(before)
+      );
+    if (character !== "\n" && from >= LONG_SENTENCE) return true;
+    return SENTENCE.test(before) && !ABBREVIATION.test(before);
+  };
+
+  /** Whether the text up to `from` can be said without what follows. */
+  const isClosed = () => {
+    if (from > MAX_HELD) return true;
+    // A table's header may be this line, so its cells stay together until the rule under it.
+    const row = !midLine && text.slice(0, from).includes("|");
+    if (!row && from >= open.until && !OPEN.test(speak(text.slice(0, from), midLine, true)))
+      return true;
+    if (!row && from >= open.until && ++open.tries > MAX_TRIES) open.until = from + RETRY_AFTER;
+    open.at = from;
+    return false;
+  };
+
+  /** Says the next sentence, or undefined to wait for its end. */
+  const sentence = (): string | undefined => {
+    for (; from < text.length; from++) {
+      const character = text.charAt(from);
+      if (from !== open.at && endsSentence(character) && isClosed()) return cut(from, true);
+      if (character === "\n") return line();
+      if (from < MAX_HELD + LOOK_AHEAD) continue;
+      const end = unspacedCut(text.slice(0, from));
+      if (end) return cut(end, true, "");
+      // An endless word is image data or an address, which is never said, so keep only its start.
+      if (/[^\x21-\x7e]/.test(text.slice(from - MAX_WORD, from))) continue;
+      text = text.slice(0, from - LOOK_AHEAD) + text.slice(from);
+      from -= LOOK_AHEAD;
+    }
+    return undefined;
+  };
+
+  /** Ends a line at `from`: the next one shows whether the sentence goes on. */
+  const line = (): string | undefined => {
+    const header = text.slice(0, from);
+    const end = from + 1;
+    if (RULE.test(header)) return consume(end);
     const nextEnd = text.indexOf("\n", end);
     const nextLine = nextEnd === -1 ? text.slice(end) : text.slice(end, nextEnd);
-    const nextWhole = nextEnd !== -1 || final;
-    const requoted = QUOTE.test(nextLine);
     const nextText = quoted ? nextLine.replace(QUOTE, "") : nextLine;
-    if (!nextWhole && (RULE.test(nextText) || UNDECIDED_BLOCK.test(nextText))) return undefined;
-    const header = text.slice(0, at);
+    if (nextEnd === -1 && !final && (RULE.test(nextText) || UNDECIDED_BLOCK.test(nextText)))
+      return undefined;
     if (!midLine && header.includes("|") && nextLine.includes("-") && RULE.test(nextLine)) {
       table = `${header}\n${nextLine}\n`;
       const said = speak(table, false, false);
@@ -248,7 +305,7 @@ export function makeSpokenTextFilter(): SpokenTextFilter {
       heading ||
       RULE.test(nextText) ||
       BLOCK.test(`${nextText}\n`) ||
-      (requoted && !quoted) ||
+      (!quoted && QUOTE.test(nextLine)) ||
       /(?: {2}|\\)$/.test(header)
     )
       return cut(end);
@@ -261,7 +318,8 @@ export function makeSpokenTextFilter(): SpokenTextFilter {
   const run = () => {
     let said = "";
     while (text) {
-      const piece = next();
+      const skipped = (!midLine && from === 0) || rawHtmlEnd || fence ? block() : false;
+      const piece = skipped === false ? sentence() : skipped;
       if (piece === undefined) break;
       said += piece;
     }

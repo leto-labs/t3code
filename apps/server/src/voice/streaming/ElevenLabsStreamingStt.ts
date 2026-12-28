@@ -41,6 +41,7 @@ const make = Effect.gen(function* () {
       );
       const socket = yield* ElevenLabsSocket.connect<StreamingSttEvent>({
         path: "/v1/speech-to-text/realtime",
+        sizeOf: ({ text }) => text.length * 2,
         query: {
           model_id: MODEL,
           audio_format: "pcm_16000",
@@ -76,7 +77,7 @@ const make = Effect.gen(function* () {
         }
         // Every error type carries `error`, so ones added later end the connection too.
         if (message?.error !== undefined)
-          return Effect.fail(ElevenLabsSocket.providerError(message.message_type));
+          return Effect.fail(ElevenLabsSocket.providerError(message.message_type, message.error));
         ignored++;
         return Effect.void;
       });

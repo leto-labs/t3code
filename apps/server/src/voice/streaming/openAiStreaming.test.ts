@@ -265,7 +265,20 @@ it.effect.each([
     if (closeCode === 1011) {
       socket.drop(closeCode);
     } else {
-      socket.receive({ type: "unhandled", padding: " ".repeat(16 * 1024 * 1024) });
+      // Each partial repeats the turn so far, so these add up to more than the limit.
+      socket.receive(
+        {
+          type: "conversation.item.input_audio_transcription.delta",
+          item_id: "one",
+          delta: "a".repeat(60_000),
+        },
+        ...Array.from({ length: 200 }, () => ({
+          type: "conversation.item.input_audio_transcription.delta",
+          item_id: "one",
+          delta: "a",
+        })),
+      );
+      yield* TestClock.adjust(0);
     }
     const error = yield* Effect.flip(connection.send(pcm(1)));
     expect(error).toMatchObject({ _tag: "StreamingSpeechConnectionError", closeCode });
@@ -274,7 +287,8 @@ it.effect.each([
       Stream.runForEach(() => Effect.sync(() => heard++)),
       Effect.flip,
     );
-    expect(heard).toBe(300);
+    if (closeCode === 1011) expect(heard).toBe(300);
+    else expect(heard).toBeLessThan(501);
     expect(ended).toBe(error);
   }),
 );
@@ -301,6 +315,26 @@ it.effect.each([
       );
       expect(yield* Deferred.await(socket.closed)).toBe(1000);
     }),
+);
+
+it.effect("reports an OpenAI error that the close came right after", () =>
+  Effect.gen(function* () {
+    const fake = yield* setup();
+    const stt = yield* StreamingStt.pipe(
+      Effect.provide(OpenAiStreamingStt.layer.pipe(Layer.provide(fake.services))),
+    );
+    const opening = yield* Effect.forkChild(stt.connect());
+    const socket = yield* Queue.take(fake.connections);
+    yield* Queue.take(socket.sent);
+    socket.receive({ type: "session.updated" });
+    const connection = yield* Fiber.join(opening);
+    socket.receive({ type: "error", error: { code: "insufficient_quota" } });
+    socket.drop(1000);
+    const error = yield* Effect.flip(connection.send(pcm(1)));
+    expect(error).toMatchObject({ _tag: "StreamingSpeechLimitError", limit: "quota" });
+    expect(yield* Effect.flip(Stream.runDrain(connection.events))).toBe(error);
+    expect(yield* Deferred.await(socket.closed)).toBe(1000);
+  }),
 );
 
 it.effect("times out a transcription session that never acknowledges its configuration", () =>
@@ -343,6 +377,13 @@ it.effect("continues after an empty failed turn and a recoverable socket error",
         item_id: "failed",
         error: { code: "transcription_failed" },
       },
+      { type: "input_audio_buffer.committed", item_id: "limited" },
+      {
+        type: "conversation.item.input_audio_transcription.failed",
+        item_id: "limited",
+        error: { code: "rate_limit_exceeded" },
+      },
+      { type: "error", error: { code: "rate_limit_exceeded" } },
       {
         type: "error",
         error: { type: "invalid_request_error", code: "input_audio_buffer_commit_empty" },
@@ -354,7 +395,8 @@ it.effect("continues after an empty failed turn and a recoverable socket error",
       },
       { type: "input_audio_buffer.committed", item_id: "good" },
     );
-    expect(yield* connection.events.pipe(Stream.take(2), Stream.runCollect)).toEqual([
+    expect(yield* connection.events.pipe(Stream.take(3), Stream.runCollect)).toEqual([
+      { type: "partial", text: "" },
       { type: "partial", text: "" },
       { type: "committed", text: "Good." },
     ]);
@@ -393,7 +435,17 @@ it.effect("releases later transcripts when an earlier committed turn never compl
       },
     );
     expect(yield* Queue.take(heard)).toEqual({ type: "partial", text: "Stalled" });
-    yield* TestClock.adjust("10 seconds");
+    // Text that still arrives restarts the wait.
+    yield* TestClock.adjust("9 seconds");
+    socket.receive({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "stalled",
+      delta: " on",
+    });
+    expect(yield* Queue.take(heard)).toEqual({ type: "partial", text: "Stalled on" });
+    yield* TestClock.adjust("9 seconds");
+    expect(yield* Queue.size(heard)).toBe(0);
+    yield* TestClock.adjust("1 second");
     expect(yield* Queue.take(heard)).toEqual({ type: "partial", text: "" });
     expect(yield* Queue.take(heard)).toEqual({ type: "committed", text: "Next." });
     socket.receive(
@@ -789,6 +841,25 @@ it.effect("uses ElevenLabs during its cooldown when OpenAI has no key", () =>
       expect((yield* Queue.take(fake.connections)).url).toContain("api.elevenlabs.io");
     }).pipe(Effect.provide(StreamingSpeechLayer.layer.pipe(Layer.provide(fake.services))));
   }),
+);
+
+it.effect.each(["unaccepted_terms", "auth_error"])(
+  "uses OpenAI for the next connection after ElevenLabs ends one with %s",
+  (code) =>
+    Effect.gen(function* () {
+      const fake = yield* setup({ elevenlabs: ELEVENLABS_KEY, openai: OPENAI_KEY });
+      yield* Effect.gen(function* () {
+        const stt = yield* StreamingStt;
+        const opening = yield* Effect.forkChild(stt.connect());
+        const socket = yield* Queue.take(fake.connections);
+        socket.receive({ message_type: "session_started" });
+        yield* Fiber.join(opening);
+        socket.receive({ message_type: code, error: "Not now" });
+        yield* Deferred.await(socket.closed);
+        yield* Effect.forkChild(stt.connect());
+        expect((yield* Queue.take(fake.connections)).url).toContain("api.openai.com");
+      }).pipe(Effect.provide(StreamingSpeechLayer.layer.pipe(Layer.provide(fake.services))));
+    }),
 );
 
 it.effect.each(["insufficient_audio_activity", "session_time_limit_exceeded", "input_error"])(

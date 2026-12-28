@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -21,7 +22,7 @@ const DEFAULT_SILENCE_MS = 700;
 const MAX_PENDING_TURNS = 16;
 const MAX_TRANSCRIPT_LENGTH = 64 * 1024;
 const SEND_CHUNK_BYTES = 16 * 1024;
-const TURN_TIMEOUT = "10 seconds";
+const TURN_TIMEOUT_MS = 10_000;
 const languageNames = new Intl.DisplayNames("en", { type: "language", fallback: "none" });
 
 const decodeMessage = Schema.decodeUnknownOption(
@@ -92,6 +93,8 @@ interface Turn {
   text: string;
   shown?: string;
   final?: string;
+  /** When its text last grew, or else its commit. */
+  activeAt: number;
 }
 
 const make = Effect.gen(function* () {
@@ -106,6 +109,7 @@ const make = Effect.gen(function* () {
         url: URL,
         headers: { Authorization: `Bearer ${Redacted.value(key)}` },
         mapError: socketError,
+        sizeOf: ({ text }) => text.length * 2,
       }).pipe(
         Effect.provideService(Socket.WebSocketConstructor, webSocketConstructor),
         Effect.catchDefect(() =>
@@ -151,9 +155,15 @@ const make = Effect.gen(function* () {
         const turnFailed = message.type === "conversation.item.input_audio_transcription.failed";
         if (message.type === "error" || turnFailed) {
           const accountError = OpenAiSpeech.accountError(undefined, message.error);
-          if (accountError) return yield* accountError;
+          const running = yield* Deferred.isDone(started);
+          // Once running, a rate limit costs one turn, not the connection.
+          const recoverable =
+            running &&
+            accountError?._tag === "StreamingSpeechLimitError" &&
+            accountError.limit === "rate";
+          if (accountError && !recoverable) return yield* accountError;
           if (message.type === "error") {
-            if (yield* Deferred.isDone(started)) return;
+            if (running) return;
             return yield* new StreamingSpeechProviderError({
               provider,
               code: "transcription_failed",
@@ -163,7 +173,7 @@ const make = Effect.gen(function* () {
         if (!message.item_id) return;
         const id = message.item_id;
         const entry = committed.find((item) => item.id === id);
-        const turn = entry?.turn ?? early.get(id) ?? { text: "" };
+        const turn = entry?.turn ?? early.get(id) ?? { text: "", activeAt: 0 };
 
         if (message.type === "input_audio_buffer.committed") {
           if (entry) return;
@@ -174,23 +184,24 @@ const make = Effect.gen(function* () {
             });
           }
           const done = yield* Deferred.make<void>();
+          turn.activeAt = yield* Clock.currentTimeMillis;
           committed.push({ id, turn, done });
           early.delete(id);
           if (turn.final === undefined) {
-            yield* Deferred.await(done).pipe(
-              Effect.timeoutOption(TURN_TIMEOUT),
-              Effect.flatMap((result) =>
-                Option.isSome(result)
-                  ? Effect.void
-                  : receiving.withPermit(
-                      Effect.suspend(() => {
-                        turn.final ??= "";
-                        return drain;
-                      }),
-                    ),
-              ),
-              Effect.forkIn(owner),
-            );
+            yield* Effect.gen(function* () {
+              let left = TURN_TIMEOUT_MS;
+              while (left > 0) {
+                const finished = yield* Effect.timeoutOption(Deferred.await(done), left);
+                if (Option.isSome(finished)) return;
+                left = turn.activeAt + TURN_TIMEOUT_MS - (yield* Clock.currentTimeMillis);
+              }
+              yield* receiving.withPermit(
+                Effect.suspend(() => {
+                  turn.final ??= "";
+                  return drain;
+                }),
+              );
+            }).pipe(Effect.forkIn(owner));
           }
           yield* drain;
           return;
@@ -200,6 +211,7 @@ const make = Effect.gen(function* () {
         switch (message.type) {
           case "conversation.item.input_audio_transcription.delta":
             turn.text += message.delta ?? "";
+            turn.activeAt = yield* Clock.currentTimeMillis;
             break;
           case "conversation.item.input_audio_transcription.completed":
             turn.final = message.transcript ?? "";
