@@ -2288,18 +2288,26 @@ describe("PiAdapter", () => {
             assistantMessageEvent: { type: "text_start", contentIndex: 0 },
           },
           pi.textDelta("\n\n"),
-        );
-        if (outlivesFlush) yield* TestClock.adjust(Duration.millis(120));
-        yield* fake.emitAll(
           pi.textEnd("\n\n"),
           pi.assistantEnd(),
           pi.assistantStart,
           pi.textEnd("Answer"),
-          pi.assistantEnd(),
-          pi.settled(),
+          {
+            type: "message_update",
+            assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "\n\n" },
+          },
+          pi.status("whitespace", "done", "whitespace"),
         );
+        yield* harness.awaitEventOf("provider_session.updated", (e) =>
+          (e.providerSession.extensionStatuses ?? []).some((s) => s.key === "whitespace"),
+        );
+        if (outlivesFlush) yield* TestClock.adjust(Duration.millis(120));
+        yield* fake.emitAll(pi.assistantEnd(), pi.settled());
         yield* turn.awaitTerminal();
-        assert.equal(harness.eventsOf("message.updated")[0]?.message.text, "Answer");
+        assert.deepEqual(
+          harness.eventsOf("message.updated").map((e) => e.message.text),
+          ["Answer"],
+        );
       }),
   );
 
@@ -2313,29 +2321,57 @@ describe("PiAdapter", () => {
         type: "message_update",
         assistantMessageEvent: { type, contentIndex, ...extra },
       });
-      // The status shows that Pi's chunk was read before the clock passes the flush.
-      const flushAfter = Effect.fn("PiTest.flushAfter")(function* (
+      // The status shows that Pi read the preceding chunks without advancing the clock.
+      const observeUpdates = Effect.fn("PiTest.observeUpdates")(function* (
         key: string,
-        record: Record<string, unknown>,
+        ...records: Array<Record<string, unknown>>
       ) {
-        yield* fake.emitAll(record, pi.status(key, "done", key));
+        yield* fake.emitAll(...records, pi.status(key, "done", key));
         yield* harness.awaitEventOf("provider_session.updated", (e) =>
           (e.providerSession.extensionStatuses ?? []).some((s) => s.key === key),
         );
-        yield* TestClock.adjust(Duration.millis(60));
       });
       yield* fake.emitAll(pi.promptAck(), pi.agentStart, pi.assistantStart);
-      yield* flushAfter("a", update("thinking_delta", 0, { delta: "Let me " }));
-      yield* flushAfter("b", update("thinking_delta", 0, { delta: "think" }));
+      yield* observeUpdates("a", update("thinking_delta", 0, { delta: "Let me " }));
+      assert.isEmpty(harness.eventsOf("turn_item.updated"));
+      yield* TestClock.adjust(Duration.millis(50));
+      yield* observeUpdates("b", update("thinking_delta", 0, { delta: "think" }));
+      yield* TestClock.adjust(Duration.millis(50));
       yield* fake.emit(update("thinking_end", 0, { thinking: "Let me think" }));
-      yield* flushAfter("c", update("text_delta", 1, { delta: "Hel" }));
-      yield* flushAfter("d", update("text_delta", 1, { delta: "lo" }));
-      yield* fake.emitAll(
-        update("text_end", 1, { content: "Hello" }),
-        pi.assistantEnd(),
-        pi.settled(),
+      yield* observeUpdates("c", update("text_delta", 1, { delta: " " }));
+      assert.isEmpty(harness.eventsOf("message.updated"));
+      yield* observeUpdates(
+        "d",
+        update("text_delta", 1, { delta: "Hel" }),
+        update("text_delta", 1, { delta: "l" }),
+        update("text_delta", 1, { delta: "o" }),
       );
+      assert.deepEqual(
+        harness.eventsOf("message.updated").map((e) => e.message.text),
+        [" Hel"],
+      );
+      yield* TestClock.adjust(Duration.millis(49));
+      assert.lengthOf(harness.eventsOf("message.updated"), 1);
+      yield* TestClock.adjust(Duration.millis(1));
+      yield* harness.awaitEventOf("message.updated", (e) => e.message.text === " Hello");
+      yield* fake.emitAll(
+        update("text_delta", 1, { delta: "!" }),
+        update("text_end", 1, { content: "" }),
+        update("text_delta", 2, { delta: "Second block" }),
+        { type: "message_end", message: { role: "assistant", stopReason: "toolUse" } },
+        pi.toolStart("read-1", "read", { path: "example.txt" }),
+        pi.toolEnd("read-1", "read", textResult("Example")),
+        pi.assistantStart,
+      );
+      yield* observeUpdates(
+        "e",
+        update("thinking_delta", 0, { delta: "I checked" }),
+        update("text_delta", 1, { delta: "Done" }),
+      );
+      assert.equal(harness.eventsOf("message.updated").at(-1)?.message.text, "Done");
+      yield* fake.emitAll(pi.assistantEnd(), pi.settled());
       yield* turn.awaitTerminal();
+      yield* TestClock.adjust(Duration.millis(50));
 
       assert.deepEqual(
         harness.events().flatMap((e) => {
@@ -2357,13 +2393,26 @@ describe("PiAdapter", () => {
           "reasoning node completed",
           "reasoning item: Let me think",
           "assistant_message node running",
-          "message: Hel",
-          "assistant_message item: Hel",
-          "message: Hello",
-          "assistant_message item: Hello",
+          "message:  Hel",
+          "assistant_message item:  Hel",
+          "message:  Hello",
+          "assistant_message item:  Hello",
           "assistant_message node completed",
-          "message: Hello",
-          "assistant_message item: Hello",
+          "message:  Hello!",
+          "assistant_message item:  Hello!",
+          "assistant_message node completed",
+          "message: Second block",
+          "assistant_message item: Second block",
+          "reasoning node running",
+          "reasoning item: I checked",
+          "assistant_message node running",
+          "message: Done",
+          "assistant_message item: Done",
+          "reasoning node completed",
+          "reasoning item: I checked",
+          "assistant_message node completed",
+          "message: Done",
+          "assistant_message item: Done",
         ],
       );
     }),

@@ -319,6 +319,7 @@ interface ActivePiTurn {
   readonly itemOrdinals: Map<string, number>;
   nextItemOrdinal: number;
   messageOrdinal: number;
+  assistantTextPublished: boolean;
   readonly streamItems: Map<string, PiStreamItemState>;
   readonly toolArgs: Map<string, unknown>;
   readonly toolStartedAt: Map<string, DateTime.Utc>;
@@ -1354,6 +1355,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             );
           }
           if (item.kind === "assistant_message") {
+            turn.assistantTextPublished = true;
             const messageId = idAllocator.derive.messageFromProviderItem({
               driver: PI_PROVIDER,
               nativeItemId: item.nativeItemId,
@@ -1412,8 +1414,26 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         /* Provider events include streaming deltas; avoid a span for each update. */
         Effect.fnUntraced(function* (turn: ActivePiTurn, item: PiStreamItemState) {
           if (item.flushScheduled || item.completed) return;
+          if (item.kind === "assistant_message" && !turn.assistantTextPublished) {
+            if (item.text.trim().length === 0) return;
+            // The server assigns display order on first publication.
+            for (const earlier of turn.streamItems.values()) {
+              if (earlier === item) break;
+              if (
+                earlier.kind === "reasoning" &&
+                !earlier.completed &&
+                !earlier.published &&
+                earlier.text.trim().length > 0
+              ) {
+                yield* emitStreamItem(turn, earlier, true);
+              }
+            }
+            yield* emitStreamItem(turn, item, true);
+            return;
+          }
           item.flushScheduled = true;
           yield* Effect.sleep(Duration.millis(STREAM_FLUSH_MS)).pipe(
+            // Serialize publication with incoming deltas and completion once the timer fires.
             Effect.andThen(
               Effect.suspend(() => {
                 item.flushScheduled = false;
@@ -1421,7 +1441,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 return item.completed || item.text.trim().length === 0
                   ? Effect.void
                   : emitStreamItem(turn, item, true);
-              }),
+              }).pipe(sessionEventPermit.withPermits(1)),
             ),
             Effect.forkIn(scope),
           );
@@ -2606,6 +2626,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             if (turn !== null && role === "assistant") {
               turn.sawAgentActivity = true;
               turn.messageOrdinal += 1;
+              turn.assistantTextPublished = false;
             }
             const readSteer = role === "user" ? turn?.unreadSteers.shift() : undefined;
             if (turn !== null && readSteer !== undefined) {
@@ -4420,6 +4441,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               itemOrdinals: new Map(),
               nextItemOrdinal: turnInput.providerTurnOrdinal * 100 + 1,
               messageOrdinal: 0,
+              assistantTextPublished: false,
               streamItems: new Map(),
               toolArgs: new Map(),
               toolStartedAt: new Map(),
