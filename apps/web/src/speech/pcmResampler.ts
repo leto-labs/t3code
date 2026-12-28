@@ -9,34 +9,20 @@ const PHASES = 64;
 const clamp = (sample: number) => (sample < -1 ? -1 : sample > 1 ? 1 : sample);
 
 /**
- * Low-pass before downsampling, preserving filter and sample phase across capture blocks. Slower
- * rates, such as a Bluetooth headset on its 8 kHz call profile, are interpolated up instead.
+ * Windowed-sinc low-pass sampled at PHASES fractional delays, so each output is filtered at its
+ * exact position between input samples. Every row spans all 64 history slots: shifting the 63-tap
+ * kernel by a fraction of a sample moves its support one slot later.
  */
-export class PcmResampler {
-  private readonly phases: Float32Array;
-  private readonly history: Float32Array;
-  private scratch = new Float32Array(256);
+export class SincFilter {
+  /** `at(0)` is the sample pushed this many before the newest one. */
+  static readonly DELAY = (FIR_TAPS - 1) / 2;
+  private readonly phases = new Float32Array((PHASES + 1) * HISTORY_SIZE);
+  private readonly history = new Float32Array(HISTORY_SIZE);
   private position = 0;
-  private phase = 0;
-  private previous = 0;
-  private readonly ratio: number;
-  private readonly passthrough: boolean;
 
-  constructor(sampleRate: number) {
-    if (!(sampleRate > 0)) throw new Error("Invalid microphone sample rate.");
-    this.ratio = sampleRate / TARGET_RATE;
-    this.passthrough = sampleRate === TARGET_RATE;
-    // The first interpolated sample lands on the first input sample.
-    if (this.ratio < 1) this.phase = 1;
-    const downsampling = sampleRate > TARGET_RATE;
-    this.history = new Float32Array(downsampling ? HISTORY_SIZE : 1);
-    // Windowed-sinc low-pass sampled at PHASES fractional delays, so each output is filtered at
-    // its exact position between input samples. Every row spans all 64 history slots: shifting
-    // the 63-tap kernel by a fraction of a sample moves its support one slot later.
-    this.phases = new Float32Array(downsampling ? (PHASES + 1) * HISTORY_SIZE : 0);
-    if (!downsampling) return;
+  /** `cutoff` is a fraction of the input's sample rate. */
+  constructor(cutoff: number) {
     const middle = (FIR_TAPS - 1) / 2;
-    const cutoff = 7_200 / sampleRate;
     for (let phase = 0; phase <= PHASES; phase++) {
       const row = phase * HISTORY_SIZE;
       let sum = 0;
@@ -50,6 +36,54 @@ export class PcmResampler {
       }
       for (let tap = 0; tap < HISTORY_SIZE; tap++) this.phases[row + tap]! /= sum;
     }
+  }
+
+  /** Forgets what was pushed before. */
+  reset(): void {
+    this.history.fill(0);
+  }
+
+  push(sample: number): void {
+    this.position = (this.position + 1) & HISTORY_MASK;
+    this.history[this.position] = sample;
+  }
+
+  /** The value `delay` input samples, 0 to 1, before the newest one. */
+  at(delay: number): number {
+    const { phases, history, position } = this;
+    const offset = delay * PHASES;
+    const lower = Math.floor(offset);
+    const blend = offset - lower;
+    const row = lower * HISTORY_SIZE;
+    let value = 0;
+    for (let tap = 0; tap < HISTORY_SIZE; tap++) {
+      const low = phases[row + tap]!;
+      const coefficient = low + (phases[row + HISTORY_SIZE + tap]! - low) * blend;
+      value += history[(position - tap) & HISTORY_MASK]! * coefficient;
+    }
+    return value;
+  }
+}
+
+/**
+ * Low-pass before downsampling, preserving filter and sample phase across capture blocks. Slower
+ * rates, such as a Bluetooth headset on its 8 kHz call profile, are interpolated up instead.
+ */
+export class PcmResampler {
+  private readonly filter: SincFilter | undefined;
+  private scratch = new Float32Array(256);
+  private phase = 0;
+  private previous = 0;
+  private readonly ratio: number;
+  private readonly passthrough: boolean;
+
+  constructor(sampleRate: number) {
+    if (!(sampleRate > 0)) throw new Error("Invalid microphone sample rate.");
+    this.ratio = sampleRate / TARGET_RATE;
+    this.passthrough = sampleRate === TARGET_RATE;
+    // The first interpolated sample lands on the first input sample.
+    if (this.ratio < 1) this.phase = 1;
+    if (sampleRate > TARGET_RATE) this.filter = new SincFilter(7_200 / sampleRate);
   }
 
   /**
@@ -83,27 +117,15 @@ export class PcmResampler {
       return;
     }
 
-    const phases = this.phases;
-    const history = this.history;
+    const filter = this.filter!;
     for (let i = 0; i < sampleCount; i++) {
-      history[this.position] = samples[i]!;
+      filter.push(samples[i]!);
       this.phase += 1;
       if (this.phase >= this.ratio) {
         this.phase -= this.ratio;
         // The output instant lies `this.phase` input samples before the newest one.
-        const offset = this.phase * PHASES;
-        const lower = Math.floor(offset);
-        const blend = offset - lower;
-        const row = lower * HISTORY_SIZE;
-        let value = 0;
-        for (let tap = 0; tap < HISTORY_SIZE; tap++) {
-          const low = phases[row + tap]!;
-          const coefficient = low + (phases[row + HISTORY_SIZE + tap]! - low) * blend;
-          value += history[(this.position - tap) & HISTORY_MASK]! * coefficient;
-        }
-        out[written++] = clamp(value);
+        out[written++] = clamp(filter.at(this.phase));
       }
-      this.position = (this.position + 1) & HISTORY_MASK;
     }
     if (written > 0) emit(out, written);
   }
@@ -117,7 +139,7 @@ export class PcmResampler {
   }
 
   flush(): Float32Array {
-    return this.phases.length === 0
+    return this.filter === undefined
       ? new Float32Array(0)
       : this.push(new Float32Array(HISTORY_SIZE - 1));
   }
