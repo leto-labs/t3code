@@ -1,19 +1,17 @@
-import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import {
-  isLiveVoiceMessageId,
-  liveVoiceHandoffMessageId,
-  type LiveVoiceHandoffConfig,
-} from "@t3tools/contracts/liveVoice";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
-import * as Stream from "effect/Stream";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { selectionChangedSince } from "../liveVoiceSelection.ts";
+import {
+  liveVoiceSettingsCommandId,
+  modeChangedSince,
+  selectionChangedSince,
+} from "../liveVoiceSelection.ts";
 
 interface SettingsPick {
   readonly number: number;
@@ -55,35 +53,31 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
     const applyModes = Effect.fn("StreamingVoice.applyModes")(function* () {
       if (pick === undefined || pick.modesAfter === null) return;
       const { modesAfter: afterSequence, number, settings } = pick;
-      const commandId = liveVoiceHandoffMessageId(threadId, `${callId}:settings:${number}`);
+      const change = `${callId}:${number}`;
       const { thread } = yield* threads.getThreadRecords(threadId, []);
-      const throughSequence = yield* threads.getThreadEventSequence(threadId);
-      const isChanged = (eventType: OrchestrationV2DomainEvent["type"]) =>
-        throughSequence <= afterSequence
-          ? Effect.succeed(false)
-          : threads
-              .streamStoredEventsFrom({ threadId, afterSequence, throughSequence, eventType })
-              .pipe(
-                // An older pick of a call can still have been on its way when this one was made.
-                Stream.filter(({ commandId: by }) => by === null || !isLiveVoiceMessageId(by)),
-                Stream.runHead,
-                Effect.map(Option.isSome),
-              );
       const { interactionMode, runtimeMode } = settings;
-      if (thread.runtimeMode !== runtimeMode && !(yield* isChanged("thread.runtime-mode-updated")))
+      if (
+        thread.runtimeMode !== runtimeMode &&
+        !(yield* modeChangedSince(threads, threadId, afterSequence, "thread.runtime-mode-updated"))
+      )
         yield* threads.dispatch({
           type: "thread.runtime-mode.set",
-          commandId: CommandId.make(`${commandId}:runtime-mode`),
+          commandId: liveVoiceSettingsCommandId(change, "runtime-mode"),
           threadId,
           runtimeMode,
         });
       if (
         thread.interactionMode !== interactionMode &&
-        !(yield* isChanged("thread.interaction-mode-updated"))
+        !(yield* modeChangedSince(
+          threads,
+          threadId,
+          afterSequence,
+          "thread.interaction-mode-updated",
+        ))
       )
         yield* threads.dispatch({
           type: "thread.interaction-mode.set",
-          commandId: CommandId.make(`${commandId}:interaction-mode`),
+          commandId: liveVoiceSettingsCommandId(change, "interaction-mode"),
           threadId,
           interactionMode,
         });

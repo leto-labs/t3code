@@ -142,6 +142,8 @@ const makeSpeech = Effect.gen(function* () {
     steer: Effect.void as Effect.Effect<unknown>,
     /** Runs before the engine sets a mode in the thread. */
     setMode: Effect.void as Effect.Effect<unknown>,
+    /** Runs once, after a call has read the thread's position for the settings it was given. */
+    picked: undefined as Effect.Effect<unknown> | undefined,
     /** Runs before a request reaches the thread. */
     send: Effect.void as Effect.Effect<unknown>,
   };
@@ -465,6 +467,14 @@ const makeHarnessWith = Effect.fnUntraced(function* (
               beforeReadPrompts = Effect.void;
               return wait;
             }).pipe(Effect.andThen(threads.getThreadRecords(id, fields, query))),
+          getThreadEventSequence: (id) =>
+            threads.getThreadEventSequence(id).pipe(
+              Effect.tap(() => {
+                const { picked } = speech.script;
+                speech.script.picked = undefined;
+                return picked ?? Effect.void;
+              }),
+            ),
           dispatch: (command) =>
             Effect.suspend(() =>
               command.type === "thread.runtime-mode.set" ? speech.script.setMode : Effect.void,
@@ -1474,6 +1484,59 @@ it.effect("does not undo a stricter mode that was set while newer settings waite
     yield* hears(ear, "And clean up the files.");
     expect((yield* Queue.take(turns)).input.runtimePolicy.runtimeMode).toBe("approval-required");
   }).pipe(Effect.scoped),
+);
+
+it.effect.each(["codex_live", "streaming"] as const)(
+  "keeps the stricter mode of a call that takes over when a %s call's own update comes late",
+  (engine) =>
+    Effect.gen(function* () {
+      const { awaitRunEnd, emitRealtime, hearing, hears, open, orchestrator, script, ...harness } =
+        yield* makeHarness;
+      const { realtimeThreads, turns, voice } = harness;
+      const strict = start.runConfig;
+      const loose = { ...strict, runtimeMode: "full-access" } as const;
+      const startCodex = (dialId: string, handoffConfig: typeof strict | typeof loose) =>
+        voice.start({ threadId, attemptId: dialId, offerSdp: "test offer", handoffConfig });
+      const askCodex = Effect.fnUntraced(function* (request: string) {
+        yield* emitRealtime({
+          type: "item",
+          threadId: yield* Queue.take(realtimeThreads),
+          item: { type: "handoff_request", handoff_id: request, input_transcript: request },
+        });
+        return yield* Queue.take(turns);
+      });
+      const loosened = orchestrator
+        .streamStoredEventsFrom({ threadId, eventType: "thread.runtime-mode-updated" })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "thread.runtime-mode-updated" &&
+              event.payload.runtimeMode === "full-access",
+          ),
+          Stream.runHead,
+        );
+      yield* setRuntimeMode(orchestrator, "approval-required");
+      if (engine === "codex_live") {
+        yield* startCodex(attemptId, loose);
+        script.picked = Effect.gen(function* () {
+          const turn = yield* askCodex("Clean up the branch.");
+          yield* turn.end("completed");
+          yield* awaitRunEnd(turn);
+          yield* loosened;
+        }).pipe(Effect.orDie);
+        yield* open({ ...start, attemptId: otherAttemptId, runConfig: strict });
+        yield* hears(yield* Queue.take(hearing), "And the tags.");
+      } else {
+        const client = yield* open();
+        yield* client.until("ready");
+        script.picked = client.call
+          .handle({ type: "configure", threadId, runConfig: loose })
+          .pipe(Effect.andThen(loosened), Effect.orDie);
+        yield* startCodex(otherAttemptId, strict);
+      }
+      const next = yield* engine === "codex_live" ? Queue.take(turns) : askCodex("And the tags.");
+      expect(next.input.runtimePolicy.runtimeMode).toBe("approval-required");
+    }).pipe(Effect.scoped),
 );
 
 it.effect.each([

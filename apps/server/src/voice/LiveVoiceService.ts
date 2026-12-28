@@ -108,7 +108,11 @@ import {
   type LiveVoiceThreadSnapshot,
   type SpeechSlice,
 } from "./liveVoiceContext.ts";
-import { selectionChangedSince } from "./liveVoiceSelection.ts";
+import {
+  liveVoiceSettingsCommandId,
+  modeChangedSince,
+  selectionChangedSince,
+} from "./liveVoiceSelection.ts";
 import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
 import * as LiveVoiceHandoffContext from "./LiveVoiceHandoffContext.ts";
 import {
@@ -1400,43 +1404,33 @@ const make = Effect.gen(function* () {
     if (config === undefined || config.modesAfter === null) return;
     const { threadId } = destination;
     const { modesAfter: afterSequence, runtimeMode, interactionMode } = config;
-    const prefix = "live-voice:settings:";
-    const commandId = `${prefix}${call.callId}:${yield* random.uuidV4()}`;
+    const change = `${call.callId}:${yield* random.uuidV4()}`;
     const { thread } = yield* threads.getThreadRecords(threadId, []);
-    const modeChanged = Effect.fnUntraced(function* (
-      eventType: "thread.runtime-mode-updated" | "thread.interaction-mode-updated",
-    ) {
-      const throughSequence = yield* threads.getThreadEventSequence(threadId);
-      if (throughSequence <= afterSequence) return false;
-      return yield* threads
-        .streamStoredEventsFrom({ threadId, afterSequence, throughSequence, eventType })
-        .pipe(
-          // A request from this or a previous call can still apply an earlier pick.
-          Stream.filter((event) => !event.commandId?.startsWith(prefix)),
-          Stream.runHead,
-          Effect.map(Option.isSome),
-        );
-    });
     if (
       thread.runtimeMode !== runtimeMode &&
-      !(yield* modeChanged("thread.runtime-mode-updated")) &&
+      !(yield* modeChangedSince(threads, threadId, afterSequence, "thread.runtime-mode-updated")) &&
       (ownsSettings() || isRuntimeModeAbove(thread.runtimeMode, runtimeMode))
     ) {
       yield* threads.dispatch({
         type: "thread.runtime-mode.set",
-        commandId: CommandId.make(`${commandId}:runtime-mode`),
+        commandId: liveVoiceSettingsCommandId(change, "runtime-mode"),
         threadId,
         runtimeMode,
       });
     }
     if (
       thread.interactionMode !== interactionMode &&
-      !(yield* modeChanged("thread.interaction-mode-updated")) &&
+      !(yield* modeChangedSince(
+        threads,
+        threadId,
+        afterSequence,
+        "thread.interaction-mode-updated",
+      )) &&
       (ownsSettings() || interactionMode === "plan")
     ) {
       yield* threads.dispatch({
         type: "thread.interaction-mode.set",
-        commandId: CommandId.make(`${commandId}:interaction-mode`),
+        commandId: liveVoiceSettingsCommandId(change, "interaction-mode"),
         threadId,
         interactionMode,
       });
