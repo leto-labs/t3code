@@ -7,7 +7,7 @@ import type {
   LiveVoiceHandoffTiming,
   LiveVoiceReportTimingInput,
 } from "@t3tools/contracts/liveVoice";
-import { splitLiveVoiceText } from "@t3tools/shared/liveVoiceText";
+import { liveVoicePlaybackCommand, splitLiveVoiceText } from "@t3tools/shared/liveVoiceText";
 
 import { toServerClock } from "../clock.ts";
 import { LiveVoiceCall, type LiveVoiceMedia, type LiveVoicePeer } from "./call.ts";
@@ -20,6 +20,8 @@ interface LiveVoiceHandoff {
   readonly deliveredByServer?: boolean | undefined;
   readonly timing?: LiveVoiceHandoffTiming | undefined;
 }
+
+type Playback = NonNullable<Extract<LiveVoiceEvent, { readonly type: "status" }>["playback"]>;
 
 export interface LiveVoicePhrase {
   readonly role: "user" | "assistant";
@@ -36,6 +38,8 @@ export interface LiveVoiceServerCall {
   readonly error?: string;
   /** Closed on its own rather than by someone. */
   readonly dropped?: boolean;
+  readonly playback?: Playback;
+  readonly playbackRevision?: number;
   readonly handoffs: ReadonlyMap<string, LiveVoiceHandoff>;
   /** Phrases in progress, then the last few finished ones until their rows load. */
   readonly phrases: ReadonlyArray<LiveVoicePhrase>;
@@ -95,6 +99,10 @@ export function reduceLiveVoiceEvent(
               ? {}
               : { providerInstanceId: call.providerInstanceId }),
             handoffs: new Map(call.handoffs.map(({ handoffId, ...rest }) => [handoffId, rest])),
+            ...(call.playback === undefined ? {} : { playback: call.playback }),
+            ...(call.playbackRevision === undefined
+              ? {}
+              : { playbackRevision: call.playbackRevision }),
             phrases: [],
           },
         ]),
@@ -127,6 +135,15 @@ export function reduceLiveVoiceEvent(
             : { providerInstanceId: event.providerInstanceId }),
           ...(event.error === undefined ? {} : { error: event.error }),
           ...(event.dropped === undefined ? {} : { dropped: event.dropped }),
+          ...(event.playback !== undefined &&
+          (event.playbackRevision ?? 0) >= (base.playbackRevision ?? 0)
+            ? {
+                playback: event.playback,
+                ...(event.playbackRevision === undefined
+                  ? {}
+                  : { playbackRevision: event.playbackRevision }),
+              }
+            : {}),
         }
       : event.type === "handoff"
         ? {
@@ -190,7 +207,46 @@ export interface LiveVoicePeerEvents {
   /** The media connection cannot recover. */
   readonly onFailed: () => void;
   readonly onReconnecting: (reconnecting: boolean) => void;
-  readonly onSpeech?: (event: "started" | "stopped") => void;
+  readonly onSpeech?: (event: "started" | "stopped", alreadyApplied?: boolean) => void;
+  readonly onPlayback?: (event: "paused" | "resumed") => void;
+}
+
+/** Local media events arrive directly from WebRTC, without a trip through the T3 server. */
+export function readLiveVoiceMediaEvent(
+  message: string,
+  events: LiveVoicePeerEvents,
+  speech: { latestItem?: string | undefined },
+): void {
+  if (message.length > 16_384 || !/speech_|transcription\.completed/u.test(message)) return;
+  try {
+    const frame: unknown = JSON.parse(message);
+    if (frame === null || typeof frame !== "object" || !("type" in frame)) return;
+    const item =
+      "item_id" in frame && typeof frame.item_id === "string" ? frame.item_id : undefined;
+    switch (frame.type) {
+      case "input_audio_buffer.speech_started":
+        speech.latestItem = item;
+        events.onSpeech?.("started");
+        break;
+      case "input_audio_buffer.speech_stopped":
+        if (!item || !speech.latestItem || item === speech.latestItem) events.onSpeech?.("stopped");
+        break;
+      case "conversation.item.input_audio_transcription.completed": {
+        if (
+          !("transcript" in frame) ||
+          typeof frame.transcript !== "string" ||
+          !frame.transcript.trim()
+        )
+          return;
+        if (item && speech.latestItem && item !== speech.latestItem) return;
+        const command = liveVoicePlaybackCommand(frame.transcript);
+        events.onPlayback?.(command === "pause" ? "paused" : "resumed");
+        break;
+      }
+    }
+  } catch {
+    // The channel also carries frames unrelated to playback.
+  }
 }
 
 export interface LiveVoicePlatform<Stream> {
@@ -236,6 +292,9 @@ interface Entry<Stream> {
   seen: boolean;
   providerInstanceId: ProviderInstanceId | null;
   peerReconnecting: boolean;
+  serverPlayback: Playback | undefined;
+  playbackPaused: boolean;
+  serverPlaybackRevision: number;
   handoffConfig: LiveVoiceHandoffConfig | undefined;
   sentConfig: string | null;
   configuring: { retryOnFailure: boolean } | null;
@@ -396,10 +455,16 @@ export function createLiveVoiceRegistry<Stream>(
       // Codex acknowledges a request itself, so progress from an older server is not passed on.
       if (!handoff.done || handoff.text === "" || handoff.deliveredByServer === true) continue;
       if (entry.delivered.has(handoffId)) continue;
+      if (entry.playbackPaused) continue;
       entry.delivered.add(handoffId);
       for (const frame of encodeHandoffResult(handoffId, handoff.text))
         entry.call.sendRealtimeEvent(frame);
     }
+  };
+
+  const playbackEvent = (entry: Entry<Stream>, event: Playback) => {
+    entry.playbackPaused = event === "paused";
+    entry.call.setPlaybackPaused(entry.playbackPaused);
   };
 
   const sendConfig = (entry: Entry<Stream>) => {
@@ -495,6 +560,17 @@ export function createLiveVoiceRegistry<Stream>(
         : remove(entry);
     }
     entry.providerInstanceId = call.providerInstanceId ?? entry.providerInstanceId;
+    const revision = call.playbackRevision;
+    if (
+      call.playback !== undefined &&
+      (revision === undefined
+        ? entry.serverPlaybackRevision === 0 && call.playback !== entry.serverPlayback
+        : revision > entry.serverPlaybackRevision)
+    ) {
+      entry.serverPlayback = call.playback;
+      entry.serverPlaybackRevision = revision ?? 0;
+      playbackEvent(entry, call.playback);
+    }
     if (entry.telemetry && entry.timingHandoffs !== call.handoffs) {
       for (const [id, handoff] of call.handoffs) {
         if (handoff.timing === undefined || entry.timingHandoffs?.get(id) === handoff) continue;
@@ -575,14 +651,25 @@ export function createLiveVoiceRegistry<Stream>(
             if (entry.callId === null) void entry.call.stop(true);
             else drop(entry, entry.callId);
           },
-          onSpeech: (event) => {
+          onSpeech: (event, alreadyApplied) => {
+            if (!alreadyApplied) entry.call.setPlaybackDuck(event === "started");
             if (entry.state === "active" && !entry.peerReconnecting && entry.call.microphoneReady)
               entry.telemetry?.speech(event);
+          },
+          onPlayback: (event) => {
+            if (entry.playbackPaused === (event === "paused")) return;
+            playbackEvent(entry, event);
+            const call = serverStates.get(entry.environmentId)?.calls.get(entry.threadId);
+            if (event === "resumed" && call?.status === "active" && call.callId === entry.callId)
+              deliverHandoffs(entry, call);
           },
           onReconnecting: (reconnecting) => {
             if (entry.peerReconnecting === reconnecting) return;
             entry.peerReconnecting = reconnecting;
-            if (reconnecting) entry.telemetry?.microphoneUnavailable();
+            if (reconnecting) {
+              entry.call.setPlaybackDuck(false);
+              entry.telemetry?.microphoneUnavailable();
+            }
             publish();
           },
         }),
@@ -623,6 +710,9 @@ export function createLiveVoiceRegistry<Stream>(
       seen: false,
       providerInstanceId: null,
       peerReconnecting: false,
+      serverPlayback: undefined,
+      playbackPaused: false,
+      serverPlaybackRevision: 0,
       handoffConfig: request.handoffConfig,
       sentConfig: null,
       configuring: null,

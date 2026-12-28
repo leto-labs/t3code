@@ -37,6 +37,7 @@ async function connectCall() {
   return {
     peer,
     audio: elements[0]!,
+    microphone: microphone.stream.getAudioTracks()[0]!,
     [Symbol.asyncDispose]: async () => {
       peer.close();
       remote.close();
@@ -57,6 +58,64 @@ it("mutes the active call audio in place and resumes it immediately", async () =
   expect(audio.muted).toBe(false);
   expect(audio.srcObject).toBe(stream);
 });
+
+it("changes speaker gain and mute independently of the active microphone", async () => {
+  await using call = await connectCall();
+  const { peer, audio, microphone } = call;
+  peer.setPlaybackDuck(true);
+  expect(audio.volume).toBe(0.15);
+  peer.setPlaybackPaused(true);
+  peer.setPlaybackDuck(false);
+  expect(audio.muted).toBe(true);
+  expect(audio.volume).toBe(1);
+  expect(microphone.enabled).toBe(true);
+  peer.hold();
+  peer.resume();
+  expect(audio.muted).toBe(true);
+  peer.setPlaybackPaused(false);
+  expect(audio.muted).toBe(false);
+});
+
+it.each(["enabled", "disabled", "blocked"] as const)(
+  "handles the ready chime when sound is %s",
+  async (sound) => {
+    await allowAudio();
+    let state: RTCPeerConnectionState = "new";
+    const NativeConnection = globalThis.RTCPeerConnection;
+    const connection = new NativeConnection();
+    using _connection = vi.spyOn(globalThis, "RTCPeerConnection").mockImplementation(function () {
+      return connection;
+    });
+    using _state = vi
+      .spyOn(NativeConnection.prototype, "connectionState", "get")
+      .mockImplementation(() => state);
+    using close = vi.spyOn(AudioContext.prototype, "close");
+    using resume = vi.spyOn(AudioContext.prototype, "resume");
+    using start = vi.spyOn(OscillatorNode.prototype, "start");
+    if (sound === "blocked")
+      resume.mockRejectedValueOnce(new DOMException("Audio blocked", "NotAllowedError"));
+    const events = { onFailed: vi.fn(), onReconnecting: vi.fn() };
+    const preference = vi.fn(() => sound !== "disabled");
+    const peer = createLiveVoicePeer(events, preference);
+    try {
+      const changeState = (next: RTCPeerConnectionState) => {
+        state = next;
+        connection.dispatchEvent(new Event("connectionstatechange"));
+      };
+      changeState("connected");
+      if (sound !== "disabled") await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+      expect(resume).toHaveBeenCalledTimes(sound === "disabled" ? 0 : 1);
+      expect(start).toHaveBeenCalledTimes(sound === "enabled" ? 2 : 0);
+      changeState("disconnected");
+      changeState("connected");
+      expect(preference).toHaveBeenCalledOnce();
+      expect(events.onReconnecting.mock.calls).toEqual([[false], [true], [false]]);
+      expect(events.onFailed).not.toHaveBeenCalled();
+    } finally {
+      peer.close();
+    }
+  },
+);
 
 it("measures loudness as a level from 0 to 1", async () => {
   await allowAudio();

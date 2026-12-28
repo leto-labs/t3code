@@ -79,7 +79,7 @@ ranking, the call MUST run on that one.
 ### Requirement: a call beside the thread's agent
 
 Every call MUST have a provider session of its own, even on the thread's account.
-That session never runs a turn, so it MAY use a pool's account directly. It MUST NOT
+That session is turnless, so it MAY use a pool's account directly. It MUST NOT
 receive, replace or revoke the credentials the thread's agent uses for T3's tools, and a
 server that agent left running MUST NOT keep it open. The call MUST go on when the thread
 changes provider.
@@ -94,6 +94,12 @@ changes provider.
 
 - **WHEN** a handoff moves the thread to another provider
 - **THEN** the call goes on
+
+#### Scenario: a Realtime handoff starts a native Codex turn
+
+- **WHEN** a turn starts on the call's read-only Codex thread, where approval requests and web search are disabled
+- **THEN** T3 immediately requests an interruption without waiting on the notification reader
+- **AND** Realtime stays connected and T3 handles the handoff on the coding thread
 
 ### Requirement: changing the text agent by voice
 
@@ -282,7 +288,7 @@ MUST name its call by id.
 
 A thread MAY be named by its id, or by words from its title or its project's name as someone would say
 them. When the words fit several threads equally, or fit only in part, the server MUST NOT move the call
-and MUST return the best few candidates with their projects, so that the user can be asked. Settled
+and MUST return `ambiguous` with the best few candidates, or `unsure` with the one partial match. Settled
 threads MUST NOT count when an open one fits, nor the call's own thread when another that counts fits.
 
 #### Scenario: a project has several threads
@@ -290,6 +296,11 @@ threads MUST NOT count when an open one fits, nor the call's own thread when ano
 - **WHEN** the user names a project with two open threads
 - **THEN** the call stays where it is
 - **AND** the user is asked which of the two they mean
+
+#### Scenario: one thread partly matches what the user said
+
+- **WHEN** only part of the spoken name fits one thread
+- **THEN** the call asks whether the user meant that thread and stays in place
 
 ### Requirement: a thread that can take the call
 
@@ -405,13 +416,53 @@ user MAY hold a call. Environments MUST NOT affect each other.
 ### Requirement: Hold and Resume
 
 Hold MUST keep the call connected while muting its local microphone and remote audio.
-Other audio on the device MUST keep playing. Resume MUST restore both call audio
-directions immediately. The client MUST NOT record or replay audio heard on hold.
+Other audio on the device MUST keep playing. Resume MUST restore the microphone immediately and
+restore the speaker according to the call's playback state. The client MUST NOT record or replay
+audio heard on hold.
 
 #### Scenario: a held call answers
 
 - **WHEN** the remote side speaks during a hold and the user resumes
 - **THEN** the microphone and the current remote audio are on immediately
+
+### Requirement: interrupting playback
+
+Web, desktop, and Android MUST lower speaker gain as soon as the media peer reports that the user
+started speaking and restore it when speech stops. A whole stop or pause utterance MUST mute the
+speaker while the microphone remains live. The server MUST stop sending in-flight narration after
+a pause. The server marks playback ready for fresh input, and a spoken resume also restores playback.
+
+#### Scenario: the user interrupts the call
+
+- **WHEN** the user starts speaking while the call is talking
+- **THEN** the last audio immediately gets quieter
+- **AND** a complete “stop” mutes it without putting the call on hold or waking the coding agent
+
+#### Scenario: the user gives a technical instruction
+
+- **WHEN** the user says “don't stop the loop”
+- **THEN** playback follows speech activity and the utterance remains a request for the agent
+
+### Requirement: results during paused playback
+
+Agent work MUST continue while playback is paused. Results and check-ins that finish while paused
+MUST be sent as silent context. If the provider refuses the context, the client can speak the
+result when playback resumes. Pending work stays eligible for delivery after resume or rejoin.
+
+#### Scenario: a run finishes after a spoken pause
+
+- **WHEN** a result is ready while the speaker is paused
+- **THEN** the call learns it through context and does not speak it
+
+### Requirement: media readiness sound
+
+Web and desktop MUST play a two-tone chime when the media peer first connects if notification sounds
+are enabled and playback is audible. Blocked Web Audio and subsequent reconnects MUST be silent.
+
+#### Scenario: the peer connects and then reconnects
+
+- **WHEN** a call connects with notification sounds enabled
+- **THEN** it chimes once and the call can continue through reconnections
 
 ### Requirement: active call controls
 
@@ -505,6 +556,18 @@ without restarting media.
 - **WHEN** the user picks another model in the composer while a call is live
 - **THEN** the next handoff runs on it
 - **AND** a running one keeps its own
+
+### Requirement: voice-aware handoff instructions
+
+The coding agent MUST be told that its final reply will be spoken. It MUST be asked for one to four
+short, conversational sentences unless the user asks for detail, to summarize file references and
+tables naturally, to give a short summary of delegated work, and to apply requested Stage changes
+before it replies.
+
+#### Scenario: a spoken request reaches a coding agent
+
+- **WHEN** a handoff starts or steers a turn
+- **THEN** the agent receives the spoken request and instructions for a concise spoken reply
 
 ### Requirement: a handoff is what the user said
 
@@ -702,7 +765,7 @@ only its prompts.
 ### Requirement: check-ins
 
 A finished native subagent MUST be reported to the call once as a check-in. The
-server asks the provider to speak it and marks the published check-in as
+server asks the provider to speak its status and a short summary, omitting raw reports, and marks the published check-in as
 delivered when the provider took it or may have taken it, such as when it does
 not answer in time. The owning client MUST NOT send a delivered check-in again.
 No outcome of a delivery ends the call.
@@ -731,17 +794,34 @@ request was never sent. The check-in is then published unmarked.
 - **THEN** the check-in is published as delivered
 - **AND** the owning client does not forward it
 
-### Requirement: asking OpenAI about the Stage is opt-in
+### Requirement: asking OpenAI about Stage and call actions is opt-in
 
 With the setting on and an OpenAI key saved for speech, the server MUST ask OpenAI's Decisions API
-whether a spoken request moves the Stage, and whether it asks for anything else. The setting MUST be
-off by default. While it is off, or without that key, the server MUST NOT send OpenAI anything or
-delay the request.
+whether a spoken request changes the Stage, its rows or folds, the sidebar, the call's current thread,
+or narration, and whether the request asks for anything else. The setting MUST be off by default.
+Requests that need Decisions MUST use one call with a 1,500 ms deadline.
 
 #### Scenario: the setting is off
 
 - **WHEN** the user says "maximize the code" while the setting is off
 - **THEN** the thread's agent gets the request without a delay
+
+### Requirement: direct spoken commands
+
+The server MUST resolve bounded exact commands before using Decisions, even with no API key or with
+Decisions off. Asking to show chat while the Stage is visible brings up chat beside the Stage.
+Asking to hide the Stage leaves only chat. Exact row commands support one through four rows.
+
+#### Scenario: the user gives an exact command
+
+- **WHEN** the user says “hide sidebar”, “clear folds”, or “two rows” and the requested action is available
+- **THEN** T3 applies it without a Decisions request or an agent turn
+
+#### Scenario: the user balances the Stage panes
+
+- **GIVEN** at least two Stage panes are open
+- **WHEN** the user says “balance panes”, “equalize panes”, “equal width panes”, or “rebalance them to be all equal width”
+- **THEN** T3 gives the Stage rows and columns equal sizes without a Decisions request or an agent turn
 
 ### Requirement: configuring fast viewport routing
 

@@ -14,6 +14,7 @@ import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
@@ -32,6 +33,10 @@ internal class LiveVoicePeer(
   private var gathering: Promise? = null
   private var negotiation: Promise? = null
   private var closed = false
+  private var held = false
+  private var ducked = false
+  private var playbackPaused = false
+  private var latestSpeechItem: String? = null
   private val gatheringTimeout = Runnable(::finishGathering)
   private val reconnectTimeout = Runnable { emit("failed") }
 
@@ -73,6 +78,10 @@ internal class LiveVoicePeer(
         if (closed || incoming.label() != "oai-events") incoming.dispose()
         else attachChannel(incoming)
       }
+    }
+
+    override fun onTrack(transceiver: RtpTransceiver) {
+      main.post { if (!closed) applyPlaybackGain() }
     }
 
     override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
@@ -152,21 +161,39 @@ internal class LiveVoicePeer(
       override fun onStateChange() { main.post(::flush) }
       override fun onBufferedAmountChange(amount: Long) { main.post(::flush) }
       override fun onMessage(buffer: DataChannel.Buffer) {
-        if (buffer.binary || buffer.data.remaining() > 1024) return
+        if (buffer.binary || buffer.data.remaining() > 16_384) return
         val bytes = ByteArray(buffer.data.remaining())
         buffer.data.get(bytes)
         val json = bytes.toString(Charsets.UTF_8)
-        if (!json.contains("input_audio_buffer.speech_")) return
-        val type = runCatching { JSONObject(json).optString("type") }.getOrNull()
-        val event = when (type) {
-          "input_audio_buffer.speech_started" -> "speech-started"
-          "input_audio_buffer.speech_stopped" -> "speech-stopped"
-          else -> return
-        }
-        main.post { if (!closed && channel === next) emit(event) }
+        if ("speech_" !in json && "transcription.completed" !in json) return
+        val frame = runCatching { JSONObject(json) }.getOrNull() ?: return
+        main.post { if (!closed && channel === next) handlePlaybackEvent(frame) }
       }
     })
     flush()
+  }
+
+  private fun handlePlaybackEvent(frame: JSONObject) {
+    val item = frame.opt("item_id") as? String
+    when (frame.optString("type")) {
+      "input_audio_buffer.speech_started" -> {
+        latestSpeechItem = item
+        setPlaybackDuck(true)
+        emit("speech-started")
+      }
+      "input_audio_buffer.speech_stopped" -> {
+        if (item != null && latestSpeechItem != null && item != latestSpeechItem) return
+        setPlaybackDuck(false)
+        emit("speech-stopped")
+      }
+      "conversation.item.input_audio_transcription.completed" -> {
+        if (item != null && latestSpeechItem != null && item != latestSpeechItem) return
+        val transcript = frame.opt("transcript") as? String ?: return
+        val command = transcript.trim().lowercase()
+          .trimEnd('.', '!', '?', ',', '…').trimEnd().replace(Whitespace, " ")
+        if (command.isNotEmpty()) setPlaybackPaused(PauseCommand.matches(command))
+      }
+    }
   }
 
   private fun releaseChannel() {
@@ -211,7 +238,7 @@ internal class LiveVoicePeer(
 
   fun getPlaybackLevel(promise: Promise) {
     val connection = peer
-    if (connection == null) {
+    if (connection == null || playbackPaused) {
       promise.resolve(null)
       return
     }
@@ -226,9 +253,30 @@ internal class LiveVoicePeer(
   }
 
   fun setHeld(held: Boolean) {
+    this.held = held
     track?.setEnabled(!held)
     peer?.setAudioRecording(!held)
-    peer?.setAudioPlayout(!held)
+    applyPlaybackGain()
+  }
+
+  fun setPlaybackDuck(ducked: Boolean) {
+    if (this.ducked == ducked) return
+    this.ducked = ducked
+    applyPlaybackGain()
+  }
+
+  fun setPlaybackPaused(paused: Boolean) {
+    if (playbackPaused == paused) return
+    playbackPaused = paused
+    applyPlaybackGain()
+
+  }
+
+  private fun applyPlaybackGain() {
+    for (receiver in peer?.receivers.orEmpty()) {
+      (receiver.track() as? AudioTrack)?.setVolume(if (ducked) 0.15 else 1.0)
+    }
+    peer?.setAudioPlayout(!held && !playbackPaused)
   }
 
   override fun close() {
@@ -247,5 +295,11 @@ internal class LiveVoicePeer(
     track?.dispose()
     source?.dispose()
     factory.dispose()
+  }
+
+  private companion object {
+    val Whitespace = Regex("\\s+")
+    // Same whole-utterance controls as liveVoicePlaybackCommand, even when JS is suspended.
+    val PauseCommand = Regex("(?:please )?(?:pause|stop|wait|shut up|hold on|be quiet)(?:,? please)?")
   }
 }

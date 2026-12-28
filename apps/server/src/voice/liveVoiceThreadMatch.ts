@@ -8,6 +8,7 @@ export interface NamedThread {
 
 export type ThreadMatch<Thread> =
   | { readonly type: "match"; readonly thread: Thread }
+  | { readonly type: "unsure"; readonly candidate: Thread }
   /** Best first, for the user to choose from. */
   | { readonly type: "ambiguous"; readonly candidates: ReadonlyArray<Thread> }
   | { readonly type: "none" };
@@ -21,6 +22,9 @@ const FILLER = new Set(
     " ",
   ),
 );
+
+const SWITCH_PREFIX =
+  /^(?:(?:please|(?:can|could|would) you)\s+)*(?:(?:switch|move|take|return)(?: (?:the|this) call| me)?|go)(?: back)? to\s+/iu;
 
 const wordsOf = (text: string): ReadonlyArray<string> =>
   normalizeSearchText(text)
@@ -85,7 +89,7 @@ export function matchThread<Thread extends NamedThread>(
     readonly isTitle: boolean;
     readonly isProject: boolean;
   }
-  const heard = namingWords(query);
+  const heard = namingWords(query.trim().replace(SWITCH_PREFIX, ""));
   if (heard.length === 0) return { type: "none" };
   const whole = joined(heard);
   const known = threads.map((thread): Known => {
@@ -155,5 +159,6 @@ export function matchThread<Thread extends NamedThread>(
     )
     .slice(0, MAX_CANDIDATES)
     .map(({ thread }) => thread);
+  if (partly.length === 1) return { type: "unsure", candidate: partly[0]! };
   return partly.length === 0 ? { type: "none" } : { type: "ambiguous", candidates: partly };
 }

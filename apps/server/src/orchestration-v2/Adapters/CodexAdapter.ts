@@ -2002,6 +2002,7 @@ export function codexThreadRuntimeParams(input: {
   readonly backgroundCompaction: boolean;
   readonly lateBackgroundCompaction: boolean;
   readonly mcpToolRefresh: boolean;
+  readonly turnless?: boolean;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -2026,6 +2027,34 @@ export function codexThreadRuntimeParams(input: {
       ? {}
       : { model_reasoning_effort: input.reasoningEffort }),
   };
+  if (input.turnless) {
+    return {
+      ...threadParams,
+      approvalPolicy: "never",
+      sandbox: "read-only",
+      config: {
+        web_search: "disabled",
+        notify: [],
+        project_doc_max_bytes: 0,
+        "agents.enabled": false,
+        "features.shell_tool": false,
+        "features.unified_exec": false,
+        "features.multi_agent": false,
+        "features.multi_agent_v2": false,
+        "features.code_mode": false,
+        "features.browser_use": false,
+        "features.plugins": false,
+        "features.apps": false,
+        "features.hooks": false,
+        "features.goals": false,
+        "features.request_permissions_tool": false,
+        "shell_environment_policy.inherit": "none",
+        ...Object.fromEntries(
+          (input.mcpServerNames?.all ?? []).map((name) => [`mcp_servers.${name}.enabled`, false]),
+        ),
+      },
+    };
+  }
   if (mcpSession?.reviewProfile !== undefined) {
     const reviewTools = McpProviderSession.managedReviewAllowedT3Tools(mcpSession.reviewProfile);
     return {
@@ -2848,6 +2877,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const threadRuntimeParams = (params: Parameters<typeof codexThreadRuntimeParams>[0]) =>
           codexThreadRuntimeParams({
             ...params,
+            turnless: input.turnless === true,
             ...(params.threadId === input.threadId && T3CODE_CLAIM_CREDENTIAL !== undefined
               ? { claimEnvironment: { T3CODE_CLAIM_CREDENTIAL } }
               : {}),
@@ -7245,6 +7275,23 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         yield* client.handleServerNotification("turn/started", (payload) =>
           Effect.gen(function* () {
+            if (input.turnless === true) {
+              // The reader must stay free to receive the interrupt's reply and Realtime events.
+              yield* client
+                .request("turn/interrupt", {
+                  threadId: payload.threadId,
+                  turnId: payload.turn.id,
+                })
+                .pipe(
+                  Effect.andThen(Effect.logDebug("live_voice.shadow_turn.interrupted")),
+                  Effect.timeout("10 seconds"),
+                  Effect.catchCause(() =>
+                    Effect.logWarning("live_voice.shadow_turn.interrupt_failed"),
+                  ),
+                  Effect.forkIn(scope),
+                );
+              return;
+            }
             const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
             if (context !== undefined) {
               if (context.nativeStartReady !== undefined) {

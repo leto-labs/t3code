@@ -75,6 +75,8 @@ interface NativeLiveVoice {
   setReady(id: string): Promise<void>;
   getMicrophoneLevel?(id: string): Promise<number>;
   getPlaybackLevel?(id: string): Promise<number | null>;
+  setPlaybackDuck?(id: string, ducked: boolean): Promise<void>;
+  setPlaybackPaused?(id: string, paused: boolean): Promise<void>;
   setHeld(id: string, held: boolean): Promise<boolean>;
   stop(id: string): Promise<void>;
 }
@@ -211,6 +213,12 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
           void module.sendRealtimeEvent(id, message).catch(() => {});
         },
         readPlaybackLevel: async () => (await module.getPlaybackLevel?.(id)) ?? null,
+        setPlaybackDuck: (ducked) => {
+          void module.setPlaybackDuck?.(id, ducked).catch(() => {});
+        },
+        setPlaybackPaused: (paused) => {
+          void module.setPlaybackPaused?.(id, paused).catch(() => {});
+        },
         hold: () => {
           void module.setHeld(id, true).catch(() => {});
         },
@@ -306,7 +314,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
         break;
       case "speech-started":
       case "speech-stopped":
-        call.peerEvents?.onSpeech?.(event === "speech-started" ? "started" : "stopped");
+        call.peerEvents?.onSpeech?.(event === "speech-started" ? "started" : "stopped", true);
         break;
       case "connected":
       case "reconnecting":
@@ -357,9 +365,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       registry.subscribeLevel(on, listener),
     subscribe: registry.subscribe,
     reportStagePaint: registry.reportStagePaint,
-    configure: (handoffConfig: LiveVoiceHandoffConfig) => {
-      registry.configure(target, handoffConfig);
-    },
+    configure: registry.configure,
     setHeld: async (held: boolean) => {
       const call = leg;
       if (call === null) return;
@@ -445,19 +451,19 @@ export function installLiveVoiceNavigation(navigate: (path: string) => void): ()
 }
 
 export function useMobileLiveVoiceHandoffConfig(
-  target: LiveVoiceTarget,
+  { environmentId, threadId }: LiveVoiceTarget,
   { modelSelection, runtimeMode, interactionMode }: LiveVoiceHandoffConfig,
 ) {
   const call = useSyncExternalStore(subscribe, () =>
-    current?.getTarget().environmentId === target.environmentId &&
-    current.getTarget().threadId === target.threadId
+    current?.getTarget().environmentId === environmentId &&
+    current.getTarget().threadId === threadId
       ? current
       : null,
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends the composer's resolved run settings to the server for the next handoff
   useEffect(() => {
-    call?.configure({ modelSelection, runtimeMode, interactionMode });
-  }, [call, modelSelection, runtimeMode, interactionMode]);
+    call?.configure({ environmentId, threadId }, { modelSelection, runtimeMode, interactionMode });
+  }, [call, environmentId, threadId, modelSelection, runtimeMode, interactionMode]);
 }
 
 async function connect(call: Call, begin: () => Promise<void>) {

@@ -28,6 +28,7 @@ const THREADS = [
 it.each<readonly [heard: string, meant: string | ReadonlyArray<string> | null]>([
   // The title is the thread's own, though its project has others.
   ["the Markets RS thread", "Markets RS"],
+  ["Could you switch this call to the Markets RS thread, please?", "Markets RS"],
   ["fee table", "Fix the fee table"],
   ["markets fee table", "Fix the fee table"],
   // Speech joins and splits names as it likes, and mishears a letter.
@@ -47,7 +48,6 @@ it.each<readonly [heard: string, meant: string | ReadonlyArray<string> | null]>(
   ["usage", ["Usage charts", "Usage alerts"]],
   // Something in the name is wrong, so even a single match is only a guess.
   ["usage report", ["Weekly report", "Usage charts", "Usage alerts"]],
-  ["latency graph", ["Venue latency"]],
   ["billing", null],
   ["", null],
 ])("hears %j as %j", (heard, meant) => {
@@ -59,4 +59,11 @@ it.each<readonly [heard: string, meant: string | ReadonlyArray<string> | null]>(
         ? found.candidates.map(({ title }) => title)
         : null,
   ).toEqual(meant);
+});
+
+it("asks for confirmation when only part of a name fits one thread", () => {
+  expect(matchThread("latency graph", THREADS, (candidate) => candidate === CURRENT)).toEqual({
+    type: "unsure",
+    candidate: THREADS[3],
+  });
 });

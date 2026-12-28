@@ -8,6 +8,7 @@ import {
   createLiveVoiceRegistry,
   EMPTY_LIVE_VOICE_SERVER_STATE,
   liveVoiceKey,
+  readLiveVoiceMediaEvent,
   reduceLiveVoiceEvent,
   type LiveVoicePeerEvents,
   type LiveVoicePlatform,
@@ -30,6 +31,8 @@ function fakePeer() {
     localDescriptionSdp: vi.fn((): string | undefined => "gathered-offer"),
     setRemoteDescription: vi.fn(async () => undefined),
     sendRealtimeEvent: vi.fn((_message: string) => undefined),
+    setPlaybackDuck: vi.fn(),
+    setPlaybackPaused: vi.fn(),
     hold: vi.fn(),
     resume: vi.fn(),
     close: vi.fn(),
@@ -126,6 +129,68 @@ const config = (instanceId: string, runtimeMode: LiveVoiceHandoffConfig["runtime
   modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model: "model" },
   runtimeMode,
   interactionMode: "default" as const,
+});
+
+it("ducks and pauses locally, then honors ready even if an old stop arrives late", async () => {
+  const { registry, legs, emit } = setup();
+  await registry.start(request(environmentA, threadA));
+  const { peer, media, events } = legs[0]!;
+  const speech = {};
+  const receive = (type: string, item_id: string, transcript?: string) =>
+    readLiveVoiceMediaEvent(JSON.stringify({ type, item_id, transcript }), events, speech);
+  const state = { type: "status", threadId: threadA, callId: "call-1", status: "active" } as const;
+  const snapshot = { type: "snapshot", calls: [] } as const;
+  receive("input_audio_buffer.speech_started", "old");
+  expect(peer.setPlaybackDuck).toHaveBeenLastCalledWith(true);
+  receive("input_audio_buffer.speech_stopped", "old");
+  expect(peer.setPlaybackDuck).toHaveBeenLastCalledWith(false);
+  receive("conversation.item.input_audio_transcription.completed", "old", "Don't stop the loop");
+  expect(peer.setPlaybackPaused).not.toHaveBeenCalled();
+  receive("conversation.item.input_audio_transcription.completed", "old", "Stop!");
+  expect(peer.setPlaybackPaused).toHaveBeenLastCalledWith(true);
+  expect(media.tracks[0]?.enabled).toBe(true);
+  emit(environmentA, snapshot, { ...state, playback: "paused", playbackRevision: 1 });
+  receive("input_audio_buffer.speech_started", "new");
+  receive("input_audio_buffer.speech_stopped", "new");
+  emit(environmentA, snapshot, { ...state, playback: "ready", playbackRevision: 2 });
+  expect(peer.setPlaybackPaused).toHaveBeenLastCalledWith(false);
+  receive("conversation.item.input_audio_transcription.completed", "old", "Stop!");
+  emit(environmentA, snapshot, { ...state, playback: "paused", playbackRevision: 1 });
+  expect(peer.setPlaybackPaused.mock.calls).toEqual([[true], [true], [false]]);
+  receive("conversation.item.input_audio_transcription.completed", "new", "Resume.");
+  expect(peer.setPlaybackPaused).toHaveBeenLastCalledWith(false);
+  expect(peer.hold).not.toHaveBeenCalled();
+});
+
+it("unmutes on the next phrase and delivers a held result even without a server playback event", async () => {
+  const { registry, legs, emit } = setup();
+  await registry.start(request(environmentA, threadA));
+  const { peer, events } = legs[0]!;
+  const speech = {};
+  const heard = (transcript: string) =>
+    readLiveVoiceMediaEvent(
+      JSON.stringify({ type: "conversation.item.input_audio_transcription.completed", transcript }),
+      events,
+      speech,
+    );
+  heard("Stop.");
+  emit(environmentA, {
+    type: "snapshot",
+    calls: [
+      {
+        threadId: threadA,
+        callId: "call-1",
+        status: "active",
+        handoffs: [{ kind: "handoff", handoffId: "question", text: "The tests pass.", done: true }],
+      },
+    ],
+  });
+  expect(peer.sendRealtimeEvent).not.toHaveBeenCalled();
+  heard("What passed?");
+  expect(peer.setPlaybackPaused.mock.calls).toEqual([[true], [false]]);
+  expect(peer.sendRealtimeEvent).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("The tests pass."),
+  );
 });
 
 /** Never two open microphones or two audible calls in one environment. */
