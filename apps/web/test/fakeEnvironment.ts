@@ -253,6 +253,7 @@ export interface FakeThread {
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
+  readonly group?: OrchestrationV2ThreadShell["group"];
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
   /** Makes this a thread a linked environment's agent started, delegated from that thread. */
@@ -307,6 +308,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     branch: "main",
     worktreePath: null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
+    ...(thread.group === undefined ? {} : { group: thread.group }),
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
     ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),

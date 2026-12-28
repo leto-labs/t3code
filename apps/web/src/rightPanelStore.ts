@@ -1,4 +1,4 @@
-import { matchesStageArrangement } from "@t3tools/client-runtime/stage";
+import { matchesStageArrangement, sameStageArrangement } from "@t3tools/client-runtime/stage";
 import type { StageFileItem, StageItem, StageSnapshot } from "@t3tools/contracts/stage";
 import {
   parseScopedThreadKey,
@@ -1951,7 +1951,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         set((state) =>
           automaticUpdate(state, scopedThreadKey(ref), (current) => {
             const previous = current.stage;
-            if (previous && matchesStageArrangement(previous, stage)) return current;
+            if (previous && sameStageArrangement(previous, stage)) return current;
             // A new size alone says nothing about which tab the user should look at.
             const { layout, activePane, panes } = stage;
             if (previous && matchesStageArrangement(previous, { layout, activePane, panes }))

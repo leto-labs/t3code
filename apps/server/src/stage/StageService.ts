@@ -4,6 +4,7 @@ import {
   STAGE_MAX_HIGHLIGHTS,
   StageSnapshot,
   stageItemId,
+  stageSidebarRequest,
   type StageAlignment,
   type StageItem,
   type StageLayout,
@@ -11,6 +12,8 @@ import {
   type StagePane,
   type StagePaneIndex,
   type StageRows,
+  type StageSidebarRequest,
+  type StageSidebarReport,
   type StageSyncInput,
   type StageViewport,
 } from "@t3tools/contracts/stage";
@@ -207,7 +210,11 @@ export class StageService extends Context.Service<
     /** Each `sidebarVisible` is a new request, even for what was asked before. */
     readonly setLayout: (
       threadId: ThreadId,
-      input: StageArrangement & ChangeOptions & { readonly sidebarVisible?: boolean | undefined },
+      input: StageArrangement &
+        ChangeOptions & {
+          readonly sidebarVisible?: boolean | undefined;
+          readonly sidebarRequest?: StageSidebarRequest | undefined;
+        },
     ) => Mutation;
     /** Closing the last pane goes back to the chat. */
     readonly close: (threadId: ThreadId, input: StageCloseInput) => Mutation;
@@ -226,6 +233,7 @@ export class StageService extends Context.Service<
      * or as the agent asked since. Undefined when neither happened.
      */
     readonly sidebarVisible: (threadId: ThreadId) => Effect.Effect<boolean | undefined>;
+    readonly sidebar: (threadId: ThreadId) => Effect.Effect<StageSidebarReport | undefined>;
     /** What is on screen, in 2 to 5 lines for a model, or null while the Stage is not in view. */
     readonly formatPromptContext: (threadId: ThreadId) => Effect.Effect<string | null>;
   }
@@ -256,7 +264,10 @@ const make = Effect.gen(function* () {
   const stages = new Map<ThreadId, StageSnapshot>();
   const viewports = new Map<ThreadId, StageViewport>();
   /** What clients reported, each with the revision it was seen on. */
-  const sidebars = new Map<ThreadId, NonNullable<StageSnapshot["sidebarRequest"]>>();
+  const sidebars = new Map<
+    ThreadId,
+    { revision: number; visible?: boolean | undefined; sidebar?: StageSidebarReport | undefined }
+  >();
   /** The revision of each Stage's last change to more than the selection. */
   const arrangedAt = new Map<ThreadId, number>();
   const changes = yield* PubSub.unbounded<StageSnapshot>();
@@ -270,7 +281,7 @@ const make = Effect.gen(function* () {
    */
   const commit = Effect.fnUntraced(function* <E>(
     threadId: ThreadId,
-    change: (stage: StageSnapshot) => Result.Result<StageState, E>,
+    change: (stage: StageSnapshot, updatedAt: string) => Result.Result<StageState, E>,
     {
       expectedRevision,
       skipUnchanged = false,
@@ -282,7 +293,7 @@ const make = Effect.gen(function* () {
       const { revision } = before;
       if (expectedRevision !== undefined && expectedRevision !== revision)
         return Effect.fail(new StageChangedError({ threadId, expectedRevision, revision }));
-      const changed = change(before);
+      const changed = change(before, updatedAt);
       if (Result.isFailure(changed)) return Effect.fail(changed.failure);
       const next = { ...before, ...changed.success };
       if (skipUnchanged && isSameStage(before, next)) return Effect.succeed(before);
@@ -361,8 +372,19 @@ const make = Effect.gen(function* () {
         // Subscribed first, so a change made meanwhile is in the snapshot or follows it.
         const subscription = yield* PubSub.subscribe(changes);
         const first = current(threadId);
+        const requestedAt = stageSidebarRequest(first)?.requestedAt;
+        const initial =
+          requestedAt === undefined
+            ? first
+            : {
+                ...first,
+                sidebarRequestAgeMs: Math.max(
+                  0,
+                  DateTime.toEpochMillis(yield* DateTime.now) - Date.parse(requestedAt),
+                ),
+              };
         return Stream.concat(
-          Stream.make(first),
+          Stream.make(initial),
           Stream.fromSubscription(subscription).pipe(
             Stream.filter((next) => next.threadId === threadId && next.revision > first.revision),
           ),
@@ -491,13 +513,17 @@ const make = Effect.gen(function* () {
       yield* openThread(threadId);
       return yield* commit(
         threadId,
-        (stage) => {
+        (stage, requestedAt) => {
           const { panes } = stage;
           const { activePane, itemId, layout, swapPanes, sidebarVisible } = input;
-          const sidebarRequest =
-            sidebarVisible === undefined
-              ? undefined
-              : { visible: sidebarVisible, revision: stage.revision + 1 };
+          const visible = sidebarVisible ?? input.sidebarRequest?.visible;
+          const request = { ...input.sidebarRequest, revision: stage.revision + 1, requestedAt };
+          const sidebar =
+            visible !== undefined
+              ? { sidebarRequest: { ...request, visible }, sidebarControls: undefined }
+              : input.sidebarRequest
+                ? { sidebarRequest: undefined, sidebarControls: request }
+                : {};
           const missing =
             activePane !== undefined && activePane > panes.length
               ? "pane"
@@ -512,16 +538,19 @@ const make = Effect.gen(function* () {
                     : undefined;
           return missing === undefined
             ? Result.succeed(
-                arrange(sidebarRequest === undefined ? stage : { ...stage, sidebarRequest }, {
-                  ...input,
-                  chatWidthPct:
-                    input.chatWidthPct === undefined
-                      ? undefined
-                      : Math.min(
-                          STAGE_CHAT_WIDTH_PCT.max,
-                          Math.max(STAGE_CHAT_WIDTH_PCT.min, input.chatWidthPct),
-                        ),
-                }),
+                arrange(
+                  { ...stage, ...sidebar },
+                  {
+                    ...input,
+                    chatWidthPct:
+                      input.chatWidthPct === undefined
+                        ? undefined
+                        : Math.min(
+                            STAGE_CHAT_WIDTH_PCT.max,
+                            Math.max(STAGE_CHAT_WIDTH_PCT.min, input.chatWidthPct),
+                          ),
+                  },
+                ),
               )
             : Result.fail(
                 new StageTargetError({ threadId, target: missing, openPanes: panes.length }),
@@ -597,17 +626,23 @@ const make = Effect.gen(function* () {
     "StageService.syncFromClient",
   )(function* (
     threadId,
-    { baseRevision, panes, selection, viewport, sidebarVisible, ...arranged },
+    { baseRevision, panes, selection, viewport, sidebarVisible, sidebar, ...arranged },
   ) {
     const fromRoot = yield* openThread(threadId);
-    const { panes: open, revision: latest, sidebarRequest } = current(threadId);
+    const snapshot = current(threadId);
+    const { panes: open, revision: latest } = snapshot;
+    const sidebarRequest = stageSidebarRequest(snapshot);
     if (
-      sidebarVisible !== undefined &&
+      (sidebarVisible !== undefined || sidebar !== undefined) &&
       baseRevision !== undefined &&
       baseRevision >= (sidebarRequest?.revision ?? 0) &&
       baseRevision <= latest
     )
-      sidebars.set(threadId, { visible: sidebarVisible, revision: baseRevision });
+      sidebars.set(threadId, {
+        visible: sidebarVisible ?? sidebars.get(threadId)?.visible,
+        sidebar,
+        revision: baseRevision,
+      });
     if (
       viewport !== undefined &&
       baseRevision !== undefined &&
@@ -620,6 +655,8 @@ const make = Effect.gen(function* () {
       );
       viewports.set(threadId, { ...viewport, panes: measured });
     }
+    if (selection === undefined && panes === undefined && Object.keys(arranged).length === 0)
+      return current(threadId);
     // An arrangement that will not be taken is not checked either: what it names may be gone, and
     // that must not cost the user their selection. `commit` compares again, in case it changes now.
     const arrangement =
@@ -662,13 +699,24 @@ const make = Effect.gen(function* () {
     "StageService.sidebarVisible",
   )(function* (threadId) {
     return yield* Effect.sync(() => {
-      const { sidebarRequest } = current(threadId);
+      const sidebarRequest = stageSidebarRequest(current(threadId));
       const reported = sidebars.get(threadId);
       return reported !== undefined && reported.revision >= (sidebarRequest?.revision ?? 0)
         ? reported.visible
-        : sidebarRequest?.visible;
+        : (sidebarRequest?.visible ?? reported?.visible);
     });
   });
+
+  const sidebar: StageService["Service"]["sidebar"] = Effect.fn("StageService.sidebar")(
+    (threadId) =>
+      Effect.sync(() => {
+        const reported = sidebars.get(threadId);
+        return reported &&
+          reported.revision >= (stageSidebarRequest(current(threadId))?.revision ?? 0)
+          ? reported.sidebar
+          : undefined;
+      }),
+  );
 
   const formatPromptContext: StageService["Service"]["formatPromptContext"] = Effect.fn(
     "StageService.formatPromptContext",
@@ -677,7 +725,7 @@ const make = Effect.gen(function* () {
       const stage = current(threadId);
       if (stage.panes.length === 0 || stage.layout === "chat") return null;
       return [
-        `The Stage is open ${stage.layout === "split" ? "beside the chat" : "over the chat"}${stage.rows === 2 && stage.panes.length > 1 ? ", its panes in two rows" : ""}. t3_stage_read has its latest state.`,
+        `The Stage is open ${stage.layout === "split" ? "beside the chat" : "over the chat"}${stage.rows && stage.rows > 1 && stage.panes.length > 1 ? `, its panes in ${stage.rows === 2 ? "two" : stage.rows} rows` : ""}. t3_stage_read has its latest state.`,
         ...describeStage(stage),
       ].join("\n");
     });
@@ -693,6 +741,7 @@ const make = Effect.gen(function* () {
     syncFromClient,
     viewport,
     sidebarVisible,
+    sidebar,
     formatPromptContext,
   });
 });

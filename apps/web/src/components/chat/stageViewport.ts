@@ -17,12 +17,15 @@ function visibleLines(pane: HTMLElement) {
   const scroller =
     plainRows[0]?.closest("[tabindex]") ??
     pane.querySelector(`${SHOWN_FILE} .file-preview-virtualizer`);
-  const rows = plainRows.length
-    ? plainRows
-    : scroller
-        ?.querySelector("diffs-container")
-        ?.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]");
+  const root = scroller?.querySelector("diffs-container")?.shadowRoot;
+  const rows = plainRows.length ? plainRows : root?.querySelectorAll<HTMLElement>("[data-line]");
   if (!scroller || !rows) return {};
+  const gutter = root?.querySelector("[data-gutter]")?.getBoundingClientRect().width ?? 0;
+  const style = rows[0] && getComputedStyle(rows[0]);
+  const padding = style
+    ? Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight)
+    : 0;
+  const codeWidthPx = Math.max(0, Math.round(scroller.clientWidth - gutter - padding));
   const raw = pane.querySelector<HTMLElement>(`${SHOWN_FILE} [data-stage-folds]`)?.dataset
     .stageFolds;
   const foldedRanges = raw ? decodeFolds(raw) : [];
@@ -47,6 +50,7 @@ function visibleLines(pane: HTMLElement) {
     endLine = Math.max(endLine, line);
   }
   return {
+    codeWidthPx,
     visibleHighlights,
     foldedRanges,
     ...(endLine >= startLine && startLine >= 1 ? { visibleLines: { startLine, endLine } } : {}),
@@ -83,11 +87,13 @@ function measurePane(pane: HTMLElement): StagePaneViewport[] {
 export function measureStageViewport(
   row: HTMLElement,
   workspace: HTMLElement | null,
+  sizing: Pick<StageViewport, "columnRatios" | "rowRatios" | "codeFontPx"> = {},
 ): StageViewport | null {
   const view = row.ownerDocument.defaultView;
   if (!view || row.clientWidth === 0) return null;
   const chat = workspace ? 1 - row.clientWidth / workspace.clientWidth : 0;
   return {
+    ...sizing,
     viewportWidth: view.innerWidth,
     chatWidthPct: Math.max(0, Math.round(100 * chat)),
     panes: [...row.querySelectorAll<HTMLElement>(":scope > [data-stage-pane]")].flatMap(

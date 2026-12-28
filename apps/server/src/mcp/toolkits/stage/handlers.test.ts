@@ -65,6 +65,7 @@ const layerSeed = (runtimeMode: "full-access" | "approval-required") =>
           threadCreatedEvent("seed:stage:thread", {
             ...McpToolAccessTestkit.idleThreadProjection(shell).thread,
             worktreePath: "/work/tree",
+            group: { id: "team", name: "Team" },
           }),
           runEvent(
             "seed:stage:run",
@@ -79,13 +80,18 @@ const layerSeed = (runtimeMode: "full-access" | "approval-required") =>
     }),
   );
 
-const makeLayer = (runtimeMode: "full-access" | "approval-required") =>
+const makeLayer = (runtimeMode: "full-access" | "approval-required", threadGroupsEnabled = false) =>
   McpHttpServer.layerStageToolkit.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(Layer.merge(StageService.layer, HtmlRenderOwners.layer)),
     Layer.provide(
       layerSeed(runtimeMode).pipe(
-        Layer.provideMerge(McpToolkitSupport.makeMcpTestBaseLayer({ name: "mcp-stage" })),
+        Layer.provideMerge(
+          McpToolkitSupport.makeMcpTestBaseLayer({
+            name: "mcp-stage",
+            settings: { threadGroupsEnabled },
+          }),
+        ),
       ),
     ),
   );
@@ -192,7 +198,7 @@ it.effect("shows a client each change before the call that made it returns", () 
     const renders = Effect.fnUntraced(function* (name: string, args: Record<string, unknown>) {
       const result = yield* call(name, args);
       expect(yield* Queue.size(seen), name).toBe(1);
-      expect(yield* shown, name).toEqual(result);
+      expect(result, name).toMatchObject(yield* shown);
       return result;
     });
     yield* renders("t3_stage_show", {
@@ -220,14 +226,16 @@ it.effect("shows a client each change before the call that made it returns", () 
         { pane: 2, active: "html:page-1", items: ["diff", "html:page-1"] },
       ],
     });
-    yield* renders("t3_stage_layout", {
-      layout: "split",
-      swapPanes: [1, 2],
-      pane: 2,
-      chatWidthPct: 33,
-      rows: 2,
-      sidebarVisible: false,
-    });
+    expect(
+      yield* renders("t3_stage_layout", {
+        layout: "split",
+        swapPanes: [1, 2],
+        pane: 2,
+        chatWidthPct: 33,
+        rows: 2,
+        sidebarVisible: false,
+      }),
+    ).toMatchObject({ sidebarVisible: false });
     const viewport = { viewportWidth: 1700, chatWidthPct: 33, panes: [] };
     yield* stage.syncFromClient(threadId, {
       selection: { path: "src/a.ts", startLine: 4, endLine: 5 },
@@ -240,6 +248,10 @@ it.effect("shows a client each change before the call that made it returns", () 
       layout: "split",
       activePane: 2,
       rows: 2,
+      columnRatios: [1],
+      rowRatios: [0.5, 0.5],
+      scale: 1,
+      charsPerPane: [],
       // As the user's screen shows it, whatever was asked for last.
       sidebarVisible: true,
       panes: [
@@ -274,6 +286,7 @@ it.effect("shows a client each change before the call that made it returns", () 
       activePane: 1,
       rows: 1,
       panes: [],
+      sidebarVisible: true,
     });
     yield* renders("t3_stage_close", { all: true });
     // Nothing is on the Stage, and the sidebar is as open as it was.
@@ -281,9 +294,96 @@ it.effect("shows a client each change before the call that made it returns", () 
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.effect("reports measured sizing, text capacity and unavailable Labs filters", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    yield* call("t3_stage_show", { kind: "file", path: "a.ts" });
+    yield* call("t3_stage_show", { kind: "file", path: "b.ts", pane: "new" });
+    const sidebarRequest = {
+      visible: true,
+      widthScale: 0.5,
+      filterQuery: "review",
+    };
+    expect(
+      yield* call("t3_stage_layout", {
+        sidebarRequest,
+        columnRatios: [3, 2],
+        scale: 4,
+        chatWidthPct: 10,
+      }),
+    ).toMatchObject({
+      sidebarVisible: true,
+      columnRatios: [0.6, 0.4],
+      rowRatios: [1],
+      scale: 2.25,
+      chatWidthPct: 20,
+      notes: expect.arrayContaining([
+        expect.stringContaining("scale clamped"),
+        expect.stringContaining("chatWidthPct clamped"),
+      ]),
+    });
+    expect(
+      yield* call("t3_stage_layout", { columnRatios: [1, 2, 3], rowRatios: [1, 2] }),
+    ).toMatchObject({
+      columnRatios: [0.6, 0.4],
+      rowRatios: [1],
+      notes: [
+        expect.stringContaining("columnRatios ignored"),
+        expect.stringContaining("rowRatios ignored"),
+      ],
+    });
+    const snapshot = yield* stage.get(threadId);
+    expect(snapshot.sidebarRequest).toMatchObject(sidebarRequest);
+    expect(yield* call("t3_stage_read")).toMatchObject({
+      scale: 2.25,
+      columnRatios: [0.6, 0.4],
+      chatWidthPct: 20,
+    });
+    const sidebar = {
+      widthPx: 208,
+      widthRatio: 0.13,
+      clamped: true,
+      filterQuery: "review",
+      groupId: null,
+      threadGroupsEnabled: false,
+    };
+    yield* stage.syncFromClient(threadId, {
+      baseRevision: snapshot.revision,
+      sidebarVisible: true,
+      sidebar,
+      viewport: {
+        viewportWidth: 1600,
+        chatWidthPct: 24,
+        codeFontPx: 30,
+        panes: [{ paneIndex: 1, itemId: "file:a.ts", widthPx: 930, codeWidthPx: 630 }],
+      },
+    });
+    expect(yield* call("t3_stage_read")).toMatchObject({
+      sidebar,
+      charsPerPane: [35],
+      chatWidthPct: 24,
+    });
+    expect(yield* call("t3_stage_layout", { columnRatios: [99, 1] })).toMatchObject({
+      columnRatios: [0.84, 0.16],
+      notes: [expect.stringContaining("columnRatios clamped")],
+    });
+    expect(yield* call("t3_stage_layout", { equalize: true })).toMatchObject({
+      sidebar,
+      columnRatios: [0.5, 0.5],
+    });
+    expect(yield* call("t3_stage_read")).toMatchObject({ columnRatios: [0.5, 0.5] });
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("tells the agent what each part of t3_stage_show is for", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    expect(
+      server.tools.find(({ tool }) => tool.name === "t3_stage_layout")?.tool.description,
+    ).toContain("show or hide or resize/filter the left thread sidebar (chat navigation list)");
+    expect(
+      server.tools.find(({ tool }) => tool.name === "t3_chat_navigate")?.tool.description,
+    ).toContain("t3_stage_layout");
     const show = server.tools.find(({ tool }) => tool.name === "t3_stage_show")!;
     const { properties } = show.tool.inputSchema as {
       readonly properties: Record<string, { readonly description?: string }>;
@@ -311,6 +411,8 @@ it.effect("says what was wrong with a call and leaves the Stage alone", () =>
       ],
       ["t3_stage_show", { kind: "file", path: "a.ts", startLine: 5, endLine: 2 }, "at or after"],
       ["t3_stage_layout", {}, "Give `layout`"],
+      ["t3_stage_layout", { sidebarRequest: { groupId: "team" } }, "disabled"],
+      ["t3_stage_layout", { sidebarVisible: false, sidebarRequest: { visible: true } }, "not both"],
       ["t3_stage_layout", { pane: 2 }, "not open. The Stage has 0 open"],
       ["t3_stage_close", {}, "exactly one"],
       ["t3_stage_close", { pane: 1, all: true }, "exactly one"],
@@ -325,4 +427,22 @@ it.effect("says what was wrong with a call and leaves the Stage alone", () =>
     ).toMatchObject({ _tag: "Failure", failure: { _tag: "InvalidParams" } });
     expect((yield* stage.get(threadId)).revision).toBe(0);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect("rejects unknown sidebar groups and allows clearing the filter", () =>
+  Effect.gen(function* () {
+    expect(
+      yield* call("t3_stage_layout", { sidebarRequest: { groupId: "missing" } }),
+    ).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("Unknown thread group"),
+    });
+    const stage = yield* StageService.StageService;
+    for (const groupId of ["team", null]) {
+      expect(yield* call("t3_stage_layout", { sidebarRequest: { groupId } })).toMatchObject({
+        layout: "chat",
+      });
+      expect((yield* stage.get(threadId)).sidebarControls?.groupId).toBe(groupId);
+    }
+  }).pipe(Effect.provide(makeLayer("full-access", true))),
 );

@@ -12,7 +12,11 @@ import {
 } from "@t3tools/client-runtime/stage";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
+  stageSidebarRequest,
   type StageItem,
+  type StageSidebarReport,
+  type StageSidebarRequest,
+  type StageSyncInput,
   type StagePane,
   type StageSnapshot,
   type StageUserSelection,
@@ -32,7 +36,7 @@ const panels = new Map<string, ReturnType<typeof connectRightPanelStage>>();
 /** Kept apart from `panels`: a thread's panel can mount before its Stage connects. */
 const viewportMeasures = new Map<string, () => StageViewport | null>();
 /** Whether the window showing a thread shows the thread list, with or without anything on its Stage. */
-const sidebars = new Map<string, () => boolean>();
+const sidebars = new Map<string, () => Pick<StageSyncInput, "sidebar" | "sidebarVisible">>();
 
 function toStageItem(surface: RightPanelSurface): StageItem | undefined {
   switch (surface.kind) {
@@ -83,11 +87,11 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
   const unfollowViewport = channel.viewport.follow(() => {
     if (!appAtomRegistry.get(stageEnvironment.permissionAtom(ref.environmentId))) return null;
     const viewport = channel.getSnapshot()?.panes.length ? viewportMeasures.get(key)?.() : null;
-    const sidebarVisible = sidebars.get(key)?.();
-    return viewport || sidebarVisible !== undefined
+    const sidebar = sidebars.get(key)?.();
+    return viewport || sidebar
       ? {
           ...(viewport ? { viewport } : {}),
-          ...(sidebarVisible === undefined ? {} : { sidebarVisible }),
+          ...sidebar,
         }
       : null;
   });
@@ -179,7 +183,7 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
     channel,
     readers: 0,
     /** Keeps the tab the user is on, which need not be the Stage's. */
-    arrange(change: Pick<StageChange, "chatWidthPct" | "rows">) {
+    arrange(change: Pick<StageChange, "chatWidthPct" | "rows" | "columnRatios" | "rowRatios">) {
       applyingLocal = true;
       channel.update(change);
       applyingLocal = false;
@@ -215,53 +219,75 @@ export function moveFileIntoStagePane(ref: ScopedThreadRef, surfaceId: string, m
 
 export function arrangeStage(
   ref: ScopedThreadRef,
-  change: Pick<StageChange, "chatWidthPct" | "rows">,
+  change: Pick<StageChange, "chatWidthPct" | "rows" | "columnRatios" | "rowRatios">,
 ) {
   panels.get(scopedThreadKey(ref))?.arrange(change);
 }
 
-/**
- * Lets the open thread's Stage show and hide the app's thread list, and tells the agent whether it
- * is shown. The list is the user's and all threads share it, so it changes only when a Stage newly
- * asks, never because a thread was opened.
- */
-export function createStageSidebar(setOpen: (open: boolean) => void) {
+/** The shell owns the list across route changes. A fresh request can beat the first subscription. */
+export function createStageSidebar() {
   let visible = true;
+  let measurements: StageSidebarReport | undefined;
+  let filters: Pick<StageSidebarReport, "filterQuery" | "groupId"> = {};
+  let onFilter: ((request: StageSidebarRequest) => void) | undefined;
   let followed: ScopedThreadRef | undefined;
+  const applied = new Map<string, string>();
   return {
-    /** The list was shown or hidden, by hand or by `setOpen`. */
-    changed(next: boolean) {
+    changed(next: boolean, report: StageSidebarReport | undefined) {
       visible = next;
+      measurements = report;
+      if (filters.groupId && report?.threadGroupsEnabled === false) onFilter?.({ groupId: null });
       if (followed) noteStageViewChange(followed);
     },
-    follow(ref: ScopedThreadRef, takesRequests: boolean) {
+    filtersChanged(next: typeof filters) {
+      filters = next;
+      if (followed) noteStageViewChange(followed);
+    },
+    listenForFilters(handler: NonNullable<typeof onFilter>) {
+      onFilter = handler;
+      return () => {
+        if (onFilter === handler) onFilter = undefined;
+      };
+    },
+    follow(ref: ScopedThreadRef, apply: ((request: StageSidebarRequest) => void) | undefined) {
       const key = scopedThreadKey(ref);
       const release = followRightPanelStage(ref);
       const channel = panels.get(key)!.channel;
-      const isVisible = () => visible;
-      let seen: { readonly request: number | undefined } | undefined;
+      const measure = () => ({
+        sidebarVisible: visible,
+        ...(measurements ? { sidebar: { ...measurements, ...filters } } : {}),
+      });
+      let first = true;
       const project = () => {
         const stage = channel.getSnapshot();
         if (!stage) return;
-        const request = stage.sidebarRequest;
-        const isNew = seen !== undefined && request?.revision !== seen.request;
-        seen = { request: request?.revision };
-        if (isNew && request && takesRequests) setOpen(request.visible);
+        const initial = first;
+        first = false;
+        const request = stageSidebarRequest(stage);
+        if (!request) return;
+        const id = `${request.revision}:${request.requestedAt ?? ""}`;
+        if (applied.get(key) === id) return;
+        applied.set(key, id);
+        if (!apply || (initial && (stage.sidebarRequestAgeMs ?? Infinity) > 5000)) return;
+        apply(request);
+        if (request.filterQuery !== undefined || request.groupId !== undefined) onFilter?.(request);
       };
       followed = ref;
-      sidebars.set(key, isVisible);
+      sidebars.set(key, measure);
       const unfollow = channel.subscribe(project);
       project();
       channel.viewport.changed();
       return () => {
         followed = undefined;
-        if (sidebars.get(key) === isVisible) sidebars.delete(key);
+        if (sidebars.get(key) === measure) sidebars.delete(key);
         unfollow();
         release();
       };
     },
   };
 }
+
+export type StageSidebar = ReturnType<typeof createStageSidebar>;
 
 /** Reports what `measure` finds to the server, for the agent, while the Stage is on screen. */
 export function followStageViewport(ref: ScopedThreadRef, measure: () => StageViewport | null) {

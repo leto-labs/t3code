@@ -15,6 +15,9 @@ import {
   StagePaneIndex,
   StagePath,
   StageRows,
+  StageWeights,
+  StageSidebarRequest,
+  StageSidebarReport,
   StageSnapshot,
   StageText,
   StageTurnId,
@@ -25,6 +28,8 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as StageService from "../../../stage/StageService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -46,7 +51,12 @@ const described =
     Schema.annotateEncoded<S>({ description })(schema);
 
 /** What is open after a change. `t3_stage_read` has the rest. */
+const sidebarFeedback = {
+  sidebarVisible: Schema.optional(Schema.Boolean),
+  sidebar: Schema.optional(StageSidebarReport),
+};
 const StageSummary = Schema.Struct({
+  ...sidebarFeedback,
   layout: StageLayout,
   activePane: StagePaneIndex,
   rows: Schema.optional(StageRows),
@@ -109,7 +119,7 @@ const StageShowTool = Tool.make("t3_stage_show", {
     title: Schema.optional(StageText),
     pane: Schema.optional(
       Schema.Literals(["active", "new", ...StagePaneIndex.literals]).annotate({
-        description: '"active", "new", or a number. "new" splits, up to 8.',
+        description: '"active", "new", or a number. "new" splits, up to 16.',
       }),
     ),
     rows: Schema.optional(StageRows.annotate({ description: "As in t3_stage_layout." })),
@@ -128,8 +138,13 @@ const StageShowTool = Tool.make("t3_stage_show", {
 
 const StageLayoutTool = Tool.make("t3_stage_layout", {
   ...shared,
+  dependencies: [
+    ...shared.dependencies,
+    ServerSettings.ServerSettingsService,
+    ProjectionStore.ProjectionStoreV2,
+  ],
   description:
-    "Arrange the Stage: show only the chat, both, or only the Stage; hide the thread sidebar; set the chat's width; put panes in one row or two; focus a pane; swap two panes.",
+    "Arrange the Stage and chat, resize or equalize panes, scale code, focus or swap panes, or show or hide or resize/filter the left thread sidebar (chat navigation list).",
   parameters: Schema.Struct({
     layout: Schema.optional(StageLayout),
     pane: Schema.optional(StagePaneIndex.annotate({ description: "Pane to focus." })),
@@ -145,15 +160,35 @@ const StageLayoutTool = Tool.make("t3_stage_layout", {
     ),
     rows: Schema.optional(
       StageRows.annotate({
-        description:
-          "1: side by side, up to 4 panes. 2: a grid, filled row by row. 2 panes stack, 4 make 2x2, 8 make 4x2.",
+        description: "Fill 1–4 rows from the top left, up to four columns.",
       }),
     ),
-    sidebarVisible: Schema.optional(
-      Schema.Boolean.annotate({ description: "The app's thread list, left of the chat." }),
+    columnRatios: Schema.optional(
+      StageWeights.annotate({ description: "Positive shares per column, e.g. [0.6,0.4]." }),
+    ),
+    rowRatios: Schema.optional(StageWeights.annotate({ description: "Positive shares per row." })),
+    equalize: Schema.optional(
+      Schema.Boolean.annotate({ description: "Reset both axes to equal shares." }),
+    ),
+    scale: Schema.optional(
+      Schema.Finite.annotate({ description: "Stage font multiplier, 0.75–2.25." }),
+    ),
+    sidebarVisible: Schema.optional(Schema.Boolean),
+    sidebarRequest: Schema.optional(
+      StageSidebarRequest.annotate({
+        description:
+          "widthRatio of viewport or widthScale of current width. null clears search or Labs thread group.",
+      }),
     ),
   }),
-  success: StageSummary,
+  success: Schema.Struct({
+    ...StageSummary.fields,
+    columnRatios: StageSnapshot.fields.columnRatios,
+    rowRatios: StageSnapshot.fields.rowRatios,
+    scale: StageSnapshot.fields.scale,
+    chatWidthPct: Schema.optional(Schema.Finite),
+    notes: Schema.optional(Schema.Array(Schema.String)),
+  }),
 })
   .annotate(Tool.Title, "Arrange the Stage")
   .annotate(Tool.Readonly, true)
@@ -182,15 +217,19 @@ const StageCloseTool = Tool.make("t3_stage_close", {
 const StageReadTool = Tool.make("t3_stage_read", {
   ...shared,
   description:
-    "Read what the user has on the Stage: panes, tabs, highlighted lines, and the lines they selected. `viewport` is what their screen shows, missing for a second after a change: pane widths, visible lines and highlights, folds, chat width. Use it to check that nothing is squeezed. `sidebarVisible`: whether the thread sidebar is open.",
+    "Read Stage panes, highlights, selection, ratios, scale and thread sidebar state. After the screen settles, viewport shows widths and visible lines. charsPerPane estimates code columns in viewport pane order.",
   success: Schema.Struct({
     layout: StageSnapshot.fields.layout,
     activePane: StageSnapshot.fields.activePane,
     panes: StageSnapshot.fields.panes,
     selection: StageSnapshot.fields.selection,
-    chatWidthPct: StageSnapshot.fields.chatWidthPct,
+    chatWidthPct: Schema.optional(Schema.Finite),
+    columnRatios: StageSnapshot.fields.columnRatios,
+    rowRatios: StageSnapshot.fields.rowRatios,
+    scale: StageSnapshot.fields.scale,
+    charsPerPane: Schema.optional(Schema.Array(Schema.Int)),
+    ...sidebarFeedback,
     rows: StageSnapshot.fields.rows,
-    sidebarVisible: Schema.optional(Schema.Boolean),
     viewport: Schema.optional(StageViewport),
   }),
 })
@@ -204,7 +243,7 @@ const StageReadTool = Tool.make("t3_stage_read", {
 const ChatNavigateTool = Tool.make("t3_chat_navigate", {
   ...shared,
   description:
-    "Scroll this chat or jump to a message. Give one direction, messageId or case-insensitive query (first match by default).",
+    "Scroll chat messages or jump to one. To show, hide or filter the left thread sidebar use t3_stage_layout. Give one direction, messageId or case-insensitive query (first match by default).",
   parameters: Schema.Struct({
     direction: Schema.optional(StageDirection),
     pages: Schema.optional(

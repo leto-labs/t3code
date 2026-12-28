@@ -10,16 +10,16 @@ import {
 } from "./baseSchemas.ts";
 
 /**
- * The Stage is the view beside a thread's chat that the user and the agent share: up to eight
- * panes, each with tabs, in one row or two. The server holds it in memory, so a restart empties it.
+ * The Stage is the view beside a thread's chat that the user and the agent share: up to sixteen
+ * panes, each with tabs, in up to four rows. The server holds it in memory, so a restart empties it.
  */
-export const STAGE_MAX_PANES = 8;
-/** More panes than this need the second row. */
+export const STAGE_MAX_PANES = 16;
+export const STAGE_MAX_ROWS = 4;
 export const STAGE_MAX_COLUMNS = 4;
 export const STAGE_MAX_PANE_ITEMS = 12;
 /** Ranges one file can have marked. */
 export const STAGE_MAX_HIGHLIGHTS = 20;
-export const STAGE_CHAT_WIDTH_PCT = { min: 20, max: 80 } as const;
+export const STAGE_CHAT_WIDTH_PCT = { min: 20, max: 80, multiplePanes: 35 } as const;
 const STAGE_PATH_MAX_LENGTH = 4096;
 const STAGE_LABEL_MAX_LENGTH = 200;
 /** As for thread and message ids in citations. A run id holds its thread's. */
@@ -29,15 +29,50 @@ const STAGE_TURN_ID_MAX_LENGTH = 4_096;
 export const StageLayout = Schema.Literals(["chat", "split", "stage"]);
 export type StageLayout = typeof StageLayout.Type;
 
-export const StagePaneIndex = Schema.Literals([1, 2, 3, 4, 5, 6, 7, 8]);
+export const StagePaneIndex = Schema.Literals([
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+]);
 export type StagePaneIndex = typeof StagePaneIndex.Type;
 
-/**
- * How many rows the panes fill, from the top left. The number of panes does the rest: two rows
- * stack 2 panes, and make 4 a 2x2 grid and 8 a 4x2 one.
- */
-export const StageRows = Schema.Literals([1, 2]);
+export const StageRows = Schema.Literals([1, 2, 3, 4]);
 export type StageRows = typeof StageRows.Type;
+
+export const StageWeights = Schema.Array(Schema.Finite.check(Schema.isGreaterThan(0))).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(STAGE_MAX_COLUMNS),
+);
+export const STAGE_MIN_RATIO = 0.16;
+export const StageRatios = StageWeights.check(
+  Schema.makeFilter(
+    (values) => Math.abs(values.reduce((sum, value) => sum + value, 0) - 1) < 1e-8,
+    { expected: "fractions summing to one" },
+  ),
+);
+export const STAGE_SCALE = { min: 0.75, max: 2.25 } as const;
+const StageScale = Schema.Finite.check(
+  Schema.isBetween({ minimum: STAGE_SCALE.min, maximum: STAGE_SCALE.max }),
+);
+
+/** Keep the last custom split dormant while the number of tracks differs. */
+export function stageRatios(count: number, weights?: readonly number[]): readonly number[] {
+  if (!weights || weights.length !== count) return Array.from({ length: count }, () => 1 / count);
+  const sum = weights.reduce((total, value) => total + value, 0);
+  if (!Number.isFinite(sum))
+    return stageRatios(
+      count,
+      weights.map((value) => value / Math.max(...weights)),
+    );
+  const fractions = Math.abs(sum - 1) < 1e-8 ? weights : weights.map((value) => value / sum);
+  if (fractions.every((value) => value >= STAGE_MIN_RATIO)) return fractions;
+  const excess = fractions.map((value) => Math.max(0, value - STAGE_MIN_RATIO));
+  const total = excess.reduce((a, b) => a + b, 0);
+  return excess.map((value) => STAGE_MIN_RATIO + (value / total) * (1 - count * STAGE_MIN_RATIO));
+}
+
+export function stageTracks(paneCount: number, rows: StageRows = 1) {
+  const height = Math.max(1, Math.ceil(paneCount / STAGE_MAX_COLUMNS), Math.min(paneCount, rows));
+  return { rows: height as StageRows, columns: Math.max(1, Math.ceil(paneCount / height)) };
+}
 
 /** Relative to the thread's workspace, with `/` between folders. */
 export const StagePath = Schema.NonEmptyString.check(Schema.isMaxLength(STAGE_PATH_MAX_LENGTH));
@@ -159,6 +194,30 @@ export const StageUserSelection = Schema.Struct({
 }).check(isLineRange);
 export type StageUserSelection = typeof StageUserSelection.Type;
 
+const sidebarFilters = {
+  filterQuery: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(512)))),
+  groupId: Schema.optional(Schema.NullOr(StageText)),
+};
+export const StageSidebarRequest = Schema.Struct({
+  visible: Schema.optional(Schema.Boolean),
+  widthRatio: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  widthScale: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  ...sidebarFilters,
+});
+export type StageSidebarRequest = typeof StageSidebarRequest.Type;
+
+const sidebarChange = {
+  ...StageSidebarRequest.fields,
+  revision: NonNegativeInt,
+  requestedAt: Schema.optional(IsoDateTime),
+};
+
+const stageSizing = {
+  columnRatios: Schema.optional(StageRatios),
+  rowRatios: Schema.optional(StageRatios),
+  scale: Schema.optional(StageScale),
+};
+
 export const StageSnapshot = Schema.Struct({
   threadId: ThreadId,
   /**
@@ -175,18 +234,22 @@ export const StageSnapshot = Schema.Struct({
   selection: Schema.NullOr(StageUserSelection),
   /** Set by the agent or by the user's drag. Without it, each client picks a width that fits. */
   chatWidthPct: Schema.optional(Schema.NullOr(StageChatWidthPct)),
-  /** 1 without it. Always 2 with more than `STAGE_MAX_COLUMNS` panes. */
+  ...stageSizing,
   rows: Schema.optional(StageRows),
   /**
-   * The agent's last request to show or hide the thread list at the window's left edge, and the
+   * The agent's last request to change the thread list at the window's left edge, and the
    * revision that made it. The list is the user's and all threads share it, so a client follows
    * each request once and changes nothing here when the user moves on.
    */
-  sidebarRequest: Schema.optional(
-    Schema.Struct({ visible: Schema.Boolean, revision: NonNegativeInt }),
-  ),
+  sidebarRequest: Schema.optional(Schema.Struct({ ...sidebarChange, visible: Schema.Boolean })),
+  // Older clients require visible on sidebarRequest. They can safely ignore a filter or resize.
+  sidebarControls: Schema.optional(Schema.Struct(sidebarChange)),
+  sidebarRequestAgeMs: Schema.optional(NonNegativeInt),
 });
 export type StageSnapshot = typeof StageSnapshot.Type;
+
+export const stageSidebarRequest = (stage: StageSnapshot) =>
+  stage.sidebarControls ?? stage.sidebarRequest;
 
 export const StageThreadInput = Schema.Struct({ threadId: ThreadId });
 export type StageThreadInput = typeof StageThreadInput.Type;
@@ -194,12 +257,22 @@ export type StageThreadInput = typeof StageThreadInput.Type;
 /** CSS pixels. More than any screen has, and than an HTML page may be tall. */
 const StagePixels = NonNegativeInt.check(Schema.isLessThanOrEqualTo(32_768));
 
+export const StageSidebarReport = Schema.Struct({
+  ...sidebarFilters,
+  widthPx: StagePixels,
+  widthRatio: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  clamped: Schema.Boolean,
+  threadGroupsEnabled: Schema.optional(Schema.Boolean),
+});
+export type StageSidebarReport = typeof StageSidebarReport.Type;
+
 /** What one visible pane measured on the user's screen. */
 export const StagePaneViewport = Schema.Struct({
   paneIndex: StagePaneIndex,
   /** What was on it then. */
   itemId: StageItemId,
   widthPx: StagePixels,
+  codeWidthPx: Schema.optional(StagePixels),
   fileTreeVisible: Schema.optional(Schema.Boolean),
   visibleLines: Schema.optional(StageLineRange),
   visibleHighlights: Schema.optional(
@@ -215,6 +288,9 @@ export type StagePaneViewport = typeof StagePaneViewport.Type;
 /** What the user's screen last showed of the Stage. A client reports it, and nothing reads it back. */
 export const StageViewport = Schema.Struct({
   viewportWidth: StagePixels,
+  columnRatios: Schema.optional(StageRatios),
+  rowRatios: Schema.optional(StageRatios),
+  codeFontPx: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: 40 }))),
   /** 0 while the chat is hidden or covered. */
   chatWidthPct: NonNegativeInt.check(Schema.isLessThanOrEqualTo(100)),
   panes: Schema.Array(StagePaneViewport).check(
@@ -244,11 +320,13 @@ export const StageSyncInput = Schema.Struct({
   selection: Schema.optional(Schema.NullOr(StageUserSelection)),
   chatWidthPct: Schema.optional(Schema.NullOr(StageChatWidthPct)),
   rows: Schema.optional(StageRows),
+  ...stageSizing,
   /**
    * Whether the user's window shows the thread list. Like `viewport` it is kept for the agent to
    * read. The server ignores one older than the last `sidebarRequest`, or without `baseRevision`.
    */
   sidebarVisible: Schema.optional(Schema.Boolean),
+  sidebar: Schema.optional(StageSidebarReport),
   /**
    * Kept for the agent to read. It is no change to the Stage, so it reaches no subscriber. The
    * server ignores one measured before the last change on screen, or without `baseRevision`.

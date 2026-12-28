@@ -486,8 +486,9 @@ function clampSidebarWidth(width: number, options: SidebarResolvedResizableOptio
 function commitSidebarWidth(
   wrapper: HTMLElement,
   options: SidebarResolvedResizableOptions,
-  width: number,
+  measuredWidth: number,
 ) {
+  const width = Math.round(measuredWidth);
   wrapper.style.setProperty("--sidebar-width", `${width}px`);
   if (options.storageKey) {
     try {

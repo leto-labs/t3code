@@ -1,7 +1,16 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import type { StageSnapshot } from "@t3tools/contracts/stage";
+import {
+  STAGE_CHAT_WIDTH_PCT,
+  stageRatios,
+  stageTracks,
+  type StageSnapshot,
+} from "@t3tools/contracts/stage";
+import { DEFAULT_CODE_FONT_SIZE } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
+import type { StageArrangement } from "../../../stage/stageState.ts";
 import * as StageService from "../../../stage/StageService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -19,22 +28,80 @@ const summarize = ({ layout, activePane, rows, panes }: StageSnapshot) => ({
   })),
 });
 
+const sidebarFeedback = Effect.fnUntraced(function* (
+  stage: StageService.StageService["Service"],
+  snapshot: StageSnapshot,
+) {
+  const sidebarVisible = yield* stage.sidebarVisible(snapshot.threadId);
+  const sidebar = yield* stage.sidebar(snapshot.threadId);
+  return {
+    ...(sidebarVisible === undefined ? {} : { sidebarVisible }),
+    ...(sidebar ? { sidebar } : {}),
+  };
+});
+
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
+const checkGroup = Effect.fnUntraced(function* (groupId: string) {
+  const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
+    Effect.mapError(() => invalid("Could not read thread group settings.")),
+  );
+  if (!settings.threadGroupsEnabled) return yield* invalid("Thread groups are disabled in Labs.");
+  const { threads } = yield* (yield* ProjectionStore.ProjectionStoreV2)
+    .getShellSnapshot({ location: "active", groupId })
+    .pipe(Effect.mapError(() => invalid("Could not read thread groups.")));
+  if (!threads.length) return yield* invalid("Unknown thread group. Give an active group ID.");
+});
+
+function layoutFeedback(snapshot: StageSnapshot, input: StageArrangement) {
+  const { columns, rows } = stageTracks(snapshot.panes.length, snapshot.rows);
+  const notes: string[] = [];
+  const ratios = (key: "columnRatios" | "rowRatios", count: number) => {
+    const requested = input[key];
+    const effective = stageRatios(count, snapshot[key]);
+    if (requested) {
+      if (input.equalize) notes.push(`${key} ignored because equalize is set.`);
+      else if (requested.length !== count) notes.push(`${key} ignored. Expected ${count} weights.`);
+      else {
+        const sum = requested.reduce((total, weight) => total + weight, 0);
+        if (requested.some((weight, i) => Math.abs(weight / sum - effective[i]!) > 1e-8))
+          notes.push(`${key} clamped to the minimum track size.`);
+      }
+    }
+    return effective;
+  };
+  if (input.scale !== undefined && input.scale !== snapshot.scale) notes.push("scale clamped.");
+  if (input.chatWidthPct !== undefined && input.chatWidthPct !== snapshot.chatWidthPct)
+    notes.push("chatWidthPct clamped.");
+  return {
+    columnRatios: ratios("columnRatios", columns),
+    rowRatios: ratios("rowRatios", rows),
+    scale: snapshot.scale ?? 1,
+    ...(snapshot.chatWidthPct == null ? {} : { chatWidthPct: snapshot.chatWidthPct }),
+    ...(notes.length ? { notes } : {}),
+  };
+}
+
 /** Runs on the caller's own Stage, which has pushed the change to clients once this returns. */
 const change = Effect.fn("StageToolkit.change")(
-  function* (
+  function* <R>(
     tool: string,
     run: (
       stage: StageService.StageService["Service"],
       threadId: StageSnapshot["threadId"],
-    ) => Effect.Effect<StageSnapshot, StageService.StageError | OrchestratorMcpFailure>,
+    ) => Effect.Effect<StageSnapshot, StageService.StageError | OrchestratorMcpFailure, R>,
+    requested?: StageArrangement,
   ) {
     const scope = yield* McpInvocationContext.McpInvocationContext;
     const { thread } = yield* McpInvocationContext.requireThreadScope(scope, tool);
     const stage = yield* StageService.StageService;
-    return summarize(yield* run(stage, thread.threadId));
+    const snapshot = yield* run(stage, thread.threadId);
+    return {
+      ...summarize(snapshot),
+      ...(yield* sidebarFeedback(stage, snapshot)),
+      ...(requested && layoutFeedback(snapshot, requested)),
+    };
   },
   Effect.mapError((error) =>
     error._tag === "OrchestratorMcpFailure"
@@ -120,22 +187,33 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
       }),
   ),
   t3_stage_layout: McpToolAccess.actsAsCaller(({ pane, swapPanes, ...arrangement }) =>
-    change("t3_stage_layout", (stage, threadId) => {
-      const [first, second] = swapPanes ?? [];
-      return pane === undefined &&
-        first === undefined &&
-        Object.values(arrangement).every((value) => value === undefined)
-        ? Effect.fail(
-            invalid(
-              "Give `layout`, `pane`, `swapPanes`, `chatWidthPct`, `rows`, or `sidebarVisible`.",
-            ),
+    change(
+      "t3_stage_layout",
+      (stage, threadId) =>
+        Effect.gen(function* () {
+          const [first, second] = swapPanes ?? [];
+          const request = arrangement.sidebarRequest;
+          if (request && Object.values(request).every((value) => value === undefined))
+            return yield* invalid("Give a sidebar setting.");
+          if (request?.widthRatio !== undefined && request.widthScale !== undefined)
+            return yield* invalid("Give widthRatio or widthScale, not both.");
+          if (request?.visible !== undefined && arrangement.sidebarVisible !== undefined)
+            return yield* invalid("Give sidebarVisible or sidebarRequest.visible, not both.");
+          if (
+            pane === undefined &&
+            first === undefined &&
+            Object.values(arrangement).every((value) => value === undefined)
           )
-        : stage.setLayout(threadId, {
+            return yield* invalid("Give `layout`, a pane, sizing or a sidebar setting.");
+          if (request?.groupId) yield* checkGroup(request.groupId);
+          return yield* stage.setLayout(threadId, {
             ...arrangement,
             activePane: pane,
             ...(first === undefined || second === undefined ? {} : { swapPanes: [first, second] }),
           });
-    }),
+        }),
+      arrangement,
+    ),
   ),
   t3_stage_close: McpToolAccess.actsAsCaller(({ pane, path, all }) =>
     change("t3_stage_close", (stage, threadId) => {
@@ -156,11 +234,15 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_stage_read");
       const stage = yield* StageService.StageService;
-      const { layout, activePane, panes, selection, chatWidthPct, rows } = yield* stage.get(
-        thread.threadId,
-      );
+      const snapshot = yield* stage.get(thread.threadId);
+      const { layout, activePane, panes, selection, rows, scale = 1 } = snapshot;
+      const tracks = stageTracks(panes.length, rows);
       const viewport = yield* stage.viewport(thread.threadId);
-      const sidebarVisible = yield* stage.sidebarVisible(thread.threadId);
+      const chatWidthPct =
+        viewport?.chatWidthPct ??
+        snapshot.chatWidthPct ??
+        (layout === "split" && panes.length > 1 ? STAGE_CHAT_WIDTH_PCT.multiplePanes : undefined);
+      const fontSize = viewport?.codeFontPx ?? Math.min(40, DEFAULT_CODE_FONT_SIZE * scale);
       return {
         layout,
         activePane,
@@ -168,8 +250,18 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
         selection,
         rows,
         ...(chatWidthPct == null ? {} : { chatWidthPct }),
-        ...(sidebarVisible === undefined ? {} : { sidebarVisible }),
-        ...(viewport === null ? {} : { viewport }),
+        columnRatios: viewport?.columnRatios ?? stageRatios(tracks.columns, snapshot.columnRatios),
+        rowRatios: viewport?.rowRatios ?? stageRatios(tracks.rows, snapshot.rowRatios),
+        scale,
+        ...(yield* sidebarFeedback(stage, snapshot)),
+        ...(viewport === null
+          ? {}
+          : {
+              viewport,
+              charsPerPane: viewport.panes.map(({ widthPx, codeWidthPx }) =>
+                Math.floor((codeWidthPx ?? widthPx) / (fontSize * 0.6)),
+              ),
+            }),
       };
     }),
   ),

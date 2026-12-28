@@ -1,6 +1,9 @@
-import { type CSSProperties, type ReactNode, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { stageGridCells } from "@t3tools/client-runtime/stage";
+import { stageRatios, STAGE_MIN_RATIO, type StageSnapshot } from "@t3tools/contracts/stage";
 import { useGT } from "gt-react";
 
+import { StageCodeLineHeight } from "../diffs/stageCodeMetrics";
 import { observeResize } from "~/lib/observeResize";
 
 type Axis = "columns" | "rows";
@@ -24,45 +27,72 @@ const tracks = (fractions: readonly number[]) =>
 /** Panes in a grid filled row by row. The last one takes what is left of its row. */
 export function StagePaneSplit({
   panes,
-  columns,
+  layoutKey,
+  columnRatios,
+  rowRatios,
+  onChange,
+  codeFontPx,
   attachRow,
   onPaneResize,
 }: {
+  readonly layoutKey: string;
   readonly panes: readonly {
     key: number;
     paneIndex: number | undefined;
     itemId: string | null | undefined;
     content: ReactNode;
   }[];
-  readonly columns: number;
+  readonly columnRatios: readonly number[];
+  readonly rowRatios: readonly number[];
+  readonly codeFontPx: number | undefined;
+  readonly onChange: (change: Pick<StageSnapshot, "columnRatios" | "rowRatios">) => void;
   readonly attachRow: (row: HTMLDivElement) => (() => void) | undefined;
   readonly onPaneResize: () => void;
 }) {
   const gt = useGT();
-  const [sizes, setSizes] = useState<Readonly<Record<Axis, readonly number[]>>>({
-    columns: [],
-    rows: [],
-  });
   const grid = useRef<HTMLDivElement>(null);
   const drag = useRef<{
-    index: number;
+    pointerId: number;
+    axis: Axis;
+    next?: readonly number[];
     start: number;
     sizes: readonly number[];
     total: number;
   } | null>(null);
-  const rows = Math.ceil(panes.length / columns);
-  const sized = (axis: Axis, count: number) =>
-    sizes[axis].length === count ? sizes[axis] : Array.from({ length: count }, () => 1 / count);
-  const fractions = { columns: sized("columns", columns), rows: sized("rows", rows) };
-  const resize = (axis: Axis, index: number, ratio: number, baseline: readonly number[]) => {
+  const [preview, setPreview] = useState<Partial<Record<Axis, readonly number[]>>>({});
+  const cancelDrag = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    setPreview({});
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new shared layout or a viewport breakpoint invalidates the pointer's baseline
+  useLayoutEffect(cancelDrag, [layoutKey, columnRatios.length, rowRatios.length]);
+  const commit = (axis: Axis, next: readonly number[]) =>
+    onChange(axis === "columns" ? { columnRatios: next } : { rowRatios: next });
+  const finishDrag = ({ pointerId }: { pointerId: number }) => {
+    const current = drag.current;
+    if (current?.pointerId !== pointerId) return;
+    cancelDrag();
+    if (current.next) commit(current.axis, current.next);
+  };
+  const equalize = () => {
+    cancelDrag();
+    onChange({
+      columnRatios: stageRatios(columnRatios.length),
+      rowRatios: stageRatios(rowRatios.length),
+    });
+  };
+  const lineHeight = codeFontPx && codeFontPx > 18 ? Math.ceil(codeFontPx * 1.4) : 20;
+  const fractions = { columns: columnRatios, rows: rowRatios, ...preview };
+  const { cells, lengths } = stageGridCells(panes.length, rowRatios.length);
+  const resize = (index: number, ratio: number, baseline: readonly number[]) => {
     const before = baseline[index - 1] ?? 0;
     const after = baseline[index] ?? 0;
-    const min = Math.min(0.16, (before + after) / 2);
+    const min = Math.min(STAGE_MIN_RATIO, (before + after) / 2);
     const change = Math.min(after - min, Math.max(min - before, ratio));
-    const next = baseline.map((size, part) =>
+    return baseline.map((size, part) =>
       part === index - 1 ? size + change : part === index ? size - change : size,
     );
-    setSizes((current) => ({ ...current, [axis]: next }));
   };
   const divider = (axis: Axis, index: number, style: CSSProperties) => {
     const { orientation, className, keys } = DIVIDER[axis];
@@ -78,11 +108,13 @@ export function StagePaneSplit({
         tabIndex={0}
         className={`z-10 touch-none bg-border outline-none hover:bg-primary/60 focus-visible:bg-primary/60 ${className}`}
         style={style}
+        onDoubleClick={equalize}
         onPointerDown={(event) => {
-          if (event.button !== 0 || !grid.current) return;
+          if (event.button !== 0 || drag.current || !grid.current) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           drag.current = {
-            index,
+            pointerId: event.pointerId,
+            axis,
             start: pointer(event),
             sizes: fractions[axis],
             total: axis === "columns" ? grid.current.clientWidth : grid.current.clientHeight,
@@ -90,17 +122,27 @@ export function StagePaneSplit({
         }}
         onPointerMove={(event) => {
           const current = drag.current;
-          if (current && current.total > 0)
-            resize(axis, index, (pointer(event) - current.start) / current.total, current.sizes);
+          if (current?.pointerId !== event.pointerId || current.total <= 0) return;
+          current.next = resize(
+            index,
+            (pointer(event) - current.start) / current.total,
+            current.sizes,
+          );
+          setPreview({ [axis]: current.next });
         }}
-        onLostPointerCapture={() => {
-          drag.current = null;
-        }}
+        onPointerUp={finishDrag}
+        onLostPointerCapture={finishDrag}
+        onPointerCancel={cancelDrag}
         onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            equalize();
+            return;
+          }
           const step = Object.entries(keys).find(([key]) => key === event.key)?.[1];
           if (step === undefined) return;
           event.preventDefault();
-          resize(axis, index, step, fractions[axis]);
+          commit(axis, resize(index, step, fractions[axis]));
         }}
       />
     );
@@ -114,42 +156,56 @@ export function StagePaneSplit({
       detach?.();
     };
   };
-  const inLastRow = panes.length - columns * (rows - 1);
+
   return (
-    <div
-      ref={setGrid}
-      className="grid min-h-0 min-w-0 flex-1"
-      style={{
-        gridTemplateColumns: tracks(fractions.columns),
-        gridTemplateRows: tracks(fractions.rows),
-      }}
-      data-stage-pane-split
-    >
-      {panes.map(({ key, paneIndex, itemId, content }, index) => {
-        const column = 2 * (index % columns) + 1;
-        return (
-          <section
-            key={key}
-            ref={observePane}
-            data-stage-pane={paneIndex}
-            data-stage-item={itemId}
-            className="flex min-h-0 min-w-0 flex-col overflow-hidden"
-            style={{
-              gridRow: 2 * Math.floor(index / columns) + 1,
-              gridColumn: index === panes.length - 1 ? `${column} / -1` : column,
-            }}
-          >
-            {content}
-          </section>
-        );
-      })}
-      {fractions.columns.slice(1).map((_, gap) =>
-        divider("columns", gap + 1, {
-          gridColumn: 2 * (gap + 1),
-          gridRow: gap + 1 < inLastRow ? "1 / -1" : 1,
-        }),
-      )}
-      {rows === 2 ? divider("rows", 1, { gridColumn: "1 / -1", gridRow: 2 }) : null}
-    </div>
+    <StageCodeLineHeight value={lineHeight}>
+      <div
+        ref={setGrid}
+        className="grid min-h-0 min-w-0 flex-1"
+        style={{
+          ...(codeFontPx === undefined
+            ? {}
+            : {
+                "--font-size-code": `${codeFontPx}px`,
+                "--diffs-font-size": `${codeFontPx}px`,
+                "--diffs-line-height": `${lineHeight}px`,
+              }),
+          gridTemplateColumns: tracks(fractions.columns),
+          gridTemplateRows: tracks(fractions.rows),
+        }}
+        data-stage-pane-split
+      >
+        {panes.map(({ key, paneIndex, itemId, content }, index) => {
+          const cell = cells[index]!;
+          const column = 2 * cell.column + 1;
+          return (
+            <section
+              key={key}
+              ref={observePane}
+              data-stage-pane={paneIndex}
+              data-stage-item={itemId}
+              className="flex min-h-0 min-w-0 flex-col overflow-hidden"
+              style={{
+                gridRow: 2 * cell.row + 1,
+                gridColumn: cell.last ? `${column} / -1` : column,
+              }}
+            >
+              {content}
+            </section>
+          );
+        })}
+        {fractions.columns.slice(1).map((_, gap) =>
+          divider("columns", gap + 1, {
+            gridColumn: 2 * (gap + 1),
+            gridRow: `1 / ${2 * lengths.filter((length) => length > gap + 1).length}`,
+          }),
+        )}
+        {rowRatios
+          .slice(1)
+          .map((_, gap) =>
+            divider("rows", gap + 1, { gridColumn: "1 / -1", gridRow: 2 * (gap + 1) }),
+          )}
+      </div>
+    </StageCodeLineHeight>
   );
 }

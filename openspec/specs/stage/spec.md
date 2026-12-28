@@ -3,14 +3,14 @@
 ## Purpose
 
 The Stage is the view beside a thread's chat that the user and the thread's agent share: up
-to eight panes, in one row or two, with files, diffs and HTML pages. The server owns what it shows, so an agent, a
+to sixteen panes, in up to four rows, with files, diffs and HTML pages. The server owns what it shows, so an agent, a
 voice call and every client change one Stage and see the same one.
 
 ## Requirements
 
 ### Requirement: one Stage per thread
 
-Each thread MUST have one Stage: a layout, up to eight panes, a focused pane and the user's
+Each thread MUST have one Stage: a layout, up to sixteen panes, a focused pane and the user's
 selected lines. Panes MUST be numbered from 1 without gaps, and each MUST hold 1 to 12 items.
 The layout is the chat alone, both side by side, or the Stage alone. The chat's share of the width MAY be set too. The server MUST hold the
 Stage in memory only, so a restart empties it. Only a thread that exists MAY hold one. A change of
@@ -26,7 +26,7 @@ layout MUST NOT hide the chat while no pane is open.
 Showing a file, a diff or an HTML page MUST focus it, and MUST open a hidden Stage beside the
 chat. A Stage that fills the screen MUST stay that way. An item MUST be open at most once: one that
 is open already is replaced in place, or moves to the pane that was asked for. "New" MUST
-open the next free pane, or use the eighth when all are open. A pane that is full MUST drop its
+open the next free pane, or use the sixteenth when all are open. A pane that is full MUST drop its
 oldest item.
 
 #### Scenario: a file is shown again with other lines
@@ -34,17 +34,17 @@ oldest item.
 - **WHEN** an agent shows an open file with a new highlight and names no pane
 - **THEN** the file stays in its pane, is focused, and has the new highlight
 
-#### Scenario: a ninth pane is asked for
+#### Scenario: a seventeenth pane is asked for
 
-- **WHEN** eight panes are open and an item is shown in a new pane
-- **THEN** it opens in the eighth
+- **WHEN** sixteen panes are open and an item is shown in a new pane
+- **THEN** it opens in the sixteenth
 
-### Requirement: panes in one row or two
+### Requirement: flexible pane grids
 
 The agent and the user MUST both be able to put the panes in one row or in two, and the user MUST be
 able to resize columns and rows. Panes MUST fill the rows from the top left, as evenly as they can, and
-the last pane MUST take what is left of its row. One row MUST hold up to four panes, and more MUST
-always be in two rows. A new arrangement of rows MUST NOT change the tab a client shows.
+the last pane in each row MUST take what is left of its row. The agent MAY choose one to four rows.
+The Stage MUST add rows when necessary to keep each row at four panes or fewer. A new arrangement of rows MUST NOT change the tab a client shows.
 
 #### Scenario: a grid for a review
 
@@ -61,9 +61,52 @@ always be in two rows. A new arrangement of rows MUST NOT change the tab a clien
 - **WHEN** two panes are open and the user puts them in two rows
 - **THEN** each takes the whole width
 
+#### Scenario: a projector wall
+
+- **WHEN** a ninth pane opens and then seven more open
+- **THEN** the Stage grows to three rows and then four, ending in a four-by-four grid
+
+### Requirement: shared pane proportions
+
+The Stage MUST accept positive column and row weights, normalize them to fractions summing to
+one per axis and reserve at least 16 percent per track. Divider drags MUST use the same revision
+rules as the chat width. Changing row count and changing it back MUST restore custom proportions.
+Double-clicking a divider, pressing Enter on it or requesting `equalize` MUST equalize both axes.
+Closing all panes MUST reset both axes.
+
+#### Scenario: a shared divider
+
+- **WHEN** a user drags a divider and switches to another row count and back
+- **THEN** the original proportions return and the agent can read them
+
+#### Scenario: a divider drag races a layout change
+
+- **WHEN** a user drags a divider
+- **THEN** only release commits the change, and a new grid during the drag cancels it
+- **AND** a window showing fewer columns keeps its changes local
+
+### Requirement: Stage type size and readback
+
+Web and desktop MUST scale code without page zoom, defaulting to 1 and clamping to 0.75–2.25
+and 40 px. Phone sheets MAY keep their own type size and MUST preserve the shared layout.
+Layout calls MUST return effective fractions and scale and note ignored or clamped inputs.
+Reads MUST also include measured chat share and estimated characters per pane in viewport
+order when available, excluding the file tree and gutter.
+
+#### Scenario: a larger font for a presentation
+
+- **WHEN** a user with an 18 px code font requests double size and a 60/40 split
+- **THEN** Stage code is 36 px and the two columns use the requested shares
+- **AND** double-clicking their divider restores a 50/50 split without shrinking the text
+
+#### Scenario: changing scale after a reveal
+
+- **WHEN** the Stage shows line 700 at the top and the agent doubles the code font
+- **THEN** line 700 remains visible
+
 ### Requirement: a Stage starts with one row
 
-Panes MUST share one row until someone chooses two. Once everything on the Stage is closed, by the agent
+Panes MUST start in one row until someone chooses more or the panes require another row. Once everything on the Stage is closed, by the agent
 or by the user, that choice MUST be gone.
 
 #### Scenario: the user closes a stacked pair
@@ -87,11 +130,41 @@ when it asks for the same as the one before. The last action MUST win, the agent
 - **WHEN** the agent hid the sidebar, the user opened it, and the agent hides it again
 - **THEN** it is hidden
 
+### Requirement: sidebar width
+
+A sidebar request MUST accept a viewport width fraction or a multiplier of the current width.
+Web and desktop MUST persist the rounded pixel width, respect the minimum of 208 px, brand and
+font requirements, and reserve room for the main view. The agent MUST receive the reported
+pixel width, viewport share, clamping status and active search and group filters, even with no panes.
+
+#### Scenario: shrinking a narrow list
+
+- **WHEN** the current sidebar is 256 px and the agent requests half its width at the default font
+- **THEN** the sidebar stops at 208 px and the report marks it clamped
+
+### Requirement: sidebar filters
+
+A search MUST use the normal thread search. With Labs thread groups enabled, a group ID MUST
+limit both the list and search results. The layout call MUST reject a disabled or unknown
+group immediately. Going Home MUST preserve the group filter.
+A null filter MUST clear that filter independently.
+
+#### Scenario: filtering within a group
+
+- **WHEN** the agent sets a search and a group, then clears the search
+- **THEN** only the selected group's threads remain until the group filter is cleared
+
 ### Requirement: the sidebar belongs to all threads
 
 Web and desktop MUST change the sidebar only when a Stage they are showing newly asks, never because a
 thread was opened. What the user does with it MUST NOT change the Stage or another window. A window too
 narrow for a sidebar beside the chat MUST leave it alone, and so MUST the Android app.
+
+#### Scenario: a request at subscription time
+
+- **WHEN** a new sidebar request arrives in the first snapshot of a subscription
+- **THEN** the client MUST use the server-reported age to apply it once despite clock skew
+- **AND** it MUST NOT replay an old request on a later visit
 
 #### Scenario: the user opens it in another thread
 
@@ -342,7 +415,7 @@ chat's width, the rows or the sidebar change on another client.
 ### Requirement: panes leave room for what they show
 
 A pane MUST start with its file tree closed when the agent opened the file, when it shares the Stage
-with another pane, in one row or two, or when it is narrower than 560 pixels. The user MUST be able to open the tree
+with another pane, in any grid, or when it is narrower than 560 pixels. The user MUST be able to open the tree
 there, and one they opened MUST stay when they pick another file. An HTML page MUST fill at least the height of its
 pane, and the pane MUST scroll a taller one. While a Stage is open, one button on web and desktop MUST
 hide the chat and show it again.

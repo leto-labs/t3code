@@ -7,6 +7,28 @@ import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
 describe("WebSocket RPC contracts", () => {
+  it("bounds the Stage grid and accepts only positive normalized client splits", () => {
+    const decode = Schema.decodeUnknownExit(
+      WsRpcGroup.requests.get(WS_METHODS.stageSync)!.payloadSchema,
+    );
+    const input = {
+      threadId: "thread",
+      rows: 4,
+      activePane: 16,
+      columnRatios: [0.4, 0.6],
+      scale: 2.25,
+    };
+    expect(Exit.isSuccess(decode(input))).toBe(true);
+    for (const change of [
+      { rows: 5 },
+      { activePane: 17 },
+      { columnRatios: [0, 1] },
+      { rowRatios: [0.3, 0.3] },
+      { scale: 3 },
+    ])
+      expect(Exit.isFailure(decode({ ...input, ...change }))).toBe(true);
+  });
+
   it("only accepts asset and upload URLs on their own server routes", () => {
     const decodeAsset = Schema.decodeUnknownExit(AssetCreateUrlResult);
     const decodeUpload = Schema.decodeUnknownExit(AttachmentCreateUploadUrlResult);

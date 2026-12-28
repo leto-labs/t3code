@@ -104,7 +104,7 @@ const isSelection = Schema.is(StageUserSelection);
 const isDiff = Schema.is(StageDiffItem);
 const isViewport = Schema.is(StageViewport);
 
-it.effect("opens beside the chat, splits up to eight panes and never opens a thing twice", () =>
+it.effect("opens beside the chat, splits up to sixteen panes and never opens a thing twice", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
     expect(yield* stage.get(threadId)).toMatchObject({ revision: 0, layout: "chat", panes: [] });
@@ -145,16 +145,16 @@ it.effect("opens beside the chat, splits up to eight panes and never opens a thi
     });
     // Four fit side by side, and more need a second row. Once all are open, "new" is the last one.
     const rows: Array<number | undefined> = [];
-    for (const index of [3, 4, 5, 6, 7, 8, 9]) {
+    for (const index of [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]) {
       const shown = yield* stage.show(threadId, { ...file(`src/${index}.ts`), pane: "new" });
       rows.push(shown.rows);
     }
-    expect(rows).toEqual([1, 1, 2, 2, 2, 2, 2]);
+    expect(rows).toEqual([1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4]);
     expect(outline(yield* stage.get(threadId))).toMatchObject({
-      activePane: 8,
-      panes: { length: 8, 7: "file:src/8.ts *file:src/9.ts" },
+      activePane: 16,
+      panes: { length: 16, 15: "file:src/16.ts *file:src/17.ts" },
     });
-    expect(yield* stage.setLayout(threadId, { rows: 1 })).toMatchObject({ rows: 2 });
+    expect(yield* stage.setLayout(threadId, { rows: 1 })).toMatchObject({ rows: 4 });
     // Another thread has a Stage of its own.
     expect((yield* stage.get(otherThreadId)).panes).toEqual([]);
   }).pipe(Effect.provide(layer)),
@@ -503,6 +503,43 @@ it.effect("keeps the chat's width as the user and the agent last set it", () =>
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect("keeps custom splits through row changes and fences late drags", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    for (const path of ["a", "b", "c", "d"])
+      yield* stage.show(threadId, { ...file(path), pane: "new" });
+    const custom = yield* stage.setLayout(threadId, {
+      rows: 2,
+      columnRatios: [6, 4],
+      rowRatios: [1, 99],
+      scale: 3,
+    });
+    expect(custom).toMatchObject({
+      columnRatios: [0.6, 0.4],
+      rowRatios: [0.16, 0.84],
+      scale: 2.25,
+    });
+    const dragged = yield* stage.syncFromClient(threadId, {
+      baseRevision: custom.revision,
+      columnRatios: [0.7, 0.3],
+    });
+    expect(dragged.columnRatios).toEqual([0.7, 0.3]);
+    yield* stage.setLayout(threadId, { rows: 1 });
+    expect(yield* stage.setLayout(threadId, { rows: 2 })).toMatchObject({
+      columnRatios: [0.7, 0.3],
+      rowRatios: custom.rowRatios,
+    });
+    const equal = yield* stage.setLayout(threadId, { equalize: true, scale: 0 });
+    expect(equal).toMatchObject({ columnRatios: [0.5, 0.5], rowRatios: [0.5, 0.5], scale: 0.75 });
+    expect(
+      yield* stage.syncFromClient(threadId, {
+        baseRevision: dragged.revision,
+        rowRatios: [0.6, 0.4],
+      }),
+    ).toEqual(equal);
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("keeps the rows as the user and the agent last set them, until nothing is open", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
@@ -520,8 +557,15 @@ it.effect("keeps the rows as the user and the agent last set them, until nothing
         stage.syncFromClient(threadId, { baseRevision, layout: "chat", activePane: 1, panes: [] }),
     ]) {
       yield* stage.show(threadId, file("a.ts"));
-      const { revision } = yield* stage.show(threadId, { ...file("b.ts"), pane: "new", rows: 2 });
-      expect(yield* close(revision)).toMatchObject({ layout: "chat", panes: [], rows: 1 });
+      yield* stage.show(threadId, { ...file("b.ts"), pane: "new", rows: 2 });
+      const { revision } = yield* stage.setLayout(threadId, {
+        rowRatios: [0.6, 0.4],
+        columnRatios: [1],
+      });
+      const closed = yield* close(revision);
+      expect(closed).toMatchObject({ layout: "chat", panes: [], rows: 1 });
+      expect(closed.columnRatios).toBeUndefined();
+      expect(closed.rowRatios).toBeUndefined();
     }
   }).pipe(Effect.provide(layer)),
 );
@@ -550,7 +594,11 @@ it.effect("makes every sidebar request a new one, and reads back what the window
 
     // The same request again reaches clients, and a report from before it cannot undo it.
     const again = yield* stage.setLayout(threadId, { sidebarVisible: false });
-    expect(again.sidebarRequest).toEqual({ visible: false, revision: again.revision });
+    expect(again.sidebarRequest).toEqual({
+      visible: false,
+      revision: again.revision,
+      requestedAt: again.updatedAt,
+    });
     expect(again.revision).toBe(hidden.revision + 2);
     expect(yield* report(hidden.revision, true)).toEqual(again);
     expect(yield* visible).toBe(false);
@@ -558,6 +606,24 @@ it.effect("makes every sidebar request a new one, and reads back what the window
       sidebarRequest: again.sidebarRequest,
     });
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "dates a first-snapshot resize on the server and omits the legacy visibility request",
+  () =>
+    Effect.gen(function* () {
+      const stage = yield* StageService.StageService;
+      yield* stage.setLayout(threadId, { sidebarVisible: true });
+      const resized = yield* stage.setLayout(threadId, { sidebarRequest: { widthScale: 0.5 } });
+      expect(resized.sidebarRequest).toBeUndefined();
+      expect(resized.sidebarControls).toMatchObject({ widthScale: 0.5 });
+      const first = stage.subscribe(threadId).pipe(Stream.take(1), Stream.runCollect);
+      yield* TestClock.adjust("1 second");
+      expect(yield* first).toMatchObject([{ sidebarRequestAgeMs: 1000 }]);
+      yield* stage.show(threadId, file("a.ts"));
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* first).toMatchObject([{ sidebarRequestAgeMs: 6000 }]);
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect("tells what the screen measured since the last change", () =>

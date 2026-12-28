@@ -581,11 +581,15 @@ it.each(["new", "existing"] as const)(
   },
 );
 
-it("jumps to a virtual chat message and returns a screenshot only when requested", async () => {
+function installAppStyles() {
   const style = document.createElement("style");
   style.textContent = appCss;
   document.head.append(style);
-  using _style = { [Symbol.dispose]: () => style.remove() };
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
+it("jumps to a virtual chat message and returns a screenshot only when requested", async () => {
+  using _style = installAppStyles();
   const thread = threadWithHistory("chat-navigation", 36);
   using _environment = installFakeEnvironment([thread]);
   let actions: Queue.Enqueue<StageActionRequest> | undefined;
@@ -671,6 +675,7 @@ function serveStage(initial: Pick<StageSnapshot, "threadId" | "activePane" | "pa
     chatWidthPct: null,
   };
   let sidebarVisible: boolean | undefined;
+  let sidebarReport: StageSyncInput["sidebar"];
   let subscriber: ReadableStreamDefaultController<StageSnapshot> | undefined;
   const viewports: Array<NonNullable<StageSyncInput["viewport"]>> = [];
   const change = (next: Partial<StageSnapshot>) => {
@@ -698,11 +703,13 @@ function serveStage(initial: Pick<StageSnapshot, "threadId" | "activePane" | "pa
       ({
         viewport,
         sidebarVisible: shown,
+        sidebar,
         baseRevision: _,
         threadId,
         ...input
       }: StageSyncInput) => {
         if (viewport) viewports.push(viewport);
+        if (sidebar) sidebarReport = sidebar;
         if (threadId === initial.threadId) sidebarVisible = shown ?? sidebarVisible;
         return Effect.succeed(
           Object.keys(input).length > 0 ? change(input as Partial<StageSnapshot>) : stage,
@@ -715,9 +722,25 @@ function serveStage(initial: Pick<StageSnapshot, "threadId" | "activePane" | "pa
     current: () => stage,
     /** As the client last reported it. */
     sidebar: () => sidebarVisible,
+    sidebarReport: () => sidebarReport,
     agent: (next: Partial<StageSnapshot>) => subscriber?.enqueue(change(next)),
-    askSidebar: (visible: boolean) =>
-      subscriber?.enqueue(change({ sidebarRequest: { visible, revision: stage.revision + 1 } })),
+    askSidebar: (
+      request: boolean | Omit<NonNullable<StageSnapshot["sidebarControls"]>, "revision">,
+      sidebarRequestAgeMs = 1000,
+    ) => {
+      const controls = {
+        ...(typeof request === "boolean" ? { visible: request } : request),
+        revision: stage.revision + 1,
+        requestedAt: "2001-01-01T00:00:00.000Z",
+      };
+      const updated = change({
+        sidebarRequestAgeMs,
+        sidebarRequest:
+          controls.visible === undefined ? undefined : { ...controls, visible: controls.visible },
+        sidebarControls: controls.visible === undefined ? controls : undefined,
+      });
+      subscriber?.enqueue(updated);
+    },
     [Symbol.dispose]: () => rpcs.dispose(),
   };
 }
@@ -762,6 +785,13 @@ it("shows an agent's Stage panes in a grid, folding the overflow into tabs on a 
   server.agent({ rows: 2, panes: ([1, 2, 3, 4, 5, 6, 7, 8] as const).map(stagePane) });
   await vi.waitFor(() => expect(grid()).toEqual({ panes: 8, columns: 4, rows: 2 }));
 
+  server.agent({
+    rows: 4,
+    panes: ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] as const).map(stagePane),
+  });
+  await vi.waitFor(() => expect(grid()).toEqual({ panes: 16, columns: 4, rows: 4 }));
+  server.agent({ rows: 3, panes: ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const).map(stagePane) });
+  await vi.waitFor(() => expect(grid()).toEqual({ panes: 10, columns: 4, rows: 3 }));
   server.agent({ layout: "split", rows: 1, panes: ([1, 2, 3] as const).map(stagePane) });
   await page.viewport(1280, 900);
   await vi.waitFor(() => expect(grid()).toEqual({ panes: 2, columns: 2, rows: 1 }));
@@ -774,6 +804,169 @@ it("shows an agent's Stage panes in a grid, folding the overflow into tabs on a 
   await expect
     .element(page.getByRole("button", { name: "Stage page 3", exact: true }))
     .toBeVisible();
+});
+
+it("shares Stage drags, double-click equalization and projector font measurements", async () => {
+  using _style = installAppStyles();
+  const thread = threadWithHistory("thread-stage-ratios", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using server = serveStage({
+    threadId: thread.id,
+    activePane: 1,
+    panes: ([1, 2, 3, 4] as const).map(stagePane),
+  });
+  await using _viewport = restoredViewport();
+  await page.viewport(1800, 1000);
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect
+    .element(app.getByRole("button", { name: "Stage page 1", exact: true }))
+    .toBeVisible();
+  server.agent({
+    layout: "stage",
+    rows: 2,
+    scale: 2,
+    columnRatios: [0.6, 0.4],
+    rowRatios: [0.7, 0.3],
+  });
+  const grid = document.querySelector<HTMLElement>("[data-stage-pane-split]")!;
+  const divider = (orientation: string) =>
+    grid.querySelector<HTMLElement>(`[role="separator"][aria-orientation="${orientation}"]`)!;
+  await vi.waitFor(() => expect(divider("horizontal")?.getAttribute("aria-valuenow")).toBe("70"));
+  expect(getComputedStyle(grid).getPropertyValue("--diffs-font-size")).toBe("26px");
+  await vi.waitFor(() =>
+    expect(server.viewports.at(-1)).toMatchObject({
+      codeFontPx: 26,
+      columnRatios: [0.6, 0.4],
+      rowRatios: [0.7, 0.3],
+    }),
+  );
+  const first = grid.querySelector<HTMLElement>("section")!;
+  expect(first.clientWidth / grid.clientWidth).toBeCloseTo(0.6, 2);
+  const handle = divider("vertical");
+  using _capture = vi.spyOn(handle, "setPointerCapture").mockImplementation(() => {});
+  const key = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id));
+  let writes = 0;
+  using _watch = {
+    [Symbol.dispose]: useRightPanelStore.subscribe((next, prev) => {
+      if (next.byThreadKey[key]?.stage?.columnRatios !== prev.byThreadKey[key]?.stage?.columnRatios)
+        writes++;
+    }),
+  };
+  const drag = () => {
+    handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: 500 }));
+    for (let i = 1; i <= 60; i++)
+      handle.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: 500 + (i * grid.clientWidth) / 600,
+        }),
+      );
+  };
+  const release = () => {
+    handle.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    handle.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true }));
+  };
+  await act(drag);
+  expect(first.clientWidth / grid.clientWidth).toBeCloseTo(0.7, 2);
+  expect(writes).toBe(0);
+  await act(release);
+  expect(writes).toBe(1);
+  await vi.waitFor(() => expect(server.current().columnRatios?.[0]).toBeCloseTo(0.7, 2));
+  for (const axis of ["horizontal", "vertical"]) {
+    await act(() => divider(axis).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    await vi.waitFor(() =>
+      expect(server.current()).toMatchObject({ columnRatios: [0.5, 0.5], rowRatios: [0.5, 0.5] }),
+    );
+    await act(() =>
+      divider("horizontal").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+      ),
+    );
+    await vi.waitFor(() => expect(server.current().rowRatios?.[0]).toBeCloseTo(0.54));
+  }
+  await act(() =>
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+  );
+  await vi.waitFor(() => expect(server.current().rowRatios).toEqual([0.5, 0.5]));
+  await act(drag);
+  server.agent({ rows: 1, columnRatios: [0.2, 0.2, 0.2, 0.4] });
+  await vi.waitFor(() => expect(handle.getAttribute("aria-valuenow")).toBe("20"));
+  await act(release);
+  expect(handle.getAttribute("aria-valuenow")).toBe("20");
+  await page.viewport(1100, 900);
+  await vi.waitFor(() => expect(handle.getAttribute("aria-valuenow")).toBe("50"));
+  await act(drag);
+  await act(release);
+  expect(handle.getAttribute("aria-valuenow")).toBe("60");
+  await page.viewport(1800, 1000);
+  await vi.waitFor(() => expect(handle.getAttribute("aria-valuenow")).toBe("20"));
+  expect(server.current().columnRatios).toEqual([0.2, 0.2, 0.2, 0.4]);
+});
+
+it.each(["reveal then scale", "scale then reveal"])("Stage keeps line 700 (%s)", async (order) => {
+  using _style = installAppStyles();
+  const thread = threadWithHistory("stage-file-typography", 1);
+  using _environment = installFakeEnvironment([thread]);
+  const contents = Array.from({ length: 900 }, (_, i) => `row ${i + 1}`).join("\n");
+  using _file = answerRpc(WS_METHODS.projectsReadFile, () =>
+    Effect.succeed({
+      relativePath: "wall.txt",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    }),
+  );
+  const file = (line: number): StageSnapshot["panes"][number] => ({
+    paneIndex: 1,
+    activeItemId: "file:wall.txt",
+    items: [
+      {
+        kind: "file",
+        path: "wall.txt",
+        id: "file:wall.txt",
+        reveal: { line, alignment: "top", requestId: line },
+      },
+    ],
+  });
+  using server = serveStage({ threadId: thread.id, activePane: 1, panes: [file(10)] });
+  await using _viewport = restoredViewport();
+  await page.viewport(1600, 900);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const row = (line: number) =>
+    document
+      .querySelector(".file-preview-virtualizer diffs-container")
+      ?.shadowRoot?.querySelector<HTMLElement>(`[data-line="${line}"]`);
+  const expectLine = (line: number, fontSize: string) =>
+    vi.waitFor(
+      () => {
+        expect(server.viewports.at(-1)?.panes[0]?.visibleLines?.startLine).toBe(line);
+        const scroller = document.querySelector(".file-preview-virtualizer")!;
+        const target = row(line)!;
+        expect(
+          Math.abs(target.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+        ).toBeLessThan(2);
+        expect(getComputedStyle(target).fontSize).toBe(fontSize);
+      },
+      { timeout: 5000 },
+    );
+  await expectLine(10, "13px");
+  const normal = server.viewports.at(-1)!.panes[0]!;
+  expect(normal.codeWidthPx).toBeLessThan(normal.widthPx);
+  if (order === "reveal then scale") {
+    server.agent({ panes: [file(700)] });
+    await expectLine(700, "13px");
+    server.agent({ scale: 2 });
+  } else {
+    server.agent({ scale: 2 });
+    server.agent({ panes: [file(700)] });
+  }
+  await vi.waitFor(() => expect(server.viewports.at(-1)?.codeFontPx).toBe(26));
+  await expectLine(700, "26px");
+  const scaled = server.viewports.at(-1)!.panes[0]!;
+  expect(scaled.codeWidthPx).toBeLessThan(normal.codeWidthPx!);
+  await _app.getByRole("button", { name: "Show file explorer" }).click();
+  await vi.waitFor(() => expect(server.viewports.at(-1)?.panes[0]?.fileTreeVisible).toBe(true));
+  expect(server.viewports.at(-1)?.panes[0]?.codeWidthPx).toBeLessThan(scaled.codeWidthPx! - 100);
 });
 
 it("sizes the chat beside a Stage by its share, and hides and shows it with one button", async () => {
@@ -843,11 +1036,86 @@ it("sizes the chat beside a Stage by its share, and hides and shows it with one 
   );
 });
 
+it("applies a first-snapshot sidebar resize once and filters both threads and search results", async () => {
+  using _style = installAppStyles();
+  const thread = {
+    ...threadWithHistory("stage-group-one", 1),
+    group: { id: "team", name: "Team" },
+  };
+  const other = threadWithHistory("stage-group-two", 1);
+  using _environment = installFakeEnvironment([thread, other], {
+    settings: { threadGroupsEnabled: true },
+  });
+  using server = serveStage({ threadId: thread.id, activePane: 1, panes: [] });
+  using _storage = { [Symbol.dispose]: () => localStorage.removeItem("chat_thread_sidebar_width") };
+  localStorage.setItem("chat_thread_sidebar_width", "256");
+  await using _viewport = restoredViewport();
+  await page.viewport(1500, 900);
+  server.askSidebar({
+    widthScale: 0.5,
+    visible: true,
+    filterQuery: "stage-group",
+    groupId: "team",
+  });
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const query = app.getByRole("combobox", { name: "Search threads" });
+  await expect.element(query).toHaveValue("stage-group");
+  const results = app.getByRole("listbox", { name: "Thread search results" });
+  await expect.element(results.getByRole("option")).toHaveLength(1);
+  await vi.waitFor(() =>
+    expect(server.sidebarReport()).toMatchObject({
+      widthPx: 208,
+      widthRatio: 208 / 1500,
+      clamped: true,
+      filterQuery: "stage-group",
+      groupId: "team",
+      threadGroupsEnabled: true,
+    }),
+  );
+  expect(localStorage.getItem("chat_thread_sidebar_width")).toBe("208");
+  server.askSidebar({ filterQuery: null, widthRatio: 0.2 });
+  await expect.element(query).toHaveValue("");
+  await vi.waitFor(() =>
+    expect(server.sidebarReport()).toMatchObject({
+      widthPx: 300,
+      widthRatio: 0.2,
+      clamped: false,
+      filterQuery: null,
+      groupId: "team",
+    }),
+  );
+  const rail = document.querySelector<HTMLElement>('[data-slot="sidebar-rail"]')!;
+  using _capture = vi.spyOn(rail, "setPointerCapture").mockImplementation(() => {});
+  await act(() => {
+    const pointer = { pointerId: 1, bubbles: true };
+    rail.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, clientX: 300 }));
+    rail.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: 290.66667 }));
+  });
+  await vi.waitFor(() =>
+    expect(server.sidebarReport()).toMatchObject({ widthPx: 291, widthRatio: 291 / 1500 }),
+  );
+  expect(localStorage.getItem("chat_thread_sidebar_width")).toBe("291");
+  const otherRow = () =>
+    document.querySelector(
+      `[data-sidebar-row="${scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, other.id))}"]`,
+    );
+  expect(otherRow()).toBeNull();
+  await app.router.navigate({ to: "/" });
+  await expect.element(app.getByRole("button", { name: /Clear filter/ })).toBeVisible();
+  await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${thread.id}` });
+  await expect.element(app.getByText("Answer 0 for stage-group-one.")).toBeVisible();
+  expect(otherRow()).toBeNull();
+  server.askSidebar({ groupId: null });
+  await vi.waitFor(() => expect(otherRow()).not.toBeNull());
+  await vi.waitFor(() => expect(server.sidebarReport()?.groupId).toBeNull());
+});
+
 it("lets a Stage hide the sidebar, and never undoes what the user did with it since", async () => {
   const thread = threadWithHistory("thread-stage-sidebar", 1);
   const other = threadWithHistory("thread-stage-sidebar-other", 1);
   using _environment = installFakeEnvironment([thread, other]);
   using server = serveStage({ threadId: thread.id, activePane: 1, panes: [stagePane(1)] });
+  server.askSidebar(false, 6000);
   using _sidebar = {
     [Symbol.dispose]: () => localStorage.removeItem("chat_thread_sidebar_open"),
   };
@@ -863,9 +1131,10 @@ it("lets a Stage hide the sidebar, and never undoes what the user did with it si
     act(() => document.querySelector<HTMLElement>("[data-sidebar-control] button")!.click());
   expect(sidebar()).toBe("expanded");
 
-  server.askSidebar(false);
+  server.askSidebar({ visible: false, groupId: "disabled" });
   await vi.waitFor(() => expect(sidebar()).toBe("collapsed"));
   await vi.waitFor(() => expect(server.sidebar()).toBe(false));
+  expect(server.sidebarReport()).toMatchObject({ threadGroupsEnabled: false, groupId: null });
 
   await toggleSidebar();
   await vi.waitFor(() => expect(server.sidebar()).toBe(true));

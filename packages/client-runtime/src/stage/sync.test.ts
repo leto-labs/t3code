@@ -56,10 +56,16 @@ it("keeps the agent's layout and sends a pending line selection against the new 
   const channel = createStageSyncManager(thread, sync, async () => stage);
   try {
     channel.receive(thread, stage);
-    channel.update({ layout: "chat" });
+    channel.update({ layout: "chat", rowRatios: [0.55, 0.45], columnRatios: [0.6, 0.4] });
     const selection = { path: "readme.md", startLine: 3, endLine: 5 };
     channel.update({ selection });
-    const agent = { ...stage, revision: 9, layout: "stage" } as const;
+    const agent = {
+      ...stage,
+      revision: 9,
+      layout: "stage",
+      columnRatios: [0.4, 0.6],
+      scale: 2,
+    } as const;
     channel.receive(thread, agent);
     await vi.runOnlyPendingTimersAsync();
     expect(sync).toHaveBeenCalledExactlyOnceWith({ ...thread, selection, baseRevision: 9 });
@@ -129,8 +135,10 @@ it("keeps a file opened before the server confirms that a stacked Stage was clos
     .mockReturnValueOnce(new Promise(() => {}));
   const channel = createStageSyncManager(thread, sync, async () => stage);
   try {
-    channel.receive(thread, { ...stage, rows: 2 });
+    channel.receive(thread, { ...stage, rows: 2, columnRatios: [1], rowRatios: [0.6, 0.4] });
     channel.update(settleStagePanes(channel.getSnapshot()!, [], 1));
+    expect(channel.getSnapshot()?.columnRatios).toBeUndefined();
+    expect(channel.getSnapshot()?.rowRatios).toBeUndefined();
     await vi.runOnlyPendingTimersAsync();
     const reopened = settleStagePanes({ ...stage, layout: "split" }, stage.panes, 1);
     channel.update(reopened);
@@ -186,6 +194,7 @@ it("reports a viewport once it is still, and not again until it differs or the s
       return send.mock.calls.length;
     };
     expect(await sentAfter({ revision: 8, chatWidthPct: 35 })).toBe(2);
+
     const selection = { path: "readme.md", startLine: 3, endLine: 5 };
     expect(await sentAfter({ revision: 9, chatWidthPct: 35, selection })).toBe(2);
     expect(await sentAfter({ revision: 10, chatWidthPct: 40 })).toBe(3);
@@ -194,11 +203,21 @@ it("reports a viewport once it is still, and not again until it differs or the s
     expect(await sentAfter({ revision: 12, chatWidthPct: 40 })).toBe(4);
     expect(await sentAfter({ revision: 0 })).toBe(5);
 
+    expect(await sentAfter({ revision: 1, scale: 2 })).toBe(6);
+    expect(await sentAfter({ revision: 2, scale: 2, columnRatios: [0.4, 0.6] })).toBe(7);
+    expect(
+      await sentAfter({
+        revision: 3,
+        scale: 2,
+        columnRatios: [0.4, 0.6],
+        sidebarControls: { revision: 3, widthScale: 0.5 },
+      }),
+    ).toBe(8);
     stop();
     line = 40;
     reporter.changed();
     await vi.advanceTimersByTimeAsync(500);
-    expect(send).toHaveBeenCalledTimes(5);
+    expect(send).toHaveBeenCalledTimes(8);
   } finally {
     vi.useRealTimers();
   }

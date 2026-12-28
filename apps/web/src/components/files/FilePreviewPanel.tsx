@@ -37,6 +37,7 @@ import {
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import {
+  DEFAULT_VIRTUAL_FILE_METRICS,
   uniformLineEndings,
   VirtualizedFile,
   type File as FileInstance,
@@ -51,6 +52,7 @@ import {
   type EditorOptions,
 } from "@pierre/diffs/edit";
 import { EditProvider, File, Virtualizer } from "@pierre/diffs/react";
+import { StageCodeLineHeight } from "../diffs/stageCodeMetrics";
 import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
 import { useEditableAfterHighlight } from "./useEditableAfterHighlight";
 import { useFilesystemReadAccess } from "~/state/filesystem";
@@ -67,6 +69,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -1051,6 +1054,7 @@ function useFileLineReveal(
           });
           return;
         }
+        instance.cancelScroll();
         scrollContainer.scrollTop = targetTop;
         state.revealedScrollTop = scrollContainer.scrollTop;
         guardScrollTarget(line);
@@ -1440,8 +1444,27 @@ function EditableFileSurface({
     }
   };
 
+  const lineHeight = useContext(StageCodeLineHeight);
+  const viewer = useRef<Pick<
+    VirtualizedFile,
+    "setMetrics" | "rerender" | "getNumericScrollAnchor" | "scrollToLine"
+  > | null>(null);
+  const lastHeight = useRef(lineHeight);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Pierre reads the metrics prop only on mount. Update in place to preserve the editor.
+  useLayoutEffect(() => {
+    if (lastHeight.current === lineHeight) return;
+    lastHeight.current = lineHeight;
+    const file = viewer.current;
+    if (!file) return;
+    // Disable native overflow anchoring below so the new CSS metrics cannot move this line first.
+    const anchor = scrollContainer && file.getNumericScrollAnchor(scrollContainer.scrollTop);
+    file.setMetrics({ lineHeight });
+    file.rerender();
+    if (anchor) file.scrollToLine(anchor.lineNumber, "start", () => {});
+  }, [lineHeight, scrollContainer]);
   const noteLongLines = useLongLineNotes();
   const handlePostRender: FilePostRender = (fileContainer, instance, phase) => {
+    viewer.current = phase !== "unmount" && instance instanceof VirtualizedFile ? instance : null;
     noteLongLines(fileContainer);
     onPostRender(fileContainer, instance, phase);
     onEditablePostRender(instance.file, phase);
@@ -1463,13 +1486,14 @@ function EditableFileSurface({
     <EditProvider createEditor={createFileEditor}>
       <div ref={setSurfaceElement} className="flex min-h-0 flex-1">
         <Virtualizer
-          className="file-preview-virtualizer min-h-0 flex-1 overflow-auto"
+          className="file-preview-virtualizer min-h-0 flex-1 overflow-auto [overflow-anchor:none]"
           config={{
             overscrollSize: 600,
             intersectionObserverMargin: 1200,
           }}
         >
           <File<FileCommentAnnotationGroup>
+            metrics={{ ...DEFAULT_VIRTUAL_FILE_METRICS, lineHeight }}
             file={externalFile}
             edit={editable}
             editorOptions={editorOptions}

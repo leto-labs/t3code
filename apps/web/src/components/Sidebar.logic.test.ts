@@ -52,6 +52,21 @@ import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "../
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures";
 import { resolveSidebarRouteReveal } from "./sidebar/routeReveal";
 
+import {
+  clampThreadSidebarWidth,
+  resolveThreadSidebarMinimumWidth,
+  resolveThreadSidebarMaximumWidth,
+} from "./threadSidebarWidth";
+
+it("reserves space for the main content and respects the sidebar brand and font minimum", () => {
+  const minimum = resolveThreadSidebarMinimumWidth(0, 16);
+  const maximum = resolveThreadSidebarMaximumWidth(1200, minimum);
+  expect(clampThreadSidebarWidth(256 * 0.5, minimum, maximum)).toBe(208);
+  expect(clampThreadSidebarWidth(1200 * 0.9, minimum, maximum)).toBe(560);
+  expect(resolveThreadSidebarMinimumWidth(210, 18)).toBe(234);
+  expect(resolveThreadSidebarMinimumWidth(250, 16)).toBe(250);
+});
+
 const localEnvironmentId = EnvironmentId.make("environment-local");
 
 describe("deleteSelectedThreadEntries", () => {

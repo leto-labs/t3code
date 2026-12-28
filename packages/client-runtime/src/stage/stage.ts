@@ -1,6 +1,9 @@
 import {
+  STAGE_CHAT_WIDTH_PCT,
   STAGE_MAX_PANE_ITEMS,
   STAGE_MAX_PANES,
+  STAGE_MAX_ROWS,
+  stageTracks,
   type StageFileItem,
   type StageItem,
   type StageLineRange,
@@ -13,7 +16,18 @@ import {
 import { sameData } from "../state/sameData.ts";
 
 export type StageChange = Partial<
-  Pick<StageSnapshot, "layout" | "activePane" | "panes" | "selection" | "chatWidthPct" | "rows">
+  Pick<
+    StageSnapshot,
+    | "layout"
+    | "activePane"
+    | "panes"
+    | "selection"
+    | "chatWidthPct"
+    | "rows"
+    | "scale"
+    | "columnRatios"
+    | "rowRatios"
+  >
 >;
 
 export function matchesStageArrangement(snapshot: StageSnapshot, change: StageChange): boolean {
@@ -23,7 +37,23 @@ export function matchesStageArrangement(snapshot: StageSnapshot, change: StageCh
     (change.chatWidthPct === undefined ||
       (snapshot.chatWidthPct ?? null) === change.chatWidthPct) &&
     (change.rows === undefined || (snapshot.rows ?? 1) === change.rows) &&
+    (change.scale === undefined || (snapshot.scale ?? 1) === change.scale) &&
+    (change.columnRatios === undefined || sameData(snapshot.columnRatios, change.columnRatios)) &&
+    (change.rowRatios === undefined || sameData(snapshot.rowRatios, change.rowRatios)) &&
     (change.panes === undefined || sameData(snapshot.panes, change.panes))
+  );
+}
+
+export function sameStageArrangement(previous: StageSnapshot, next: StageSnapshot): boolean {
+  return (
+    matchesStageArrangement(previous, {
+      ...next,
+      rows: next.rows ?? 1,
+      chatWidthPct: next.chatWidthPct ?? null,
+      scale: next.scale ?? 1,
+    }) &&
+    (next.columnRatios !== undefined || previous.columnRatios === undefined) &&
+    (next.rowRatios !== undefined || previous.rowRatios === undefined)
   );
 }
 
@@ -50,15 +80,28 @@ export function resolveStageGrid(
 ): { readonly visible: number; readonly columns: number; readonly rows: StageRows } {
   const shownRows = maxColumns === 1 || panes.length < 2 ? 1 : (rows ?? 1);
   const visible = Math.min(panes.length, maxColumns * shownRows);
-  return { visible, columns: Math.max(1, Math.ceil(visible / shownRows)), rows: shownRows };
+  return { visible, ...stageTracks(visible, shownRows) };
 }
 
-/** The chat's share while two or more panes sit beside it and nobody has chosen one. */
-const SPLIT_CHAT_WIDTH_PCT = 35;
+/** Fill the longer rows first. Each row’s last cell spans any unused columns. */
+export function stageGridCells(count: number, rows: number) {
+  const lengths = Array.from(
+    { length: rows },
+    (_, row) => Math.floor(count / rows) + Number(row < count % rows),
+  );
+  return {
+    cells: lengths.flatMap((length, row) =>
+      Array.from({ length }, (_, column) => ({ row, column, last: column === length - 1 })),
+    ),
+    lengths,
+  };
+}
 
 /** The chat's share of a split Stage, or null to keep the width the panel has on its own. */
 export function resolveStageChatWidthPct(stage: StageSnapshot): number | null {
-  return stage.chatWidthPct ?? (stage.panes.length >= 2 ? SPLIT_CHAT_WIDTH_PCT : null);
+  return (
+    stage.chatWidthPct ?? (stage.panes.length >= 2 ? STAGE_CHAT_WIDTH_PCT.multiplePanes : null)
+  );
 }
 
 export function stageFileRanges({
@@ -109,13 +152,15 @@ export function settleStagePanes(
   return {
     layout: open.length === 0 ? "chat" : stage.layout,
     // As on the server, whose answer would otherwise drop what is opened before it arrives.
-    ...(open.length === 0 ? { rows: 1 as const } : {}),
+    ...(open.length === 0
+      ? { rows: 1 as const, columnRatios: undefined, rowRatios: undefined }
+      : {}),
     activePane: (position + 1) as StagePaneIndex,
     panes: open.map((pane, index) => ({ ...pane, paneIndex: (index + 1) as StagePaneIndex })),
   };
 }
 
-/** Moves a tab into a pane of its own, in a second row once the first has no room for it. */
+/** Moves a tab into a pane of its own, adding a row when necessary. */
 export function splitStageItem(
   stage: StageSnapshot,
   itemId: string,
@@ -128,7 +173,10 @@ export function splitStageItem(
   const paneIndex = (stage.panes.length + 1) as StagePaneIndex;
   return {
     activePane: paneIndex,
-    ...(paneIndex > maxColumns ? { rows: 2 as const } : {}),
+    rows: Math.min(
+      STAGE_MAX_ROWS,
+      Math.max(stage.rows ?? 1, Math.ceil(paneIndex / maxColumns)),
+    ) as StageRows,
     panes: [
       ...stage.panes.map((pane) =>
         pane === source

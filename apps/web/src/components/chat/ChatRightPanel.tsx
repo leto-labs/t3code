@@ -4,10 +4,17 @@ import {
   resolveStageChatWidthPct,
   resolveStageGrid,
 } from "@t3tools/client-runtime/stage";
-import { STAGE_MAX_COLUMNS, type StageSnapshot } from "@t3tools/contracts/stage";
+import {
+  STAGE_MAX_ROWS,
+  STAGE_MAX_COLUMNS,
+  stageRatios,
+  stageTracks,
+  type StageSnapshot,
+} from "@t3tools/contracts/stage";
 import { Columns2, Columns3, Rows2 } from "lucide-react";
 import { useGT } from "gt-react";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import {
   arrangeStage,
@@ -114,6 +121,18 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
   );
   const grid = stage ? resolveStageGrid(stage, sheet ? 1 : maxColumns) : undefined;
   const columns = grid?.columns ?? 1;
+  const [localRatios, setLocalRatios] = useState<{
+    stage: StageSnapshot;
+    columnRatios: readonly number[];
+    rowRatios: readonly number[];
+  } | null>(null);
+  const shared = stageTracks(stage?.panes.length ?? 0, stage?.rows);
+  const shareRatios = canEdit && columns === shared.columns && grid?.rows === shared.rows;
+  const ratios = !shareRatios && localRatios?.stage === stage ? localRatios : stage;
+  const columnRatios = stageRatios(columns, ratios?.columnRatios);
+  const rowRatios = stageRatios(grid?.rows ?? 1, ratios?.rowRatios);
+  const baseFont = useClientSettings((settings) => settings.fontSizeCode);
+  const codeFontPx = stage?.panes.length ? Math.min(40, baseFont * (stage.scale ?? 1)) : undefined;
   const visiblePanes = stage && grid ? rightPanelStagePanes(stage, grid.visible) : [];
   const secondary = visiblePanes.slice(1);
   const compact = secondary.length > 0;
@@ -134,7 +153,11 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     row.addEventListener("load", noteChange, true);
     const unfollow = open
       ? followStageViewport(threadRef, () =>
-          measureStageViewport(row, sheet ? null : workspaceLayoutElement),
+          measureStageViewport(row, sheet ? null : workspaceLayoutElement, {
+            columnRatios,
+            rowRatios,
+            codeFontPx,
+          }),
         )
       : undefined;
     return () => {
@@ -147,7 +170,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     canEdit &&
     stage &&
     maxColumns > 1 &&
-    stage.panes.length < 2 * maxColumns &&
+    stage.panes.length < STAGE_MAX_ROWS * maxColumns &&
     (pane?.items.length ?? 0) > 1 &&
     id &&
     pane?.items.some((item) => item.id === id) ? (
@@ -161,19 +184,18 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
         <Columns2 />
       </Button>
     ) : null;
-  /** More panes than fit in one row are always in two. */
   const rowsControl =
     canEdit && stage && grid && !sheet && compact && stage.panes.length <= STAGE_MAX_COLUMNS ? (
       <Button
         size="icon-xs"
         variant="ghost-muted"
         aria-label={
-          grid.rows === 2 ? gt`Put Stage panes in one row` : gt`Put Stage panes in two rows`
+          grid.rows > 1 ? gt`Put Stage panes in one row` : gt`Put Stage panes in two rows`
         }
-        onClick={() => arrangeStage(threadRef, { rows: grid.rows === 2 ? 1 : 2 })}
+        onClick={() => arrangeStage(threadRef, { rows: grid.rows > 1 ? 1 : 2 })}
         className="shrink-0 [-webkit-app-region:no-drag]"
       >
-        {grid.rows === 2 ? <Columns3 /> : <Rows2 />}
+        {grid.rows > 1 ? <Columns3 /> : <Rows2 />}
       </Button>
     ) : null;
   const sharedTabs = {
@@ -211,7 +233,19 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
       lastStagePane={columns === 1}
       renderPanes={(contents) => (
         <StagePaneSplit
-          columns={columns}
+          layoutKey={`${stage?.threadId}:${stage?.revision}:${shared.columns}:${shared.rows}`}
+          columnRatios={columnRatios}
+          rowRatios={rowRatios}
+          codeFontPx={codeFontPx}
+          onChange={(change) => {
+            if (shareRatios) arrangeStage(threadRef, change);
+            else if (stage)
+              setLocalRatios({
+                stage,
+                columnRatios: change.columnRatios ?? columnRatios,
+                rowRatios: change.rowRatios ?? rowRatios,
+              });
+          }}
           attachRow={attachRow}
           onPaneResize={() => noteStageViewChange(threadRef)}
           panes={[

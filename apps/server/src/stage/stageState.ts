@@ -1,5 +1,8 @@
 import {
   STAGE_MAX_COLUMNS,
+  STAGE_SCALE,
+  stageRatios,
+  stageTracks,
   STAGE_MAX_PANE_ITEMS,
   STAGE_MAX_PANES,
   type StageItem,
@@ -14,7 +17,17 @@ import {
 
 export type StageState = Pick<
   StageSnapshot,
-  "layout" | "activePane" | "panes" | "selection" | "chatWidthPct" | "rows" | "sidebarRequest"
+  | "layout"
+  | "activePane"
+  | "panes"
+  | "selection"
+  | "chatWidthPct"
+  | "rows"
+  | "sidebarRequest"
+  | "sidebarControls"
+  | "scale"
+  | "rowRatios"
+  | "columnRatios"
 >;
 
 export const EMPTY_STAGE: StageState = {
@@ -24,6 +37,7 @@ export const EMPTY_STAGE: StageState = {
   selection: null,
   chatWidthPct: null,
   rows: 1,
+  scale: 1,
 };
 
 interface DraftPane {
@@ -82,8 +96,15 @@ const settle = (
     selection:
       state.selection !== null && isFileOpen(panes, state.selection.path) ? state.selection : null,
     chatWidthPct: state.chatWidthPct,
-    rows: panes.length > STAGE_MAX_COLUMNS ? 2 : panes.length === 0 ? 1 : state.rows,
+    rows:
+      panes.length === 0
+        ? 1
+        : (Math.max(state.rows ?? 1, Math.ceil(panes.length / STAGE_MAX_COLUMNS)) as StageRows),
+    scale: state.scale,
+    columnRatios: state.columnRatios,
+    rowRatios: state.rowRatios,
     sidebarRequest: state.sidebarRequest,
+    sidebarControls: state.sidebarControls,
   };
 };
 
@@ -155,14 +176,41 @@ export interface StageArrangement {
   readonly itemId?: string | undefined;
   readonly swapPanes?: readonly [StagePaneIndex, StagePaneIndex] | undefined;
   readonly chatWidthPct?: number | undefined;
+  readonly columnRatios?: readonly number[] | undefined;
+  readonly rowRatios?: readonly number[] | undefined;
+  readonly scale?: number | undefined;
+  readonly equalize?: boolean | undefined;
   readonly rows?: StageRows | undefined;
 }
 
-/** Focus stays on what was focused when panes swap. Focusing something shows a hidden Stage. */
-export const arrange = (
+function sizing(
   state: StageState,
-  { layout, activePane, itemId, swapPanes, chatWidthPct, rows }: StageArrangement,
-): StageState => {
+  change: Pick<StageArrangement, "rows" | "equalize" | "scale" | "columnRatios" | "rowRatios">,
+) {
+  const tracks = stageTracks(state.panes.length, change.rows ?? state.rows);
+  const ratios = (
+    count: number,
+    next: readonly number[] | undefined,
+    previous: readonly number[] | undefined,
+  ) =>
+    change.equalize
+      ? stageRatios(count)
+      : next?.length === count
+        ? stageRatios(count, next)
+        : previous;
+  return {
+    columnRatios: ratios(tracks.columns, change.columnRatios, state.columnRatios),
+    rowRatios: ratios(tracks.rows, change.rowRatios, state.rowRatios),
+    scale:
+      change.scale === undefined
+        ? state.scale
+        : Math.max(STAGE_SCALE.min, Math.min(STAGE_SCALE.max, change.scale)),
+  };
+}
+
+/** Focus stays on what was focused when panes swap. Focusing something shows a hidden Stage. */
+export const arrange = (state: StageState, change: StageArrangement): StageState => {
+  const { layout, activePane, itemId, swapPanes, chatWidthPct, rows } = change;
   const drafts = draftsOf(state.panes);
   let focused = drafts[state.activePane - 1];
   if (swapPanes !== undefined) {
@@ -182,6 +230,7 @@ export const arrange = (
   return settle(
     {
       ...state,
+      ...sizing(state, change),
       layout: layout ?? (focuses && state.layout === "chat" ? "split" : state.layout),
       chatWidthPct: chatWidthPct ?? state.chatWidthPct,
       rows: rows ?? state.rows,
@@ -192,10 +241,19 @@ export const arrange = (
 };
 
 /** What is beside the Stage outlives what was open on it. */
-export const closeAll = ({ chatWidthPct, sidebarRequest }: StageState): StageState => ({
-  ...EMPTY_STAGE,
+export const closeAll = ({
   chatWidthPct,
   sidebarRequest,
+  sidebarControls,
+  scale,
+}: StageState): StageState => ({
+  ...EMPTY_STAGE,
+  columnRatios: undefined,
+  rowRatios: undefined,
+  scale,
+  chatWidthPct,
+  sidebarRequest,
+  sidebarControls,
 });
 
 const afterClosing = (state: StageState): StageState =>
@@ -220,7 +278,7 @@ export const closePath = (state: StageState, path: string): StageState => {
 
 type StageClientChange = Omit<
   StageSyncInput,
-  "threadId" | "baseRevision" | "viewport" | "sidebarVisible"
+  "threadId" | "baseRevision" | "viewport" | "sidebarVisible" | "sidebar"
 >;
 
 /**
@@ -268,6 +326,7 @@ const withClientPanes = (state: StageState, input: StageClientChange): StageStat
   const next = settle(
     {
       ...state,
+      ...sizing({ ...state, panes }, input),
       layout: input.layout ?? state.layout,
       chatWidthPct: input.chatWidthPct === undefined ? state.chatWidthPct : input.chatWidthPct,
       rows: input.rows ?? state.rows,
@@ -275,7 +334,7 @@ const withClientPanes = (state: StageState, input: StageClientChange): StageStat
     drafts,
     focused,
   );
-  return input.layout === undefined ? afterClosing(next) : next;
+  return input.layout === undefined || state.panes.length > 0 ? afterClosing(next) : next;
 };
 
 const CONTEXT_TABS = 5;

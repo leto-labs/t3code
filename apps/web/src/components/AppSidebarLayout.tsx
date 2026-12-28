@@ -1,3 +1,4 @@
+import type { StageSidebarRequest } from "@t3tools/contracts/stage";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
@@ -19,7 +20,11 @@ import {
   undoLatestThreadAction,
 } from "../hooks/showThreadUndoNotice";
 import { useThreadRouteRef } from "../hooks/useThreadRouteTarget";
-import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
+import {
+  getLocalStorageItem,
+  removeLocalStorageItem,
+  setLocalStorageItem,
+} from "../hooks/useLocalStorage";
 import {
   isRichTextBoldShortcut,
   isSidebarToggleShortcut,
@@ -34,8 +39,9 @@ import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "..
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { cn, isMacPlatform } from "../lib/utils";
 import { readPagePanelRef } from "../state/pagePanel";
-import { createStageSidebar } from "../state/stage";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { useStableCallback } from "../hooks/useStableCallback";
+import { createStageSidebar, type StageSidebar } from "../state/stage";
+import { primaryServerKeybindingsAtom, environmentServerConfigsAtom } from "../state/server";
 import { useClientSettings, useEnvironmentIdentificationMode } from "../hooks/useSettings";
 import {
   PanelAnimationSuppressionProvider,
@@ -429,18 +435,53 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
 }
 
 /** Keeps the thread list and the open thread's Stage in step. A phone's sheet stays the user's. */
-function StageSidebarSync() {
+function StageSidebarSync({
+  sidebar,
+  widthPx,
+  viewportWidth,
+  clamped,
+  resize,
+}: {
+  sidebar: StageSidebar;
+  widthPx: number;
+  viewportWidth: number;
+  clamped: boolean;
+  resize: (width: number) => void;
+}) {
   const { isMobile, setOpen } = useSidebar();
   const visible = useSidebarVisibility();
-  const [sidebar] = useState(() => createStageSidebar(setOpen));
+
   const { environmentId, threadId } = useThreadRouteRef() ?? {};
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server, for the agent, what the window shows
-  useEffect(() => sidebar.changed(visible), [sidebar, visible]);
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  const threadGroupsEnabled = environmentId
+    ? configs.get(environmentId)?.settings.threadGroupsEnabled
+    : undefined;
+  const apply = useStableCallback((request: StageSidebarRequest) => {
+    if (request.visible !== undefined) setOpen(request.visible);
+    if (request.widthRatio !== undefined) resize(Math.round(viewportWidth * request.widthRatio));
+    else if (request.widthScale !== undefined) resize(Math.round(widthPx * request.widthScale));
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server what the window shows
+  useEffect(
+    () =>
+      sidebar.changed(
+        visible,
+        isMobile
+          ? undefined
+          : {
+              widthPx: Math.round(widthPx),
+              widthRatio: Math.round(widthPx) / viewportWidth,
+              clamped,
+              threadGroupsEnabled,
+            },
+      ),
+    [sidebar, visible, widthPx, viewportWidth, clamped, threadGroupsEnabled, isMobile],
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the open thread's Stage subscription
   useEffect(() => {
     if (!environmentId || !threadId) return;
-    return sidebar.follow({ environmentId, threadId }, !isMobile);
-  }, [sidebar, isMobile, environmentId, threadId]);
+    return sidebar.follow({ environmentId, threadId }, isMobile ? undefined : apply);
+  }, [sidebar, isMobile, environmentId, threadId, apply]);
   return null;
 }
 
@@ -468,14 +509,32 @@ export function AppSidebarLayout({
   );
   const routePanelAnimationsActive = panelAnimationsActive && !panelAnimationsSuppressed;
   const isMacosDesktop = macosDesktopBridge() !== null;
+  const [stageSidebar] = useState(createStageSidebar);
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
+  const [requestClamped, setRequestClamped] = useState(false);
   // A clamped drag may not change width, so viewport changes need a separate subscription.
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
   const [brandWidth, setBrandWidth] = useState(0);
   const interfaceFontSize = useClientSettings((settings) => settings.fontSizeInterface);
   const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(brandWidth, interfaceFontSize);
   const sidebarMaximumWidth = resolveThreadSidebarMaximumWidth(viewportWidth, sidebarMinimumWidth);
+  const effectiveWidth = clampThreadSidebarWidth(
+    sidebarWidth,
+    sidebarMinimumWidth,
+    sidebarMaximumWidth,
+  );
+  const resizeSidebar = (requested: number) => {
+    const width = clampThreadSidebarWidth(requested, sidebarMinimumWidth, sidebarMaximumWidth);
+    setRequestClamped(width !== requested);
+    setSidebarWidth(width);
+    try {
+      setLocalStorageItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, width, Schema.Finite);
+    } catch (error) {
+      console.error("Could not save thread sidebar width.", error);
+    }
+  };
   const resetSidebarWidth = () => {
+    setRequestClamped(false);
     try {
       removeLocalStorageItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY);
     } catch (error) {
@@ -493,7 +552,7 @@ export function AppSidebarLayout({
       : {}
   ) as CSSProperties;
   const sidebarProviderStyle = {
-    "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
+    "--sidebar-width": `${effectiveWidth}px`,
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     ...windowControlsInsetStyle,
   } as CSSProperties;
@@ -509,7 +568,13 @@ export function AppSidebarLayout({
       >
         {showSidebar ? (
           <>
-            <StageSidebarSync />
+            <StageSidebarSync
+              sidebar={stageSidebar}
+              widthPx={effectiveWidth}
+              viewportWidth={viewportWidth}
+              clamped={requestClamped || effectiveWidth !== sidebarWidth}
+              resize={resizeSidebar}
+            />
             <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
             <Sidebar
               side="left"
@@ -526,11 +591,14 @@ export function AppSidebarLayout({
                   nextWidth <= currentWidth ||
                   wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
                 storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
-                onResize: setSidebarWidth,
+                onResize: (width) => {
+                  setRequestClamped(false);
+                  setSidebarWidth(width);
+                },
               }}
               style={windowControlsInsetStyle}
             >
-              <ThreadSidebar routeReveal={sidebarRouteReveal} />
+              <ThreadSidebar routeReveal={sidebarRouteReveal} stageSidebar={stageSidebar} />
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>
           </>

@@ -1,12 +1,16 @@
-import type { StageSnapshot, StageSyncInput } from "@t3tools/contracts/stage";
+import {
+  stageSidebarRequest,
+  type StageSnapshot,
+  type StageSyncInput,
+} from "@t3tools/contracts/stage";
 
 import { sameData } from "../state/sameData.ts";
-import { matchesStageArrangement } from "./stage.ts";
+import { sameStageArrangement } from "./stage.ts";
 
 const SETTLE_MS = 500;
 
 /** What a client tells the agent about its window. It changes nothing on the Stage. */
-export type StageReport = Pick<StageSyncInput, "viewport" | "sidebarVisible">;
+export type StageReport = Pick<StageSyncInput, "viewport" | "sidebarVisible" | "sidebar">;
 
 /**
  * Tells the server what the Stage measures on screen, once it has been still for a moment and only
@@ -58,14 +62,8 @@ export function createStageViewportReporter(
       if (
         previous !== undefined &&
         next.revision === previous.revision + 1 &&
-        next.sidebarRequest?.revision === previous.sidebarRequest?.revision &&
-        matchesStageArrangement(previous, {
-          layout: next.layout,
-          activePane: next.activePane,
-          panes: next.panes,
-          chatWidthPct: next.chatWidthPct ?? null,
-          rows: next.rows ?? 1,
-        })
+        stageSidebarRequest(next)?.revision === stageSidebarRequest(previous)?.revision &&
+        sameStageArrangement(previous, next)
       )
         return;
       sent = undefined;

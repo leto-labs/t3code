@@ -171,6 +171,8 @@ import {
 } from "../state/entities";
 import { usePagePanelRef } from "../state/pagePanel";
 import { environmentPresentations } from "../state/presentation";
+import type { StageSidebar } from "../state/stage";
+import type { StageSidebarRequest } from "@t3tools/contracts/stage";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
@@ -1011,7 +1013,13 @@ function readRouteThreadKey(router: AnyRouter): string | null {
   return ref === null ? null : scopedThreadKey(ref);
 }
 
-export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+export default function Sidebar({
+  routeReveal,
+  stageSidebar,
+}: {
+  routeReveal: SidebarRouteReveal;
+  stageSidebar?: StageSidebar;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const excludedIds = useUiStateStore((store) => store.sidebarExcludedEnvironmentIds);
@@ -1237,10 +1245,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
+  const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const threads =
-    excludedEnvironmentIds.size === 0
+    excludedEnvironmentIds.size === 0 && groupFilter === null
       ? allThreads
-      : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
+      : allThreads.filter(
+          (thread) =>
+            !excludedEnvironmentIds.has(thread.environmentId) &&
+            (groupFilter === null || thread.group?.id === groupFilter),
+        );
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -1778,6 +1791,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
     changeThreadSearch("");
   };
+  const applyStageFilters = useStableCallback(({ filterQuery, groupId }: StageSidebarRequest) => {
+    if (filterQuery === null) clearThreadSearch();
+    else if (filterQuery !== undefined) changeThreadSearch(filterQuery);
+    if (
+      groupId !== undefined &&
+      (groupId === null ||
+        (routeThreadRef && readEnvironmentThreadGroupsEnabled(routeThreadRef.environmentId)))
+    ) {
+      clearSelection();
+      clearSearchHighlight();
+      setGroupFilter(groupId);
+      scrollSidebarToTop(sidebarContentRef.current);
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- install before the shell subscribes to Stage requests
+  useLayoutEffect(
+    () => stageSidebar?.listenForFilters(applyStageFilters),
+    [stageSidebar, applyStageFilters],
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- include manual edits in the next Stage report
+  useEffect(
+    () =>
+      stageSidebar?.filtersChanged({
+        filterQuery: threadSearchQuery.slice(0, 512) || null,
+        groupId: groupFilter,
+      }),
+    [stageSidebar, threadSearchQuery, groupFilter],
+  );
   const selectThreadSearchResult = useStableCallback((thread: EnvironmentThreadShell) => {
     useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
     const ref = scopeThreadRef(thread.environmentId, thread.id);
@@ -3847,6 +3888,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               searchHighlight={searchHighlight}
               onClearSearch={clearThreadSearch}
             />
+            {groupFilter !== null ? (
+              <div className="mt-1 flex px-2">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className="max-w-full"
+                  onClick={() => applyStageFilters({ groupId: null })}
+                >
+                  <span className="truncate">{threads[0]?.group?.name ?? groupFilter}</span>
+                  <T>Clear filter</T>
+                </Button>
+              </div>
+            ) : null}
             {scopedProjectGroups.length > 0 && !showEmptyState ? (
               <div className="mt-1 flex px-2">
                 <SharedTooltipTrigger
