@@ -277,6 +277,8 @@ const LIVE_VOICE_EVENT_TYPES: ReadonlySet<unknown> = new Set([
   "session.created",
   "session.started",
   "session.updated",
+  "session.usage.updated",
+  "session.context.appended",
   "conversation.created",
   ...["added", "created", "deleted", "done", "retrieved", "truncated"].map(
     (name) => `conversation.item.${name}`,
@@ -297,6 +299,8 @@ const LIVE_VOICE_EVENT_TYPES: ReadonlySet<unknown> = new Set([
   "output_audio.delta",
   "input_transcript.added",
   "output_transcript.added",
+  "turn.created",
+  "turn.delta",
   "turn.done",
   "delegation.created",
   "conversation.handoff.requested",

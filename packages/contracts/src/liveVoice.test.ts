@@ -5,6 +5,7 @@ import { ThreadId } from "./baseSchemas.ts";
 import {
   isLiveVoiceSpeechItem,
   liveVoiceAccountReadiness,
+  liveVoiceEventName,
   liveVoiceMessageId,
   LiveVoiceEvent,
   LiveVoiceStartInput,
@@ -31,6 +32,16 @@ describe("LiveVoiceStartInput", () => {
 });
 
 describe("LiveVoiceEvent", () => {
+  it("recognizes Codex v3 turn and session events by name", () => {
+    const names = [
+      "turn.created",
+      "turn.delta",
+      "session.usage.updated",
+      "session.context.appended",
+    ];
+    expect(names.map(liveVoiceEventName)).toEqual(names);
+  });
+
   it("carries whether the server delivered a check-in, and accepts servers that do not say", () => {
     const decode = Schema.decodeUnknownSync(LiveVoiceEvent);
     const checkIn = {

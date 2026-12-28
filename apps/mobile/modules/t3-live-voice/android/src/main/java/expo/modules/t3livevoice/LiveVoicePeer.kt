@@ -206,6 +206,8 @@ internal class LiveVoicePeer(
       type in ReplyStart || ReplyEvent.matches(type) -> {
         val response = frame.opt("response_id") as? String
           ?: frame.optJSONObject("response")?.opt("id") as? String
+          ?: frame.opt("turn_id") as? String
+          ?: frame.optJSONObject("turn")?.opt("id") as? String
         if (if (response == null) type !in ReplyStart else response == latestResponse) return
         latestResponse = response
         emit("reply-started")
@@ -324,11 +326,12 @@ internal class LiveVoicePeer(
     /** What a frame has to mention to be worth parsing. */
     val HandledEvents = listOf(
       "speech_", "response.created", "response.started", "response_id",
+      "turn.created", "turn.delta", "output_transcript.added",
       "output_audio_buffer.started", "output_audio.playback.started",
     )
-    val ReplyStart = setOf("response.created", "response.started")
+    val ReplyStart = setOf("response.created", "response.started", "turn.created")
     val ReplyEvent = Regex(
-      """response\.(?:audio|audio_transcript|function_call_arguments|output_audio|output_audio_transcript|output_text|text)\.delta|output_audio(?:_buffer|\.playback)\.started""",
+      """response\.(?:audio|audio_transcript|function_call_arguments|output_audio|output_audio_transcript|output_text|text)\.delta|turn\.delta|output_transcript\.added|output_audio(?:_buffer|\.playback)\.started""",
     )
   }
 }

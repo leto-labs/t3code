@@ -264,8 +264,9 @@ export interface LiveVoiceMediaState {
 }
 
 /** Events that begin or carry a reply, any of which can be the first to name it. */
-const REPLY_START = new Set(["response.created", "response.started"]);
-const REPLY_EVENT = /^(?:response\..+\.delta|output_audio(?:_buffer|\.playback)\.started)$/u;
+const REPLY_START = new Set(["response.created", "response.started", "turn.created"]);
+const REPLY_EVENT =
+  /^(?:response\..+\.delta|turn\.delta|output_transcript\.added|output_audio(?:_buffer|\.playback)\.started)$/u;
 const LONGEST_FRAME = 256 * 1024;
 
 const parseFrame = (message: string): Frame | undefined => {
@@ -299,7 +300,10 @@ export function readLiveVoiceMediaEvent(
     if (!item || !state.latestItem || item === state.latestItem) events.onSpeech?.("stopped");
   } else if (REPLY_START.has(type) || REPLY_EVENT.test(type)) {
     const response =
-      text(frame.response_id) ?? (isRecord(frame.response) ? text(frame.response.id) : undefined);
+      text(frame.response_id) ??
+      (isRecord(frame.response) ? text(frame.response.id) : undefined) ??
+      text(frame.turn_id) ??
+      (isRecord(frame.turn) ? text(frame.turn.id) : undefined);
     if (response === undefined ? REPLY_START.has(type) : response !== state.latestResponse) {
       state.latestResponse = response;
       events.onReply?.();

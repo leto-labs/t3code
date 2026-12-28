@@ -368,6 +368,10 @@ describe("barge-in", () => {
         }),
     ],
     [
+      "that Codex v3 announces without an id",
+      (call) => readLiveVoiceMediaEvent('{"type":"turn.created"}', call.events, {}),
+    ],
+    [
       "that the provider announces",
       (call) =>
         readLiveVoiceMediaEvent(
@@ -423,6 +427,13 @@ describe("barge-in", () => {
     receive({ type: "response.completed", response: { id: "two" } });
     receive({ type: "output_audio.playback.stopped", response_id: "two" });
     expect(onReply).toHaveBeenCalledTimes(2);
+    receive({ type: "turn.created", turn: { id: "three" } });
+    receive({ type: "turn.delta", turn_id: "three" });
+    receive({ type: "output_transcript.added", turn_id: "three" });
+    receive({ type: "turn.done", turn_id: "three" });
+    expect(onReply).toHaveBeenCalledTimes(3);
+    receive({ type: "turn.delta", turn_id: "four" });
+    expect(onReply).toHaveBeenCalledTimes(4);
   });
 
   it("does not take the late words of a question for an interruption of its answer", async () => {
