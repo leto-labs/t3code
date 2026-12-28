@@ -30,6 +30,7 @@
     "./live-voice": "./src/liveVoice/registry.ts",
     "./live-voice-accounts": "./src/liveVoice/accounts.ts",
     "./live-voice-draft": "./src/liveVoice/draft.ts",
+    "./live-voice-streaming": "./src/liveVoice/streamingSession.ts",
     "./stage": "./src/stage/stage.ts",
     "./stage/diagram": "./src/stage/diagram.ts",
     "./state/stage": "./src/stage/environment.ts",
