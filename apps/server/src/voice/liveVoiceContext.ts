@@ -195,9 +195,34 @@ export const describeTurn = (messages: ReadonlyArray<LiveVoiceContextMessage>): 
   );
 };
 
-/** A handoff's answer for the call to speak, which reaches Codex in pieces it accepts. */
-export const describeAnswer = (answer: string): string =>
-  clip(answer, MESSAGE_MAX_BYTES, "… [The rest of this answer is in the T3 thread.]");
+/** What the call says in place of the rest of an answer. */
+export const REST_IN_THREAD = " Full details are in the thread.";
+const SENTENCE_END = /[.!?…]["'”’)\]]*(?=\s)|[。！？]["'”’)\]]*/gu;
+
+/**
+ * What a call says at once, after `lead`: at most one frame, since a longer text takes many seconds
+ * to say. It ends with a sentence unless that loses more than half of what fits, else with a word.
+ */
+export const boundSpeech = (text: string, lead = ""): string => {
+  const said = text.trim();
+  const room = LIVE_VOICE_FRAME_MAX_BYTES - utf8.encode(lead).byteLength;
+  if (utf8.encode(said).byteLength <= room) return `${lead}${said}`;
+  const { read } = utf8.encodeInto(
+    said,
+    new Uint8Array(room - utf8.encode(`…${REST_IN_THREAD}`).byteLength),
+  );
+  // One character more tells whether the last mark ends a sentence or sits inside a name.
+  const sentence = Array.from(
+    said.slice(0, read + 1).matchAll(SENTENCE_END),
+    (end) => end.index + end[0].length,
+  )
+    .filter((end) => end <= read)
+    .at(-1);
+  if (sentence !== undefined && sentence >= read / 2)
+    return `${lead}${said.slice(0, sentence)}${REST_IN_THREAD}`;
+  const word = /\s/.test(said[read]!) ? read : said.slice(0, read).search(/\s\S*$/);
+  return `${lead}${said.slice(0, word > 0 ? word : read).trimEnd()}…${REST_IN_THREAD}`;
+};
 
 const REQUEST_REMINDER_MAX_BYTES = 120;
 
@@ -206,7 +231,10 @@ const REQUEST_REMINDER_MAX_BYTES = 120;
  * say which handoff a result is for, so here the text has to.
  */
 export const describeResult = (request: string, result: string, otherThread?: string): string =>
-  `${otherThread === undefined ? "About" : `From the other thread ${nameAloud(otherThread)}, about`} the user's request “${clip(request.trim(), REQUEST_REMINDER_MAX_BYTES)}”: ${result}`;
+  boundSpeech(
+    result,
+    `${otherThread === undefined ? "About" : `From the other thread ${nameAloud(otherThread)}, about`} the user's request “${clip(request.trim(), REQUEST_REMINDER_MAX_BYTES)}”: `,
+  );
 
 const NAME_MAX_BYTES = 100;
 const nameAloud = (name: string): string =>
@@ -280,8 +308,6 @@ export function describeThread(input: {
   };
 }
 
-const IMAGE_SUMMARY_MAX_BYTES = 600;
-
 /**
  * What the call says once the thread has answered a message with an image. The call never sees the
  * image, so this is all it has to go on. Code is left to the chat, since it is no use aloud.
@@ -291,8 +317,8 @@ export const describeImageAnswer = (answer: string): string => {
     .replace(/```.*?(?:```|$)/gs, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const summary = clip(prose, IMAGE_SUMMARY_MAX_BYTES, "… The full answer is in the chat.");
-  return boundAppendText(
-    `T3 looked at the image shared in the chat. ${summary || "The answer is in the chat."}`,
+  return boundSpeech(
+    prose || "The answer is in the chat.",
+    "T3 looked at the image shared in the chat. ",
   );
 };

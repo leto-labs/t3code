@@ -8,7 +8,11 @@ Press the phone button beside the microphone in the composer. It works on any th
 
 What you both say is saved in the thread once. When you ask for work, your words become the message the agent answers, with the model and permissions the composer shows. The call tells you the result, even while your phone is locked. In a phone's browser that works as long as the phone keeps the call itself alive. The Android app keeps it going, see [On Android](#on-android).
 
-**Hold** mutes your microphone and the call’s audio while keeping it connected. Press **On hold** to turn the microphone back on and return to the call’s playback state. Starting a second call on the same environment holds the first one. Say “Pause” or “Stop” to silence the speaker while keeping the microphone live. Say “Resume” or ask a new question to hear the call again.
+**Hold** mutes your microphone and the call’s audio while keeping it connected. Press **On hold** to turn the microphone back on and return to the call’s playback state. Starting a second call on the same environment holds the first one.
+
+Start talking to turn the call down while it speaks. Say “Pause”, “Stop”, “Shut up” or “Stop talking” to silence it while keeping the microphone live. It stays silent until you say “Resume”, or until the answer to something new you asked the agent for or typed to the call is ready. Work that finishes in the meantime waits, and the call tells you about it afterwards.
+
+The call keeps spoken answers short. When there is more, it says so, and the thread has the full answer.
 
 You can ask the thread’s agent to change its model, provider, reasoning effort or speed during a call. For example, say “Switch the text agent to low reasoning.” The agent can confirm the selection and when it takes effect. The call stays connected.
 
@@ -51,7 +55,7 @@ While a call is on hold, and after it ends, everything you send goes to the agen
 
 Ask the call to show a file, highlight a range, or open a diff. On web and desktop, the Stage can show up to eight panes in one or two rows. On narrow windows and on Android, use the Stage tabs to switch items in a single pane. On Android, tap **Stage** to open existing items. Closing the sheet keeps the Stage open on your other devices. On web and desktop, select lines in a file before asking a question about them.
 
-Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls float in a small pill at the bottom of the workspace. Press **Show chat** to return to the split view. Short commands such as “show chat”, “hide sidebar”, “clear folds”, and “two rows” work even with Fast viewport routing disabled.
+Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls float in a small pill at the bottom of the workspace. Press **Show chat** to return to the split view. Say it in your own words, such as “hide the sidebar” or “give me two rows”. With **Fast viewport routing** on, these changes don't wait for the agent.
 
 ## Settings
 

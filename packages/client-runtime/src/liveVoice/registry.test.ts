@@ -108,6 +108,8 @@ function setup() {
     serverState.get(environmentId)?.(
       events.reduce(reduceLiveVoiceEvent, EMPTY_LIVE_VOICE_SERVER_STATE),
     );
+  const setState = (environmentId: EnvironmentId, state: LiveVoiceServerState) =>
+    serverState.get(environmentId)?.(state);
   const leg = (environmentId: EnvironmentId, threadId: ThreadId) =>
     legs.find(
       (candidate) =>
@@ -117,7 +119,7 @@ function setup() {
     registry.getSnapshot().get(liveVoiceKey(environmentId, threadId));
   const setLink = (environmentId: EnvironmentId, connected: boolean) =>
     links.get(environmentId)?.(connected);
-  return { registry, dropped, platform, legs, leg, view, unfollow, emit, order, setLink };
+  return { registry, dropped, platform, legs, leg, view, unfollow, emit, setState, order, setLink };
 }
 
 const request = (environmentId: EnvironmentId, threadId: ThreadId) => ({
@@ -162,16 +164,15 @@ it("ducks and pauses locally, then honors ready even if an old stop arrives late
   expect(peer.hold).not.toHaveBeenCalled();
 });
 
-it("unmutes on the next phrase and delivers a held result even without a server playback event", async () => {
+it("stays muted through anything but Resume or the server's word, and holds what it has to say", async () => {
   const { registry, legs, emit } = setup();
   await registry.start(request(environmentA, threadA));
   const { peer, events } = legs[0]!;
-  const speech = {};
   const heard = (transcript: string) =>
     readLiveVoiceMediaEvent(
       JSON.stringify({ type: "conversation.item.input_audio_transcription.completed", transcript }),
       events,
-      speech,
+      {},
     );
   heard("Stop.");
   emit(environmentA, {
@@ -185,12 +186,64 @@ it("unmutes on the next phrase and delivers a held result even without a server 
       },
     ],
   });
+  for (const phrase of ["Please no.", "Stop talking!", "What passed?"]) heard(phrase);
+  expect(peer.setPlaybackPaused.mock.calls).toEqual([[true]]);
   expect(peer.sendRealtimeEvent).not.toHaveBeenCalled();
-  heard("What passed?");
+  heard("Resume.");
   expect(peer.setPlaybackPaused.mock.calls).toEqual([[true], [false]]);
   expect(peer.sendRealtimeEvent).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining("The tests pass."),
   );
+});
+
+it("ducks from the user's first words until they stop, when the peer reports no speech", async () => {
+  vi.useFakeTimers();
+  try {
+    const { registry, legs, setState } = setup();
+    await registry.start(request(environmentA, threadA));
+    const { peer, events } = legs[0]!;
+    let state = reduceLiveVoiceEvent(EMPTY_LIVE_VOICE_SERVER_STATE, {
+      type: "snapshot",
+      calls: [{ threadId: threadA, callId: "call-1", status: "active", handoffs: [] }],
+    });
+    const say = (role: "user" | "assistant", text: string, messageId?: string) => {
+      state = reduceLiveVoiceEvent(state, {
+        type: "transcript",
+        threadId: threadA,
+        callId: "call-1",
+        role,
+        text,
+        done: messageId !== undefined,
+        ...(messageId === undefined ? {} : { messageId: MessageId.make(messageId) }),
+      });
+      setState(environmentA, state);
+    };
+    say("assistant", "The first of many");
+    expect(peer.setPlaybackDuck).not.toHaveBeenCalled();
+    say("user", "Hang");
+    vi.advanceTimersByTime(1_000);
+    say("user", " on a");
+    say("assistant", " details");
+    vi.advanceTimersByTime(1_000);
+    // Once for each time the user said more, so a platform with a deadline of its own can renew it.
+    expect(peer.setPlaybackDuck.mock.calls).toEqual([[true], [true]]);
+    vi.advanceTimersByTime(200);
+    expect(peer.setPlaybackDuck.mock.calls).toEqual([[true], [true], [false]]);
+    peer.setPlaybackDuck.mockClear();
+    say("user", " second");
+    say("user", "Hang on a second", "row-1");
+    expect(peer.setPlaybackDuck.mock.calls).toEqual([[true], [false]]);
+    vi.runAllTimers();
+    expect(peer.setPlaybackDuck).toHaveBeenCalledTimes(2);
+    // A peer that hears speech itself knows better when it ends.
+    events.onSpeech?.("started");
+    say("user", "And");
+    vi.runAllTimers();
+    expect(peer.setPlaybackDuck).toHaveBeenCalledTimes(3);
+    expect(peer.setPlaybackDuck).toHaveBeenLastCalledWith(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 /** Never two open microphones or two audible calls in one environment. */

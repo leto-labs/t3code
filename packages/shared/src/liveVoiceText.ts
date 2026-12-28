@@ -16,11 +16,18 @@ export const normalizeLiveVoiceCommand = (text: string): string =>
     .trimEnd()
     .replace(/\s+/gu, " ");
 
+const PAUSE_COMMAND =
+  /^(?!(?:please ?)+$)(?:(?:please no|please|pause|stop talking|stop|wait|shut up|hold on|be quiet|enough)(?: |$))+$/u;
+const RESUME_COMMAND = /^(?!(?:please ?)+$)(?:(?:please|resume)(?: |$))+$/u;
+
+/** What a whole utterance asks of the speaker, also when it is said several times over. */
 export function liveVoicePlaybackCommand(text: string): "pause" | "resume" | undefined {
-  const command = normalizeLiveVoiceCommand(text);
-  if (/^(?:please )?(?:pause|stop|wait|shut up|hold on|be quiet)(?:,? please)?$/u.test(command))
-    return "pause";
-  if (/^(?:please )?resume(?:,? please)?$/u.test(command)) return "resume";
+  const command = text
+    .toLowerCase()
+    .replace(/[\s\p{P}]+/gu, " ")
+    .trim();
+  if (PAUSE_COMMAND.test(command)) return "pause";
+  if (RESUME_COMMAND.test(command)) return "resume";
 }
 
 function pieceTokens(piece: string): number {
