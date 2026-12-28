@@ -117,6 +117,7 @@ import {
   setDesktopWslState,
 } from "~/state/desktopWslState";
 import { useDesktopUpdateState } from "~/state/desktopUpdate";
+import { liveVoiceCalls } from "~/state/liveVoice";
 import {
   type EnvironmentPresentation,
   useEnvironment,
@@ -753,7 +754,10 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           );
         })
       : null;
-  const applyWslSettingChange = async (apply: () => Promise<DesktopWslState>) => {
+  const applyWslSettingChange = async (
+    apply: () => Promise<DesktopWslState>,
+    stopsWslBackend = false,
+  ) => {
     if (
       !desktopBridge ||
       primaryEnvironmentId === null ||
@@ -762,6 +766,12 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       return;
     setIsUpdatingWslBackend(true);
     setDesktopWslMutationError(null);
+    if (stopsWslBackend) {
+      liveVoiceCalls.endEnvironments(
+        ({ platformManaged, target }) =>
+          platformManaged === true && isDesktopLocalConnectionTarget(target),
+      );
+    }
     const settled = await settlePromise(apply);
     if (settled._tag === "Success") {
       setDesktopWslState(settled.value);
@@ -805,7 +815,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         setPendingWslChange({ kind: "disable", wasWslOnly });
         return;
       }
-      void applyWslSettingChange(() => desktopBridge.setWslBackendEnabled(false));
+      void applyWslSettingChange(() => desktopBridge.setWslBackendEnabled(false), true);
       return;
     }
     const nextDistro = value === BACKEND_VALUE_DEFAULT_WSL ? null : value;
@@ -820,7 +830,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       setPendingWslChange({ kind: "distro", nextDistro });
       return;
     }
-    void applyWslSettingChange(() => desktopBridge.setWslDistro(nextDistro));
+    void applyWslSettingChange(() => desktopBridge.setWslDistro(nextDistro), true);
   };
 
   const handleConfirmEnableWsl = (mode: "both" | "wsl-only") => {
@@ -855,11 +865,11 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           return await desktopBridge.setWslOnly(false);
         }
         return next;
-      });
+      }, true);
       return;
     }
     if (change.kind === "distro") {
-      void applyWslSettingChange(() => desktopBridge.setWslDistro(change.nextDistro));
+      void applyWslSettingChange(() => desktopBridge.setWslDistro(change.nextDistro), true);
       return;
     }
     void applyWslSettingChange(() => desktopBridge.setWslOnly(change.nextValue));

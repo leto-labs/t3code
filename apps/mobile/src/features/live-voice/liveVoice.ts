@@ -23,6 +23,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { AppState, PermissionsAndroid, Platform } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { environmentCatalog } from "../../connection/catalog";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import {
   acquireAudioSession,
@@ -162,22 +163,28 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
   let connecting = false;
 
   const platform: LiveVoicePlatform<string> = {
-    acquireMedia: async () => {
+    acquireMedia: async (lifecycle) => {
+      lifecycle.throwIfAborted();
       const call: NativeCall = { id: uuidv4(), lifecycle: new AbortController() };
+      lifecycle.addEventListener("abort", () => endNativeCall(call), { once: true });
       leg = call;
       const { id } = call;
       const { signal } = call.lifecycle;
       await ensurePermissions(signal);
       const labels = await notificationLabels();
       signal.throwIfAborted();
+      let nativeStop: Promise<void> | undefined;
+      const stopNative = () => (nativeStop ??= module.stop(id));
       const session = acquireAudioSession(
         "live-voice",
         () => {
           void endCall();
         },
-        () => module.stop(id),
+        stopNative,
       );
       const stop = () => {
+        // The native service can cancel a start that is still in flight.
+        void stopNative().catch(() => {});
         void releaseAudioSession(session).catch(() => {});
       };
       call.releaseMedia = stop;
@@ -278,9 +285,17 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       void run(rpc.reportTiming, { environmentId, input }).catch(() => undefined);
     },
     stop: async ({ environmentId, ...input }) => {
-      await run(rpc.stop, { environmentId, input });
+      await runAtomCommand(
+        appAtomRegistry,
+        rpc.stop,
+        { environmentId, input },
+        {
+          reportFailure: false,
+          reportDefect: false,
+        },
+      );
     },
-    followServerState: (environmentId, onState, onLink) => {
+    followServerState: (environmentId, onState, onLink, onCatalog) => {
       const stopState = appAtomRegistry.subscribe(
         rpc.serverState({ environmentId, input: {} }),
         (result) => {
@@ -294,9 +309,17 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
         (presentation) => onLink(presentation?.connection.phase === "connected"),
         { immediate: true },
       );
+      const stopCatalog = appAtomRegistry.subscribe(
+        environmentCatalog.catalogValueAtom,
+        onCatalog,
+        {
+          immediate: true,
+        },
+      );
       return () => {
         stopState();
         stopLink();
+        stopCatalog();
       };
     },
     reportDropped: (_target, error) => {

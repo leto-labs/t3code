@@ -777,7 +777,10 @@ export const make = Effect.gen(function* () {
 
   const installPlatformRegistration = Effect.fn("EnvironmentRegistry.installPlatformRegistration")(
     function* (registration: PlatformConnectionRegistration) {
-      const registered = connectionRegistrationCatalogEntry(registration);
+      const registered = {
+        ...connectionRegistrationCatalogEntry(registration),
+        platformManaged: true,
+      } satisfies ConnectionCatalogEntry;
       const target = registered.target;
       return yield* withLeaseLock(
         target.environmentId,

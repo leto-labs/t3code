@@ -4,6 +4,7 @@ import { useMessages, T, useGT } from "gt-react";
 import { useState } from "react";
 
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
+import { liveVoiceCalls } from "../../state/liveVoice";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -35,6 +36,8 @@ export function LocalEnvironmentSetting() {
     setIsUpdating(true);
     setError(null);
     try {
+      if (enabled)
+        liveVoiceCalls.endEnvironments(({ platformManaged }) => platformManaged === true);
       await setEnabled(!enabled);
     } catch (cause) {
       setError(

@@ -33,9 +33,9 @@ export interface LiveVoicePeer<Stream> {
 }
 
 export interface LiveVoiceCallDependencies<Stream> {
-  readonly acquireMedia: () => Promise<LiveVoiceMedia<Stream>>;
+  readonly acquireMedia: (signal: AbortSignal) => Promise<LiveVoiceMedia<Stream>>;
   /** Runs while the microphone and ICE are set up, to hide the provider's startup. */
-  readonly prepare: () => Promise<void>;
+  readonly prepare: (signal: AbortSignal) => Promise<void>;
   readonly createPeer: () => LiveVoicePeer<Stream>;
   readonly start: (
     offerSdp: string,
@@ -50,7 +50,7 @@ export class LiveVoiceCall<Stream> {
   private starting: Promise<string> | null = null;
   private stopping: Promise<void> | null = null;
   private serverRequest: Promise<unknown> | null = null;
-  private closed = false;
+  private readonly lifecycle = new AbortController();
   private held = false;
   private readonly dependencies: LiveVoiceCallDependencies<Stream>;
 
@@ -59,7 +59,7 @@ export class LiveVoiceCall<Stream> {
   }
 
   get ended() {
-    return this.closed;
+    return this.lifecycle.signal.aborted;
   }
 
   get mediaStream(): Stream | undefined {
@@ -88,14 +88,15 @@ export class LiveVoiceCall<Stream> {
   }
 
   private async negotiate(): Promise<string> {
-    if (this.closed) throw new Error("Live voice was ended.");
+    const { signal } = this.lifecycle;
+    signal.throwIfAborted();
     try {
-      const prepared = (this.serverRequest = this.dependencies.prepare());
+      const prepared = (this.serverRequest = this.dependencies.prepare(signal));
       const [media] = await Promise.all([
-        this.dependencies.acquireMedia().then((media) => {
-          if (this.closed) {
+        this.dependencies.acquireMedia(signal).then((media) => {
+          if (signal.aborted) {
             for (const track of media.tracks) track.stop();
-            throw new Error("Live voice was ended.");
+            signal.throwIfAborted();
           }
           this.media = media;
           this.applyMicrophone();
@@ -103,26 +104,26 @@ export class LiveVoiceCall<Stream> {
         }),
         prepared,
       ]);
-      if (this.closed) throw new Error("Live voice was ended.");
+      signal.throwIfAborted();
       const peer = this.dependencies.createPeer();
       this.peer = peer;
       peer.addMedia(media.stream);
       if (this.held) peer.hold();
       const offer = await peer.createOffer();
-      if (this.closed) throw new Error("Live voice was ended.");
+      signal.throwIfAborted();
       await peer.setLocalDescription(offer);
-      if (this.closed) throw new Error("Live voice was ended.");
+      signal.throwIfAborted();
       await peer.waitForIceGathering();
       // A remote answerer needs the gathered candidates, which only the local description has.
       const sdp = peer.localDescriptionSdp() ?? offer.sdp;
       if (!sdp) throw new Error("The browser did not produce a WebRTC offer.");
       // The provider's SDP parser fails with "EOF" without the final line terminator.
       const offerSdp = sdp.endsWith("\r\n") ? sdp : `${sdp}\r\n`;
-      if (this.closed) throw new Error("Live voice was ended.");
+      signal.throwIfAborted();
       const { callId, answerSdp } = await (this.serverRequest = this.dependencies.start(offerSdp));
-      if (this.closed) throw new Error("Live voice was ended.");
+      signal.throwIfAborted();
       await peer.setRemoteDescription({ type: "answer", sdp: answerSdp });
-      if (this.closed) throw new Error("Live voice was ended.");
+      signal.throwIfAborted();
       return callId;
     } catch (error) {
       await this.stop(true);
@@ -156,8 +157,8 @@ export class LiveVoiceCall<Stream> {
   }
 
   /**
-   * Ends the call locally and on the server. Safe to call repeatedly. `dropped` says that it
-   * failed, rather than that the user ended it.
+   * Ends the call locally and makes a best-effort stop request. Safe to call repeatedly.
+   * `dropped` says that the call failed.
    */
   stop(dropped = false): Promise<void> {
     this.stopping ??= (async () => {
@@ -170,9 +171,9 @@ export class LiveVoiceCall<Stream> {
     return this.stopping;
   }
 
-  /** Releases media and the peer; the server already ended the call. */
+  /** Releases media and the peer. */
   close(): void {
-    this.closed = true;
+    this.lifecycle.abort(new Error("Live voice was ended."));
     this.peer?.close();
     for (const track of this.media?.tracks ?? []) track.stop();
     this.peer = null;

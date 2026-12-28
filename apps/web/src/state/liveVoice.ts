@@ -22,6 +22,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
+import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -63,12 +64,14 @@ const METER_GAIN = 4;
 const chimes = new WeakMap<MediaStream, ConnectedChime>();
 
 const platform: LiveVoicePlatform<MediaStream> = {
-  acquireMedia: async () => {
+  acquireMedia: async (signal) => {
+    signal.throwIfAborted();
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error("Microphone capture needs a secure (HTTPS) connection to T3.");
     }
     // Nothing is awaited between the click on Call and here, so the browser allows this sound.
     const chime = prepareConnectedChime();
+    if (chime !== undefined) signal.addEventListener("abort", chime.close, { once: true });
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (chime !== undefined) chimes.set(stream, chime);
@@ -112,9 +115,17 @@ const platform: LiveVoicePlatform<MediaStream> = {
     void run(liveVoiceEnvironment.reportTiming, { environmentId, input }).catch(() => undefined);
   },
   stop: async ({ environmentId, ...input }) => {
-    await run(liveVoiceEnvironment.stop, { environmentId, input });
+    await runAtomCommand(
+      appAtomRegistry,
+      liveVoiceEnvironment.stop,
+      { environmentId, input },
+      {
+        reportFailure: false,
+        reportDefect: false,
+      },
+    );
   },
-  followServerState: (environmentId, onState, onLink) => {
+  followServerState: (environmentId, onState, onLink, onCatalog) => {
     const stopState = appAtomRegistry.subscribe(
       liveVoiceEnvironment.serverState({ environmentId, input: {} }),
       (result) => {
@@ -128,9 +139,13 @@ const platform: LiveVoicePlatform<MediaStream> = {
       (presentation) => onLink(presentation?.connection.phase === "connected"),
       { immediate: true },
     );
+    const stopCatalog = appAtomRegistry.subscribe(environmentCatalog.catalogValueAtom, onCatalog, {
+      immediate: true,
+    });
     return () => {
       stopState();
       stopLink();
+      stopCatalog();
     };
   },
   reportDropped: (_target, error) => {

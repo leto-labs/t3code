@@ -1,8 +1,11 @@
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceEvent, LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Option from "effect/Option";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { BearerConnectionTarget } from "../connection/model.ts";
+import type { EnvironmentCatalogState } from "../state/connections.ts";
 import { LiveVoiceCall } from "./call.ts";
 import {
   createLiveVoiceRegistry,
@@ -53,14 +56,17 @@ function setup() {
   const legs: Leg[] = [];
   const serverState = new Map<EnvironmentId, (state: LiveVoiceServerState) => void>();
   const links = new Map<EnvironmentId, (connected: boolean) => void>();
+  const catalogs = new Map<EnvironmentId, (catalog: EnvironmentCatalogState) => void>();
   const unfollow = vi.fn();
+  const stopMeter = vi.fn();
+  let catalog = environmentCatalog();
   const order: string[] = [];
   let calls = 0;
   let attempts = 0;
   let pendingMedia: ReturnType<typeof fakeMedia> | null = null;
   const platform = {
     newAttemptId: () => `attempt-${++attempts}`,
-    acquireMedia: vi.fn(async () => {
+    acquireMedia: vi.fn(async (_signal: AbortSignal) => {
       pendingMedia = fakeMedia();
       return pendingMedia;
     }),
@@ -69,7 +75,7 @@ function setup() {
       legs.push({ target: lastTarget!, peer, media: pendingMedia!, events });
       return peer;
     }),
-    startMeter: vi.fn((_stream: string, _onLevel: (level: number) => void) => () => undefined),
+    startMeter: vi.fn((_stream: string, _onLevel: (level: number) => void) => stopMeter),
     prepare: vi.fn(async (target: LiveVoiceTarget) => {
       lastTarget = target;
       order.push(`prepare:${target.threadId}`);
@@ -92,10 +98,16 @@ function setup() {
         id: EnvironmentId,
         onState: (state: LiveVoiceServerState) => void,
         onLink: (connected: boolean) => void,
+        onCatalog: (catalog: EnvironmentCatalogState) => void,
       ) => {
         serverState.set(id, onState);
         links.set(id, onLink);
-        return unfollow;
+        catalogs.set(id, onCatalog);
+        onCatalog(catalog);
+        return () => {
+          catalogs.delete(id);
+          unfollow();
+        };
       },
     ),
     reportDropped: vi.fn((_target: LiveVoiceTarget, _error: string | undefined) => undefined),
@@ -118,7 +130,50 @@ function setup() {
     registry.getSnapshot().get(liveVoiceKey(environmentId, threadId));
   const setLink = (environmentId: EnvironmentId, connected: boolean) =>
     links.get(environmentId)?.(connected);
-  return { registry, dropped, platform, legs, leg, view, unfollow, emit, setState, order, setLink };
+  const setCatalog = (next: EnvironmentCatalogState) => {
+    catalog = next;
+    for (const listener of catalogs.values()) listener(catalog);
+  };
+  return {
+    registry,
+    dropped,
+    platform,
+    legs,
+    leg,
+    view,
+    unfollow,
+    emit,
+    setState,
+    order,
+    setLink,
+    setCatalog,
+    stopMeter,
+  };
+}
+
+function environmentCatalog(
+  status: "enabled" | "disabled" | "removed" = "enabled",
+  platformManaged = false,
+): EnvironmentCatalogState {
+  const ids = status === "removed" ? [environmentB] : [environmentA, environmentB];
+  return {
+    isReady: true,
+    entries: new Map(
+      ids.map((environmentId) => [
+        environmentId,
+        {
+          target: new BearerConnectionTarget({
+            environmentId,
+            connectionId: environmentId,
+            label: environmentId,
+          }),
+          profile: Option.none(),
+          enabled: environmentId !== environmentA || status !== "disabled",
+          ...(platformManaged && environmentId === environmentA ? { platformManaged: true } : {}),
+        },
+      ]),
+    ),
+  };
 }
 
 const request = (environmentId: EnvironmentId, threadId: ThreadId) => ({
@@ -675,6 +730,124 @@ describe("reduceLiveVoiceEvent", () => {
 });
 
 describe("createLiveVoiceRegistry", () => {
+  it.each(["removed", "disabled"] as const)(
+    "immediately ends all calls in an environment that is %s",
+    async (status) => {
+      const { registry, dropped, platform, leg, view, setCatalog, stopMeter, unfollow } = setup();
+      const held = request(environmentA, threadA);
+      const active = request(environmentA, threadB);
+      const other = request(environmentB, threadC);
+      await registry.start(held);
+      await registry.start(active);
+      await registry.start(other);
+      expect(view(environmentA, threadA)?.state).toBe("held");
+      stopMeter.mockClear();
+      const pendingStop = Promise.withResolvers<undefined>();
+      const stopSent = Promise.withResolvers<void>();
+      platform.stop.mockImplementation(() => {
+        if (platform.stop.mock.calls.length === 2) stopSent.resolve();
+        return pendingStop.promise;
+      });
+
+      setCatalog(environmentCatalog(status));
+
+      expect(Array.from(registry.getSnapshot().keys())).toEqual([
+        liveVoiceKey(environmentB, threadC),
+      ]);
+      for (const threadId of [threadA, threadB]) {
+        const { peer, media } = leg(environmentA, threadId);
+        expect(peer.close).toHaveBeenCalledOnce();
+        expect(media.tracks[0]?.stop).toHaveBeenCalledOnce();
+        expect(peer.resume).not.toHaveBeenCalled();
+      }
+      expect(stopMeter).toHaveBeenCalledOnce();
+      expect(unfollow).toHaveBeenCalledOnce();
+      expect(leg(environmentB, threadC).media.tracks[0]?.stop).not.toHaveBeenCalled();
+      expect(view(environmentB, threadC)?.state).toBe("active");
+      expect(dropped.size).toBe(0);
+      expect(platform.reportDropped).not.toHaveBeenCalled();
+      await stopSent.promise;
+      expect(platform.stop.mock.calls).toEqual([
+        [{ ...held, attemptId: "attempt-1" }],
+        [{ ...active, attemptId: "attempt-2" }],
+      ]);
+      pendingStop.resolve(undefined);
+    },
+  );
+
+  it.each(["removed", "disabled"] as const)(
+    "cancels microphone acquisition when the environment is %s while connecting",
+    async (status) => {
+      const { registry, dropped, platform, setCatalog, unfollow } = setup();
+      const target = request(environmentA, threadA);
+      const key = liveVoiceKey(environmentA, threadA);
+      const pendingMedia = Promise.withResolvers<ReturnType<typeof fakeMedia>>();
+      platform.acquireMedia.mockReturnValueOnce(pendingMedia.promise);
+      dropped.set(key, "old-call");
+      const starting = registry.start(target);
+
+      setCatalog(environmentCatalog(status));
+
+      expect(registry.getSnapshot().has(key)).toBe(false);
+      expect(unfollow).toHaveBeenCalledOnce();
+      expect(dropped.has(key)).toBe(false);
+      expect(platform.acquireMedia.mock.calls[0]?.[0].aborted).toBe(true);
+      const media = fakeMedia();
+      pendingMedia.resolve(media);
+      await expect(starting).resolves.toBeUndefined();
+      expect(media.tracks[0]?.stop).toHaveBeenCalledOnce();
+      expect(platform.createPeer).not.toHaveBeenCalled();
+      expect(platform.start).not.toHaveBeenCalled();
+      expect(platform.stop).toHaveBeenCalledExactlyOnceWith({ ...target, attemptId: "attempt-1" });
+      expect(platform.reportDropped).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the call through a link outage and a catalog reload", async () => {
+    const { registry, platform, leg, view, setLink, setCatalog } = setup();
+    await registry.start(request(environmentA, threadA));
+    setLink(environmentA, false);
+    setCatalog({ isReady: false, entries: new Map() });
+    expect(view(environmentA, threadA)).toMatchObject({ state: "active", reconnecting: true });
+
+    setCatalog(environmentCatalog());
+    setLink(environmentA, true);
+    expect(view(environmentA, threadA)).toMatchObject({ state: "active", reconnecting: false });
+    expect(leg(environmentA, threadA).media.tracks[0]?.stop).not.toHaveBeenCalled();
+    expect(platform.stop).not.toHaveBeenCalled();
+  });
+
+  it("keeps a desktop backend's call through a discovery gap and ends it on explicit shutdown", async () => {
+    const { registry, platform, leg, view, setCatalog, setLink } = setup();
+    setCatalog(environmentCatalog("enabled", true));
+    await registry.start(request(environmentA, threadA));
+    await registry.start(request(environmentB, threadB));
+    const { media } = leg(environmentA, threadA);
+    setLink(environmentA, false);
+    setCatalog(environmentCatalog("removed"));
+    expect(view(environmentA, threadA)?.reconnecting).toBe(true);
+    expect(media.tracks[0]?.stop).not.toHaveBeenCalled();
+
+    registry.endEnvironments(({ platformManaged }) => platformManaged === true);
+    expect(view(environmentA, threadA)).toBeUndefined();
+    expect(media.tracks[0]?.stop).toHaveBeenCalledOnce();
+    expect(view(environmentB, threadB)?.state).toBe("active");
+    expect(platform.reportDropped).not.toHaveBeenCalled();
+  });
+
+  it("never acquires the microphone if the catalog already shows the environment is off", async () => {
+    const { registry, platform, setCatalog, unfollow } = setup();
+    setCatalog(environmentCatalog("disabled"));
+    await registry.start(request(environmentA, threadA));
+    expect(platform.acquireMedia).not.toHaveBeenCalled();
+    expect(registry.getSnapshot().size).toBe(0);
+    expect(unfollow).toHaveBeenCalledOnce();
+
+    setCatalog(environmentCatalog());
+    await registry.start(request(environmentA, threadA));
+    expect(registry.getSnapshot().size).toBe(1);
+  });
+
   it("follows one server stream per environment while it owns calls there", async () => {
     const { registry, platform, unfollow } = setup();
     await registry.start(request(environmentA, threadA));
@@ -1465,7 +1638,11 @@ describe("createLiveVoiceRegistry", () => {
     const { registry, dropped, leg, platform } = setup();
     const target = request(environmentA, threadA);
     await registry.start(target);
-    await registry.stop(target);
+    platform.stop.mockRejectedValueOnce(new Error("The environment is unreachable."));
+    const stopping = registry.stop(target);
+    leg(environmentA, threadA).events.onFailed();
+    await stopping;
+    expect(platform.reportDropped).not.toHaveBeenCalled();
     const other = request(environmentA, threadB);
     await registry.start(other);
     leg(environmentA, threadB).events.onFailed();

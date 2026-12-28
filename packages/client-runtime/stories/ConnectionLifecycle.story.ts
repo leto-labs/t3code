@@ -684,6 +684,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
         Story.Client.awaitPhase(platformBearer, "blocked"),
         Connection.setPlatformBearer(platformBearer, { token: "plat-tok-1" }),
         Story.Client.awaitConnected(platformBearer, { minGeneration: 1 }),
+        Connection.expectEntry(platformBearer, { platformManaged: true }),
 
         Connection.remember(platformBearer),
         Story.Host.configure(platformBearer, "accept rotated bearer tokens", (h) =>
@@ -695,6 +696,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
           generation: 1,
           prepared: { bearerToken: "plat-tok-2" },
         }),
+        Connection.expectEntry(platformBearer, { platformManaged: true }),
         Connection.expectTransport(platformBearer, { socketCountUnchanged: true }),
 
         Connection.injectStorageFault({ hook: "credentialPut", message: "keychain locked" }),
@@ -721,6 +723,20 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
           prRoutingPermission: "read",
         }),
         Connection.injectStorageFault({ hook: "prPermissionWrite", clear: true }),
+
+        Story.Host.configure(platformBearer, "rename the platform host", (host) => {
+          const renamed = {
+            ...host.serverConfig,
+            environment: { ...host.descriptor, label: "Renamed Platform Bearer" },
+          };
+          host.serverConfig = renamed;
+          host.pushServerConfig({ version: 1, type: "snapshot", config: renamed });
+        }),
+        Story.settle(2),
+        Connection.expectEntry(platformBearer, {
+          label: "Renamed Platform Bearer",
+          platformManaged: true,
+        }),
       );
     },
   );

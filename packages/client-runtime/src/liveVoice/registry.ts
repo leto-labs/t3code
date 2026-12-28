@@ -19,6 +19,8 @@ import {
 } from "@t3tools/shared/liveVoiceText";
 
 import { toServerClock } from "../clock.ts";
+import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
+import type { EnvironmentCatalogState } from "../state/connections.ts";
 import { LiveVoiceCall, type LiveVoiceMedia, type LiveVoicePeer } from "./call.ts";
 import { LiveVoiceClientTelemetry, PLAYBACK_LEVEL } from "./telemetry.ts";
 
@@ -312,7 +314,7 @@ export function readLiveVoiceMediaEvent(
 }
 
 export interface LiveVoicePlatform<Stream> {
-  readonly acquireMedia: () => Promise<LiveVoiceMedia<Stream>>;
+  readonly acquireMedia: (signal: AbortSignal) => Promise<LiveVoiceMedia<Stream>>;
   readonly createPeer: (events: LiveVoicePeerEvents) => LiveVoicePeer<Stream>;
   /**
    * Reports the microphone's loudness, 0 to 1, at a steady pace until stopped. `level` is eased for
@@ -337,11 +339,12 @@ export interface LiveVoicePlatform<Stream> {
   /** `attemptId` is the same when a message is sent again, so the server takes it once. */
   readonly sendText: (target: LiveVoiceTarget, text: string, attemptId: string) => Promise<void>;
   readonly stop: (target: LiveVoiceAttempt & { readonly dropped?: boolean }) => Promise<void>;
-  /** Follows the environment's server state and T3 link until the returned function runs. */
+  /** Follows server state, the T3 link, and the local catalog until the returned function runs. */
   readonly followServerState: (
     environmentId: EnvironmentId,
     onState: (state: LiveVoiceServerState) => void,
     onLink: (connected: boolean) => void,
+    onCatalog: (catalog: EnvironmentCatalogState) => void,
   ) => () => void;
   readonly reportTiming?: (environmentId: EnvironmentId, input: LiveVoiceReportTimingInput) => void;
   /** A call ended without anyone ending it, and can be rejoined. */
@@ -482,6 +485,7 @@ export function createLiveVoiceRegistry<Stream>(
   const focused = new Map<EnvironmentId, Entry<Stream>>();
   const composers = new Map<string, LiveVoiceHandoffConfig>();
   const followers = new Map<EnvironmentId, () => void>();
+  const registrations = new Map<EnvironmentId, ConnectionCatalogEntry>();
   const serverStates = new Map<EnvironmentId, LiveVoiceServerState>();
   const linkDown = new Set<EnvironmentId>();
   const listeners = new Set<() => void>();
@@ -572,6 +576,7 @@ export function createLiveVoiceRegistry<Stream>(
     if (!environmentHasCalls) {
       followers.get(entry.environmentId)?.();
       followers.delete(entry.environmentId);
+      registrations.delete(entry.environmentId);
       serverStates.delete(entry.environmentId);
       linkDown.delete(entry.environmentId);
     }
@@ -584,6 +589,16 @@ export function createLiveVoiceRegistry<Stream>(
     remove(entry);
     void entry.call.stop(true);
     platform.reportDropped({ environmentId: entry.environmentId, threadId: entry.threadId }, error);
+  };
+
+  const endEnvironment = (environmentId: EnvironmentId) => {
+    for (const entry of Array.from(entries.values())) {
+      if (entry.environmentId !== environmentId) continue;
+      dropped.delete(entry.key);
+      entry.state = "stopping";
+      remove(entry);
+      void entry.call.stop();
+    }
   };
 
   const hold = (entry: Entry<Stream>) => {
@@ -946,35 +961,48 @@ export function createLiveVoiceRegistry<Stream>(
 
   const follow = (environmentId: EnvironmentId) => {
     if (followers.has(environmentId)) return;
-    followers.set(
+    let unfollow: (() => void) | undefined;
+    const cleanup = () => unfollow?.();
+    followers.set(environmentId, cleanup);
+    unfollow = platform.followServerState(
       environmentId,
-      platform.followServerState(
-        environmentId,
-        (state) => {
-          serverStates.set(environmentId, state);
-          relocate(environmentId);
-          for (const entry of Array.from(entries.values())) {
-            if (entry.environmentId === environmentId) reconcile(entry);
+      (state) => {
+        serverStates.set(environmentId, state);
+        relocate(environmentId);
+        for (const entry of Array.from(entries.values())) {
+          if (entry.environmentId === environmentId) reconcile(entry);
+        }
+        publish();
+      },
+      (connected) => {
+        if (connected === !linkDown.has(environmentId)) return;
+        if (connected) {
+          linkDown.delete(environmentId);
+          for (const entry of entries.values()) {
+            if (entry.environmentId !== environmentId) continue;
+            if (entry.configuring === null) sendConfig(entry);
+            else entry.configuring.retryOnFailure = true;
+            // What it did while the connection was down did not get through.
+            if (entry.callId !== null && entry.state !== "stopping")
+              entry.telemetry?.listening(entry.state === "held" ? "held" : "live");
           }
-          publish();
-        },
-        (connected) => {
-          if (connected === !linkDown.has(environmentId)) return;
-          if (connected) {
-            linkDown.delete(environmentId);
-            for (const entry of entries.values()) {
-              if (entry.environmentId !== environmentId) continue;
-              if (entry.configuring === null) sendConfig(entry);
-              else entry.configuring.retryOnFailure = true;
-              // What it did while the connection was down did not get through.
-              if (entry.callId !== null && entry.state !== "stopping")
-                entry.telemetry?.listening(entry.state === "held" ? "held" : "live");
-            }
-          } else linkDown.add(environmentId);
-          publish();
-        },
-      ),
+        } else linkDown.add(environmentId);
+        publish();
+      },
+      (catalog) => {
+        if (!catalog.isReady) return;
+        const registration = catalog.entries.get(environmentId);
+        if (registration !== undefined) {
+          registrations.set(environmentId, registration);
+          if (!registration.enabled) endEnvironment(environmentId);
+        } else {
+          // A desktop backend can fall out of discovery before its credentials are refreshed.
+          const previous = registrations.get(environmentId);
+          if (previous !== undefined && !previous.platformManaged) endEnvironment(environmentId);
+        }
+      },
     );
+    if (followers.get(environmentId) !== cleanup) unfollow();
   };
 
   const entryFor = (target: LiveVoiceTarget) =>
@@ -1002,13 +1030,15 @@ export function createLiveVoiceRegistry<Stream>(
     let entry: Entry<Stream>;
     const call: LiveVoiceCall<Stream> = new LiveVoiceCall({
       acquireMedia: platform.acquireMedia,
-      prepare: async () => {
+      prepare: async (signal) => {
         await request.ensureThread?.();
+        signal.throwIfAborted();
         await platform.prepare(attempt);
       },
       createPeer: () =>
         platform.createPeer({
           onFailed: () => {
+            if (entry.state === "stopping") return;
             // Until the call has started, start() fails and reports it.
             if (entry.callId === null) void entry.call.stop(true);
             else drop(entry, entry.callId);
@@ -1117,6 +1147,7 @@ export function createLiveVoiceRegistry<Stream>(
     entries.set(key, entry);
     // Subscribe before starting so no server event for this call is missed.
     follow(request.environmentId);
+    if (entries.get(key) !== entry) return;
     focus(entry);
     try {
       entry.callId = await call.start();
@@ -1146,6 +1177,12 @@ export function createLiveVoiceRegistry<Stream>(
   return {
     start,
     stop,
+    /** Ends calls when a desktop setting explicitly shuts down its managed backends. */
+    endEnvironments: (matches: (registration: ConnectionCatalogEntry) => boolean): void => {
+      for (const [environmentId, registration] of registrations) {
+        if (matches(registration)) endEnvironment(environmentId);
+      }
+    },
     /** Holding keeps the call connected while muting both directions. */
     setHeld: (target: LiveVoiceTarget, held: boolean): void => {
       const entry = entryFor(target);

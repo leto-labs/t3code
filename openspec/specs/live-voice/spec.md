@@ -1503,6 +1503,17 @@ handoffs never this way. A steer that never settles MUST NOT hold back typed tur
 Once a call is being stopped or replaced, the server MUST NOT send the provider
 another check-in or typed turn for it.
 
+The client MUST immediately end its active, held, and connecting calls and release
+the microphone when their environment is removed or turned off. It MUST treat them
+as ended by the user. A T3 connection loss alone MUST leave the media path running.
+
+#### Scenario: the user removes an environment during a call
+
+- **WHEN** an environment with calls on this client is removed, including during T3 Connect sign-out
+- **THEN** the client releases their media without offering recovery
+- **AND** calls in other environments keep their current state
+- **AND** the server detects the closed peer, and a later call on that thread MAY repeat a recent result
+
 #### Scenario: work finishes while a call is ending
 
 - **WHEN** a subagent or a typed turn finishes while the provider is ending the call

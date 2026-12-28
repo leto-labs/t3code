@@ -552,6 +552,7 @@ export const Connection = {
     expected: {
       readonly present?: boolean;
       readonly enabled?: boolean;
+      readonly platformManaged?: true;
       readonly pinned?: boolean;
       readonly label?: string;
       readonly targetTag?: ConnectionTarget["_tag"];
@@ -572,6 +573,8 @@ export const Connection = {
         expect(entry).toBeDefined();
         if (entry === undefined) return;
         if (expected.enabled !== undefined) expect(entry.enabled).toBe(expected.enabled);
+        if (expected.platformManaged !== undefined)
+          expect(entry.platformManaged).toBe(expected.platformManaged);
         if (expected.pinned !== undefined) expect(entry.pinned).toBe(expected.pinned);
         if (expected.label !== undefined) expect(entry.target.label).toBe(expected.label);
         if (expected.targetTag !== undefined) expect(entry.target._tag).toBe(expected.targetTag);
