@@ -10,7 +10,7 @@ export class StreamingSpeechKeyMissingError extends Schema.TaggedError<Streaming
   { provider: StreamingSpeechProvider },
 ) {
   override get message() {
-    return "No API key is saved for streaming speech.";
+    return "No API key is saved for streaming speech. Add one in Settings → Voice.";
   }
 }
 
@@ -70,6 +70,16 @@ export class StreamingSpeechProviderError extends Schema.TaggedError<StreamingSp
     return `The speech provider reported an error (${this.code}).`;
   }
 }
+
+/** Whether the saved key or its account is why, which only the user can put right. */
+export const isStreamingSpeechAccountError = Schema.is(
+  Schema.Union([
+    StreamingSpeechKeyMissingError,
+    StreamingSpeechKeyUnreadableError,
+    StreamingSpeechKeyRejectedError,
+    StreamingSpeechLimitError,
+  ]),
+);
 
 export type StreamingSpeechError =
   | StreamingSpeechKeyMissingError

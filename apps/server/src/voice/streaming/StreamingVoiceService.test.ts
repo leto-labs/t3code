@@ -73,6 +73,11 @@ import * as LiveVoice from "../LiveVoiceService.ts";
 import {
   StreamingSpeechConnectionError,
   type StreamingSpeechError,
+  StreamingSpeechKeyMissingError,
+  StreamingSpeechKeyRejectedError,
+  StreamingSpeechKeyUnreadableError,
+  StreamingSpeechLimitError,
+  StreamingSpeechProviderError,
 } from "./StreamingSpeechError.ts";
 import { StreamingStt, type StreamingSttEvent } from "./StreamingStt.ts";
 import { StreamingTts, type StreamingTtsEvent } from "./StreamingTts.ts";
@@ -127,6 +132,8 @@ const makeSpeech = Effect.gen(function* () {
   const script = {
     audio: Effect.void as Effect.Effect<unknown>,
     refuseHearing: false,
+    /** Why the next connections that speak are refused. */
+    refuseSpeaking: [] as Array<StreamingSpeechError>,
     /** Holds back the connection that hears the user. */
     connect: Effect.void as Effect.Effect<unknown>,
     /** Holds back the end of a connection made while it is set. */
@@ -158,6 +165,8 @@ const makeSpeech = Effect.gen(function* () {
   });
   const layerTts = Layer.succeed(StreamingTts, {
     connect: Effect.fn("StreamingVoiceTest.tts")(function* () {
+      const refused = script.refuseSpeaking.shift();
+      if (refused !== undefined) return yield* refused;
       const events = yield* Queue.bounded<StreamingTtsEvent, StreamingSpeechError | Cause.Done>(4);
       const closed = yield* Deferred.make<void>();
       yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined));
@@ -805,6 +814,19 @@ it.effect("starts the answer to an interruption only after the interruption is h
       expect({ delivery, end }).toEqual(ended);
       expect(Object.values(measured).every(Number.isInteger)).toBe(true);
     }
+
+    yield* hears(ear, "Walk me through it.");
+    const presented = yield* Queue.take(turns);
+    yield* client.call
+      .present((say) => say("Step one.").pipe(Effect.asVoid), { answers: presented.input.runId })
+      .pipe(Effect.forkScoped);
+    yield* client.until("audio Step one.");
+    yield* presented.end("completed");
+    expect(yield* Queue.take(logged)).toMatchObject({
+      end: "completed",
+      speechEndToFirstTextMs: null,
+      speechEndToFirstAudioMs: expect.any(Number),
+    });
   }).pipe(Effect.scoped, Effect.provide(Logger.layer([logger])));
 });
 
@@ -1235,6 +1257,40 @@ it.effect("reconnects speech that drops, and ends the call when it cannot hear a
     yield* Queue.fail(secondEar.events, lost);
     yield* client.until("closed The connection to the speech provider was lost.");
     yield* client.ended;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("tells the user when the saved key or its account keeps a reply from being spoken", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, script, turns, voices } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* client.until("ready");
+    const voice = yield* Queue.take(voices);
+    yield* hears(ear, "Tell me a story.");
+    const turn = yield* Queue.take(turns);
+    yield* turn.write("open", "Once upon a time. ");
+    yield* client.until("audio Once upon a time.");
+    yield* Queue.fail(voice.events, new StreamingSpeechKeyRejectedError({ provider: "openai" }));
+    yield* Deferred.await(voice.closed);
+
+    const cause = new Error("sk-secret was refused");
+    script.refuseSpeaking = [
+      new StreamingSpeechKeyMissingError({ provider: "openai" }),
+      new StreamingSpeechKeyUnreadableError({ provider: "openai", cause }),
+      new StreamingSpeechLimitError({ provider: "openai", limit: "quota" }),
+      new StreamingSpeechProviderError({ provider: "openai", code: "request_failed" }),
+    ];
+    for (const id of ["a", "b", "c", "d"]) yield* turn.write(id, "Not spoken.", { done: true });
+    yield* turn.write("last", "The end.", { done: true });
+    const got = yield* client.until("audio The end.");
+    expect(got.filter((line) => line.startsWith("error"))).toEqual([
+      "error The speech provider rejected the saved API key.",
+      "error No API key is saved for streaming speech. Add one in Settings → Voice.",
+      "error The saved API key for streaming speech could not be read.",
+      "error The speech provider account has no credit left.",
+      "error Part of the reply could not be spoken. All of it is in the thread.",
+    ]);
   }).pipe(Effect.scoped),
 );
 
@@ -1951,7 +2007,8 @@ it.live("ends a streaming call when its authenticated device is revoked", () =>
     expect(yield* Queue.take(ear.audio)).toEqual(new Uint8Array([0, 0]));
 
     expect(yield* revokeSession(sessionId)).toBe(true);
-    expect(yield* client.next).toEqual({ type: "disconnected" });
+    // An idle socket closes too, only much later.
+    expect(yield* client.next.pipe(Effect.timeout("5 seconds"))).toEqual({ type: "disconnected" });
     yield* Deferred.await(ear.closed);
     expect(yield* service.find(threadId)).toEqual(Option.none());
     yield* hears(ear, "Run the checks.");

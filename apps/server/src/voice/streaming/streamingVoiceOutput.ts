@@ -7,12 +7,17 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Latch from "effect/Latch";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type { PresentationStop } from "../liveVoicePresentation.ts";
 
+import {
+  isStreamingSpeechAccountError,
+  type StreamingSpeechError,
+} from "./StreamingSpeechError.ts";
 import {
   StreamingTts,
   type StreamingTtsConnection,
@@ -56,7 +61,8 @@ interface Reply {
   /** When the client was told of it. */
   startedAt: number | undefined;
   readonly outcome: Deferred.Deferred<ReplyOutcome>;
-  readonly onHeard: (() => void) | undefined;
+  /** The request that a presentation step answers. */
+  readonly answer: ReplyOwner | undefined;
 }
 
 export interface ReplyWriter {
@@ -72,7 +78,8 @@ export interface ReplyWriter {
 
 interface Speech {
   readonly connection: StreamingTtsConnection;
-  readonly lost: Deferred.Deferred<void>;
+  /** Done once the connection is gone, with the error that ended it. */
+  readonly lost: Deferred.Deferred<StreamingSpeechError | undefined>;
 }
 
 /** Speaks one segment and waits until the user has heard it, or until it could not be spoken. */
@@ -191,7 +198,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       reply.startedAt = now;
       playing.set(replyId, reply);
       quiet.closeUnsafe();
-      reply.owner.onStarted?.(now);
+      (reply.answer ?? reply.owner).onStarted?.(now);
       return { type: "reply-started", replyId };
     }
     const item = reply.items.shift();
@@ -249,18 +256,24 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
         ),
         Effect.onError(() => Scope.close(speechScope, Exit.void)),
       );
-      const opened: Speech = { connection, lost: yield* Deferred.make<void>() };
+      const lost = yield* Deferred.make<StreamingSpeechError | undefined>();
+      const opened: Speech = { connection, lost };
+      let lostTo: StreamingSpeechError | undefined;
       speech = opened;
       yield* connection.events.pipe(
         Stream.runForEach((event) => Effect.suspend(() => hearSpeech(opened, event))),
-        Effect.catch(({ _tag }) =>
-          Effect.logWarning("Streaming voice lost text-to-speech.", { callId, error: _tag }),
-        ),
+        Effect.catch((error) => {
+          lostTo = error;
+          return Effect.logWarning("Streaming voice lost text-to-speech.", {
+            callId,
+            error: error._tag,
+          });
+        }),
         Effect.ensuring(
           Effect.suspend(() => {
             if (speech === opened) speech = undefined;
             return Effect.andThen(
-              Deferred.succeed(opened.lost, undefined),
+              Deferred.succeed(opened.lost, lostTo),
               Scope.close(speechScope, Exit.void),
             );
           }),
@@ -289,7 +302,9 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       Effect.andThen(spoken.finish),
       Effect.andThen(Deferred.await(finished)),
       Effect.raceFirst(
-        Effect.andThen(Deferred.await(connected.lost), Effect.fail("speech_lost" as const)),
+        Effect.flatMap(Deferred.await(connected.lost), (error) =>
+          Effect.fail(error ?? ("speech_lost" as const)),
+        ),
       ),
       Effect.onError(() => spoken.cancel),
     );
@@ -310,15 +325,18 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       Effect.raceFirst(Deferred.await(reply.outcome)),
       Effect.catchCauseIf(
         (cause) => !Cause.hasInterruptsOnly(cause),
-        () =>
+        (cause) =>
           Effect.sync(() =>
             change(() => {
+              const error = Option.getOrUndefined(Cause.findErrorOption(cause));
               if (reply.startedAt !== undefined)
                 send({ type: "reply-interrupted", replyId: reply.id });
               settle(reply, "failed");
               send({
                 type: "error",
-                message: "Part of the reply could not be spoken. All of it is in the thread.",
+                message: isStreamingSpeechAccountError(error)
+                  ? error.message
+                  : "Part of the reply could not be spoken. All of it is in the thread.",
               });
             }),
           ),
@@ -350,7 +368,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
   const begin = Effect.fnUntraced(function* (
     owner: ReplyOwner,
     messageId?: MessageId,
-    onHeard?: () => void,
+    answer?: ReplyOwner,
   ): Effect.fn.Return<ReplyWriter> {
     const sentences = yield* Queue.unbounded<string, Cause.Done>();
     const order = (begun += 1);
@@ -365,7 +383,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       audioFinished: false,
       startedAt: undefined,
       outcome: Deferred.makeUnsafe(),
-      onHeard,
+      answer,
     };
     if (ended || owner.silenced || owner.presented === true)
       Deferred.doneUnsafe(reply.outcome, Effect.succeed("interrupted"));
@@ -442,7 +460,8 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     interrupt: (replyId: string, playedMs: number) =>
       change(() => {
         onInterruption();
-        if (playedMs > 0) playing.get(replyId)?.onHeard?.();
+        const answer = playing.get(replyId)?.answer;
+        if (playedMs > 0 && answer !== undefined) answer.presented = true;
         const from = playing.get(replyId)?.order ?? 0;
         const cancelled = Array.from(playing.values()).filter(({ order }) => order >= from);
         for (const { owner } of cancelled) silence(owner, "barge_in");
@@ -457,7 +476,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       change(() => {
         const reply = playing.get(replyId);
         if (reply === undefined || replies.includes(reply)) return;
-        reply.onHeard?.();
+        if (reply.answer !== undefined) reply.answer.presented = true;
         // The user's words came as it ended, too late for the client to interrupt it.
         if (interruptExpected !== undefined && playing.size === 1)
           silence(presentation, "barge_in");
@@ -485,9 +504,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
         };
         presentation = owner;
         const say: Say = Effect.fnUntraced(function* (text, answer = request) {
-          const reply = yield* begin(owner, undefined, () => {
-            if (answer !== undefined) answer.presented = true;
-          });
+          const reply = yield* begin(owner, undefined, answer);
           reply.write(text);
           reply.end();
           const outcome = yield* Deferred.await(reply.outcome);
