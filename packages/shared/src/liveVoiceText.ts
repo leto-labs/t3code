@@ -16,19 +16,45 @@ export const normalizeLiveVoiceCommand = (text: string): string =>
     .trimEnd()
     .replace(/\s+/gu, " ");
 
-const PAUSE_COMMAND =
-  /^(?!(?:please ?)+$)(?:(?:please no|please|pause|stop talking|stop|wait|shut up|hold on|be quiet|enough)(?: |$))+$/u;
-const RESUME_COMMAND = /^(?!(?:please ?)+$)(?:(?:please|resume)(?: |$))+$/u;
+/** "Got" can still become "got it", since words are read as they arrive. */
+const BACKCHANNEL =
+  /^[\s\p{P}]*(?:(?:m+(?:-?hm+)?|hm+|uh+(?:-?huh)?|um+|okay|ok|yeah|yep|right|got(?: it)?)(?=[\s\p{P}]|$)[\s\p{P}]*)*$/iu;
+/** What Codex writes for other sounds, often cut off as `[sigh`. */
+const SOUND = /^\s*\[[a-z ]{0,24}\]?\s*$/iu;
 
-/** What a whole utterance asks of the speaker, also when it is said several times over. */
-export function liveVoicePlaybackCommand(text: string): "pause" | "resume" | undefined {
-  const command = text
-    .toLowerCase()
-    .replace(/[\s\p{P}]+/gu, " ")
-    .trim();
-  if (PAUSE_COMMAND.test(command)) return "pause";
-  if (RESUME_COMMAND.test(command)) return "resume";
-}
+/** Every beginning of a word, so that `okay` can be known by its first letter. */
+const beginningsOf = (word: string): string =>
+  Array.from(word).reduceRight((rest, letter) => `${letter}(?:${rest})?`, "");
+const BACKCHANNEL_BEGUN = new RegExp(
+  `^(?:.*[\\s\\p{P}])?(?:${["mm-hmm", "mhm", "hmm", "uh-huh", "um", "okay", "yeah", "yep", "right", "got it"].map(beginningsOf).join("|")})$`,
+  "isu",
+);
+
+const HUM = /^[\s\p{P}]*(?:(?:m+(?:-?hm+)?|hm+|uh-huh)[\s\p{P}]*)*$/iu;
+
+/** Whether speech is only the sound of someone who listens. */
+export const isLiveVoiceHum = (text: string): boolean => HUM.test(text);
+
+/** Whether someone only shows that they are listening, or has said no word yet. */
+export const isLiveVoiceBackchannel = (text: string): boolean =>
+  BACKCHANNEL.test(text) || SOUND.test(text);
+
+export const endsSentence = (text: string): boolean => /[.!?…。！？]["'”’)\]]*$/u.test(text.trim());
+
+/**
+ * Whether words that still arrive, in pieces of any size, can turn out to say no more than that:
+ * "O" can become "Okay" or "Open".
+ */
+export const mayBeLiveVoiceBackchannel = (text: string): boolean => {
+  if (isLiveVoiceBackchannel(text)) return true;
+  if (!BACKCHANNEL_BEGUN.test(text)) return false;
+  const complete = /^(.*[\s\p{P}])?[\p{L}]+$/su.exec(text)?.[1] ?? "";
+  return isLiveVoiceBackchannel(complete) || isLiveVoiceBackchannel(complete.replace(/-$/u, ""));
+};
+
+/** Whether speech goes on with a sentence. A voice that was cut off often picks up where it was. */
+export const startsMidSentence = (text: string): boolean =>
+  /^[\s"'“‘]*[\p{Ll},.;:!?—-]/u.test(text);
 
 function pieceTokens(piece: string): number {
   const code = piece.codePointAt(0)!;

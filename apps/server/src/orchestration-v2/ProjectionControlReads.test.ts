@@ -38,6 +38,7 @@ import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import { makeProviderSession } from "../../testkit/PersistenceFixtures.ts";
 import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
+import * as LiveVoiceHandoffContext from "../voice/LiveVoiceHandoffContext.ts";
 
 import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
 
@@ -623,6 +624,7 @@ it.effect("controls and replies read only their exact durable targets", () =>
               layerSessions,
               layerEvents,
               McpAppModelContext.layerEmpty,
+              LiveVoiceHandoffContext.layer,
               StageService.layer.pipe(
                 Layer.provide(Layer.succeed(ProjectionStore.ProjectionStoreV2, store)),
                 Layer.provide(NodeServices.layer),

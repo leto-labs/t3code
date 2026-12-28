@@ -80,6 +80,7 @@ import * as StageService from "../stage/StageService.ts";
 import * as CloudSpeech from "../speech/CloudSpeech.ts";
 import * as LiveVoiceAccounts from "../voice/LiveVoiceAccounts.ts";
 import * as LiveVoiceDecisions from "../voice/LiveVoiceDecisions.ts";
+import * as LiveVoiceHandoffContext from "../voice/LiveVoiceHandoffContext.ts";
 import * as LiveVoiceService from "../voice/LiveVoiceService.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
@@ -205,6 +206,8 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
       layerProviderAuthServiceProvided,
       layerRunExecutionServiceProvided,
       TurnItemPositionStore.layer,
+      // By memoization, the one that calls leave their notes in.
+      LiveVoiceHandoffContext.layer,
     ),
   ),
 );
@@ -215,6 +218,7 @@ const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer
       layerEventSink,
       McpAppModelContext.layer,
       StageService.layer,
+      LiveVoiceHandoffContext.layer,
       layerProviderSessionManagerProvided,
     ),
   ),
@@ -428,6 +432,7 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
 export const layerCore = Layer.mergeAll(
   DelegateLaunches.layer,
   StageService.layer,
+  LiveVoiceHandoffContext.layer,
   BackgroundCompactionService.layer,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,
@@ -485,6 +490,7 @@ export const layerProduction = Layer.mergeAll(
         layerThreadManagementProvided,
         layerProviderSessionManagerProvided,
         StageService.layer,
+        LiveVoiceHandoffContext.layer,
         LiveVoiceDecisions.layer.pipe(
           Layer.provide(Layer.merge(CloudSpeech.layer, StageService.layer)),
         ),

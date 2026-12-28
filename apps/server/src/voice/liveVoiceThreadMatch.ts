@@ -23,8 +23,65 @@ const FILLER = new Set(
   ),
 );
 
-const SWITCH_PREFIX =
-  /^(?:(?:please|(?:can|could|would) you)\s+)*(?:(?:switch|move|take|return)(?: (?:the|this) call| me)?|go)(?: back)? to\s+/iu;
+/** What people say before they come to it: "All right, let's switch to …". */
+const LEAD_IN =
+  /^(?:(?:al+ ?right|okay|ok|let['’]?s|let us|hey|please|so|now|well|um+|uh+|yeah|yes|and|then|just|(?:can|could|would|will) (?:you|we)|go ahead and)[\s,.!?;:—-]+)+/iu;
+const CALLER = "(?: (?:(?:the|this) call|me|us))?";
+const SWITCH_PREFIX = new RegExp(
+  `^(?:(?:switch|move|take|bring|return)${CALLER}|go|get)(?: back)?(?: over)? to\\s+`,
+  "iu",
+);
+/** Asks for a thread by the word itself, so nothing else can be meant. */
+const SAYS_THREAD = /^switch\b|\b(?:the|this) call\b|\b(?:thread|project|conversation|session)\b/iu;
+
+const PLACE = "(?:thread|project|chat|conversation|session)";
+const PREVIOUS = new RegExp(
+  [
+    `(?:switch|move|take|bring)${CALLER} back(?: there)?`,
+    `(?:(?:switch|move|take|bring|return|go|get)${CALLER} )?(?:back )?(?:to )?(?:(?:the|my|our|that) )?(?:previous|last|prior) ${PLACE}(?: (?:i|we) (?:was|were) (?:on|in))?`,
+    `(?:switch|move|take|bring|return|go|get)${CALLER} back to (?:the )?(?:previous|last|prior)(?: one)?`,
+  ]
+    .map((ask) => `^(?:${ask})(?: (?:again|now|please|before))*$`)
+    .join("|"),
+  "u",
+);
+
+const withoutLeadIn = (text: string): string => text.trim().replace(LEAD_IN, "");
+
+/** Whether the user means the thread the call was on before, without naming it. */
+export const asksForPreviousThread = (text: string): boolean =>
+  PREVIOUS.test(
+    withoutLeadIn(text)
+      .toLowerCase()
+      .replace(/[\s\p{P}]+/gu, " ")
+      .trim(),
+  );
+
+/** What the Stage has too, so "switch to the diff" is about no thread. */
+const STAGE_WORDS = new Set(
+  "stage diff pane panes tab tabs file files line lines diagram sidebar page row rows column columns screen split view panel layout full half first second third next last other".split(
+    " ",
+  ),
+);
+
+/**
+ * Whether a request is only to move the call to a thread it names, clear enough to act on without
+ * asking a model. `openOnStage` is what the user can also switch to.
+ */
+export function asksForNamedThread(text: string, openOnStage: ReadonlyArray<string>): boolean {
+  const request = withoutLeadIn(text);
+  if (!SWITCH_PREFIX.test(request) || !SAYS_THREAD.test(request)) return false;
+  const words = wordsOf(request.replace(SWITCH_PREFIX, "")).filter((word) => !FILLER.has(word));
+  if (words.every((word) => STAGE_WORDS.has(word) || /^\d+$/u.test(word))) return false;
+  return (
+    /\b(?:thread|project|conversation|session)\b/iu.test(request) ||
+    matchThread(
+      request,
+      openOnStage.map((title) => ({ title, project: null, settled: false })),
+      () => false,
+    ).type === "none"
+  );
+}
 
 const wordsOf = (text: string): ReadonlyArray<string> =>
   normalizeSearchText(text)
@@ -89,7 +146,11 @@ export function matchThread<Thread extends NamedThread>(
     readonly isTitle: boolean;
     readonly isProject: boolean;
   }
-  const heard = namingWords(query.trim().replace(SWITCH_PREFIX, ""));
+  const request = withoutLeadIn(query);
+  // A name can begin with such words itself, like "Now playing".
+  const heard = namingWords(
+    SWITCH_PREFIX.test(request) ? request.replace(SWITCH_PREFIX, "") : query,
+  );
   if (heard.length === 0) return { type: "none" };
   const whole = joined(heard);
   const known = threads.map((thread): Known => {

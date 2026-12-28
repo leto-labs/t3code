@@ -8,9 +8,9 @@ Press the phone button beside the microphone in the composer. It works on any th
 
 What you both say is saved in the thread once. When you ask for work, your words become the message the agent answers, with the model and permissions the composer shows. The call tells you the result, even while your phone is locked. In a phone's browser that works as long as the phone keeps the call itself alive. The Android app keeps it going, see [On Android](#on-android).
 
-**Hold** mutes your microphone and the call’s audio while keeping it connected. Press **On hold** to turn the microphone back on and return to the call’s playback state. Starting a second call on the same environment holds the first one.
+**Hold** mutes your microphone and the call’s audio while keeping it connected. Press **On hold** to turn the microphone and the sound back on. Starting a second call on the same environment holds the first one.
 
-Start talking to turn the call down while it speaks. Say “Pause”, “Stop”, “Shut up” or “Stop talking” to silence it while keeping the microphone live. It stays silent until you say “Resume”, or until the answer to something new you asked the agent for or typed to the call is ready. Work that finishes in the meantime waits, and the call tells you about it afterwards.
+To interrupt the call, just start talking. It goes silent right away and stays silent for the rest of that reply. You hear it again with its next one. Saying “okay” or “mm-hmm” doesn't interrupt it, though the sound can drop for a moment.
 
 The call keeps spoken answers short. When there is more, it says so, and the thread has the full answer.
 
@@ -19,6 +19,8 @@ You can ask the thread’s agent to change its model, provider, reasoning effort
 ## Switch threads during a call
 
 One call can take you through all your work. Say “Switch to the Markets RS thread” and the call goes on there, in any project of the same environment. T3 Code opens that thread with its Stage, and what you ask for next runs there.
+
+Say “Switch back” to return to the thread you came from.
 
 Name a thread by its title or its project. If several fit, the call stays where it is and asks which one you mean. You can't switch to a thread that is on another call.
 
@@ -55,7 +57,7 @@ While a call is on hold, and after it ends, everything you send goes to the agen
 
 Ask the call to show a file, highlight a range, or open a diff. On web and desktop, the Stage can show up to eight panes in one or two rows. On narrow windows and on Android, use the Stage tabs to switch items in a single pane. On Android, tap **Stage** to open existing items. Closing the sheet keeps the Stage open on your other devices. On web and desktop, select lines in a file before asking a question about them.
 
-Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls float in a small pill at the bottom of the workspace. Press **Show chat** to return to the split view. Say it in your own words, such as “hide the sidebar” or “give me two rows”. With **Fast viewport routing** on, these changes don't wait for the agent.
+Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls float in a small pill at the bottom of the workspace. Press **Show chat** to return to the split view. Say it in your own words, such as “hide the sidebar”, “half and half”, “zoom in” or “scroll down”. With **Fast viewport routing** on, these changes don't wait for the agent.
 
 ## Settings
 

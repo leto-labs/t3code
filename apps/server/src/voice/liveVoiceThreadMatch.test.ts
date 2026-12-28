@@ -1,6 +1,11 @@
 import { expect, it } from "@effect/vitest";
 
-import { matchThread, type NamedThread } from "./liveVoiceThreadMatch.ts";
+import {
+  asksForNamedThread,
+  asksForPreviousThread,
+  matchThread,
+  type NamedThread,
+} from "./liveVoiceThreadMatch.ts";
 
 const thread = (project: string | null, title: string, settled = false): NamedThread => ({
   project,
@@ -66,4 +71,52 @@ it("asks for confirmation when only part of a name fits one thread", () => {
     type: "unsure",
     candidate: THREADS[3],
   });
+});
+
+// The two threads of a recorded call, and what its user said to move between them.
+const VERIFICATION = thread("core", "Live Voice + Stage Verification — v8");
+const MARKETS = thread("markets-rs", "Markets RS — Live Voice & Stage Demo");
+
+it.each([
+  ["All right, let's switch to Markets-RS", VERIFICATION, MARKETS],
+  ["Alright, switch back to stage verification V8", MARKETS, VERIFICATION],
+  [
+    "Okay, can you go ahead and move this call over to the Markets RS project?",
+    VERIFICATION,
+    MARKETS,
+  ],
+])("moves for %j without a model", (heard, current, meant) => {
+  expect(asksForNamedThread(heard, ["a.ts"])).toBe(true);
+  expect(matchThread(heard, [current, meant], (candidate) => candidate === current)).toEqual({
+    type: "match",
+    thread: meant,
+  });
+});
+
+it.each([
+  "Switch threads",
+  "Switch to the chat",
+  "Switch to the second pane",
+  "Okay, switch to the diff",
+  "Switch to a dot t s",
+  "Go to the tests",
+  "Take a screenshot of the Markets RS thread",
+  "Don't switch to Markets RS",
+])("leaves %j to a model", (heard) => {
+  expect(asksForNamedThread(heard, ["a.ts", "a dot t s"])).toBe(false);
+  expect(asksForPreviousThread(heard)).toBe(false);
+});
+
+it.each([
+  ["Switch back.", true],
+  ["Okay, let's switch back please", true],
+  ["Alright, go back to the previous thread", true],
+  ["Can you return to the last thread we were on?", true],
+  ["the previous thread", true],
+  // These can be about what is on the Stage.
+  ["Go back", false],
+  ["Go to the last one", false],
+  ["Switch back to stage verification V8", false],
+])("knows whether %j means the thread the call was on before", (heard, previous) => {
+  expect(asksForPreviousThread(heard)).toBe(previous);
 });

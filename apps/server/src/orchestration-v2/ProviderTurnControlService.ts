@@ -23,6 +23,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as StageService from "../stage/StageService.ts";
 import { withLiveVoicePromptNote } from "../voice/liveVoiceContext.ts";
+import * as LiveVoiceHandoffContext from "../voice/LiveVoiceHandoffContext.ts";
 import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -112,6 +113,7 @@ export const layer: Layer.Layer<
   | EventSink.EventSinkV2
   | McpAppModelContext.McpAppModelContext
   | StageService.StageService
+  | LiveVoiceHandoffContext.LiveVoiceHandoffContext
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
 > = Layer.effect(
@@ -122,6 +124,7 @@ export const layer: Layer.Layer<
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
     const stage = yield* StageService.StageService;
+    const voiceContext = yield* LiveVoiceHandoffContext.LiveVoiceHandoffContext;
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -462,6 +465,7 @@ export const layer: Layer.Layer<
                       records: message.context?.records ?? [],
                     }),
                   ),
+                  yield* voiceContext.get(message.id),
                 ),
                 attachments: message.attachments,
                 createdBy: message.createdBy,

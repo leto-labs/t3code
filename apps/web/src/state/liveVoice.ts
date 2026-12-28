@@ -23,11 +23,14 @@ import { useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { getClientSettings } from "../hooks/useSettings";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { createLiveVoicePeer, sampleLevel } from "../speech/liveVoicePeer";
-import { hasNotificationSound } from "../threadNotifications";
+import {
+  type ConnectedChime,
+  createLiveVoicePeer,
+  prepareConnectedChime,
+  sampleLevel,
+} from "../speech/liveVoicePeer";
 import { buildThreadRouteParams } from "../threadRoutes";
 import type { ChatMessage } from "../types";
 import { environmentPresentations } from "./presentation";
@@ -57,21 +60,31 @@ export function liveVoiceErrorMessage(error: unknown, m: M): string {
 /** The gain dictation's meter uses, so both draw one voice at one height. */
 const METER_GAIN = 4;
 
+const chimes = new WeakMap<MediaStream, ConnectedChime>();
+
 const platform: LiveVoicePlatform<MediaStream> = {
   acquireMedia: async () => {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error("Microphone capture needs a secure (HTTPS) connection to T3.");
     }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    return { tracks: stream.getAudioTracks(), stream };
+    // Nothing is awaited between the click on Call and here, so the browser allows this sound.
+    const chime = prepareConnectedChime();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (chime !== undefined) chimes.set(stream, chime);
+      return { tracks: stream.getAudioTracks(), stream };
+    } catch (error) {
+      chime?.close();
+      throw error;
+    }
   },
-  createPeer: (events) =>
-    createLiveVoicePeer(events, () => hasNotificationSound(getClientSettings().notificationMode)),
+  createPeer: (events) => createLiveVoicePeer(events, (stream) => chimes.get(stream)),
   startMeter: (stream, onLevel) => {
     let level = 0;
-    return sampleLevel(stream, READ_ALOUD_LEVEL_INTERVAL_MS, (loudness) => {
-      level = smoothReadAloudLevel(level, Math.min(1, loudness * METER_GAIN));
-      onLevel(level);
+    return sampleLevel(stream, READ_ALOUD_LEVEL_INTERVAL_MS, (sample) => {
+      const loudness = Math.min(1, sample * METER_GAIN);
+      level = smoothReadAloudLevel(level, loudness);
+      onLevel(level, loudness);
     });
   },
   newAttemptId: randomUUID,

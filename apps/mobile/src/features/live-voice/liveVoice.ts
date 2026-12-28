@@ -58,6 +58,7 @@ type NativeEvent =
   | "reconnecting"
   | "speech-started"
   | "speech-stopped"
+  | "reply-started"
   | "failed";
 
 type NativeEvents = {
@@ -75,8 +76,8 @@ interface NativeLiveVoice {
   setReady(id: string): Promise<void>;
   getMicrophoneLevel?(id: string): Promise<number>;
   getPlaybackLevel?(id: string): Promise<number | null>;
-  setPlaybackDuck?(id: string, ducked: boolean): Promise<void>;
-  setPlaybackPaused?(id: string, paused: boolean): Promise<void>;
+  cancelReply?(id: string): Promise<void>;
+  setPlaybackMuted?(id: string, muted: boolean): Promise<void>;
   setHeld(id: string, held: boolean): Promise<boolean>;
   stop(id: string): Promise<void>;
 }
@@ -146,6 +147,8 @@ function endNativeCall(call: NativeCall | null) {
 }
 
 const CALL_METER_INTERVAL_MS = 125;
+/** Android turns the speaker back on by itself once this stops, as when the phone is locked. */
+const MUTE_RENEWAL_MS = 1_000;
 
 const droppedCalls = new Map<string, string>();
 
@@ -200,6 +203,10 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       const { id } = call;
       call.peerEvents = events;
       let description: string | null = null;
+      let renewal: ReturnType<typeof setInterval> | undefined;
+      const mute = (muted: boolean) => {
+        void module.setPlaybackMuted?.(id, muted).catch(() => {});
+      };
       return {
         addMedia: () => {},
         createOffer: async () => ({ sdp: await module.createOffer(id) }),
@@ -213,11 +220,13 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
           void module.sendRealtimeEvent(id, message).catch(() => {});
         },
         readPlaybackLevel: async () => (await module.getPlaybackLevel?.(id)) ?? null,
-        setPlaybackDuck: (ducked) => {
-          void module.setPlaybackDuck?.(id, ducked).catch(() => {});
+        cancelReply: () => {
+          void module.cancelReply?.(id).catch(() => {});
         },
-        setPlaybackPaused: (paused) => {
-          void module.setPlaybackPaused?.(id, paused).catch(() => {});
+        setPlaybackMuted: (muted) => {
+          clearInterval(renewal);
+          renewal = muted ? setInterval(() => mute(true), MUTE_RENEWAL_MS) : undefined;
+          mute(muted);
         },
         hold: () => {
           void module.setHeld(id, true).catch(() => {});
@@ -226,6 +235,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
           void module.setHeld(id, false).catch(() => {});
         },
         close: () => {
+          clearInterval(renewal);
           call.peerEvents = undefined;
         },
       };
@@ -242,8 +252,9 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
           .getMicrophoneLevel(id)
           .then((level) => {
             if (!active) return;
-            smoothed = smoothReadAloudLevel(smoothed, Math.min(1, level * 4));
-            onLevel(smoothed);
+            const loudness = Math.min(1, level * 4);
+            smoothed = smoothReadAloudLevel(smoothed, loudness);
+            onLevel(smoothed, loudness);
           })
           .catch(() => {})
           .finally(() => {
@@ -314,7 +325,10 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
         break;
       case "speech-started":
       case "speech-stopped":
-        call.peerEvents?.onSpeech?.(event === "speech-started" ? "started" : "stopped", true);
+        call.peerEvents?.onSpeech?.(event === "speech-started" ? "started" : "stopped");
+        break;
+      case "reply-started":
+        call.peerEvents?.onReply?.();
         break;
       case "connected":
       case "reconnecting":
@@ -365,6 +379,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       registry.subscribeLevel(on, listener),
     subscribe: registry.subscribe,
     reportStagePaint: registry.reportStagePaint,
+    reportThreadShown: registry.reportThreadShown,
     configure: registry.configure,
     setHeld: async (held: boolean) => {
       const call = leg;
@@ -429,6 +444,10 @@ export function useMobileLiveVoice() {
 
 export function reportMobileLiveVoiceStagePaint(target: LiveVoiceTarget, revision: number): void {
   current?.reportStagePaint(target, revision);
+}
+
+export function reportMobileLiveVoiceThreadShown(target: LiveVoiceTarget): void {
+  current?.reportThreadShown(target);
 }
 
 export function liveVoiceBlocksDictation(): boolean {

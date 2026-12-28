@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { LiveVoiceCall } from "./call.ts";
 import {
   createLiveVoiceRegistry,
+  LiveVoiceReplyCancel,
   EMPTY_LIVE_VOICE_SERVER_STATE,
   liveVoiceKey,
   readLiveVoiceMediaEvent,
@@ -31,8 +32,8 @@ function fakePeer() {
     localDescriptionSdp: vi.fn((): string | undefined => "gathered-offer"),
     setRemoteDescription: vi.fn(async () => undefined),
     sendRealtimeEvent: vi.fn((_message: string) => undefined),
-    setPlaybackDuck: vi.fn(),
-    setPlaybackPaused: vi.fn(),
+    cancelReply: vi.fn(),
+    setPlaybackMuted: vi.fn((_muted: boolean) => undefined),
     hold: vi.fn(),
     resume: vi.fn(),
     close: vi.fn(),
@@ -133,117 +134,432 @@ const config = (instanceId: string, runtimeMode: LiveVoiceHandoffConfig["runtime
   interactionMode: "default" as const,
 });
 
-it("ducks and pauses locally, then honors ready even if an old stop arrives late", async () => {
-  const { registry, legs, emit } = setup();
-  await registry.start(request(environmentA, threadA));
-  const { peer, media, events } = legs[0]!;
-  const speech = {};
-  const receive = (type: string, item_id: string, transcript?: string) =>
-    readLiveVoiceMediaEvent(JSON.stringify({ type, item_id, transcript }), events, speech);
-  const state = { type: "status", threadId: threadA, callId: "call-1", status: "active" } as const;
-  const snapshot = { type: "snapshot", calls: [] } as const;
-  receive("input_audio_buffer.speech_started", "old");
-  expect(peer.setPlaybackDuck).toHaveBeenLastCalledWith(true);
-  receive("input_audio_buffer.speech_stopped", "old");
-  expect(peer.setPlaybackDuck).toHaveBeenLastCalledWith(false);
-  receive("conversation.item.input_audio_transcription.completed", "old", "Don't stop the loop");
-  expect(peer.setPlaybackPaused).not.toHaveBeenCalled();
-  receive("conversation.item.input_audio_transcription.completed", "old", "Stop!");
-  expect(peer.setPlaybackPaused).toHaveBeenLastCalledWith(true);
-  expect(media.tracks[0]?.enabled).toBe(true);
-  emit(environmentA, snapshot, { ...state, playback: "paused", playbackRevision: 1 });
-  receive("input_audio_buffer.speech_started", "new");
-  receive("input_audio_buffer.speech_stopped", "new");
-  emit(environmentA, snapshot, { ...state, playback: "ready", playbackRevision: 2 });
-  expect(peer.setPlaybackPaused).toHaveBeenLastCalledWith(false);
-  receive("conversation.item.input_audio_transcription.completed", "old", "Stop!");
-  emit(environmentA, snapshot, { ...state, playback: "paused", playbackRevision: 1 });
-  expect(peer.setPlaybackPaused.mock.calls).toEqual([[true], [true], [false]]);
-  receive("conversation.item.input_audio_transcription.completed", "new", "Resume.");
-  expect(peer.setPlaybackPaused).toHaveBeenLastCalledWith(false);
-  expect(peer.hold).not.toHaveBeenCalled();
-});
-
-it("stays muted through anything but Resume or the server's word, and holds what it has to say", async () => {
-  const { registry, legs, emit } = setup();
+/** A live call, what both sides say on it, and the microphone, on a clock the test moves. */
+async function talk() {
+  vi.useFakeTimers();
+  const context = setup();
+  const readPlaybackLevel = vi.fn(async () => 0);
+  context.platform.createPeer.mockImplementationOnce((events) => {
+    const peer = { ...fakePeer(), readPlaybackLevel };
+    context.legs.push({
+      target: request(environmentA, threadA),
+      peer,
+      media: fakeMedia(),
+      events,
+    });
+    return peer;
+  });
+  const { registry, legs, platform, setState } = context;
   await registry.start(request(environmentA, threadA));
   const { peer, events } = legs[0]!;
-  const heard = (transcript: string) =>
-    readLiveVoiceMediaEvent(
-      JSON.stringify({ type: "conversation.item.input_audio_transcription.completed", transcript }),
-      events,
-      {},
-    );
-  heard("Stop.");
-  emit(environmentA, {
+  const onLevel = platform.startMeter.mock.calls[0]![1] as (
+    level: number,
+    loudness?: number,
+  ) => void;
+  let state = reduceLiveVoiceEvent(EMPTY_LIVE_VOICE_SERVER_STATE, {
     type: "snapshot",
-    calls: [
-      {
-        threadId: threadA,
-        callId: "call-1",
-        status: "active",
-        handoffs: [{ kind: "handoff", handoffId: "question", text: "The tests pass.", done: true }],
-      },
-    ],
+    calls: [{ threadId: threadA, callId: "call-1", status: "active", handoffs: [] }],
   });
-  for (const phrase of ["Please no.", "Stop talking!", "What passed?"]) heard(phrase);
-  expect(peer.setPlaybackPaused.mock.calls).toEqual([[true]]);
-  expect(peer.sendRealtimeEvent).not.toHaveBeenCalled();
-  heard("Resume.");
-  expect(peer.setPlaybackPaused.mock.calls).toEqual([[true], [false]]);
-  expect(peer.sendRealtimeEvent).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining("The tests pass."),
-  );
-});
-
-it("ducks from the user's first words until they stop, when the peer reports no speech", async () => {
-  vi.useFakeTimers();
-  try {
-    const { registry, legs, setState } = setup();
-    await registry.start(request(environmentA, threadA));
-    const { peer, events } = legs[0]!;
-    let state = reduceLiveVoiceEvent(EMPTY_LIVE_VOICE_SERVER_STATE, {
-      type: "snapshot",
-      calls: [{ threadId: threadA, callId: "call-1", status: "active", handoffs: [] }],
-    });
-    const say = (role: "user" | "assistant", text: string, messageId?: string) => {
-      state = reduceLiveVoiceEvent(state, {
+  const tell = (event: LiveVoiceEvent) => {
+    state = reduceLiveVoiceEvent(state, event);
+    setState(environmentA, state);
+  };
+  setState(environmentA, state);
+  let finished = 0;
+  return {
+    ...context,
+    peer,
+    events,
+    readPlaybackLevel,
+    tell,
+    say: (role: "user" | "assistant", text: string) =>
+      tell({ type: "transcript", threadId: threadA, callId: "call-1", role, text, done: false }),
+    finish: (role: "user" | "assistant", text: string) =>
+      tell({
         type: "transcript",
         threadId: threadA,
         callId: "call-1",
         role,
         text,
-        done: messageId !== undefined,
-        ...(messageId === undefined ? {} : { messageId: MessageId.make(messageId) }),
-      });
-      setState(environmentA, state);
-    };
-    say("assistant", "The first of many");
-    expect(peer.setPlaybackDuck).not.toHaveBeenCalled();
-    say("user", "Hang");
-    vi.advanceTimersByTime(1_000);
-    say("user", " on a");
-    say("assistant", " details");
-    vi.advanceTimersByTime(1_000);
-    // Once for each time the user said more, so a platform with a deadline of its own can renew it.
-    expect(peer.setPlaybackDuck.mock.calls).toEqual([[true], [true]]);
-    vi.advanceTimersByTime(200);
-    expect(peer.setPlaybackDuck.mock.calls).toEqual([[true], [true], [false]]);
-    peer.setPlaybackDuck.mockClear();
-    say("user", " second");
-    say("user", "Hang on a second", "row-1");
-    expect(peer.setPlaybackDuck.mock.calls).toEqual([[true], [false]]);
-    vi.runAllTimers();
-    expect(peer.setPlaybackDuck).toHaveBeenCalledTimes(2);
-    // A peer that hears speech itself knows better when it ends.
-    events.onSpeech?.("started");
-    say("user", "And");
-    vi.runAllTimers();
-    expect(peer.setPlaybackDuck).toHaveBeenCalledTimes(3);
-    expect(peer.setPlaybackDuck).toHaveBeenLastCalledWith(true);
-  } finally {
-    vi.useRealTimers();
-  }
+        done: true,
+        messageId: MessageId.make(`row-${(finished += 1)}`),
+      }),
+    /** The microphone every 50 ms, as the web's meter reads it. */
+    mic: async (loudness: number, ms: number) => {
+      for (let at = 0; at < ms; at += 50) {
+        await vi.advanceTimersByTimeAsync(50);
+        onLevel(loudness, loudness);
+      }
+    },
+    muted: () => peer.setPlaybackMuted.mock.lastCall?.[0] ?? false,
+    [Symbol.dispose]: () => vi.useRealTimers(),
+  };
+}
+
+describe("barge-in", () => {
+  it("silences a reply for good once the user's voice lasts, and not for a click", async () => {
+    using call = await talk();
+    call.say("assistant", "First, the fee table");
+    await call.mic(0.6, 50);
+    await call.mic(0, 300);
+    expect(call.peer.setPlaybackMuted).not.toHaveBeenCalled();
+    await call.mic(0.3, 200);
+    expect(call.muted()).toBe(false);
+    await call.mic(0.3, 50);
+    expect(call.peer.setPlaybackMuted.mock.calls).toEqual([[true]]);
+    expect(call.leg(environmentA, threadA).media.tracks[0]!.enabled).toBe(true);
+    // It could still be an "okay". A canceled reply cannot be brought back.
+    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+    await call.mic(0, 500);
+    call.say("user", "Wait, not that one");
+    expect(call.peer.cancelReply).toHaveBeenCalledOnce();
+    // The call goes on with the same sentence, as Codex splits it.
+    call.finish("assistant", "First, the fee table");
+    call.say("assistant", " which holds every venue");
+    call.finish("user", "Wait, not that one");
+    call.finish("assistant", " which holds every venue");
+    call.say("assistant", " Mm-hmm.");
+    expect(call.muted()).toBe(true);
+    call.finish("assistant", " Mm-hmm.");
+    call.say("assistant", " ");
+    expect(call.muted()).toBe(true);
+    call.say("assistant", "Sure, the venue list then.");
+    expect(call.peer.setPlaybackMuted.mock.calls).toEqual([[true], [false]]);
+    expect(call.peer.hold).not.toHaveBeenCalled();
+  });
+
+  it("hears an interruption in the first real words, and never in an okay", async () => {
+    using call = await talk();
+    await call.mic(0, 50);
+    call.say("assistant", "The build runs in three");
+    for (const words of [" Mm", "-hmm.", " Okay", ", yeah.", " Got", " it."]) {
+      await call.mic(0.08, 50);
+      call.say("user", words);
+    }
+    expect(call.peer.setPlaybackMuted).not.toHaveBeenCalled();
+    call.finish("user", "Mm-hmm. Okay, yeah. Got it.");
+    await call.mic(0.08, 50);
+    call.say("user", "Hang");
+    expect(call.peer.setPlaybackMuted.mock.calls).toEqual([[true]]);
+    expect(call.peer.cancelReply).toHaveBeenCalledOnce();
+  });
+
+  it("brings the reply back when a loud voice turns out to say only okay", async () => {
+    using call = await talk();
+    call.say("assistant", "The build runs in three");
+    await call.mic(0.4, 300);
+    expect(call.muted()).toBe(true);
+    call.say("user", " Okay.");
+    call.finish("user", "Okay.");
+    expect(call.muted()).toBe(false);
+    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [[" O", "kay"], "Okay."],
+    [["Mm", "-", "hm", "m"], "Mm-hmm."],
+    [[" G", "ot", " i", "t"], "Got it."],
+    [[" Y"], "Yeah."],
+    // Codex can add it to what the user had said before.
+    [[" O", "k"], "Run the tests. Okay."],
+  ])("never cancels for an okay that arrives in pieces: %j", async (pieces, finished) => {
+    using call = await talk();
+    call.say("assistant", "The build runs in three");
+    await call.mic(0.4, 300);
+    for (const piece of pieces) {
+      call.say("user", piece);
+      expect(call.muted()).toBe(true);
+    }
+    call.finish("user", finished);
+    expect(call.muted()).toBe(false);
+    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [[" O", "pen"], undefined],
+    [[" Okay", ", h", "old"], undefined],
+    [[" O"], "Open it."],
+    [[" Go"], "Go."],
+  ])("cancels once %j can be no okay anymore", async (pieces, finished) => {
+    using call = await talk();
+    call.say("assistant", "The build runs in three");
+    await call.mic(0.4, 300);
+    for (const piece of pieces) {
+      expect(call.peer.cancelReply).not.toHaveBeenCalled();
+      call.say("user", piece);
+    }
+    if (finished !== undefined) {
+      expect(call.peer.cancelReply).not.toHaveBeenCalled();
+      call.finish("user", finished);
+    }
+    expect(call.muted()).toBe(true);
+    expect(call.peer.cancelReply).toHaveBeenCalledOnce();
+  });
+
+  it.each(["is timed", "is being measured"])(
+    "a voice that %s when a new reply begins does not silence that one",
+    async (what) => {
+      using call = await talk();
+      const receive = (frame: unknown) =>
+        readLiveVoiceMediaEvent(JSON.stringify(frame), call.events, {});
+      if (what === "is timed") call.say("assistant", "The first of many");
+      const level = Promise.withResolvers<number>();
+      call.readPlaybackLevel.mockReturnValue(level.promise);
+      receive({ type: "input_audio_buffer.speech_started", item_id: "one" });
+      await vi.advanceTimersByTimeAsync(what === "is timed" ? 100 : 250);
+      receive({ type: "response.created", response: { id: "new" } });
+      level.resolve(0.4);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(call.peer.setPlaybackMuted).not.toHaveBeenCalled();
+      expect(call.peer.cancelReply).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stops for a voice that insists, before any of its words arrive", async () => {
+    using call = await talk();
+    call.say("assistant", "The build runs in three");
+    await call.mic(0.5, 1_000);
+    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+    await call.mic(0.5, 600);
+    expect(call.peer.cancelReply).toHaveBeenCalledOnce();
+  });
+
+  it("recovers from hearing itself, never cancels for that, and learns how loud it is", async () => {
+    using call = await talk();
+    call.say("assistant", "The build runs in three");
+    // The laptop's own speaker, through what echo cancellation leaves: 0.04 with a gain of 4.
+    await call.mic(0.16, 250);
+    expect(call.muted()).toBe(true);
+    // With the speaker silent there is nothing left to hear.
+    await call.mic(0, 1_600);
+    expect(call.muted()).toBe(false);
+    await call.mic(0.16, 5_000);
+    expect(call.peer.setPlaybackMuted.mock.calls).toEqual([[true], [false]]);
+    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+    await call.mic(0.4, 250);
+    expect(call.muted()).toBe(true);
+  });
+
+  it("never cancels for a low noise that goes on while the speaker is silent", async () => {
+    using call = await talk();
+    call.say("assistant", "The build runs in three");
+    await call.mic(0.16, 6_000);
+    expect(call.peer.cancelReply).not.toHaveBeenCalled();
+  });
+
+  it.each<readonly [string, (call: Awaited<ReturnType<typeof talk>>) => void]>([
+    [
+      "that begins with a small letter",
+      (call) => {
+        call.say("assistant", "npm test passes.");
+        call.finish("assistant", "npm test passes.");
+      },
+    ],
+    [
+      "whose words come only once it is complete",
+      (call) => call.finish("assistant", "eslint is clean."),
+    ],
+    [
+      "that only reads back what the thread shows",
+      (call) =>
+        call.tell({
+          type: "transcript",
+          threadId: threadA,
+          callId: "call-1",
+          role: "assistant",
+          text: "",
+          done: true,
+        }),
+    ],
+    [
+      "that the provider announces",
+      (call) =>
+        readLiveVoiceMediaEvent(
+          JSON.stringify({ type: "response.created", response: { id: "resp-2" } }),
+          call.events,
+          { latestResponse: "resp-1" },
+        ),
+    ],
+  ])("hears a later reply %s", async (_, reply) => {
+    using call = await talk();
+    call.say("assistant", "First, the fee table");
+    await call.mic(0.4, 300);
+    call.say("user", "Stop, run the tests");
+    call.finish("assistant", "First, the fee table");
+    call.finish("user", "Stop, run the tests");
+    call.say("assistant", " which holds every venue");
+    call.finish("assistant", " which holds every venue");
+    expect(call.muted()).toBe(true);
+    await call.mic(0, 6_000);
+    expect(call.muted()).toBe(true);
+    reply(call);
+    expect(call.muted()).toBe(false);
+  });
+
+  it("hears a reply that begins with a small letter after a sentence that had ended", async () => {
+    using call = await talk();
+    call.say("assistant", "All of it passed.");
+    await call.mic(0.4, 300);
+    call.say("user", "And the linter");
+    call.finish("assistant", "All of it passed.");
+    call.say("assistant", "eslint is clean too");
+    expect(call.muted()).toBe(false);
+  });
+
+  it("tells a new reply on the data channel from more of the same one", async () => {
+    using call = await talk();
+    const onReply = vi.fn();
+    const state = {};
+    const receive = (frame: unknown) =>
+      readLiveVoiceMediaEvent(JSON.stringify(frame), { ...call.events, onReply }, state);
+    // The end of a reply that began before this client listened.
+    receive({ type: "response.done", response: { id: "zero" } });
+    expect(onReply).not.toHaveBeenCalled();
+    receive({ type: "response.created", response: { id: "one" } });
+    receive({ type: "output_audio_buffer.started", response_id: "one" });
+    receive({ type: "response.output_audio.delta", response_id: "one" });
+    expect(onReply).toHaveBeenCalledOnce();
+    // The first event of a reply can be any of them.
+    receive({ type: "output_audio_buffer.started", response_id: "two" });
+    receive({ type: "response.done", response: { id: "two" } });
+    expect(onReply).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up only a cancel that the provider does not know", () => {
+    const types = (cancel: LiveVoiceReplyCancel) =>
+      cancel.frames().map((frame) => (JSON.parse(frame) as { type: string }).type);
+    const both = ["response.cancel", "output_audio_buffer.clear"];
+    const cancel = new LiveVoiceReplyCancel();
+    const ids = cancel
+      .frames()
+      .map((frame) => (JSON.parse(frame) as { event_id: string }).event_id);
+    expect(new Set(ids).size).toBe(2);
+    const error = (details: Record<string, unknown>) =>
+      cancel.hear({ type: "error", event_id: "server-side", error: details });
+    // The reply had just ended, so there was nothing to cancel. The next one can need it.
+    error({ code: "response_cancel_not_active", event_id: ids[0] });
+    error({ code: "response_cancel_not_active" });
+    error({ code: "invalid_value", param: "session.voice", event_id: ids[0] });
+    // Another event of the client was unknown.
+    error({ code: "unknown_event", event_id: "delegation-1" });
+    expect(types(cancel)).toEqual(both);
+    error({ code: "unknown_event", event_id: ids[1] });
+    expect(types(cancel)).toEqual(["response.cancel"]);
+    // Without an id, only an error that names an event is about it.
+    error({ code: "unknown_event" });
+    error({
+      code: "invalid_value",
+      param: "type",
+      message: "Invalid value: 'response.stop'. Supported values are: 'response.cancel'.",
+    });
+    error({ message: "Something about response.cancel went wrong." });
+    expect(types(cancel)).toEqual(["response.cancel"]);
+    error({ message: "Unknown event type: response.cancel." });
+    expect(types(cancel)).toEqual([]);
+    expect(types(new LiveVoiceReplyCancel())).toEqual(both);
+  });
+
+  it("does not take the late words of a question for an interruption of its answer", async () => {
+    using call = await talk();
+    await call.mic(0.4, 1_000);
+    await call.mic(0, 400);
+    call.say("assistant", "It has work that is not merged.");
+    await call.mic(0, 200);
+    call.say("user", "What about the old branch");
+    expect(call.peer.setPlaybackMuted).not.toHaveBeenCalled();
+  });
+
+  it("does not take the end of a question for an interruption of its answer", async () => {
+    using call = await talk();
+    await call.mic(0.4, 1_000);
+    call.say("assistant", "It has work");
+    await call.mic(0.4, 150);
+    await call.mic(0, 300);
+    expect(call.peer.setPlaybackMuted).not.toHaveBeenCalled();
+    await call.mic(0.4, 250);
+    expect(call.muted()).toBe(true);
+  });
+
+  it("silences what still plays after all of its words have arrived", async () => {
+    using call = await talk();
+    call.say("assistant", "A long answer.");
+    call.finish("assistant", "A long answer.");
+    await call.mic(0.4, 400);
+    // Nothing plays, so the user is only asking.
+    expect(call.peer.setPlaybackMuted).not.toHaveBeenCalled();
+    await call.mic(0, 400);
+    call.readPlaybackLevel.mockResolvedValue(0.2);
+    await call.mic(0.4, 300);
+    expect(call.muted()).toBe(true);
+  });
+
+  it.each(["a new result", "Resume after a hold"])("ends the silence with %s", async (what) => {
+    using call = await talk();
+    const target = request(environmentA, threadA);
+    const handoff = {
+      type: "handoff",
+      threadId: threadA,
+      callId: "call-1",
+      handoffId: "work",
+      kind: "handoff",
+      text: "",
+      done: false,
+    } satisfies LiveVoiceEvent;
+    call.tell(handoff);
+    call.say("assistant", "Let me tell you more");
+    await call.mic(0.4, 300);
+    expect(call.muted()).toBe(true);
+    if (what === "a new result") {
+      const result = { ...handoff, text: "The tests pass.", done: true, deliveredByServer: true };
+      // While the old reply goes on, the result is not what would be heard.
+      call.tell({ ...result, handoffId: "other", done: false });
+      call.tell({ ...result, handoffId: "other" });
+      expect(call.muted()).toBe(true);
+      call.finish("assistant", "Let me tell you more");
+      call.tell(result);
+    } else {
+      call.registry.setHeld(target, true);
+      expect(call.muted()).toBe(true);
+      call.registry.setHeld(target, false);
+    }
+    expect(call.muted()).toBe(false);
+  });
+
+  it("counts data channel events by name, and nothing else of them", async () => {
+    using call = await talk();
+    const reportTiming = vi.fn();
+    Object.assign(call.platform, { reportTiming });
+    const { registry, legs } = call;
+    await registry.start(request(environmentB, threadB));
+    const { events } = legs.at(-1)!;
+    const receive = (frame: unknown) => readLiveVoiceMediaEvent(JSON.stringify(frame), events, {});
+    receive({ type: "response.audio.delta", delta: "secret" });
+    receive({ type: "response.audio.delta", delta: "secret" });
+    receive({ item: { type: "secret.path" }, type: "response.audio.delta" });
+    receive({ item: { type: "secret.path" } });
+    receive({ type: "secret.path" });
+    readLiveVoiceMediaEvent('{"type":"secret.path"', events, {});
+    await registry.stop(request(environmentB, threadB));
+    expect(reportTiming).toHaveBeenCalledExactlyOnceWith(environmentB, {
+      attemptId: "attempt-2",
+      media: { events: { "response.audio.delta": 3, unknown: 3 }, bargeIns: 0 },
+    });
+  });
+});
+
+it("follows the provider's own speech events, once they last", async () => {
+  using call = await talk();
+  const receive = (type: string) =>
+    readLiveVoiceMediaEvent(JSON.stringify({ type, item_id: "one" }), call.events, {});
+  call.say("assistant", "The first of many");
+  receive("input_audio_buffer.speech_started");
+  await vi.advanceTimersByTimeAsync(150);
+  receive("input_audio_buffer.speech_stopped");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(call.muted()).toBe(false);
+  receive("input_audio_buffer.speech_started");
+  await vi.advanceTimersByTimeAsync(200);
+  expect(call.muted()).toBe(true);
 });
 
 /** Never two open microphones or two audible calls in one environment. */
@@ -663,6 +979,48 @@ describe("createLiveVoiceRegistry", () => {
       micReadyWhileWorking: true,
     });
     await registry.stop(request(environmentA, threadB));
+  });
+
+  it("reports how long the app took to show the thread a request moved the call to", async () => {
+    const { registry, platform, emit } = setup();
+    const reportTiming = vi.fn();
+    Object.assign(platform, { reportTiming });
+    let now = 1_000;
+    using _now = vi.spyOn(performance, "now").mockImplementation(() => now);
+    await registry.start(request(environmentA, threadA));
+    const handoffId = "d1f01300-a297-461a-928e-048dd1d33514";
+    const callOn = (threadId: ThreadId, switchedThreadId?: ThreadId): LiveVoiceEvent => ({
+      type: "snapshot",
+      calls: [
+        {
+          threadId,
+          callId: "call-1",
+          status: "active",
+          handoffs: [
+            {
+              handoffId: "handoff-1",
+              kind: "handoff",
+              text: "",
+              done: false,
+              timing: { handoffId, switchedThreadId },
+            },
+          ],
+        },
+      ],
+    });
+    emit(environmentA, callOn(threadA));
+    emit(environmentA, callOn(threadB));
+    now += 240;
+    registry.reportThreadShown(request(environmentA, threadB));
+    // Opening the thread again later is no part of the switch.
+    now += 5_000;
+    registry.reportThreadShown(request(environmentA, threadB));
+    emit(environmentA, callOn(threadB, threadB));
+    expect(reportTiming).toHaveBeenCalledExactlyOnceWith(environmentA, {
+      handoffId,
+      attemptId: "attempt-1",
+      threadSwitchUiReadyMs: 240,
+    });
   });
 
   it("keeps every call that moved while it was away, one to where another one was", async () => {

@@ -183,11 +183,10 @@ it.effect("a request that only moves the Stage needs no agent", () =>
     expect(questions[0]?.choices?.map(({ value }) => value)).toEqual([
       "none",
       "layout_stage",
-      "layout_split",
+      "layout_split_half",
       "layout_chat",
       "sidebar_show",
       "sidebar_hide",
-      "layout_one_row",
       "layout_two_rows",
       "layout_three_rows",
       "layout_four_rows",
@@ -199,30 +198,108 @@ it.effect("a request that only moves the Stage needs no agent", () =>
       "focus_pane_2",
       "focus_item:file:src/a.ts",
       "focus_item:diff",
-      "pause",
       "switch_thread",
     ]);
     expect(logged.join()).not.toContain(KEY);
   }).pipe(Effect.scoped),
 );
 
-it.effect("only playback commands skip Decisions", () =>
+it.effect("never offers what is already so", () =>
   Effect.gen(function* () {
-    const { stage, decide, sent } = yield* makeHarness({});
+    const { stage, decide, body } = yield* makeHarness({});
+    const offered = Effect.fnUntraced(function* () {
+      yield* decide("Do something");
+      return body().questions[0]!.choices!.map(({ value }) => value);
+    });
+    const absent = (values: ReadonlyArray<string>, choices: ReadonlyArray<string>) =>
+      expect(values.filter((value) => choices.includes(value))).toEqual([]);
+    // The recorded failure: "switch back" became a layout that an empty Stage already had.
+    absent(["layout_chat", "layout_split_half", "split_stage_pane"], yield* offered());
     yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
-    for (const [command, kind] of [
-      ["Stop, please.", "pause"],
-      ["Shut up, shut up!", "pause"],
-      ["Resume.", "resume"],
-    ] as const)
-      expect(yield* decide(command)).toMatchObject({
-        details: { decisionsEnabled: true, skipReason: "exact_match" },
-        decision: { kind, needsAgent: false },
+    yield* stage.setLayout(threadId, { chatWidthPct: 50, sidebarVisible: false });
+    absent(["layout_split", "layout_split_half", "sidebar_hide"], yield* offered());
+    yield* stage.setLayout(threadId, { layout: "stage", rows: 2, sidebarVisible: true });
+    absent(["layout_stage", "layout_two_rows", "sidebar_show"], yield* offered());
+    yield* stage.setLayout(threadId, { layout: "chat" });
+    absent(["layout_chat", "stage_scale_up", "stage_scroll_down"], yield* offered());
+  }).pipe(Effect.scoped),
+);
+
+it.effect("splits off a background tab, with its highlight, into a pane of its own", () =>
+  Effect.gen(function* () {
+    const { stage, decide, upstream } = yield* makeHarness({});
+    upstream.reply = () => Effect.succeed(Response.json(answers("split_stage_pane", 0.9, 0)));
+    yield* stage.show(threadId, { kind: "file", path: "a.ts", startLine: 3, label: "Here" });
+    const [marked] = (yield* stage.get(threadId)).panes[0]!.items;
+    expect((yield* decide("Open another pane")).details.skipReason).toBe("unknown_action");
+    yield* stage.show(threadId, { kind: "file", path: "b.ts" });
+    const { decision } = yield* decide("Split the screen in two, open up another pane");
+    if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+    yield* decision.apply;
+    expect(yield* stage.get(threadId)).toMatchObject({
+      layout: "split",
+      activePane: 2,
+      panes: [{ activeItemId: "file:b.ts" }, { activeItemId: "file:a.ts", items: [marked] }],
+    });
+    // Decided on tabs that the agent changes before it is applied.
+    yield* stage.show(threadId, { kind: "file", path: "c.ts", pane: 1 });
+    const late = yield* decide("And another one");
+    const after = yield* stage.close(threadId, { paneIndex: 2 });
+    if (late.decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+    expect((yield* Effect.flip(late.decision.apply))._tag).toBe("StageChangedError");
+    expect(yield* stage.get(threadId)).toEqual(after);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("zooms and scrolls the focused file from what the user's screen shows", () =>
+  Effect.gen(function* () {
+    const { stage, decide, upstream, body } = yield* makeHarness({});
+    const act = Effect.fnUntraced(function* (choice: string) {
+      upstream.reply = () => Effect.succeed(Response.json(answers(choice, 0.9, 0)));
+      const { decision } = yield* decide("Do it");
+      if (decision?.kind !== "stage") return null;
+      yield* decision.apply;
+      return yield* stage.get(threadId);
+    });
+    const measure = Effect.fnUntraced(function* (startLine: number, endLine: number) {
+      const { revision } = yield* stage.get(threadId);
+      yield* stage.syncFromClient(threadId, {
+        baseRevision: revision,
+        viewport: {
+          viewportWidth: 1_200,
+          chatWidthPct: 35,
+          panes: [
+            {
+              paneIndex: 1,
+              itemId: "file:a.ts",
+              widthPx: 700,
+              visibleLines: { startLine, endLine },
+            },
+          ],
+        },
       });
-    expect(sent).toHaveLength(0);
-    for (const command of ["hide sidebar", "two rows", "don't stop the loop"])
-      expect((yield* decide(command)).details.decisionsStatus).toBe("ok");
-    expect(sent).toHaveLength(3);
+    });
+    yield* stage.show(threadId, { kind: "file", path: "a.ts", startLine: 3 });
+    // Nothing says yet where the file is scrolled to.
+    expect(yield* act("stage_scroll_down")).toBeNull();
+    yield* measure(1, 40);
+    const down = yield* act("stage_scroll_down");
+    expect(down?.panes[0]?.items[0]).toMatchObject({
+      highlight: { startLine: 3 },
+      reveal: { line: 40, alignment: "top" },
+    });
+    // It is at the top, so there is nowhere up to go.
+    expect(body().questions[0]!.choices!.map(({ value }) => value)).not.toContain(
+      "stage_scroll_up",
+    );
+    yield* measure(40, 80);
+    expect((yield* act("stage_scroll_up"))?.panes[0]?.items[0]).toMatchObject({
+      reveal: { line: 40, alignment: "bottom" },
+    });
+    expect((yield* act("stage_scale_up"))?.scale).toBe(1.25);
+    expect((yield* act("stage_scale_down"))?.scale).toBe(1);
+    yield* stage.setLayout(threadId, { scale: 2.25 });
+    expect(yield* act("stage_scale_up")).toBeNull();
   }).pipe(Effect.scoped),
 );
 

@@ -7298,7 +7298,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 .pipe(
                   Effect.andThen(Clock.currentTimeMillis),
                   Effect.tap((endedAt) =>
-                    Effect.logDebug("live_voice.shadow_turn.interrupted", {
+                    Effect.logInfo("live_voice.shadow_turn.interrupted", {
                       interruptSendMs: endedAt - startedAt,
                     }),
                   ),

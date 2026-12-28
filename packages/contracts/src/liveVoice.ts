@@ -146,9 +146,63 @@ export type LiveVoiceCallStatus = typeof LiveVoiceCallStatus.Type;
 const LiveVoiceTimingId = Schema.String.check(Schema.isUUID());
 const LiveVoiceTimingMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3_600_000 }));
 
+const LiveVoiceCount = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_000_000 }));
+
+/** Every event a realtime session is documented to send. */
+const LIVE_VOICE_EVENT_TYPES: ReadonlySet<unknown> = new Set([
+  "error",
+  "session.created",
+  "session.updated",
+  "conversation.created",
+  ...["added", "created", "deleted", "done", "retrieved", "truncated"].map(
+    (name) => `conversation.item.${name}`,
+  ),
+  ...["completed", "delta", "failed", "segment"].map(
+    (name) => `conversation.item.input_audio_transcription.${name}`,
+  ),
+  ...["cleared", "committed", "speech_started", "speech_stopped", "timeout_triggered"].map(
+    (name) => `input_audio_buffer.${name}`,
+  ),
+  ...["cleared", "started", "stopped"].map((name) => `output_audio_buffer.${name}`),
+  "response.created",
+  "response.done",
+  "response.output_item.added",
+  "response.output_item.done",
+  "response.content_part.added",
+  "response.content_part.done",
+  ...[
+    "audio",
+    "audio_transcript",
+    "function_call_arguments",
+    "output_audio",
+    "output_audio_transcript",
+    "output_text",
+    "text",
+  ].flatMap((name) => [`response.${name}.delta`, `response.${name}.done`]),
+  "rate_limits.updated",
+]);
+
+/** An event's type for a log. Anything else a frame has in its place could be its content. */
+export const liveVoiceEventName = (type: unknown): string =>
+  LIVE_VOICE_EVENT_TYPES.has(type) ? String(type) : "unknown";
+
+/** What a client counted on the call's media connection. Names and numbers only, never a payload. */
+export const LiveVoiceMediaDiagnostics = Schema.Struct({
+  /** Events on the provider's data channel, by type. */
+  events: Schema.Record(
+    Schema.String.check(Schema.isPattern(/^[a-z0-9_.-]{1,64}$/)),
+    LiveVoiceCount,
+  ).check(Schema.isMaxProperties(64)),
+  /** How often the user silenced a reply by talking over it. */
+  bargeIns: LiveVoiceCount,
+});
+export type LiveVoiceMediaDiagnostics = typeof LiveVoiceMediaDiagnostics.Type;
+
 export const LiveVoiceReportTimingInput = Schema.Struct({
-  handoffId: LiveVoiceTimingId,
+  /** Absent when the report is about the call and not about one handoff. */
+  handoffId: Schema.optional(LiveVoiceTimingId),
   attemptId: LiveVoiceTimingId,
+  media: Schema.optional(LiveVoiceMediaDiagnostics),
   speechEndToHandoffMs: Schema.optional(LiveVoiceTimingMs),
   stagePaintMs: Schema.optional(LiveVoiceTimingMs),
   firstAudioPlaybackMs: Schema.optional(LiveVoiceTimingMs),
@@ -163,6 +217,8 @@ const LiveVoiceHandoffTiming = Schema.Struct({
   stageRevision: Schema.optional(NonNegativeInt),
   /** Whose Stage that is. The call can be on another thread by now, and each counts its own. */
   stageThreadId: Schema.optional(ThreadId),
+  /** The thread that this handoff moved the call to. */
+  switchedThreadId: Schema.optional(ThreadId),
   speechAcknowledged: Schema.optional(Schema.Literal(true)),
   replayed: Schema.optional(Schema.Literal(true)),
 });
@@ -188,15 +244,11 @@ const LiveVoiceHandoffFields = {
   deliveredByServer: Schema.optional(Schema.Boolean),
 };
 
-const LiveVoicePlayback = Schema.Literals(["paused", "ready", "resumed"]);
-
 export const LiveVoiceCallSnapshot = Schema.Struct({
   threadId: ThreadId,
   callId: TrimmedNonEmptyString,
   status: LiveVoiceCallStatus,
   ...LiveVoiceSeat,
-  playback: Schema.optional(LiveVoicePlayback),
-  playbackRevision: Schema.optional(Schema.Int),
   /** Latest update per handoff, so a reconnecting client can still deliver results. */
   handoffs: Schema.Array(Schema.Struct(LiveVoiceHandoffFields)),
 });
@@ -214,8 +266,6 @@ export const LiveVoiceEvent = Schema.Union([
     callId: TrimmedNonEmptyString,
     status: LiveVoiceCallStatus,
     ...LiveVoiceSeat,
-    playback: Schema.optional(LiveVoicePlayback),
-    playbackRevision: Schema.optional(Schema.Int),
     error: Schema.optional(Schema.String),
     /** With "closed": the connection or Codex ended the call, so its client can offer to rejoin. */
     dropped: Schema.optional(Schema.Boolean),

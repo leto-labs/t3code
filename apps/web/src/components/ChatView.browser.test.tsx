@@ -1474,6 +1474,17 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
   );
 });
 
+it("says when the thread a call has moved to is on screen, once", async () => {
+  const thread = threadWithHistory("thread-voice-shown", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  await call.show({});
+  using shown = vi.spyOn(liveVoiceCalls, "reportThreadShown").mockReturnValue(undefined);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(screen.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await vi.waitFor(() => expect(shown).toHaveBeenCalledExactlyOnceWith(call.target));
+});
+
 it("returns to the same Call button when the call ends", async () => {
   const thread = threadWithHistory("thread-voice-dropped", 1);
   using _environment = installFakeEnvironment([thread]);

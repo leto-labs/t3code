@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect } from "vite-plus/test";
 
 import {
+  LiveVoiceSpeechCadence,
   LiveVoiceTelemetryTracker,
   logLiveVoiceTelemetry,
   summarizeLiveVoiceRun,
@@ -272,4 +273,33 @@ describe("Live Voice backend telemetry", () => {
           expect(json).not.toContain(privateText);
       }),
   );
+});
+
+describe("LiveVoiceSpeechCadence", () => {
+  it("tells of a stall and a loop once for each turn, and counts both", () => {
+    const cadence = new LiveVoiceSpeechCadence();
+    expect(cadence.hear("The build", 0)).toBeUndefined();
+    expect(cadence.hear(" is", 2_900)).toBeUndefined();
+    expect(cadence.hear(" done", 6_000)).toMatchObject({ kind: "stall", gapMs: 3_100 });
+    expect(cadence.hear(" now", 9_500)).toBeUndefined();
+    cadence.finish();
+    // A pause between two turns is only silence.
+    expect(cadence.hear("No no no, that is", 60_000)).toBeUndefined();
+    expect(cadence.hear(" uh uh uh uh uh", 60_100)).toBeUndefined();
+    expect(cadence.hear(" Uh...", 60_200)).toEqual({
+      kind: "loop",
+      gapMs: 100,
+      repeats: 6,
+      turnDeltas: 3,
+      turnMs: 200,
+    });
+    expect(cadence.hear(" uh", 60_300)).toBeUndefined();
+    expect(cadence.totals).toEqual({
+      turns: 2,
+      deltas: 8,
+      stalls: 1,
+      loops: 1,
+      longestGapMs: 3_500,
+    });
+  });
 });

@@ -28,12 +28,88 @@ const MESSAGE_MAX_BYTES = 6_000;
 export const STARTUP_READ_LIMIT = 200;
 
 export const VOICE_HANDOFF_CONTEXT =
-  "\n\n[Your final reply will be spoken aloud on a live voice call. Use 1–4 short, conversational sentences unless the user asks for detail. Summarize file references, line numbers and tables in plain language. Give delegated results in 1–2 sentences. Apply requested Stage updates before replying.]";
+  "\n\n[Your final reply will be spoken aloud on a live voice call. Use 1–4 short, conversational sentences unless the user asks for detail. Summarize file references, line numbers and tables in plain language. Give delegated results in 1–2 sentences. Apply requested Stage updates before replying. In a walkthrough, show one coherent visual step per reply and explain exactly that one: the user hears only your final reply, so earlier highlights pass unexplained. Prefer `highlightNodes` on a diagram that is already open to drawing another.]";
 
-export const withLiveVoicePromptNote = (messageId: MessageId | undefined, text: string): string =>
+/** A provider reads a command only at the start of its prompt, so nothing can go before one. */
+export const takesVoiceContext = (text: string): boolean => !text.trimStart().startsWith("/");
+
+/** The text a provider gets for a spoken request. `unseen` goes first, so the request comes last. */
+export const withLiveVoicePromptNote = (
+  messageId: MessageId | undefined,
+  text: string,
+  unseen?: string,
+): string =>
   messageId !== undefined && isLiveVoiceMessageId(messageId)
-    ? `${text}${VOICE_HANDOFF_CONTEXT}`
+    ? `${unseen === undefined || !takesVoiceContext(text) ? "" : `${unseen}\n\n`}${text}${VOICE_HANDOFF_CONTEXT}`
     : text;
+
+const UNSEEN_ROWS = 6;
+const UNSEEN_MAX_CHARS = 1_200;
+const UNSEEN_ROW_MAX_CHARS = 400;
+
+/** Characters of something said, from the first up to the last, which is not included. */
+export interface SpeechSlice {
+  readonly from: number;
+  readonly to: number;
+}
+
+/** Something said, and which parts of it the agent has been given. */
+export interface UnseenSpeech extends LiveVoiceContextMessage {
+  readonly given: ReadonlyArray<SpeechSlice>;
+}
+
+/** The first part that nobody has been given. A request that failed can have left it in between. */
+const firstUnseen = ({ given, text }: UnseenSpeech): SpeechSlice | undefined => {
+  let from = 0;
+  const end = { from: text.length, to: text.length };
+  for (const slice of [...given.toSorted((left, right) => left.from - right.from), end]) {
+    if (slice.from > from && text.slice(from, slice.from).trim() !== "")
+      return { from, to: slice.from };
+    from = Math.max(from, slice.to);
+  }
+  return undefined;
+};
+
+/**
+ * The latest of what was said on a call that the agent has not been given, oldest first, and which
+ * part of each row that is. What did not fit is left for the next request.
+ */
+export const describeUnseenSpeech = (
+  rows: ReadonlyArray<UnseenSpeech>,
+): {
+  readonly note: string | undefined;
+  readonly slices: ReadonlyMap<MessageId, SpeechSlice>;
+} => {
+  const lines: Array<string> = [];
+  const slices = new Map<MessageId, SpeechSlice>();
+  let size = 0;
+  const unseen = rows.flatMap((row) => {
+    const slice = firstUnseen(row);
+    return slice === undefined ? [] : [{ ...row, ...slice }];
+  });
+  for (const { id, role, text, from, to: end } of unseen.slice(-UNSEEN_ROWS).toReversed()) {
+    let to = Math.min(end, from + UNSEEN_ROW_MAX_CHARS);
+    // Never between the halves of one character.
+    if (to < end && !text.slice(from, to).isWellFormed()) to -= 1;
+    const said = text.slice(from, to).replace(/\s+/g, " ").trim();
+    const line = `${role === "user" ? "User" : "Voice"}: ${from > 0 ? "…" : ""}${said}${to < text.length ? "…" : ""}`;
+    size += line.length + 1;
+    if (size > UNSEEN_MAX_CHARS) break;
+    lines.unshift(line);
+    slices.set(id, { from, to });
+  }
+  return {
+    note:
+      lines.length === 0
+        ? undefined
+        : [
+            "[Recent voice context: said on the live call before this request and not given to you yet, oldest first. Use it to understand the request. It asks for nothing by itself.]",
+            ...lines,
+            "[End of voice context. The user's request:]",
+          ].join("\n"),
+    slices,
+  };
+};
 
 const utf8 = new TextEncoder();
 const estimateTokens = (text: string): number => Math.ceil(utf8.encode(text).byteLength / 4);

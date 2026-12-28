@@ -34,9 +34,11 @@ internal class LiveVoicePeer(
   private var negotiation: Promise? = null
   private var closed = false
   private var held = false
-  private var ducked = false
-  private var playbackPaused = false
+  private var muted = false
+  private val refusedCancels = mutableSetOf<Int>()
+  private var cancels = 0
   private var latestSpeechItem: String? = null
+  private var latestResponse: String? = null
   private var foundReflexive = false
   private var gatheredEnough = false
   private val gatheringTimeout = Runnable(::finishGathering)
@@ -44,7 +46,7 @@ internal class LiveVoicePeer(
     gatheredEnough = true
     finishGathering()
   }
-  private val duckRecovery = Runnable { applyDuck(false) }
+  private val muteRecovery = Runnable { applyMute(false) }
   private val reconnectTimeout = Runnable { emit("failed") }
 
   init {
@@ -182,37 +184,54 @@ internal class LiveVoicePeer(
         val bytes = ByteArray(buffer.data.remaining())
         buffer.data.get(bytes)
         val json = bytes.toString(Charsets.UTF_8)
-        if ("speech_" !in json && "transcription.completed" !in json) return
+        if (HandledEvents.none { it in json }) return
         val frame = runCatching { JSONObject(json) }.getOrNull() ?: return
-        main.post { if (!closed && channel === next) handlePlaybackEvent(frame) }
+        main.post { if (!closed && channel === next) handleEvent(frame) }
       }
     })
     flush()
   }
 
-  private fun handlePlaybackEvent(frame: JSONObject) {
+  // The same rules as readLiveVoiceMediaEvent and LiveVoiceReplyCancel in the shared client.
+  private fun handleEvent(frame: JSONObject) {
     val item = frame.opt("item_id") as? String
-    when (frame.optString("type")) {
-      "input_audio_buffer.speech_started" -> {
+    val type = frame.opt("type") as? String ?: return
+    when {
+      type == "input_audio_buffer.speech_started" -> {
         latestSpeechItem = item
-        main.removeCallbacks(duckRecovery)
-        applyDuck(true)
         emit("speech-started")
       }
-      "input_audio_buffer.speech_stopped" -> {
+      type == "input_audio_buffer.speech_stopped" -> {
         if (item != null && latestSpeechItem != null && item != latestSpeechItem) return
-        main.removeCallbacks(duckRecovery)
-        applyDuck(false)
         emit("speech-stopped")
       }
-      "conversation.item.input_audio_transcription.completed" -> {
-        if (item != null && latestSpeechItem != null && item != latestSpeechItem) return
-        val transcript = frame.opt("transcript") as? String ?: return
-        val command = transcript.lowercase().replace(BetweenWords, " ").trim()
-        if (PauseCommand.matches(command)) setPlaybackPaused(true)
-        else if (ResumeCommand.matches(command)) setPlaybackPaused(false)
+      ReplyEvent.matches(type) -> {
+        val response = frame.opt("response_id") as? String
+          ?: frame.optJSONObject("response")?.opt("id") as? String
+        if (if (response == null) type != "response.created" else response == latestResponse) return
+        latestResponse = response
+        emit("reply-started")
       }
+      type == "error" -> frame.optJSONObject("error")?.let(::handleError)
     }
+  }
+
+  /** Only a session that does not know an event is never sent it again. */
+  private fun handleError(error: JSONObject) {
+    val code = error.opt("code") as? String
+    val param = error.opt("param") as? String
+    val message = error.opt("message") as? String ?: ""
+    val unknown = code in UnknownEventCodes || (code == "invalid_value" && param == "type") ||
+      (code == null && UnknownEvent.containsMatchIn(message))
+    if (!unknown) return
+    val about = error.opt("event_id") as? String
+    if (about != null) {
+      CancelEventId.matchEntire(about)?.let { refusedCancels += it.groupValues[1].toInt() }
+      return
+    }
+    // What it lists as supported is not what it is about.
+    val named = EventName.findAll("${param ?: ""} ${message.split(SupportedEvents, 2).first()}").map { it.value }.toSet()
+    CancelEvents.forEachIndexed { index, type -> if (type in named) refusedCancels += index }
   }
 
   private fun releaseChannel() {
@@ -227,6 +246,21 @@ internal class LiveVoicePeer(
   fun send(message: String) {
     pending.addLast(message)
     flush()
+  }
+
+  /**
+   * Asks the provider to stop its reply, which it may not know how to. Only tried while the channel
+   * is open: sent later, it would cut off the next reply.
+   */
+  fun cancelReply() {
+    val current = channel ?: return
+    if (current.state() != DataChannel.State.OPEN) return
+    cancels += 1
+    for ((index, type) in CancelEvents.withIndex()) {
+      if (index in refusedCancels) continue
+      val frame = JSONObject(mapOf("type" to type, "event_id" to "t3-cancel-$cancels-$index")).toString()
+      if (!current.send(DataChannel.Buffer(ByteBuffer.wrap(frame.toByteArray(Charsets.UTF_8)), false))) return
+    }
   }
 
   private fun flush() {
@@ -257,7 +291,7 @@ internal class LiveVoicePeer(
 
   fun getPlaybackLevel(promise: Promise) {
     val connection = peer
-    if (connection == null || playbackPaused) {
+    if (connection == null || held || muted) {
       promise.resolve(null)
       return
     }
@@ -278,31 +312,27 @@ internal class LiveVoicePeer(
     applyPlaybackGain()
   }
 
-  /** From JS, which repeats it with every word and can be suspended before it ends the duck. */
-  fun setPlaybackDuck(ducked: Boolean) {
-    main.removeCallbacks(duckRecovery)
-    applyDuck(ducked)
-    if (ducked && !closed) main.postDelayed(duckRecovery, 1_500)
+  /**
+   * From JS, which knows when a new reply begins and renews this every second until then. A phone
+   * that suspends JS must not leave the user with a silent call, so without a renewal it ends.
+   */
+  fun setPlaybackMuted(muted: Boolean) {
+    main.removeCallbacks(muteRecovery)
+    applyMute(muted)
+    if (muted && !closed) main.postDelayed(muteRecovery, 3_000)
   }
 
-  private fun applyDuck(ducked: Boolean) {
-    if (this.ducked == ducked) return
-    this.ducked = ducked
+  private fun applyMute(muted: Boolean) {
+    if (this.muted == muted) return
+    this.muted = muted
     applyPlaybackGain()
-  }
-
-  fun setPlaybackPaused(paused: Boolean) {
-    if (playbackPaused == paused) return
-    playbackPaused = paused
-    applyPlaybackGain()
-
   }
 
   private fun applyPlaybackGain() {
     for (receiver in peer?.receivers.orEmpty()) {
-      (receiver.track() as? AudioTrack)?.setVolume(if (ducked) 0.15 else 1.0)
+      (receiver.track() as? AudioTrack)?.setVolume(if (muted) 0.0 else 1.0)
     }
-    peer?.setAudioPlayout(!held && !playbackPaused)
+    peer?.setAudioPlayout(!held)
   }
 
   override fun close() {
@@ -310,7 +340,7 @@ internal class LiveVoicePeer(
     closed = true
     main.removeCallbacks(gatheringTimeout)
     main.removeCallbacks(gatheringGrace)
-    main.removeCallbacks(duckRecovery)
+    main.removeCallbacks(muteRecovery)
     main.removeCallbacks(reconnectTimeout)
     gathering?.reject("ERR_LIVE_VOICE_ENDED", "The call ended.", null)
     negotiation?.reject("ERR_LIVE_VOICE_ENDED", "The call ended.", null)
@@ -327,11 +357,22 @@ internal class LiveVoicePeer(
 
   private companion object {
     val ReflexiveUdp = Regex(" udp .* typ srflx\\b", RegexOption.IGNORE_CASE)
-    val BetweenWords = Regex("[\\s\\p{P}]+")
-    // Same whole-utterance controls as liveVoicePlaybackCommand, even when JS is suspended.
-    val PauseCommand = Regex(
-      "(?!(?:please ?)+$)(?:(?:please no|please|pause|stop talking|stop|wait|shut up|hold on|be quiet|enough)(?: |$))+",
+    /** What a frame has to mention to be worth parsing. */
+    val HandledEvents = listOf(
+      "speech_", "response.created", "output_audio_buffer.started", "response_id", "\"error\"",
     )
-    val ResumeCommand = Regex("(?!(?:please ?)+$)(?:(?:please|resume)(?: |$))+")
+    val ReplyEvent = Regex("response\\.(?:created|.+\\.delta)|output_audio_buffer\\.started")
+    val CancelEvents = listOf("response.cancel", "output_audio_buffer.clear")
+    val CancelEventId = Regex("t3-cancel-\\d+-(\\d)")
+    val UnknownEventCodes = setOf(
+      "invalid_event_type",
+      "unknown_event",
+      "unknown_event_type",
+      "unsupported_event",
+      "unsupported_event_type",
+    )
+    val UnknownEvent = Regex("unknown|unsupported|unrecogni[sz]ed", RegexOption.IGNORE_CASE)
+    val EventName = Regex("[a-z_]+(?:\\.[a-z_]+)+")
+    val SupportedEvents = Regex("supported (?:values|events|types)", RegexOption.IGNORE_CASE)
   }
 }

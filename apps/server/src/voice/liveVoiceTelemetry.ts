@@ -31,7 +31,7 @@ const HANDOFF_CAP = 512;
 const HANDOFF_TTL_MS = 60 * 60 * 1_000;
 const LATE_CLIENT_WINDOW_MS = 5_000;
 
-type ClientTiming = Omit<LiveVoiceReportTimingInput, "handoffId" | "attemptId">;
+type ClientTiming = Omit<LiveVoiceReportTimingInput, "handoffId" | "attemptId" | "media">;
 type Outcome = "ok" | "failed" | "timeout" | "cancelled" | "error" | "expired";
 
 interface BackendTiming {
@@ -77,6 +77,57 @@ type TelemetryLog = BackendTiming &
     readonly outcome: Outcome;
     readonly phase: "settled" | "client_update";
   };
+
+/** Speech reaches T3 several times a second while the call talks. */
+const STALL_MS = 3_000;
+/** Nobody says one word this often in a row. */
+const LOOP_WORDS = 6;
+
+/**
+ * Watches how the call's words arrive, to tell a voice that hangs or loops ("uh uh uh") from a slow
+ * one. It gives out numbers only, and keeps no more than the last word.
+ */
+export class LiveVoiceSpeechCadence {
+  readonly totals = { turns: 0, deltas: 0, stalls: 0, loops: 0, longestGapMs: 0 };
+  private turn: { startedAt: number; at: number; deltas: number; told: Set<string> } | undefined;
+  private lastWord = "";
+  private repeats = 0;
+
+  /** Returns what is wrong, once for each turn and kind. */
+  hear(delta: string, at: number) {
+    this.totals.deltas += 1;
+    if (this.turn === undefined) {
+      this.totals.turns += 1;
+      this.turn = { startedAt: at, at, deltas: 0, told: new Set() };
+    }
+    const { turn } = this;
+    const gapMs = at - turn.at;
+    turn.at = at;
+    turn.deltas += 1;
+    this.totals.longestGapMs = Math.max(this.totals.longestGapMs, gapMs);
+    for (const word of delta.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []) {
+      this.repeats = word === this.lastWord ? this.repeats + 1 : 1;
+      this.lastWord = word;
+    }
+    const kind = this.repeats >= LOOP_WORDS ? "loop" : gapMs >= STALL_MS ? "stall" : undefined;
+    if (kind === undefined || turn.told.has(kind)) return undefined;
+    turn.told.add(kind);
+    this.totals[kind === "loop" ? "loops" : "stalls"] += 1;
+    return {
+      kind,
+      gapMs,
+      repeats: this.repeats,
+      turnDeltas: turn.deltas,
+      turnMs: at - turn.startedAt,
+    };
+  }
+
+  finish(): undefined {
+    this.turn = undefined;
+    this.lastWord = "";
+    this.repeats = 0;
+  }
+}
 
 const elapsed = (start: number | undefined, end: number | undefined) =>
   start === undefined || end === undefined || end < start ? undefined : end - start;
@@ -143,7 +194,7 @@ export class LiveVoiceTelemetryTracker {
       micReadyWhileWorking,
       threadSwitchUiReadyMs,
     } = input;
-    const entry = this.handoffs.get(handoffId);
+    const entry = handoffId === undefined ? undefined : this.handoffs.get(handoffId);
     if (
       entry === undefined ||
       entry.attemptId !== attemptId ||
