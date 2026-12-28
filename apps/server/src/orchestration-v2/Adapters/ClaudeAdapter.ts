@@ -1,3 +1,4 @@
+import { managedReadOnlyProfile } from "../../managedLaunch/threadStamp.ts";
 import * as Layer from "effect/Layer";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
@@ -3227,7 +3228,9 @@ export function makeClaudeQueryOptions(input: {
         type: "preset",
         preset: "claude_code",
         append:
-          "Use only the t3_review_* MCP tools to inspect the pinned commit and submit your review verdict.",
+          input.mcpSession.reviewProfile === "background_read_only"
+            ? "Use the available file tools to inspect the project checkout read-only."
+            : "Use only the t3_review_* MCP tools to inspect the pinned commit and submit your review verdict.",
       },
     };
   }
@@ -7770,7 +7773,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const queryPolicyForTurn = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
         ): Effect.fn.Return<ClaudeRuntimeQueryPolicy> {
-          if (turnInput.appThread.managedLaunch?.launchKind === "review") {
+          if (managedReadOnlyProfile(turnInput.appThread.managedLaunch) !== undefined) {
             return { permissionMode: "dontAsk", tools: [], installPermissionCallback: false };
           }
           if (
@@ -17398,11 +17401,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         ) {
           let mcpSession = yield* mcpSessions.read(turnInput.threadId);
           const reviewOnly = mcpSession?.reviewProfile !== undefined;
-          const managedLaunch = turnInput.appThread.managedLaunch;
-          if (
-            managedLaunch?.launchKind === "review" &&
-            (!reviewOnly || mcpSession?.reviewProfile !== managedLaunch.review?.executionProfile)
-          ) {
+          const requiredProfile = managedReadOnlyProfile(turnInput.appThread.managedLaunch);
+          if (requiredProfile !== undefined && mcpSession?.reviewProfile !== requiredProfile) {
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
               driver: CLAUDE_PROVIDER,
               detail: "The managed review MCP session is unavailable.",
@@ -18369,7 +18369,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // Plain prompts can launch Claude while skill discovery runs; promotion still needs the
             // installed names cached before the turn begins accepting steers.
             const loadTurnSkills = (
-              turnInput.appThread.managedLaunch?.launchKind === "review"
+              managedReadOnlyProfile(turnInput.appThread.managedLaunch) !== undefined
                 ? Effect.succeed<Effect.Success<ReturnType<typeof userInvocableSkills>>>(new Map())
                 : userInvocableSkills(turnInput.runtimePolicy.cwd)
             ).pipe(
@@ -19034,7 +19034,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
             if (
-              currentTurn.input.appThread.managedLaunch?.launchKind !== "review" &&
+              managedReadOnlyProfile(currentTurn.input.appThread.managedLaunch) === undefined &&
               hasClaudeSkillMention(turnInput.message.text)
             ) {
               const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);

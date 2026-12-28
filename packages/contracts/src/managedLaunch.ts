@@ -266,18 +266,17 @@ const managedLaunchRoutePolicy = strict(
   }),
 );
 
+const parentTitle = wellFormedString.check(
+  Schema.makeFilter(
+    (title) => /\P{White_Space}/u.test(title) && [...title].length <= 200 && !/\p{Cc}/u.test(title),
+    { message: "Parent title must be non-blank and at most 200 characters without controls." },
+  ),
+);
+
 const parentFields = {
   parentThreadId: Schema.optional(id),
   parentEnvironmentId: Schema.optional(EnvironmentId),
-  parentTitle: Schema.optionalKey(
-    wellFormedString.check(
-      Schema.makeFilter(
-        (title) =>
-          /\P{White_Space}/u.test(title) && [...title].length <= 200 && !/\p{Cc}/u.test(title),
-        { message: "Parent title must be non-blank and at most 200 characters without controls." },
-      ),
-    ),
-  ),
+  parentTitle: Schema.optionalKey(parentTitle),
 };
 
 const daemonFields = {
@@ -410,7 +409,27 @@ export const ManagedLaunchReviewCreateRequest = strict(
 ).check(orderedReviewDeadlines, validParent);
 export type ManagedLaunchReviewCreateRequest = typeof ManagedLaunchReviewCreateRequest.Type;
 
+export const ManagedLaunchBackgroundCreateRequest = strict(
+  Schema.Struct({
+    schemaVersion: Schema.Literal(1),
+    dispatchRequestId: OrchestrationV2DispatchRequestId,
+    projectId: id,
+    title: id.check(Schema.isMaxLength(512)),
+    launchKind: Schema.Literal("background"),
+    executionProfile: Schema.Literal("read_only"),
+    routePolicy: managedLaunchRoutePolicy,
+    brief: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120_000)),
+    startDeadline: ManagedLaunchUtcTimestamp,
+    parentThreadId: id,
+    parentEnvironmentId: EnvironmentId,
+    parentTitle,
+    notifyParentOnComplete: Schema.Literal("never"),
+  }),
+);
+export type ManagedLaunchBackgroundCreateRequest = typeof ManagedLaunchBackgroundCreateRequest.Type;
+
 export const ManagedLaunchAnyCreateRequest = Schema.Union([
+  ManagedLaunchBackgroundCreateRequest,
   ManagedLaunchCreateRequest,
   ManagedLaunchReviewCreateRequest,
 ]);
@@ -469,7 +488,7 @@ export const ManagedLaunchResolveRequest = Schema.Union([
       projectId: id,
       routePolicy: managedLaunchRoutePolicy,
       storeEpoch: id,
-      launchKind: Schema.optional(Schema.Literals(["implement", "review"])),
+      launchKind: Schema.optional(Schema.Literals(["implement", "review", "background"])),
     }),
   ),
 ]);
@@ -494,6 +513,7 @@ export const ManagedLaunchErrorCode = Schema.Literals([
   "pinned",
   "not_delegated",
   "request_mismatch",
+  "dispatch_request_conflict",
   "launch_deadline_expired",
   "base_sha_unavailable",
   "launch_cap",
@@ -520,6 +540,7 @@ const statusByCode = {
   pinned: 409,
   not_delegated: 409,
   request_mismatch: 409,
+  dispatch_request_conflict: 409,
   launch_deadline_expired: 409,
   base_sha_unavailable: 409,
   launch_cap: 429,
@@ -586,7 +607,7 @@ const startedResponse = Schema.Struct({
   branch: Schema.NullOr(id),
   realizedRoute: Schema.optionalKey(ManagedLaunchRealizedRoute),
   baseSha: Schema.optionalKey(baseSha),
-  launchKind: Schema.optionalKey(Schema.Literals(["implement", "review"])),
+  launchKind: Schema.optionalKey(Schema.Literals(["implement", "review", "background"])),
   executionProfile: Schema.optionalKey(ManagedLaunchReviewExecutionProfile),
   handoffCommit: Schema.optionalKey(baseSha),
   handoffRev: Schema.optionalKey(sequence),
@@ -677,6 +698,16 @@ const normalizeRoutePolicy = ({
   fastMode,
   autoPoolThreadClass,
 });
+
+export function canonicalBackgroundPayloadDigestInput(
+  request: ManagedLaunchBackgroundCreateRequest,
+) {
+  return canonicalizeJcs({
+    ...request,
+    launchPath: "daemon",
+    routePolicy: normalizeRoutePolicy(request.routePolicy),
+  });
+}
 
 export function canonicalDaemonPayloadDigestInput(
   request: ManagedLaunchDaemonDigestRequest,

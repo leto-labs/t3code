@@ -471,6 +471,13 @@ it.effect("/mcp shows review credentials only the review toolkit, and no one els
           reviewProfile: "read_only",
         }),
       );
+      const backgroundToken = tokenOf(
+        yield* registry.issue({
+          threadId: ThreadId.make("background"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          reviewProfile: "background_read_only",
+        }),
+      );
       const ordinaryToken = tokenOf(
         yield* registry.issue({
           threadId: ThreadId.make("thread-ordinary"),
@@ -540,6 +547,11 @@ it.effect("/mcp shows review credentials only the review toolkit, and no one els
       const callTool = (token: string, name: string, args: object = {}) =>
         rpc(token, "tools/call", { name, arguments: args });
 
+      expect(yield* listed(backgroundToken)).toEqual([
+        "t3_review_list_files",
+        "t3_review_read_file",
+        "t3_review_search_files",
+      ]);
       expect(yield* listed(reviewToken)).toEqual([
         "t3_review_git_diff",
         "t3_review_git_log",

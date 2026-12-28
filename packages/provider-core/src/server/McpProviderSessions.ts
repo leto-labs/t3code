@@ -105,6 +105,7 @@ export class McpProviderSessions extends Context.Service<
     readonly clearStartupFailures: (
       matches: (failure: StartupFailure) => boolean,
     ) => Effect.Effect<void>;
+    readonly secretsForRedaction: (threadId: ThreadId | null) => ReadonlyArray<string> | undefined;
     readonly set: (config: McpProviderSessionConfig) => Effect.Effect<void>;
     readonly read: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig | undefined>;
     readonly clear: (threadId: ThreadId) => Effect.Effect<void>;
@@ -330,6 +331,8 @@ const make = Effect.gen(function* () {
     waitingThreads.set(next, waiting);
     return next;
   };
+  const secrets = new WeakMap<McpProviderSessionConfig, ReadonlyArray<string>>();
+  const allSecrets = new WeakMap<ThreadStoreState["sessions"], ReadonlyArray<string>>();
   const store = yield* Ref.make<ThreadStoreState>({
     sessions: new Map(),
     htmlRenders: new Map(),
@@ -435,8 +438,28 @@ const make = Effect.gen(function* () {
         });
       },
     ),
+    secretsForRedaction: (threadId) => {
+      const { sessions } = Ref.getUnsafe(store);
+      if (sessions.size === 0) return undefined;
+      const session = threadId === null ? undefined : sessions.get(threadId);
+      if (session) return secrets.get(session);
+      // Native subagents can echo a parent's credentials under their own thread ID.
+      // The session map is replaced on every set and clear.
+      const cached = allSecrets.get(sessions);
+      if (cached) return cached;
+      const values = Array.from(sessions.values()).flatMap((config) => secrets.get(config) ?? []);
+      values.sort((a, b) => b.length - a.length);
+      allSecrets.set(sessions, values);
+      return values;
+    },
     set: Effect.fn("McpProviderSessions.set")(function (config) {
       return Ref.update(store, (current) => {
+        const header = config.authorizationHeader;
+        const token = header.replace(/^Bearer\s+/i, "");
+        const values = [header];
+        if (token !== header) values.push(token);
+        if (config.identityAssertion) values.push(config.identityAssertion.token);
+        secrets.set(config, values.filter(Boolean));
         const replaced =
           current.sessions.get(config.threadId)?.providerSessionId !== config.providerSessionId;
         const sessions = new Map(current.sessions).set(config.threadId, config);

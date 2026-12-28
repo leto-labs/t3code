@@ -676,7 +676,7 @@ const ThreadLaunchOrigin = Schema.Struct({
   environmentId: Schema.optionalKey(EnvironmentId),
 });
 
-const ManagedLaunchThreadStamp = Schema.Struct({
+const grantBackedThreadStamp = Schema.Struct({
   launchPath: Schema.Literals(["daemon", "manual"]),
   beadId: OrchestrationV2BeadId,
   dispatchRequestId: OrchestrationV2DispatchRequestId,
@@ -705,6 +705,21 @@ const ManagedLaunchThreadStamp = Schema.Struct({
     }),
   ),
 });
+
+const ManagedLaunchThreadStamp = Schema.Union([
+  grantBackedThreadStamp,
+  Schema.Struct({
+    ...grantBackedThreadStamp.fields,
+    launchPath: Schema.Literal("daemon"),
+    launchKind: Schema.Literal("background"),
+    beadId: Schema.optionalKey(Schema.Never),
+    review: Schema.optionalKey(Schema.Never),
+    parentThreadId: ThreadId,
+    parentEnvironmentId: EnvironmentId,
+    parentTitle: Schema.String,
+    notifyParentOnComplete: Schema.Literal("never"),
+  }),
+]);
 
 export const OrchestrationV2AppThread = Schema.Struct({
   managedLaunch: Schema.optional(ManagedLaunchThreadStamp),

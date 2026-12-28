@@ -1,4 +1,5 @@
 import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
+import { ManagedLaunchCreation } from "../managedLaunch/threadStamp.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -1732,7 +1733,9 @@ const make = Effect.gen(function* () {
       }
 
       const workspaceStrategy: ThreadLaunchWorkspaceStrategy =
-        input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
+        input.workspaceStrategy.type === "root" &&
+        Option.isNone(launchReceipt) &&
+        (yield* ManagedLaunchCreation)?.stamp.launchKind !== "background"
           ? Option.match(
               yield* managedFolders
                 .folderForThread({

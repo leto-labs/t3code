@@ -21,7 +21,8 @@ export const makeClaimProcessEnvironmentIssuer = Effect.gen(function* () {
     thread: OrchestrationV2AppThread,
   ) {
     const stamp = thread.managedLaunch;
-    if (stamp === undefined || stamp.launchKind === "review") return {};
+    if (stamp === undefined || stamp.launchKind === "review" || stamp.launchKind === "background")
+      return {};
     if (Option.isNone(config) || config.value.managedLaunchClaimKeyFile === undefined) return {};
     if (Option.isNone(identity)) return {};
     const { managedLaunchClaimKeyFile: path, managedLaunchClaimKeyId: kid } = config.value;
@@ -66,6 +67,8 @@ const credentialKinds: ReadonlyArray<string> = [
 ];
 
 const credentialKeys = new Set([
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "T3_ACP_MCP_AUTHORIZATION",
   "T3CODE_CLAIM_CREDENTIAL",
   "T3CODE_IDENTITY_ASSERTION_TOKEN",
   "VERDICTTOKEN",
@@ -75,21 +78,26 @@ const credentialKeys = new Set([
   "VERDICT_CREDENTIAL",
 ]);
 
-export function scrubClaimCredential<T>(input: T): T {
+export function scrubClaimCredential<T>(input: T, secrets?: ReadonlyArray<string>): T {
   if (typeof input === "string") {
+    let text: string = input;
+    if (secrets !== undefined) {
+      for (const secret of secrets) {
+        if (secret && text.includes(secret)) text = text.replaceAll(secret, "[redacted]");
+      }
+    }
     if (
-      !input.includes("CLAIM_CREDENTIAL") &&
-      !input.includes("IDENTITY_ASSERTION_TOKEN") &&
-      !input.includes("eyJ") &&
-      !input.includes("t3id_") &&
-      !/verdict_?(token|credential)/i.test(input)
+      !text.includes("eyJ") &&
+      !text.includes("t3id_") &&
+      !/CLAIM_CREDENTIAL|IDENTITY_ASSERTION_TOKEN|CLAUDE_CODE_MESSAGING_TOKEN|T3_ACP_MCP_AUTHORIZATION|verdict_?(token|credential)/i.test(
+        text,
+      )
     )
-      return input;
-    return input
-      .replace(/(T3CODE_CLAIM_CREDENTIAL["']?\s*[:=]\s*)[^\s,}]+/gi, "$1[redacted]")
+      return text as T;
+    return text
       .replace(
-        /(T3CODE_IDENTITY_ASSERTION_TOKEN["']?\s*[:=]\s*)(?:(["']).*?\2|[^\s,}]+)/gi,
-        (_match, prefix: string, quote = "") => `${prefix}${quote}[redacted]${quote}`,
+        /((?:T3CODE_CLAIM_CREDENTIAL|T3CODE_IDENTITY_ASSERTION_TOKEN|CLAUDE_CODE_MESSAGING_TOKEN|T3_ACP_MCP_AUTHORIZATION)(?:\\?["']\s*,\s*\\?["']value)?(?:\\?["'])?\s*[:=]\s*)(?:(\\?["'])[^\r\n]*?(\2|(?=[\r\n]|$))|(?:Bearer[ \t]+)?[^\s,}]+)/gi,
+        "$1$2[redacted]$3",
       )
       .replace(/t3id_[A-Za-z0-9_-]{32,}/g, "[redacted]")
       .replace(/"(verdictToken|verdictCredential)"\s*:\s*"(?:[^"\\]|\\.)*"/gi, '"$1":"[redacted]"')
@@ -100,7 +108,7 @@ export function scrubClaimCredential<T>(input: T): T {
   }
   if (input === null || typeof input !== "object") return input;
   if (Array.isArray(input)) {
-    const values = input.map(scrubClaimCredential);
+    const values = input.map((value) => scrubClaimCredential(value, secrets));
     return (values.some((value, index) => value !== input[index]) ? values : input) as T;
   }
   if ("kind" in input && typeof input.kind === "string" && credentialKinds.includes(input.kind)) {
@@ -115,7 +123,12 @@ export function scrubClaimCredential<T>(input: T): T {
       delete copy[key];
       continue;
     }
-    const clean = scrubClaimCredential(value);
+    const clean =
+      key === "value" &&
+      typeof record.name === "string" &&
+      credentialKeys.has(record.name.toUpperCase())
+        ? "[redacted]"
+        : scrubClaimCredential(value, secrets);
     if (clean !== value) {
       copy ??= { ...record };
       copy[key] = clean;

@@ -68,7 +68,7 @@ export const OrchestratorMcpManagedSubagentRegisterInput = Schema.Struct({
   parentThreadId: ThreadId,
   childThreadId: ThreadId,
   runId: RunId,
-  beadId: OrchestrationV2BeadId,
+  beadId: Schema.optionalKey(OrchestrationV2BeadId),
   dispatchRequestId: OrchestrationV2DispatchRequestId,
   title: TrimmedNonEmptyString,
   modelSelection: ModelSelection,

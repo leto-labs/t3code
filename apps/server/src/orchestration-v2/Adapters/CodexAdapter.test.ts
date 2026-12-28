@@ -3549,6 +3549,36 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("disables structured questions only for unattended threads on start and resume", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      for (const unattended of [true, false]) {
+        const scenario = unattended ? "managed-worker" : "interactive";
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("environment-codex-mcp"),
+          threadId: ThreadId.make(`thread-${scenario}`),
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer example",
+          browserToolsAvailable: false,
+          ...(unattended ? { unattended: true } : {}),
+        });
+        const { thread, controller } = yield* openCodexHarness({ scenario });
+        yield* thread.resume();
+        for (const method of ["thread/start", "thread/resume"]) {
+          const params = controller.requests().find((r) => r.method === method)?.params as {
+            config: Record<string, unknown>;
+          };
+          assert.equal(
+            params.config["tools.experimental_request_user_input.enabled"],
+            unattended ? false : undefined,
+          );
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("resumes a provider thread without requesting history and reports startup phases", () =>
     Effect.gen(function* () {
       const { harness, thread, controller, nativeThreadId } = yield* openCodexHarness({

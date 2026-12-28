@@ -1,6 +1,10 @@
 import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import { isGrantBackedManagedThread, ManagedLaunchCreation } from "../managedLaunch/threadStamp.ts";
+import {
+  isGrantBackedManagedThread,
+  managedReadOnlyProfile,
+  ManagedLaunchCreation,
+} from "../managedLaunch/threadStamp.ts";
 import * as ServerConfig from "../config.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
@@ -3968,7 +3972,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               adapter,
               providerInstanceId: queuedRun.providerInstanceId,
               threadId,
-              dedicatedSession: projection.thread.managedLaunch?.launchKind === "review",
+              dedicatedSession:
+                managedReadOnlyProfile(projection.thread.managedLaunch) !== undefined,
             }),
           ),
           Effect.mapError(
@@ -5608,8 +5613,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : {
             managedLaunch: managed.stamp,
-            beadId: managed.stamp.beadId,
-            dispatchRequestId: managed.stamp.dispatchRequestId,
+            ...delegationIds(managed.stamp),
             ...(managed.baseRef === undefined ? {} : { delegatedBaseRef: managed.baseRef }),
             ...(managed.delegatedFrom === undefined
               ? {}
@@ -8862,7 +8866,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter: targetAdapter,
             providerInstanceId: input.modelSelection.instanceId,
             threadId: input.command.threadId,
-            dedicatedSession: input.projection.thread.managedLaunch?.launchKind === "review",
+            dedicatedSession:
+              managedReadOnlyProfile(input.projection.thread.managedLaunch) !== undefined,
           }),
         ));
       const targetProviderThreadBase: OrchestrationV2ProviderThread =
@@ -11090,7 +11095,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter,
             providerInstanceId: modelSelection.instanceId,
             threadId: command.threadId,
-            dedicatedSession: projection.thread.managedLaunch?.launchKind === "review",
+            dedicatedSession: managedReadOnlyProfile(projection.thread.managedLaunch) !== undefined,
           }),
         ));
       const providerThreadId =
@@ -11546,7 +11551,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           adapter,
           providerInstanceId: modelSelection.instanceId,
           threadId: command.threadId,
-          dedicatedSession: projection.thread.managedLaunch?.launchKind === "review",
+          dedicatedSession: managedReadOnlyProfile(projection.thread.managedLaunch) !== undefined,
         }),
       ));
     const existingProviderSession = projection.providerSessions.find(

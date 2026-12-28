@@ -10,6 +10,38 @@ import * as Effect from "effect/Effect";
 
 import * as McpProviderSessions from "./McpProviderSessions.ts";
 
+it.effect("uses only live credentials when a native child has no session", () =>
+  Effect.gen(function* () {
+    const sessions = yield* McpProviderSessions.McpProviderSessions;
+    const parent = ThreadId.make("parent");
+    const child = ThreadId.make("child");
+    const other = ThreadId.make("other");
+    const register = (threadId: ThreadId, authorizationHeader: string) =>
+      sessions.set({
+        environmentId: EnvironmentId.make("env"),
+        threadId,
+        providerSessionId: threadId,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1/mcp",
+        authorizationHeader,
+        browserToolsAvailable: false,
+      });
+    yield* register(parent, "Bearer initial");
+    assert.deepEqual(sessions.secretsForRedaction(child), ["Bearer initial", "initial"]);
+    yield* register(other, "Bearer unrelated");
+    yield* register(parent, "Bearer rotated");
+    assert.sameMembers(
+      [...(sessions.secretsForRedaction(child) ?? [])],
+      ["Bearer rotated", "rotated", "Bearer unrelated", "unrelated"],
+    );
+    assert.deepEqual(sessions.secretsForRedaction(parent), ["Bearer rotated", "rotated"]);
+    yield* sessions.clear(parent);
+    assert.deepEqual(sessions.secretsForRedaction(child), ["Bearer unrelated", "unrelated"]);
+    yield* sessions.clear(other);
+    assert.isUndefined(sessions.secretsForRedaction(child));
+  }).pipe(Effect.provide(McpProviderSessions.layer)),
+);
+
 it.effect("a healthy server cannot clear a different project’s same-named MCP failure", () =>
   Effect.gen(function* () {
     const sessions = yield* McpProviderSessions.McpProviderSessions;

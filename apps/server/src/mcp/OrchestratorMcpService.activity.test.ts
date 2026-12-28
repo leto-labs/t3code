@@ -453,7 +453,44 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           makeRun({ id: activeRunId, ordinal: 1, status: "running" }),
           makeRun({ id: cancelledRunId, ordinal: 2, status: "cancelled" }),
         ];
-        const currentProjection = () => makeProjection(baseParentShell, { runs: currentRuns });
+        const command = {
+          id: TurnItemId.make("yielded"),
+          threadId: parentThreadId,
+          runId: activeRunId,
+          nodeId: taskId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          type: "command_execution",
+          status: "running",
+          title: null,
+          input: "run checks",
+          output: "",
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        } satisfies OrchestrationV2TurnItem;
+        const currentProjection = () =>
+          makeProjection(baseParentShell, {
+            runs: currentRuns,
+            turnItems: [
+              command,
+              { ...command, yieldedAt: now },
+              { ...command, yieldedAt: now, id: TurnItemId.make("legacy") },
+              { ...command, yieldedAt: now, id: TurnItemId.make("completed"), status: "completed" },
+              { ...command, yieldedAt: now, id: TurnItemId.make("older"), runId: earlierRunId },
+              {
+                ...command,
+                yieldedAt: now,
+                id: TurnItemId.make("monitor"),
+                monitor: true,
+                status: "waiting",
+                input: "m".repeat(250),
+              },
+            ],
+          });
 
         const layer = layerService({
           getTimelinePage: () =>
@@ -503,6 +540,13 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           expect(encoded.thread.pendingBackgroundTasks).toEqual([
             { taskId: "task-subagent", runId: earlierRunId, kind: "subagent", childThreadId },
             { taskId: "legacy", kind: "command" },
+            { taskId: "yielded", runId: activeRunId, kind: "command", description: "run checks" },
+            {
+              taskId: "monitor",
+              runId: activeRunId,
+              kind: "monitor",
+              description: "m".repeat(197) + "...",
+            },
           ]);
           // Every page read must not repeat each linked PR, and an open PR shows whether it is watched.
           // A thread with many open PRs previews a few, watched first, then newest.

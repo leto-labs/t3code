@@ -21,6 +21,7 @@ import { ServerConfig } from "../../../config.ts";
 import * as ReviewSandbox from "../../../managedLaunch/ReviewSandbox.ts";
 import { ReviewVerdictTokenStore } from "../../../managedLaunch/ReviewVerdictTokenStore.ts";
 import * as Signing from "../../../managedLaunch/Signing.ts";
+import { ProjectService } from "../../../project/ProjectService.ts";
 import { ProjectionStoreV2 } from "../../../orchestration-v2/ProjectionStore.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -470,8 +471,8 @@ const build = Effect.gen(function* () {
   const tokens = yield* Effect.serviceOption(ReviewVerdictTokenStore);
   const submitting = new Set<string>();
 
-  /** Every review tool runs only for a live, unsealed managed review thread with a worktree. */
-  const reviewThread = Effect.gen(function* () {
+  const projects = yield* Effect.serviceOption(ProjectService);
+  const restrictedThread = Effect.gen(function* () {
     const scope = yield* McpInvocationContext.McpInvocationContext;
     if (scope.thread?.reviewOnly !== true || !scope.capabilities.has("review"))
       return yield* failure("capability_denied", "Only a managed review thread can use this tool.");
@@ -488,6 +489,10 @@ const build = Effect.gen(function* () {
       return yield* failure("thread_not_found", "The calling thread was not found.");
     if (thread.delegationSealedAt != null)
       return yield* failure("delegation_sealed", "This review thread is sealed.");
+    return { scope, thread };
+  });
+  const reviewThread = Effect.gen(function* () {
+    const { scope, thread } = yield* restrictedThread;
     const stamp = thread.managedLaunch;
     if (stamp?.launchKind !== "review" || stamp.review === undefined)
       return yield* failure("capability_denied", "This thread is not a managed review.");
@@ -495,11 +500,28 @@ const build = Effect.gen(function* () {
       return yield* failure("invalid_request", "This review thread has no worktree.");
     return {
       scope,
-      threadId: scope.thread.threadId,
+      threadId: thread.id,
       stamp,
       review: stamp.review,
       worktreePath: thread.worktreePath,
     };
+  });
+
+  const fileRoot = Effect.gen(function* () {
+    const { thread } = yield* restrictedThread;
+    if (
+      thread.managedLaunch?.launchKind === "review" &&
+      thread.managedLaunch.review &&
+      thread.worktreePath !== null
+    )
+      return thread.worktreePath;
+    if (thread.managedLaunch?.launchKind !== "background" || Option.isNone(projects))
+      return yield* failure("capability_denied", "This thread has no read-only checkout.");
+    const project = yield* projects.value
+      .getById(thread.projectId)
+      .pipe(Effect.mapError(() => failure("orchestration_error", "Project lookup failed.")));
+    if (Option.isNone(project)) return yield* failure("invalid_request", "Project not found.");
+    return project.value.workspaceRoot;
   });
 
   const submit = Effect.fn("ReviewHandlers.submit")(function* (
@@ -673,13 +695,13 @@ const build = Effect.gen(function* () {
       }),
     ),
     t3_review_read_file: McpToolAccess.reads((input) =>
-      Effect.flatMap(reviewThread, ({ worktreePath }) => readFile({ ...input, worktreePath })),
+      Effect.flatMap(fileRoot, (worktreePath) => readFile({ ...input, worktreePath })),
     ),
     t3_review_list_files: McpToolAccess.reads((input) =>
-      Effect.flatMap(reviewThread, ({ worktreePath }) => listFiles({ ...input, worktreePath })),
+      Effect.flatMap(fileRoot, (worktreePath) => listFiles({ ...input, worktreePath })),
     ),
     t3_review_search_files: McpToolAccess.reads((input) =>
-      Effect.flatMap(reviewThread, ({ worktreePath }) => searchFiles({ ...input, worktreePath })),
+      Effect.flatMap(fileRoot, (worktreePath) => searchFiles({ ...input, worktreePath })),
     ),
     t3_review_openspec_validate: McpToolAccess.reads((input) =>
       Effect.gen(function* () {

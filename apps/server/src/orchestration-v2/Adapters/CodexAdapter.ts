@@ -1,3 +1,4 @@
+import { managedReadOnlyProfile } from "../../managedLaunch/threadStamp.ts";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import {
   recordCodexSteers,
@@ -1067,7 +1068,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
             t3_code_review: {
               kind: "application" as const,
               value:
-                "Use only the t3_review_* MCP tools to inspect the pinned commit and submit your review verdict.",
+                input.reviewProfile === "background_read_only"
+                  ? "Use the available file tools to inspect the project checkout read-only."
+                  : "Use only the t3_review_* MCP tools to inspect the pinned commit and submit your review verdict.",
             },
           }
         : input.hasT3Mcp === true
@@ -2118,6 +2121,9 @@ export function codexThreadRuntimeParams(input: {
     ...threadParams,
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(mcpSession?.threadId === threadId && mcpSession.unattended
+        ? { "tools.experimental_request_user_input.enabled": false }
+        : {}),
       ...(input.mcpToolRefresh ? CODEX_MCP_TOOL_REFRESH_CONFIG : {}),
       ...(!input.backgroundCompaction
         ? {}
@@ -10230,12 +10236,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
             const mcpSession = yield* readPinnedMcpSession(turnInput.threadId);
             const reviewProfile = mcpSession?.reviewProfile;
-            const managedLaunch = turnInput.appThread.managedLaunch;
-            if (
-              managedLaunch?.launchKind === "review" &&
-              (reviewProfile === undefined ||
-                reviewProfile !== managedLaunch.review?.executionProfile)
-            ) {
+            const requiredProfile = managedReadOnlyProfile(turnInput.appThread.managedLaunch);
+            if (requiredProfile !== undefined && reviewProfile !== requiredProfile) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                 driver: CODEX_PROVIDER,
                 detail: "The managed review MCP session is unavailable.",

@@ -10,6 +10,7 @@ import {
   canonicalManualPayloadDigestInput,
   canonicalReviewPayloadDigestInput,
   isManagedLaunchDeadlineExpired,
+  canonicalBackgroundPayloadDigestInput,
   ManagedLaunchAnyCreateRequest,
   ManagedLaunchCapabilitiesResponse,
   ManagedLaunchClaimCredential,
@@ -50,6 +51,7 @@ describe("managed launch v1 contracts", () => {
       pinned: [409, false],
       not_delegated: [409, false],
       request_mismatch: [409, false],
+      dispatch_request_conflict: [409, false],
       launch_deadline_expired: [409, true],
       base_sha_unavailable: [409, true],
       launch_cap: [429, false],
@@ -65,6 +67,46 @@ describe("managed launch v1 contracts", () => {
         shouldTombstoneManagedLaunchRefusal(code),
       ]).toEqual(expected[code]);
     }
+  });
+
+  it("binds a background request to the silent parent, brief and normalized route", () => {
+    const decode = Schema.decodeUnknownSync(ManagedLaunchAnyCreateRequest);
+    const input = {
+      schemaVersion: 1,
+      dispatchRequestId: "job",
+      projectId: "repo",
+      title: "Inspect",
+      launchKind: "background",
+      executionProfile: "read_only",
+      routePolicy: fixture.daemonMinimal.input.routePolicy,
+      brief: "Inspect",
+      startDeadline: fixture.daemonMinimal.input.startDeadline,
+      parentThreadId: "parent",
+      parentEnvironmentId: "host",
+      parentTitle: "Parent",
+      notifyParentOnComplete: "never",
+    };
+    const request = decode(input);
+    if (request.launchKind !== "background") throw new Error("Expected background launch");
+    const digest = canonicalBackgroundPayloadDigestInput(request);
+    expect(
+      canonicalBackgroundPayloadDigestInput({
+        ...request,
+        routePolicy: { ...request.routePolicy, autoPoolThreadClass: "ephemeral" },
+      }),
+    ).toBe(digest);
+    expect(canonicalBackgroundPayloadDigestInput({ ...request, parentThreadId: "other" })).not.toBe(
+      digest,
+    );
+    expect(canonicalBackgroundPayloadDigestInput({ ...request, brief: "other" })).not.toBe(digest);
+    for (const change of [
+      { beadId: "bead" },
+      { startGrant: {} },
+      { parentThreadId: undefined },
+      { notifyParentOnComplete: "always" },
+      { executionProfile: "read_only_docs" },
+    ])
+      expect(() => decode({ ...input, ...change })).toThrow();
   });
 
   const { daemonMinimal, daemonWithOptionals, manualWithOptions } = fixture;

@@ -52,6 +52,7 @@ import {
   type OrchestratorMcpTaskCancelResult,
   type OrchestratorMcpUpdateScheduledTaskInput,
   type OrchestratorMcpListScheduledTasksInput,
+  type OrchestratorMcpThreadBackgroundTask,
   type OrchestratorMcpThreadDetail,
   type OrchestratorMcpThreadForceStopInput,
   type OrchestratorMcpThreadInterruptInput,
@@ -1167,6 +1168,42 @@ function threadBackgroundWork(
   };
 }
 
+function activeYieldedBackgroundTasks(
+  items: ReadonlyArray<OrchestrationV2TurnItem>,
+  runId: RunId | null,
+  pending: ReadonlyArray<OrchestratorMcpThreadBackgroundTask>,
+) {
+  if (runId === null || items.length === 0) return pending;
+  const seen = new Set(pending.map((task) => task.taskId));
+  const tasks = [...pending];
+  for (const item of items) {
+    if (tasks.length - pending.length >= 20) break;
+    if (
+      item.runId !== runId ||
+      item.type !== "command_execution" ||
+      item.yieldedAt === undefined ||
+      (item.status !== "pending" && item.status !== "running" && item.status !== "waiting")
+    )
+      continue;
+    const taskId = item.nativeItemRef?.nativeId?.trim() || item.id;
+    if (seen.has(taskId)) continue;
+    seen.add(taskId);
+    const description = item.title?.trim() || item.input.trim();
+    tasks.push({
+      taskId,
+      runId,
+      kind: item.monitor === true ? "monitor" : "command",
+      ...(description
+        ? {
+            description:
+              description.length <= 200 ? description : `${graphemePrefix(description, 197)}...`,
+          }
+        : {}),
+    });
+  }
+  return tasks;
+}
+
 function threadPullRequests(
   links: OrchestrationV2ThreadShell["pullRequests"],
   includeLinks = true,
@@ -1402,10 +1439,16 @@ function threadDetail(
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
+  activeRunItems: ReadonlyArray<OrchestrationV2TurnItem>,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
-  const pendingBackgroundTasks = backgroundWork.pendingBackgroundTasks ?? [];
+  const activeRunId = detailActiveRunId(shell, projection);
+  const pendingBackgroundTasks = activeYieldedBackgroundTasks(
+    activeRunItems,
+    activeRunId,
+    backgroundWork.pendingBackgroundTasks ?? [],
+  );
   const remoteQuestions = projection.subagents.flatMap((task) =>
     task.result === null ? (task.remoteChild?.pendingQuestions ?? []) : [],
   );
@@ -1426,7 +1469,7 @@ function threadDetail(
       ),
     ),
     latestRunId: shell.latestRunId,
-    activeRunId: detailActiveRunId(shell, projection),
+    activeRunId,
     providerInstanceId: projection.thread.modelSelection.instanceId,
     model: projection.thread.modelSelection.model,
     runtimeMode: projection.thread.runtimeMode,
@@ -4656,6 +4699,17 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
         input.itemId === undefined &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
+      const activeRunId = detailActiveRunId(shell, target);
+      const activeRunItems =
+        activeRunId === null
+          ? []
+          : (yield* threadManagement
+              .getThreadRecords(input.threadId, ["turnItems"], {
+                turnItemRunId: activeRunId,
+                turnItemTypes: ["command_execution"],
+                turnItemStatuses: ["pending", "running", "waiting"],
+              })
+              .pipe(Effect.mapError(threadManagementFailure))).turnItems;
       const thread = threadDetail(
         scope,
         target,
@@ -4664,6 +4718,7 @@ const make = Effect.gen(function* () {
         shell,
         yield* Clock.currentTimeMillis,
         firstPage,
+        activeRunItems,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =

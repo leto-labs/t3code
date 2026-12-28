@@ -17,6 +17,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as ByteSize from "effect/ByteSize";
 
+import { isLoopbackPeerRequest } from "../auth/utils.ts";
 import { EnvironmentAuth, isServerAuthInternalError } from "../auth/EnvironmentAuth.ts";
 import { McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
 import { ManagedLaunchService } from "./ManagedLaunchService.ts";
@@ -125,6 +126,14 @@ export const layer = HttpRouter.addAll([
       Effect.gen(function* () {
         const body = yield* readBody();
         if (Option.isNone(body)) return problem("invalid_request");
+        if (
+          typeof body.value === "object" &&
+          body.value !== null &&
+          "launchKind" in body.value &&
+          body.value.launchKind === "background" &&
+          !isLoopbackPeerRequest(yield* HttpServerRequest.HttpServerRequest)
+        )
+          return problem("insufficient_scope");
         const result = yield* (yield* ManagedLaunchService).create(body.value);
         const { created, ...response } = { created: false, ...result };
         return reply(response, created ? 201 : 200);
@@ -137,7 +146,10 @@ export const layer = HttpRouter.addAll([
     operator(
       AuthOrchestrationReadScope,
       Effect.gen(function* () {
-        return json(yield* (yield* ManagedLaunchService).capabilities());
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        return json(
+          yield* (yield* ManagedLaunchService).capabilities(isLoopbackPeerRequest(request)),
+        );
       }),
     ),
   ),

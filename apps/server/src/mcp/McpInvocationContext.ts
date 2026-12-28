@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import {
   MANAGED_REVIEW_ALL_T3_TOOL_SET,
+  managedReviewAllowedT3Tools,
   type McpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
@@ -43,6 +44,7 @@ export interface McpThreadCaller {
   readonly subagent?: boolean;
   /** A managed review thread locked to the read-only review MCP toolkit. */
   readonly reviewOnly?: boolean;
+  readonly backgroundReadOnly?: true;
 }
 
 export interface McpClientCaller {
@@ -353,6 +355,8 @@ export const isToolAllowedForReviewScope = (
 ): boolean => {
   if (scope?.thread?.reviewOnly !== true) return !MANAGED_REVIEW_ALL_T3_TOOL_SET.has(tool);
   if (!MANAGED_REVIEW_ALL_T3_TOOL_SET.has(tool) || !scope.capabilities.has("review")) return false;
+  if (scope.thread.backgroundReadOnly)
+    return managedReviewAllowedT3Tools("background_read_only").includes(tool);
   return tool !== "t3_review_openspec_validate" || scope.capabilities.has("review-docs");
 };
 

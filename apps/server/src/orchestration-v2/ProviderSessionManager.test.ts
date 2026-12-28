@@ -517,7 +517,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     instanceId: ProviderInstanceId.make("codex"),
     driver: options.adapterDriver ?? CODEX_DRIVER,
     ...((options.adapterDriver ?? CODEX_DRIVER) === CODEX_DRIVER
-      ? { viewedIdlePolicy: codexViewedIdlePolicy }
+      ? { viewedIdlePolicy: codexViewedIdlePolicy, supportsReviewReadOnlyProfile: true }
       : {}),
     ...(options.supportsClaimProcessEnvironment === true
       ? { supportsClaimProcessEnvironment: true }
@@ -4386,6 +4386,59 @@ it.effect("ProviderSessionManagerV2 sends the feedback mode with every turn it s
   }),
 );
 
+it.effect(
+  "uses a dedicated restricted MCP session for background launches on start and resume",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const threadId = ThreadId.make("background");
+        const event = yield* makeThreadCreatedEvent({
+          idAllocator: yield* IdAllocator.IdAllocatorV2,
+          threadId,
+          now: yield* DateTime.now,
+        });
+        yield* sink.write({
+          events: [
+            {
+              ...event,
+              payload: {
+                ...event.payload,
+                managedLaunch: {
+                  projectId: event.payload.projectId,
+                  launchPath: "daemon",
+                  launchKind: "background",
+                  dispatchRequestId: OrchestrationV2DispatchRequestId.make("background"),
+                  parentThreadId: ThreadId.make("parent"),
+                  parentTitle: "Parent",
+                  parentEnvironmentId: EnvironmentId.make("local"),
+                  notifyParentOnComplete: "never",
+                },
+              },
+            },
+          ],
+        });
+        for (const resume of [false, true]) {
+          const session = yield* manager.open({
+            threadId,
+            modelSelection,
+            runtimePolicy,
+            providerSessionId: ProviderSessionId.make(resume ? "reopened" : "initial"),
+            ...(resume ? { initialNativeThreadId: "saved" } : {}),
+          });
+          const config = yield* sessions.read(threadId);
+          assert.equal(config?.reviewProfile, "background_read_only");
+          assert.deepEqual([...(config?.capabilities ?? [])], ["review"]);
+          assert.isUndefined(config?.identityAssertion);
+          yield* manager.close(session.providerSessionId);
+        }
+      }).pipe(Effect.provide(layerTest({ state })));
+    }),
+);
+
 it.effect.each([
   { driver: "codex", enabled: false, supported: true },
   { driver: "codex", enabled: true, supported: true },
@@ -4453,6 +4506,7 @@ it.effect.each([
         assert.isDefined(planningEnv);
         assert.isUndefined(planningEnv.T3CODE_CLAIM_CREDENTIAL);
         assert.deepEqual(planningEnv, {});
+        assert.isUndefined((yield* mcpSessions.read(planning))?.unattended);
         const planningIdentity = (yield* mcpSessions.read(planning))?.identityAssertion;
         if (!enabled || !supported) {
           assert.isUndefined(planningIdentity);
@@ -4491,6 +4545,7 @@ it.effect.each([
         const workerSession = yield* open(worker, "worker-session", "saved-worker");
         const workerEnv = captured.get(worker);
         assert.isDefined(workerEnv?.T3CODE_CLAIM_CREDENTIAL);
+        assert.isTrue((yield* mcpSessions.read(worker))?.unattended);
         const workerIdentity = (yield* mcpSessions.read(worker))?.identityAssertion;
         assert.equal(workerIdentity?.url, expectedUrl);
         const workerToken = workerIdentity?.token;
@@ -4505,6 +4560,7 @@ it.effect.each([
         assert.isDefined(yield* registry.resolveIdentityAssertion(planningToken));
 
         yield* open(worker, "worker-reopened", "saved-worker");
+        assert.isTrue((yield* mcpSessions.read(worker))?.unattended);
         const reopened = (yield* mcpSessions.read(worker))?.identityAssertion?.token;
         assert.isDefined(reopened);
         assert.notEqual(reopened, workerToken);

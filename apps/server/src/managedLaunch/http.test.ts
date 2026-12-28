@@ -1,8 +1,6 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- The existing HTTP fixture controls downstream failures and races while exercising real signing, SQLite receipts, and routing.
 import * as Deferred from "effect/Deferred";
-import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
-import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- The fixture writes temporary signing keys and policy files, and reviews a real Git repository.
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -203,8 +201,6 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
   const policyFile = NodePath.join(directory, "policy.json");
   const keyFile = NodePath.join(directory, "key.json");
   const sidecar = NodePath.join(directory, "epoch.json");
-  const setupWaiting = yield* Deferred.make<void>();
-  const releaseSetup = yield* Deferred.make<void>();
   yield* Effect.promise(() =>
     Promise.all([
       NodeFSP.writeFile(
@@ -302,7 +298,9 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
           interactionMode: input.interactionMode,
           ...(input.workspaceStrategy.type === "existing_worktree"
             ? { branch: null, worktreePath: input.workspaceStrategy.worktreePath }
-            : { branch: "example-branch", worktreePath: directory }),
+            : input.workspaceStrategy.type === "root" || bead === "bead-slow"
+              ? { branch: null, worktreePath: null }
+              : { branch: "example-branch", worktreePath: directory }),
           lineage: creation.lineage ?? {
             parentThreadId: null,
             relationshipToParent: null,
@@ -480,19 +478,7 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
     }),
   );
   const services = layer.pipe(
-    Layer.provide(
-      Layer.merge(
-        boundary,
-        Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({
-          awaitWorkspaceRelease: (threadId) =>
-            appThreads.get(threadId)?.title === "bead-slow"
-              ? Deferred.succeed(setupWaiting, undefined).pipe(
-                  Effect.andThen(Deferred.await(releaseSetup)),
-                )
-              : Effect.void,
-        }),
-      ),
-    ),
+    Layer.provideMerge(boundary),
     Layer.provideMerge(
       options.withoutVerdictTokens === true
         ? StoreEpoch.layer
@@ -549,18 +535,34 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
   const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
   yield* Effect.addFinalizer(() => Effect.promise(dispose));
 
-  const send = (method: string, suffix: string, token?: string, body?: unknown, rawBody?: string) =>
+  const send = (
+    method: string,
+    suffix: string,
+    token?: string,
+    body?: unknown,
+    rawBody?: string,
+    {
+      remoteAddress = "127.0.0.1",
+      forwardedFor,
+    }: { remoteAddress?: string; forwardedFor?: string } = {},
+  ) =>
     Effect.promise(async () => {
       const response = await handler(
-        new Request(`http://localhost${prefix}${suffix}`, {
-          method,
-          ...(token === undefined ? {} : { headers: { authorization: `Bearer ${token}` } }),
-          ...(rawBody !== undefined
-            ? { body: rawBody }
-            : body === undefined
-              ? {}
-              : { body: JSON.stringify(body) }),
-        }),
+        Object.assign(
+          new Request(`http://localhost${prefix}${suffix}`, {
+            method,
+            headers: {
+              ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+              ...(forwardedFor === undefined ? {} : { "x-forwarded-for": forwardedFor }),
+            },
+            ...(rawBody !== undefined
+              ? { body: rawBody }
+              : body === undefined
+                ? {}
+                : { body: JSON.stringify(body) }),
+          }),
+          { remoteAddress },
+        ),
       );
       return { status: response.status, body: parseJson(await response.text()) };
     });
@@ -724,8 +726,6 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
     sql,
     runtime,
     busyThreads,
-    setupWaiting,
-    releaseSetup,
     watermark,
     reconcileWithPeer: Effect.fnUntraced(function* (peer: PeerMcpClient["Service"]) {
       const afterRestart = yield* Layer.build(
@@ -933,11 +933,23 @@ it.effect("authenticates, resolves without writing, creates, replays, and seals"
     assert.deepEqual(capabilities.body.capabilities, [
       "managed_launch",
       "managed_launch_parent_title",
+      "managed_launch_background",
       "managed_launch_review",
       "managed_launch_review_parent",
       "managed_launch_review_readonly_profile",
     ]);
     assert.deepEqual(capabilities.body.reviewProfiles, ["read_only"]);
+    for (const peer of [{ remoteAddress: "192.0.2.1" }, { forwardedFor: "192.0.2.1" }]) {
+      const remote = yield* send("GET", "/capabilities", "read", undefined, undefined, peer);
+      assert.equal(remote.status, 200);
+      assert.deepEqual(remote.body.capabilities, [
+        "managed_launch",
+        "managed_launch_parent_title",
+        "managed_launch_review",
+        "managed_launch_review_parent",
+        "managed_launch_review_readonly_profile",
+      ]);
+    }
     assert.equal(capabilities.body.restartSuppression, "grant_backed");
     const resolution = yield* send("POST", "/resolve", "read", {
       projectId,
@@ -2035,22 +2047,20 @@ it.effect(
     }),
 );
 
-it.effect("serves reads and admits other beads while workspace setup is pending", () =>
+it.effect("returns the durable receipt before setup and reads the realized workspace later", () =>
   Effect.gen(function* () {
-    const { send, request, setupWaiting, releaseSetup, watermark, appThreads } = yield* fixture(2);
-    const slow = yield* send(
-      "POST",
-      "",
-      "launch",
-      request("slow", {
-        routePolicy: {
-          preferred: [{ providerInstanceId, model: "example-model", effort: "high" }],
-        },
-      }),
-    ).pipe(Effect.forkScoped);
-    yield* Deferred.await(setupWaiting);
-    assert.equal((yield* send("GET", "/slow", "read")).body.result, "started");
-    assert.equal((yield* watermark).highWaterLaunchSeq, 1);
+    const { send, request, watermark, appThreads, sql, runtime } = yield* fixture(2);
+    const slow = request("slow", {
+      routePolicy: { preferred: [{ providerInstanceId, model: "example-model", effort: "high" }] },
+    });
+    const launched = yield* send("POST", "", "launch", slow);
+    assert.equal(launched.status, 201);
+    assert.deepInclude(launched.body, { result: "started", branch: null, worktreePath: null });
+    const id = ThreadId.make(String(launched.body.threadId));
+    const thread = appThreads.get(id)!;
+    assert.deepEqual(thread.modelSelection.options, [{ id: "effort", value: "high" }]);
+    assert.deepEqual(yield* send("POST", "", "launch", slow), { status: 200, body: launched.body });
+    assert.equal((yield* watermark).highWaterLaunchSeq, 2);
     assert.equal((yield* send("POST", "", "launch", request("other"))).status, 201);
     const capped = yield* send(
       "POST",
@@ -2060,15 +2070,132 @@ it.effect("serves reads and admits other beads while workspace setup is pending"
     );
     assert.equal(capped.status, 429);
     assert.equal((yield* send("GET", "/capped", "read")).body.result, "unknown");
-    yield* Deferred.succeed(releaseSetup, undefined);
-    const launched = yield* Fiber.join(slow);
-    assert.equal(launched.status, 201);
-    assert.deepEqual(
-      appThreads.get(ThreadId.make(String(launched.body.threadId)))?.modelSelection.options,
-      [{ id: "effort", value: "high" }],
-    );
+    yield* sql`UPDATE managed_launch_requests SET payload_json = json_set(payload_json, '$.branch', NULL, '$.worktreePath', NULL) WHERE dispatch_request_id = 'slow'`;
+    const realized = { branch: "prepared", worktreePath: "/checkout" };
+    appThreads.set(id, { ...thread, ...realized });
+    assert.deepInclude(yield* Context.get(runtime, ManagedLaunchService).read("slow"), realized);
+    assert.deepInclude((yield* send("GET", "/slow", "read")).body, realized);
+    assert.deepInclude((yield* send("POST", "", "launch", slow)).body, realized);
     assert.equal((yield* watermark).highWaterLaunchSeq, 4);
   }),
+);
+
+it.effect(
+  "admits a silent background child once, polls it and seals it without a grant or bead",
+  () =>
+    Effect.gen(function* () {
+      const { send, request, appThreads, sql, reviewTools, runtime } = yield* fixture(
+        2,
+        true,
+        undefined,
+        { repo: true },
+      );
+      const parent = yield* send("POST", "", "launch", request("parent"));
+      const parentThreadId = ThreadId.make(String(parent.body.threadId));
+      const body = {
+        schemaVersion: 1,
+        dispatchRequestId: "background-one",
+        projectId,
+        title: "Check project",
+        launchKind: "background",
+        executionProfile: "read_only",
+        routePolicy: { preferred: [{ providerInstanceId, model: "example-model" }] },
+        brief: "Inspect this checkout.",
+        startDeadline: "2099-01-01T00:00:00Z",
+        parentThreadId,
+        parentEnvironmentId: environmentId,
+        parentTitle: "Parent",
+        notifyParentOnComplete: "never",
+      };
+      for (const peer of [{ remoteAddress: "192.0.2.1" }, { forwardedFor: "192.0.2.1" }]) {
+        assert.equal((yield* send("POST", "", "launch", body, undefined, peer)).status, 403);
+      }
+      assert.equal((yield* send("POST", "", "read", body)).status, 403);
+      for (const change of [
+        { parentThreadId: undefined },
+        { parentThreadId: "missing" },
+        { parentEnvironmentId: undefined },
+        { parentTitle: undefined },
+        { notifyParentOnComplete: "always" },
+        { notifyParentOnComplete: undefined },
+        { executionProfile: "read_only_docs" },
+        { beadId: "other" },
+        { startGrant: {} },
+      ]) {
+        const refused = yield* send("POST", "", "launch", { ...body, ...change });
+        assert.equal(refused.status, 400);
+        assert.equal(refused.body.code, "invalid_request");
+      }
+      const attempts = yield* Effect.all(
+        [send("POST", "", "launch", body), send("POST", "", "launch", body)],
+        { concurrency: 2 },
+      );
+      const [retryDuringAdmission, created] = attempts.toSorted((a, b) => a.status - b.status);
+      assert.isDefined(created);
+      assert.equal(created.status, 201);
+      assert.deepEqual(retryDuringAdmission, { status: 200, body: created.body });
+      const read = yield* decodeReadResponse((yield* send("GET", "/background-one", "read")).body);
+      assert.deepInclude(read, {
+        result: "started",
+        threadId: String(created.body.threadId),
+        launchKind: "background",
+        executionProfile: "read_only",
+        worktreePath: null,
+      });
+      const threadId = ThreadId.make(String(created.body.threadId));
+      const child = appThreads.get(threadId)!;
+      assert.equal(child.lineage.parentThreadId, parentThreadId);
+      assert.equal(child.managedLaunch?.notifyParentOnComplete, "never");
+      assert.isUndefined(child.managedLaunch?.beadId);
+      assert.equal(child.title, body.title);
+      const retry = yield* send("POST", "", "launch", {
+        ...body,
+        routePolicy: { ...body.routePolicy, fastMode: false },
+      });
+      assert.deepEqual(retry, { status: 200, body: created.body });
+      const restarted = yield* Layer.build(
+        layer.pipe(Layer.provide(Layer.succeedContext(runtime))),
+      );
+      const service = Context.get(restarted, ManagedLaunchService);
+      assert.deepInclude(yield* service.create(body), { created: false, threadId });
+      const changed = yield* send("POST", "", "launch", { ...body, brief: "Changed" });
+      assert.equal(changed.status, 409);
+      assert.equal(changed.body.code, "dispatch_request_conflict");
+      assert.equal(appThreads.size, 2);
+      const rows =
+        yield* sql`SELECT state, bead_id, payload_json FROM managed_launch_requests WHERE dispatch_request_id = 'background-one'`;
+      assert.lengthOf(rows, 1);
+      assert.deepInclude(rows[0], { state: "started", bead_id: "" });
+      assert.notInclude(String(rows[0]?.payload_json), body.brief);
+      const { call } = yield* reviewTools();
+      const file = yield* call(threadId, "t3_review_read_file", { path: "README.md" });
+      assert.include(JSON.stringify(file), "# Review");
+      const denied = yield* call(threadId, "t3_review_submit_pass", { summary: "No verdict" });
+      assert.include(JSON.stringify(denied), "capability_denied");
+      const sealed = yield* decodeFenceResponse(
+        (yield* send("POST", "/background-one/fence", "launch")).body,
+      );
+      assert.deepInclude(sealed, { threadState: "sealed", threadId });
+      assert.equal((yield* send("POST", "", "launch", body)).body.code, "dispatch_request_fenced");
+      yield* send("POST", "/absent/fence", "launch");
+      assert.equal(
+        (yield* send("POST", "", "launch", { ...body, dispatchRequestId: "absent" })).body.code,
+        "dispatch_request_fenced",
+      );
+      const remote = yield* send("POST", "", "launch", {
+        ...body,
+        dispatchRequestId: "remote-background",
+        parentEnvironmentId: "peer",
+      });
+      assert.equal(remote.status, 201);
+      const remoteChild = appThreads.get(ThreadId.make(String(remote.body.threadId)));
+      assert.deepEqual(remoteChild?.delegatedFrom, {
+        threadId: parentThreadId,
+        environmentId: EnvironmentId.make("peer"),
+        title: "Parent",
+        dispatchRequestId: "remote-background",
+      });
+    }),
 );
 
 it.effect("rejects malformed or non-I-JSON input before admission", () =>
@@ -2102,6 +2229,7 @@ it.effect("advertises managed review only with a verdict store, and docs only wi
     assert.deepEqual(readOnly.capabilities, [
       "managed_launch",
       "managed_launch_parent_title",
+      "managed_launch_background",
       "managed_launch_review",
       "managed_launch_review_parent",
       "managed_launch_review_readonly_profile",
@@ -2112,6 +2240,7 @@ it.effect("advertises managed review only with a verdict store, and docs only wi
     assert.deepEqual(docs.capabilities, [
       "managed_launch",
       "managed_launch_parent_title",
+      "managed_launch_background",
       "managed_launch_review",
       "managed_launch_review_parent",
       "managed_launch_review_readonly_profile",
@@ -2124,7 +2253,11 @@ it.effect("advertises managed review only with a verdict store, and docs only wi
     const plain = yield* decodeCapabilities(
       (yield* without.send("GET", "/capabilities", "read")).body,
     );
-    assert.deepEqual(plain.capabilities, ["managed_launch", "managed_launch_parent_title"]);
+    assert.deepEqual(plain.capabilities, [
+      "managed_launch",
+      "managed_launch_parent_title",
+      "managed_launch_background",
+    ]);
     assert.deepEqual(plain.reviewProfiles, []);
     const refused = yield* without.send("POST", "", "launch", without.reviewRequest("no-store"));
     assert.equal(refused.status, 409);

@@ -1,4 +1,5 @@
 import * as NodeUtil from "node:util";
+import { managedReadOnlyProfile } from "../managedLaunch/threadStamp.ts";
 import { makeClaimProcessEnvironmentIssuer } from "../managedLaunch/claimProcessEnvironment.ts";
 import { ServerConfig } from "../config.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -993,18 +994,23 @@ export const layerWithOptions = (
             if (Option.getOrElse(backgroundWait, () => false)) {
               capabilities.add("background-wait");
             }
-            const subagent =
-              reviewProfile === undefined &&
-              (yield* projectionStore.getThread(threadId).pipe(
-                Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-                Effect.orElseSucceed(() => false),
-              ));
+            const thread =
+              reviewProfile === undefined
+                ? yield* projectionStore
+                    .getThread(threadId)
+                    .pipe(Effect.orElseSucceed(() => undefined))
+                : undefined;
+            const subagent = thread?.lineage.relationshipToParent === "subagent";
+            const unattended =
+              thread?.managedLaunch === undefined ? {} : { unattended: true as const };
             const allowIdentityAssertion = reviewProfile === undefined && identityAssertion;
             const hasReviewScope = (
               resolved: Effect.Success<ReturnType<typeof mcpSessionRegistry.resolve>>,
             ) =>
               reviewProfile !== undefined &&
               resolved?.thread.reviewOnly === true &&
+              (resolved.thread.backgroundReadOnly === true) ===
+                (reviewProfile === "background_read_only") &&
               resolved.capabilities.size === capabilities.size &&
               resolved.capabilities.has("review") &&
               resolved.capabilities.has("review-docs") === (reviewProfile === "read_only_docs");
@@ -1050,6 +1056,7 @@ export const layerWithOptions = (
                 yield* Effect.gen(function* () {
                   yield* mcpSessions.set({
                     ...existing,
+                    ...unattended,
                     mcpProject,
                     ...gatewayHooks(threadId, routedFingerprint),
                     tools: yield* routeThroughGateway(existing, tools),
@@ -1106,6 +1113,7 @@ export const layerWithOptions = (
             }
             yield* mcpSessions.set({
               ...credential.config,
+              ...unattended,
               subagent,
               mcpProject,
               ...gatewayHooks(threadId, routedFingerprint),
@@ -3190,7 +3198,7 @@ export const layerWithOptions = (
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
             if (entry?.runtime === runtime && entry.attachedThreadIds.has(threadId)) return;
             const thread = yield* projectionStore.findThread(threadId).pipe(Effect.mapError(error));
-            if (thread?.managedLaunch?.launchKind === "review") return yield* error();
+            if (managedReadOnlyProfile(thread?.managedLaunch) !== undefined) return yield* error();
           });
         };
         const attachRuntimeThread = (threadId: ThreadId) =>
@@ -4222,11 +4230,8 @@ export const layerWithOptions = (
                 .findThread(input.threadId)
                 .pipe(Effect.mapError(openError));
               const managedLaunch = appThread?.managedLaunch;
-              const reviewProfile =
-                managedLaunch?.launchKind === "review"
-                  ? managedLaunch.review?.executionProfile
-                  : undefined;
-              if (managedLaunch?.launchKind === "review" && reviewProfile === undefined) {
+              const reviewProfile = managedReadOnlyProfile(managedLaunch);
+              if (managedLaunch?.launchKind === "review" && managedLaunch.review === undefined) {
                 return yield* openError("This managed review thread has no execution profile.");
               }
               if (existing !== undefined) {

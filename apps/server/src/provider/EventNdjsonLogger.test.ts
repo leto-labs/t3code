@@ -3,7 +3,9 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -47,6 +49,42 @@ function parseLogLine(line: string) {
 }
 
 it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
+  it.effect(
+    "redacts the thread's current bearer and raw session values from native and canonical logs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const base = NodePath.join(dir, "events.log");
+        const store = yield* makeEventNdjsonLogStore(base, { batchWindowMs: 0 });
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const threadId = ThreadId.make("session-output");
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("test"),
+          threadId,
+          providerSessionId: "test-session",
+          providerInstanceId: ProviderInstanceId.make("test"),
+          endpoint: "http://localhost/mcp",
+          authorizationHeader: "Bearer opaque-session-value",
+          identityAssertion: { token: "unprefixed-identity", url: "http://localhost/identity" },
+          browserToolsAvailable: false,
+        });
+        const output = "Bearer opaque-session-value / opaque-session-value / unprefixed-identity";
+        yield* store.logger("native").write({ output }, threadId);
+        yield* store.logger("canonical").write({ type: "item.completed", output }, threadId);
+        yield* store.logger("native").write({ output }, null);
+        yield* store.close();
+        const logs = yield* fs.readFileString(ownedLogPath(base, threadId));
+        assert.notInclude(logs, "opaque-session-value");
+        assert.notInclude(logs, "unprefixed-identity");
+        assert.lengthOf(logs.split("[redacted] / [redacted] / [redacted]"), 3);
+        const globalLogs = yield* fs.readFileString(ownedLogPath(base, "_global"));
+        assert.include(globalLogs, "[redacted] / [redacted] / [redacted]");
+        yield* sessions.clear(threadId);
+        assert.isUndefined(sessions.secretsForRedaction(threadId));
+      }).pipe(Effect.scoped, Effect.provide(McpProviderSessions.layer)),
+  );
+
   it.effect("keeps shared store views non-owning when one adapter closes", () =>
     Effect.gen(function* () {
       const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));

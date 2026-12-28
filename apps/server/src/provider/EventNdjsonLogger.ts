@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- log maintenance runs in plain Promises over node:fs handles and Dirents; names hash with sha256
 /** Native and canonical views share write state to avoid races on the same thread file. */
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { scrubClaimCredential } from "../managedLaunch/claimProcessEnvironment.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -15,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Latch from "effect/Latch";
 import * as Path from "effect/Path";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
@@ -812,6 +814,9 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
     ).pipe(Effect.ensuring(Scope.close(timerScope, Exit.void)), Effect.uninterruptible),
   );
 
+  const sessions = Option.getOrUndefined(
+    yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions),
+  );
   const loggerViews = new Map<EventNdjsonStream, ProviderEventLoggers.EventNdjsonLogger>();
   const logger = (stream: EventNdjsonStream): ProviderEventLoggers.EventNdjsonLogger => {
     const existing = loggerViews.get(stream);
@@ -819,13 +824,16 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
 
     const write = Effect.fnUntraced(function* (event: unknown, threadId: ThreadId | null) {
       if (!shouldPersistProviderEvent(stream, event)) return;
+      const secrets = sessions?.secretsForRedaction(threadId);
       let payload = yield* serializeEvent(
-        scrubClaimCredential(boundProviderEventForLogging(event)),
+        scrubClaimCredential(boundProviderEventForLogging(event), secrets),
       );
       if (payload === undefined) return;
       // Escaping can expand strings beyond their input size.
       if (Buffer.byteLength(payload) > MAX_RECORD_CHARACTERS) {
-        payload = yield* serializeEvent(scrubClaimCredential(summarizeProviderEvent(event)));
+        payload = yield* serializeEvent(
+          scrubClaimCredential(summarizeProviderEvent(event), secrets),
+        );
         if (payload === undefined) return;
       }
 

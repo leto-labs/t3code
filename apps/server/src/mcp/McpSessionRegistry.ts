@@ -155,6 +155,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
           subagent: reviewProfile === undefined && request.subagent === true,
           ...(reviewProfile === undefined ? {} : { reviewOnly: true }),
+          ...(reviewProfile === "background_read_only" ? { backgroundReadOnly: true } : {}),
         },
         client: undefined,
         capabilities: new Set<McpInvocationContext.McpCapability>(

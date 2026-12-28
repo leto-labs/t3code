@@ -1,3 +1,4 @@
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import managedLaunchVectors from "../../../../packages/contracts/src/__fixtures__/managedLaunchV1Vectors.json" with { type: "json" };
 import * as StoreEpoch from "../managedLaunch/StoreEpoch.ts";
 import * as ServerConfig from "../config.ts";
@@ -1392,13 +1393,23 @@ it.effect("records the account that served the first managed turn in its receipt
   }).pipe(Effect.provide(layerManagedEventSink)),
 );
 
-it.effect("scrubs a worker's claim credential from live, projected and stored tool output", () =>
+it.effect.each(["worker", "native child"])("scrubs credentials from %s tool output", (kind) =>
   Effect.gen(function* () {
     const sink = yield* EventSink.EventSinkV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sql = yield* SqlClient.SqlClient;
     const now = yield* DateTime.now;
     const thread = makeThread(ThreadId.make("credential-echo"), now);
+    const sessions = yield* McpProviderSessions.McpProviderSessions;
+    yield* sessions.set({
+      environmentId: EnvironmentId.make("event-sink-test"),
+      threadId: kind === "worker" ? thread.id : ThreadId.make("parent"),
+      providerSessionId: "session",
+      providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+      endpoint: "http://localhost/mcp",
+      authorizationHeader: "Bearer opaque-session-value",
+      browserToolsAvailable: false,
+    });
     const token = managedLaunchVectors.claimCredentialDaemon.envToken;
     const source = 'const kind = "t3.claim_credential.v1";';
     const identityToken = `t3id_${"aB_4-".repeat(8)}xyz`;
@@ -1428,6 +1439,7 @@ it.effect("scrubs a worker's claim credential from live, projected and stored to
             toolName: "echo",
             input: {},
             output: {
+              session: "raw session: opaque-session-value",
               stdout: `T3CODE_CLAIM_CREDENTIAL=${token}\nstandalone: ${token}`,
               identity: [
                 `T3CODE_IDENTITY_ASSERTION_TOKEN=${identityToken}`,
@@ -1451,6 +1463,8 @@ it.effect("scrubs a worker's claim credential from live, projected and stored to
     const representations = [written, records.turnItems, rows];
     for (const data of representations) {
       const cleaned = JSON.stringify(data);
+      assert.notInclude(cleaned, "opaque-session-value");
+      assert.include(cleaned, "raw session: [redacted]");
       assert.notInclude(cleaned, token);
       assert.match(cleaned, /T3CODE_CLAIM_CREDENTIAL=\[redacted\]/);
       assert.include(cleaned, "standalone: [redacted]");
@@ -1461,7 +1475,7 @@ it.effect("scrubs a worker's claim credential from live, projected and stored to
       assert.include(cleaned, jwt);
       assert.include(cleaned.replaceAll("\\", ""), source);
     }
-  }).pipe(Effect.provide(layerTest)),
+  }).pipe(Effect.provide(layerTest.pipe(Layer.provideMerge(McpProviderSessions.layer)))),
 );
 
 it.layer(layerTest)("EventSinkV2 streaming, guards, and atomicity", (it) => {

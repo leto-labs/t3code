@@ -50,7 +50,7 @@ const threadId = ThreadId.make("managed-review");
 const environmentId = EnvironmentId.make("test-environment");
 const providerInstanceId = ProviderInstanceId.make("test-provider");
 const modelSelection = { instanceId: providerInstanceId, model: "test-model" };
-const profiles = ["read_only", "read_only_docs"] as const;
+const profiles = ["read_only", "read_only_docs", "background_read_only"] as const;
 const secretEnvironment = {
   T3CODE_CLAIM_CREDENTIAL: "claim-secret",
   T3CODE_IDENTITY_ASSERTION_TOKEN: "identity-secret",
@@ -125,6 +125,21 @@ it.effect("withholds the claim credential from reviews with claim signing config
     expect(T3CODE_CLAIM_CREDENTIAL).toEqual(expect.any(String));
     expect(decodeClaimCredentialEnv(T3CODE_CLAIM_CREDENTIAL!).payload.threadId).toBe(threadId);
     expect(
+      yield* issue({
+        ...thread,
+        managedLaunch: {
+          launchKind: "background",
+          launchPath: "daemon",
+          dispatchRequestId: managedLaunch.dispatchRequestId,
+          projectId: thread.projectId,
+          parentThreadId: ThreadId.make("parent"),
+          parentTitle: "Parent",
+          parentEnvironmentId: environmentId,
+          notifyParentOnComplete: "never",
+        },
+      }),
+    ).toEqual({});
+    expect(
       yield* issue({ ...thread, managedLaunch: { ...managedLaunch, launchKind: "review" } }),
     ).toEqual({});
   }).pipe(
@@ -136,6 +151,47 @@ it.effect("withholds the claim credential from reviews with claim signing config
     ),
   ),
 );
+
+it("scrubs named session credentials and exact strings without mutating unrelated data", () => {
+  const clean = { text: "Bearer unrelated", items: ["ordinary output"] };
+  expect(scrubClaimCredential(clean)).toBe(clean);
+  expect(
+    scrubClaimCredential(
+      {
+        CLAUDE_CODE_MESSAGING_TOKEN: "hidden",
+        "env.T3_ACP_MCP_AUTHORIZATION": "Bearer hidden",
+        env: [
+          { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer abc" },
+          { name: "OTHER", value: "keep" },
+        ],
+        lines: [
+          "CLAUDE_CODE_MESSAGING_TOKEN=hidden",
+          "T3_ACP_MCP_AUTHORIZATION=Bearer hidden",
+          't3_acp_mcp_authorization="Bearer hidden"',
+          '{\\"CLAUDE_CODE_MESSAGING_TOKEN\\":\\"abc\\"}',
+          '{"name":"T3_ACP_MCP_AUTHORIZATION","value":"Bearer abc"}',
+          'T3_ACP_MCP_AUTHORIZATION="Bearer abc123',
+          "raw: value.only value.only",
+        ],
+      },
+      ["value.only"],
+    ),
+  ).toEqual({
+    env: [
+      { name: "T3_ACP_MCP_AUTHORIZATION", value: "[redacted]" },
+      { name: "OTHER", value: "keep" },
+    ],
+    lines: [
+      "CLAUDE_CODE_MESSAGING_TOKEN=[redacted]",
+      "T3_ACP_MCP_AUTHORIZATION=[redacted]",
+      't3_acp_mcp_authorization="[redacted]"',
+      '{\\"CLAUDE_CODE_MESSAGING_TOKEN\\":\\"[redacted]\\"}',
+      '{"name":"T3_ACP_MCP_AUTHORIZATION","value":"[redacted]"}',
+      'T3_ACP_MCP_AUTHORIZATION="[redacted]',
+      "raw: [redacted] [redacted]",
+    ],
+  });
+});
 
 it("scrubs managed review verdict and start credentials", () => {
   for (const kind of [
@@ -237,7 +293,11 @@ it.each(profiles)("isolates Claude's %s review query", (profile) => {
     skills: [],
     settings: { disableAllHooks: true, allowManagedHooksOnly: true },
     env: { HOME: "/home/test", PATH: "/bin", ANTHROPIC_API_KEY: "claude-auth" },
-    systemPrompt: { append: expect.stringContaining("t3_review_*") },
+    systemPrompt: {
+      append: expect.stringContaining(
+        profile === "background_read_only" ? "file tools" : "t3_review_*",
+      ),
+    },
   });
   for (const name of Object.keys(secretEnvironment)) expect(query.env).not.toHaveProperty(name);
   expect(JSON.stringify(query.settings)).not.toContain("from-settings");
@@ -282,14 +342,18 @@ it.effect.each(profiles)("isolates Codex's %s review thread and turn", (profile)
       http_headers: { Authorization: mcpSession.authorizationHeader },
       enabled_tools: managedReviewAllowedT3Tools(profile),
       tools: {
-        t3_review_git_diff: approve,
-        t3_review_git_show: approve,
-        t3_review_git_log: approve,
+        ...(profile === "background_read_only"
+          ? {}
+          : {
+              t3_review_git_diff: approve,
+              t3_review_git_show: approve,
+              t3_review_git_log: approve,
+              t3_review_submit_pass: approve,
+              t3_review_submit_rework: approve,
+            }),
         t3_review_read_file: approve,
         t3_review_list_files: approve,
         t3_review_search_files: approve,
-        t3_review_submit_pass: approve,
-        t3_review_submit_rework: approve,
         ...(profile === "read_only_docs" ? { t3_review_openspec_validate: approve } : {}),
       },
     });
@@ -324,7 +388,12 @@ it.effect.each(profiles)("isolates Codex's %s review thread and turn", (profile)
     expect(turn.approvalPolicy).toBe("never");
     expect(turn.sandboxPolicy?.type).toBe("readOnly");
     expect(turn.additionalContext).toEqual({
-      t3_code_review: { kind: "application", value: expect.stringContaining("t3_review_*") },
+      t3_code_review: {
+        kind: "application",
+        value: expect.stringContaining(
+          profile === "background_read_only" ? "file tools" : "t3_review_*",
+        ),
+      },
     });
     expect(turn.collaborationMode?.mode).toBe("default");
   }),

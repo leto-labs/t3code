@@ -1,3 +1,4 @@
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { scrubClaimCredential } from "../managedLaunch/claimProcessEnvironment.ts";
 import { StoreEpochService } from "../managedLaunch/StoreEpoch.ts";
 import {
@@ -412,6 +413,13 @@ const layerBase: Layer.Layer<
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const epochs = yield* Effect.serviceOption(StoreEpochService);
+    const sessions = Option.getOrUndefined(
+      yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions),
+    );
+    const scrubEvent = (event: OrchestrationV2DomainEvent) =>
+      scrubDynamicToolInput(
+        scrubClaimCredential(event, sessions?.secretsForRedaction(event.threadId)),
+      );
     const threadViewers = yield* ThreadViewers.ThreadViewers;
     const commandReceipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
@@ -776,7 +784,7 @@ const layerBase: Layer.Layer<
         (input) =>
           Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
             const event = yield* keepNewerContextUsage(
-              yield* keepRecordedAnswer(scrubDynamicToolInput(scrubClaimCredential(input))),
+              yield* keepRecordedAnswer(scrubEvent(input)),
               keepStoredContextUsage,
             );
             if (event.type === "subagent.updated") {
@@ -1025,7 +1033,7 @@ const layerBase: Layer.Layer<
           event.type === "plan.updated" ||
           (event.type === "provider-turn.updated" && event.payload.tokenUsage !== undefined)
         ) {
-          const scrubbed = scrubDynamicToolInput(scrubClaimCredential(event));
+          const scrubbed = scrubEvent(event);
           const insert = yield* prepareInsert(
             scrubbed,
             position?.ordinal,
