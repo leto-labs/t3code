@@ -248,9 +248,10 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       const speechScope = yield* Scope.fork(scope);
       const connection = yield* tts.connect().pipe(
         Scope.provide(speechScope),
-        Effect.tapError(({ _tag }) =>
+        Effect.tapError(({ _tag, provider }) =>
           Effect.logWarning("Streaming voice could not connect to text-to-speech.", {
             callId,
+            provider,
             error: _tag,
           }),
         ),
@@ -266,6 +267,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
           lostTo = error;
           return Effect.logWarning("Streaming voice lost text-to-speech.", {
             callId,
+            provider: error.provider,
             error: error._tag,
           });
         }),

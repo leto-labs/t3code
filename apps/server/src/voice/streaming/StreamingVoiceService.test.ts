@@ -23,7 +23,10 @@ import {
   StreamingVoiceEvent,
   type StreamingVoiceCommand,
 } from "@t3tools/contracts/streamingVoice";
-import { SPEECH_MAX_OPTIONS_BYTES } from "@t3tools/contracts/speech";
+import {
+  SPEECH_MAX_OPTIONS_BYTES,
+  type LiveVoiceStreamingSpeechProvider,
+} from "@t3tools/contracts/speech";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import type * as Cause from "effect/Cause";
@@ -79,6 +82,7 @@ import {
   StreamingSpeechLimitError,
   StreamingSpeechProviderError,
 } from "./StreamingSpeechError.ts";
+import { StreamingSpeech } from "./streamingSpeechLayer.ts";
 import { StreamingStt, type StreamingSttEvent } from "./StreamingStt.ts";
 import { StreamingTts, type StreamingTtsEvent } from "./StreamingTts.ts";
 import * as StreamingVoiceService from "./StreamingVoiceService.ts";
@@ -120,11 +124,13 @@ type SpeechEvents<Event> = Queue.Queue<Event, StreamingSpeechError | Cause.Done>
 /** Speech whose audio is the text itself, so that a test reads what the user hears. */
 const makeSpeech = Effect.gen(function* () {
   const hearing = yield* Queue.unbounded<{
+    readonly provider: LiveVoiceStreamingSpeechProvider | null;
     readonly events: SpeechEvents<StreamingSttEvent>;
     readonly audio: Queue.Queue<Uint8Array>;
     readonly closed: Deferred.Deferred<void>;
   }>();
   const voices = yield* Queue.unbounded<{
+    readonly provider: LiveVoiceStreamingSpeechProvider | null;
     readonly events: SpeechEvents<StreamingTtsEvent>;
     readonly closed: Deferred.Deferred<void>;
   }>();
@@ -147,62 +153,73 @@ const makeSpeech = Effect.gen(function* () {
     /** Runs before a request reaches the thread. */
     send: Effect.void as Effect.Effect<unknown>,
   };
-  const layerStt = Layer.succeed(StreamingStt, {
-    connect: Effect.fn("StreamingVoiceTest.stt")(function* () {
-      yield* script.connect;
-      if (script.refuseHearing) return yield* lost;
-      const events = yield* Queue.unbounded<StreamingSttEvent, StreamingSpeechError | Cause.Done>();
-      const audio = yield* Queue.unbounded<Uint8Array>();
-      const closed = yield* Deferred.make<void>();
-      const { disconnect } = script;
-      yield* Effect.addFinalizer(() =>
-        Effect.andThen(disconnect, Deferred.succeed(closed, undefined)),
-      );
-      yield* Queue.offer(hearing, { events, audio, closed });
-      return {
-        events: Stream.fromQueue(events),
-        send: (pcm: Uint8Array) => Queue.offer(audio, pcm).pipe(Effect.asVoid),
-      };
-    }),
-  });
-  const layerTts = Layer.succeed(StreamingTts, {
-    connect: Effect.fn("StreamingVoiceTest.tts")(function* () {
-      const refused = script.refuseSpeaking.shift();
-      if (refused !== undefined) return yield* refused;
-      const events = yield* Queue.bounded<StreamingTtsEvent, StreamingSpeechError | Cause.Done>(4);
-      const closed = yield* Deferred.make<void>();
-      yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined));
-      yield* Queue.offer(voices, { events, closed });
-      let replies = 0;
-      return {
-        events: Stream.fromQueue(events),
-        startReply: Effect.sync(() => {
-          const contextId = `context-${(replies += 1)}`;
-          let written = "";
-          return {
-            contextId,
-            write: (text: string) =>
-              Effect.sync(() => {
-                written += text;
+  const stt = (provider: LiveVoiceStreamingSpeechProvider | null) =>
+    StreamingStt.of({
+      connect: Effect.fn("StreamingVoiceTest.stt")(function* () {
+        yield* script.connect;
+        if (script.refuseHearing) return yield* lost;
+        const events = yield* Queue.unbounded<
+          StreamingSttEvent,
+          StreamingSpeechError | Cause.Done
+        >();
+        const audio = yield* Queue.unbounded<Uint8Array>();
+        const closed = yield* Deferred.make<void>();
+        const { disconnect } = script;
+        yield* Effect.addFinalizer(() =>
+          Effect.andThen(disconnect, Deferred.succeed(closed, undefined)),
+        );
+        yield* Queue.offer(hearing, { provider, events, audio, closed });
+        return {
+          events: Stream.fromQueue(events),
+          send: (pcm: Uint8Array) => Queue.offer(audio, pcm).pipe(Effect.asVoid),
+        };
+      }),
+    });
+  const tts = (provider: LiveVoiceStreamingSpeechProvider | null) =>
+    StreamingTts.of({
+      connect: Effect.fn("StreamingVoiceTest.tts")(function* () {
+        const refused = script.refuseSpeaking.shift();
+        if (refused !== undefined) return yield* refused;
+        const events = yield* Queue.bounded<StreamingTtsEvent, StreamingSpeechError | Cause.Done>(
+          4,
+        );
+        const closed = yield* Deferred.make<void>();
+        yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined));
+        yield* Queue.offer(voices, { provider, events, closed });
+        let replies = 0;
+        return {
+          events: Stream.fromQueue(events),
+          startReply: Effect.sync(() => {
+            const contextId = `context-${(replies += 1)}`;
+            let written = "";
+            return {
+              contextId,
+              write: (text: string) =>
+                Effect.sync(() => {
+                  written += text;
+                }),
+              flush: Effect.suspend(() => {
+                const pcm = new TextEncoder().encode(written.trim().padEnd(2));
+                written = "";
+                return script.audio.pipe(
+                  Effect.andThen(Queue.offer(events, { type: "audio", contextId, pcm, words: [] })),
+                  Effect.asVoid,
+                );
               }),
-            flush: Effect.suspend(() => {
-              const pcm = new TextEncoder().encode(written.trim().padEnd(2));
-              written = "";
-              return script.audio.pipe(
-                Effect.andThen(Queue.offer(events, { type: "audio", contextId, pcm, words: [] })),
+              finish: Queue.offer(events, { type: "finished", contextId, words: [] }).pipe(
                 Effect.asVoid,
-              );
-            }),
-            finish: Queue.offer(events, { type: "finished", contextId, words: [] }).pipe(
-              Effect.asVoid,
-            ),
-            cancel: Effect.void,
-          };
-        }),
-      };
-    }),
+              ),
+              cancel: Effect.void,
+            };
+          }),
+        };
+      }),
+    });
+  const layer = Layer.succeed(StreamingSpeech, {
+    forCall: (provider) =>
+      Context.make(StreamingStt, stt(provider)).pipe(Context.add(StreamingTts, tts(provider))),
   });
-  return { hearing, voices, script, layer: Layer.merge(layerStt, layerTts) };
+  return { hearing, voices, script, layer };
 });
 
 /** A turn of the thread's model, which writes what the test tells it to. */
@@ -1265,8 +1282,44 @@ it.effect("reconnects speech that drops, and ends the call when it cannot hear a
     yield* client.until("transcript-final Go on, please.");
     script.refuseHearing = true;
     yield* Queue.fail(secondEar.events, lost);
-    yield* client.until("closed The connection to the speech provider was lost.");
+    yield* client.until("closed The connection to ElevenLabs was lost.");
     yield* client.ended;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps the project's speech provider for the whole call after settings change", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, settings, turns, voices } = yield* makeHarness;
+    const projectId = ProjectId.make("project-voice");
+    yield* settings.updateSettings({
+      liveVoiceStreamingSpeechProvider: "elevenlabs",
+      projectSettingsOverrides: { [projectId]: { liveVoiceStreamingSpeechProvider: "openai" } },
+    });
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* client.until("ready");
+    const voice = yield* Queue.take(voices);
+    expect(ear.provider).toBe("openai");
+    expect(voice.provider).toBe("openai");
+
+    yield* settings.updateSettings({
+      projectSettingsOverrides: { [projectId]: { liveVoiceStreamingSpeechProvider: "elevenlabs" } },
+    });
+    yield* Queue.fail(voice.events, lost);
+    yield* Deferred.await(voice.closed);
+    yield* hears(ear, "Tell me a story.");
+    const turn = yield* Queue.take(turns);
+    yield* turn.write("story", "Once upon a time.", { done: true });
+    const reopened = yield* Queue.take(voices);
+    expect(reopened.provider).toBe("openai");
+    yield* client.until("audio Once upon a time.");
+    yield* client.call.handle({ type: "stop" });
+    yield* client.until("closed");
+
+    const next = yield* open();
+    yield* next.until("ready");
+    expect((yield* Queue.take(hearing)).provider).toBe("elevenlabs");
+    expect((yield* Queue.take(voices)).provider).toBe("elevenlabs");
   }).pipe(Effect.scoped),
 );
 
@@ -1295,10 +1348,10 @@ it.effect("tells the user when the saved key or its account keeps a reply from b
     yield* turn.write("last", "The end.", { done: true });
     const got = yield* client.until("audio The end.");
     expect(got.filter((line) => line.startsWith("error"))).toEqual([
-      "error The speech provider rejected the saved API key.",
-      "error No API key is saved for streaming speech. Add one in Settings → Voice.",
-      "error The saved API key for streaming speech could not be read.",
-      "error The speech provider account has no credit left.",
+      "error OpenAI rejected the saved API key. Replace it in Settings → Voice.",
+      "error No OpenAI API key is saved for streaming speech. Add one in Settings → Voice.",
+      "error The saved OpenAI API key could not be read. Check the key or its secret reference in Settings → Voice.",
+      "error The OpenAI account has no credit left. Check your OpenAI billing or choose another provider in Settings → Voice.",
       "error Part of the reply could not be spoken. All of it is in the thread.",
     ]);
   }).pipe(Effect.scoped),

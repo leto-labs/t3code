@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
+import { AuthSettingsWriteScope } from "./auth.ts";
 import { DEFAULT_READ_ALOUD_SETTINGS } from "./readAloud.ts";
 import { type CommandId, ProjectId } from "./baseSchemas.ts";
 import {
@@ -13,6 +14,7 @@ import {
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -47,6 +49,19 @@ it("keeps Codex Live for existing settings and persists an explicit streaming ch
   const patch = decodeServerSettingsPatch({ liveVoiceEngine: "streaming" });
   const updated = { ...encodeServerSettings(saved), ...encodeServerSettingsPatch(patch) };
   expect(decodeServerSettings(updated).liveVoiceEngine).toBe("streaming");
+});
+
+it("defaults streaming speech to automatic and accepts environment and project choices", () => {
+  expect(decodeServerSettings({}).liveVoiceStreamingSpeechProvider).toBeNull();
+  const projectId = ProjectId.make("voice-project");
+  const input = {
+    liveVoiceStreamingSpeechProvider: "openai",
+    projectSettingsOverrides: { [projectId]: { liveVoiceStreamingSpeechProvider: null } },
+  };
+  const patch = decodeServerSettingsPatch(input);
+  expect(encodeServerSettingsPatch(patch)).toEqual(input);
+  expect(requiredScopesForServerSettingsPatch(patch)).toEqual([AuthSettingsWriteScope]);
+  expect(() => decodeServerSettingsPatch({ liveVoiceStreamingSpeechProvider: "xai" })).toThrow();
 });
 
 describe("storage cleanup settings", () => {

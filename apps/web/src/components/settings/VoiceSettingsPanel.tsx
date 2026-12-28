@@ -1,5 +1,8 @@
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
-import { LiveVoiceSettingsSection } from "./LiveVoiceSettingsSection";
+import {
+  LiveVoiceSettingsSection,
+  useLiveVoiceSettingsVisibility,
+} from "./LiveVoiceSettingsSection";
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -1438,6 +1441,7 @@ export function VoiceSettingsPanel() {
   const cleanupEnabled = useCleanupGrant() !== null;
   const settings = useClientSettings();
   const settingsScope = useOptionalSettingsScope();
+  const liveVoice = useLiveVoiceSettingsVisibility();
   const destination = useVoiceTranscriptionDestination();
   const appleSpeechLocales = useAppleSpeechLocales();
   const appleSpeechLanguages =
@@ -1578,13 +1582,22 @@ export function VoiceSettingsPanel() {
         "speech-post-processing-model":
           cleanupEnabled && settingsScope ? undefined : "speech-post-processing",
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
-        ...(settingsScope?.target?.settings.liveVoiceEnabled === false
+        "live-voice-engine": liveVoice.enabled ? undefined : "live-voice-enabled",
+        "live-voice-streaming-speech": liveVoice.showStreaming
+          ? undefined
+          : liveVoice.enabled
+            ? "live-voice-engine"
+            : "live-voice-enabled",
+        ...(!liveVoice.showCodex
           ? {
-              "live-voice-engine": "live-voice-enabled",
-              "live-voice-account-voice": "live-voice-enabled",
-              "live-voice-account": "live-voice-enabled",
-              "live-voice-model": "live-voice-enabled",
-              "live-voice-viewport-routing": "live-voice-enabled",
+              "live-voice-account-voice": liveVoice.enabled
+                ? "live-voice-engine"
+                : "live-voice-enabled",
+              "live-voice-account": liveVoice.enabled ? "live-voice-engine" : "live-voice-enabled",
+              "live-voice-model": liveVoice.enabled ? "live-voice-engine" : "live-voice-enabled",
+              "live-voice-viewport-routing": liveVoice.enabled
+                ? "live-voice-engine"
+                : "live-voice-enabled",
             }
           : {}),
       }}

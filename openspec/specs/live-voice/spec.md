@@ -197,6 +197,28 @@ mobile app MUST use Codex Live.
 - **THEN** spoken requests go to the thread's selected model
 - **AND** the call speaks the model's reply as it streams
 
+### Requirement: streaming speech provider
+
+Voice settings MUST offer OpenAI, ElevenLabs, and Automatic for Streaming speech.
+The setting is unset by default. A project may override its environment's choice.
+Web and desktop MUST show the rows for the selected engine, or both sets for mixed engines.
+Mobile MUST keep the Codex rows with either engine.
+
+#### Scenario: Streaming is selected in settings
+
+- **WHEN** the settings scope uses only Streaming
+- **THEN** web and desktop show Streaming speech and hide Account, Account voice, Requested model, and Fast viewport routing
+- **AND** mobile shows Streaming speech alongside those rows and says that phone calls use Codex Live
+
+#### Scenario: a call chooses its speech provider
+
+- **WHEN** a Streaming call opens
+- **THEN** the call uses the selected provider for transcription and synthesis until it ends
+- **AND** Automatic picks by saved key, preferring ElevenLabs when both keys are saved
+- **AND** a missing key, rejected key, or exhausted credit or request limit produces an actionable error
+- **AND** the call never changes providers on failure or after a settings change
+- **AND** rejoining starts a call with the provider selected at the time of rejoin
+
 ### Requirement: the account's voice
 
 Codex speaks with the voice saved in the ChatGPT settings of the account a call runs on, and

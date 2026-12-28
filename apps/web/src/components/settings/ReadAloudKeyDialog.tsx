@@ -52,7 +52,7 @@ export function ReadAloudKeyDialog({
   provider: CloudSpeechSynthesisProvider | "openai";
   /** Read-aloud already uses this provider here, so the dialog only manages its key. */
   active: boolean;
-  purpose?: "viewport";
+  purpose?: "viewport" | "streaming";
   onEnable: () => void;
   close: () => void;
 }) {
@@ -132,6 +132,14 @@ export function ReadAloudKeyDialog({
                 </T>
               ) : (
                 <T>Fast viewport routing shares this key with OpenAI dictation and read aloud.</T>
+              )
+            ) : purpose === "streaming" ? (
+              remove ? (
+                <T>
+                  Removing this key affects Streaming calls, dictation and read aloud that use it.
+                </T>
+              ) : (
+                <T>Streaming calls share this key with dictation and read aloud.</T>
               )
             ) : remove ? (
               <T>
@@ -243,7 +251,7 @@ export function ReadAloudKeyDialog({
                       {source?.invalidReferenceMessage ??
                         gt`Enter an API key, not a URL or secret reference.`}
                     </p>
-                  ) : active && purpose !== "viewport" ? (
+                  ) : active && purpose === undefined ? (
                     <p className="text-sm text-muted-foreground">
                       {gt`Updating the key keeps read aloud on.`}
                     </p>

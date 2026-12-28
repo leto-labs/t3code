@@ -6,6 +6,7 @@ import {
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
 } from "@t3tools/contracts/readAloud";
 import * as Option from "effect/Option";
+import { useSyncExternalStore } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
@@ -19,6 +20,18 @@ import {
 import { getClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
+
+let serverSettings = DEFAULT_SERVER_SETTINGS;
+const settingsListeners = new Set<() => void>();
+const subscribeSettings = (listener: () => void) => {
+  settingsListeners.add(listener);
+  return () => settingsListeners.delete(listener);
+};
+function publishSettings(settings: typeof DEFAULT_SERVER_SETTINGS) {
+  serverSettings = settings;
+  for (const listener of settingsListeners) listener();
+}
+const SAVED_CREDENTIAL = "••••••";
 
 vi.mock(import("../../state/session"), { spy: true });
 vi.mock("../../state/environments", async (importOriginal) => {
@@ -36,8 +49,7 @@ vi.mock("../../state/environments", async (importOriginal) => {
             featureFlags: { secretProviders: true },
             secretReferences: true,
             settings: {
-              ...DEFAULT_SERVER_SETTINGS,
-              liveVoiceEnabled: true,
+              ...useSyncExternalStore(subscribeSettings, () => serverSettings),
               liveVoiceDecisionsEnabled: false,
               secretProviders: {
                 work: { kind: "one_password", label: "Work vault", config: { account: "work" } },
@@ -103,6 +115,15 @@ async function withVoicePanel(
 }
 
 it("manages the shared OpenAI key from fast viewport routing", async () => {
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => publishSettings(DEFAULT_SERVER_SETTINGS));
+  publishSettings({
+    ...DEFAULT_SERVER_SETTINGS,
+    cloudSpeechCredentials: {
+      ...DEFAULT_SERVER_SETTINGS.cloudSpeechCredentials,
+      openai: SAVED_CREDENTIAL,
+    },
+  });
   let saved = true;
   const writes: unknown[] = [];
   await withVoicePanel(
@@ -113,6 +134,10 @@ it("manages the shared OpenAI key from fast viewport routing", async () => {
       return new Request(request, init).json().then((body) => {
         writes.push(body);
         saved = false;
+        publishSettings({
+          ...serverSettings,
+          cloudSpeechCredentials: DEFAULT_SERVER_SETTINGS.cloudSpeechCredentials,
+        });
         return new Response(null, { status: 204 });
       });
     },
@@ -130,6 +155,68 @@ it("manages the shared OpenAI key from fast viewport routing", async () => {
       expect(writes).toEqual([{ key: null }]);
     },
   );
+});
+
+it("updates the automatic streaming provider when Read aloud saves a key", async () => {
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => {
+    publishSettings(DEFAULT_SERVER_SETTINGS);
+  });
+  publishSettings({
+    ...DEFAULT_SERVER_SETTINGS,
+    liveVoiceEngine: "streaming",
+    cloudSpeechCredentials: {
+      ...DEFAULT_SERVER_SETTINGS.cloudSpeechCredentials,
+      openai: SAVED_CREDENTIAL,
+    },
+  });
+  const previous = getClientSettings().readAloud;
+  await updateClientSettings({ readAloud: DEFAULT_READ_ALOUD_SETTINGS });
+  try {
+    await withVoicePanel(
+      (url) => {
+        if (url.pathname === "/api/voice/cloud/keys") {
+          return Promise.resolve(
+            Response.json({
+              openai: true,
+              xai: false,
+              elevenlabs: Boolean(serverSettings.cloudSpeechCredentials.elevenlabs),
+            }),
+          );
+        }
+        if (url.pathname === "/api/voice/cloud/elevenlabs/key") {
+          publishSettings({
+            ...serverSettings,
+            cloudSpeechCredentials: {
+              ...serverSettings.cloudSpeechCredentials,
+              elevenlabs: SAVED_CREDENTIAL,
+            },
+          });
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        if (url.pathname === "/api/voice/synthesis/elevenlabs/models") {
+          return Promise.resolve(
+            Response.json({ ...EMPTY_SPEECH_SYNTHESIS_CATALOG, apiKeyProvider: "elevenlabs" }),
+          );
+        }
+        return null;
+      },
+      async (screen) => {
+        await expect.element(screen.getByText("Uses OpenAI.", { exact: true })).toBeVisible();
+
+        await screen.getByRole("combobox", { name: "Read-aloud provider" }).click();
+        await page.getByRole("option", { name: "ElevenLabs via Laptop" }).click();
+        const dialog = page.getByRole("dialog");
+        await dialog.getByLabelText("ElevenLabs API key", { exact: true }).fill("test-speech-key");
+        await dialog.getByRole("button", { name: "Save and enable" }).click();
+        await expect.element(dialog).not.toBeInTheDocument();
+
+        await expect.element(screen.getByText("Uses ElevenLabs.", { exact: true })).toBeVisible();
+      },
+    );
+  } finally {
+    await updateClientSettings({ readAloud: previous });
+  }
 });
 
 it("cancelling a provider's setup keeps the current destination and writes nothing", async () => {

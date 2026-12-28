@@ -734,6 +734,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("live voice streaming experimental codex")],
   },
   {
+    id: "live-voice-streaming-speech",
+    title: msg("Streaming speech"),
+    to: "/settings/voice",
+    scope: "project-defaults",
+    searchTerms: [msg("live voice streaming OpenAI ElevenLabs transcription synthesis API key")],
+  },
+  {
     id: "live-voice-account-voice",
     title: msg("Account voice"),
     to: "/settings/voice",

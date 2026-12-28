@@ -1,10 +1,7 @@
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
-import { getCloudSpeechKeys } from "@t3tools/client-runtime/voice-input";
 import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import * as Option from "effect/Option";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
-import { useCloudRead } from "./CloudVoiceConfiguration";
 import { ReadAloudKeyDialog } from "./ReadAloudKeyDialog";
 import {
   liveVoiceAccountAudit,
@@ -17,7 +14,12 @@ import {
   type LiveVoiceAccountVoice,
 } from "@t3tools/contracts/liveVoice";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { LiveVoiceEngine } from "@t3tools/contracts/settings";
+import { DEFAULT_SERVER_SETTINGS, LiveVoiceEngine } from "@t3tools/contracts/settings";
+import {
+  CLOUD_SPEECH_PROVIDER_NAMES,
+  LiveVoiceStreamingSpeechProvider,
+  resolveStreamingSpeechProvider,
+} from "@t3tools/contracts/speech";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
@@ -33,7 +35,8 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
-import { useSettingsScope } from "./SettingsScopeContext";
+import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
+import { scopedSettingsAreMixed } from "./scopedSettings";
 import { useSearchableSetting } from "./settingsSearch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import {
@@ -336,6 +339,135 @@ function RequestedModelRow() {
   );
 }
 
+function StreamingSpeechRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const { environment, connectedEnvironments } = useSettingsScope();
+  const chosen = useScopedSettings((settings) => settings.liveVoiceStreamingSpeechProvider) ?? null;
+  const mixed = useScopedSettingsMixed(["liveVoiceStreamingSpeechProvider"]);
+  const updateSettings = useUpdateScopedSettings();
+  const id = environment?.environmentId ?? null;
+  const connection = Option.getOrNull(usePreparedConnection(id));
+  const canSpeak = useEnvironmentScope(id, AuthOrchestrationOperateScope);
+  const canWrite = useEnvironmentScope(id, AuthSettingsWriteScope);
+  const credentials = canSpeak
+    ? environment?.serverConfig?.settings.cloudSpeechCredentials
+    : undefined;
+  const keys = credentials && {
+    openai: Boolean(credentials.openai),
+    elevenlabs: Boolean(credentials.elevenlabs),
+  };
+  const provider = mixed
+    ? null
+    : (chosen ?? (keys ? resolveStreamingSpeechProvider(null, keys) : null));
+  const saved = provider === null ? undefined : keys?.[provider];
+  const canManageKey =
+    provider !== null &&
+    canWrite &&
+    !isManagedSettingPath(
+      environment?.serverConfig?.managedPolicy,
+      `cloudSpeechCredentials.${provider}`,
+    );
+  const [editing, setEditing] = useState<{
+    readonly environmentId: NonNullable<typeof id>;
+    readonly provider: LiveVoiceStreamingSpeechProvider;
+  } | null>(null);
+  const name = provider === null ? null : CLOUD_SPEECH_PROVIDER_NAMES[provider];
+  const automatic = gt`Automatic`;
+  const status =
+    name !== null
+      ? saved === false
+        ? gt`An API key is required for ${{ name }}.`
+        : chosen === null
+          ? gt`Uses ${{ name }}.`
+          : null
+      : keys && !mixed
+        ? gt`No API key is saved. Choose a provider to add its key.`
+        : null;
+
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["liveVoiceStreamingSpeechProvider"]}
+      mixed={mixed}
+      {...setting("live-voice-streaming-speech")}
+      description={gt`Transcribes and speaks during Streaming calls. Automatic prefers ElevenLabs when both keys are saved.`}
+      control={
+        <Select<LiveVoiceStreamingSpeechProvider | typeof AUTOMATIC>
+          value={mixed ? null : (chosen ?? AUTOMATIC)}
+          onValueChange={(value) => {
+            if (value !== null)
+              updateSettings({
+                liveVoiceStreamingSpeechProvider: value === AUTOMATIC ? null : value,
+              });
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt`Streaming speech`}>
+            <SelectValue>
+              {mixed
+                ? gt`Mixed`
+                : chosen === null
+                  ? automatic
+                  : CLOUD_SPEECH_PROVIDER_NAMES[chosen]}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem value={AUTOMATIC}>{automatic}</SelectItem>
+            {LiveVoiceStreamingSpeechProvider.literals.map((value) => (
+              <SelectItem key={value} value={value}>
+                {CLOUD_SPEECH_PROVIDER_NAMES[value]}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    >
+      {environment !== null && (status !== null || (canSpeak && canManageKey && connection)) ? (
+        <div className="flex items-center justify-between gap-2 pb-3.5 text-xs text-muted-foreground">
+          <span>
+            {connectedEnvironments.length > 1 ? (
+              <span className="me-1">{environment.label}.</span>
+            ) : null}
+            {status}
+          </span>
+          {connection && canSpeak && canManageKey && provider !== null && name !== null ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => setEditing({ environmentId: environment.environmentId, provider })}
+            >
+              {saved === false ? gt`Add ${{ name }} key` : gt`Manage ${{ name }} key`}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {environment !== null && editing?.environmentId === environment.environmentId ? (
+        <ReadAloudKeyDialog
+          environment={environment}
+          provider={editing.provider}
+          active
+          purpose="streaming"
+          onEnable={() => {}}
+          close={() => setEditing(null)}
+        />
+      ) : null}
+    </SettingsRow>
+  );
+}
+
+export function useLiveVoiceSettingsVisibility() {
+  const scope = useOptionalSettingsScope();
+  const { liveVoiceEnabled: enabled, liveVoiceEngine: engine } =
+    scope?.target?.settings ?? DEFAULT_SERVER_SETTINGS;
+  const mixed = scopedSettingsAreMixed(scope?.targets ?? [], ["liveVoiceEngine"]);
+  return {
+    enabled,
+    showCodex: enabled && (mixed || engine === "codex_live"),
+    showStreaming: enabled && (mixed || engine === "streaming"),
+  };
+}
+
 function ViewportRoutingRow() {
   const gt = useGT();
   const setting = useSearchableSetting();
@@ -351,8 +483,10 @@ function ViewportRoutingRow() {
       environment?.serverConfig?.managedPolicy,
       "cloudSpeechCredentials.openai",
     );
-  const [presence, refresh] = useCloudRead(canSpeak ? connection : null, getCloudSpeechKeys);
-  const saved = AsyncResult.isSuccess(presence) ? presence.value?.openai : undefined;
+  const credentials = canSpeak
+    ? environment?.serverConfig?.settings.cloudSpeechCredentials
+    : undefined;
+  const saved = credentials && Boolean(credentials.openai);
   const [editing, setEditing] = useState(false);
   return (
     <SettingsRow
@@ -390,10 +524,7 @@ function ViewportRoutingRow() {
               active
               purpose="viewport"
               onEnable={() => {}}
-              close={() => {
-                setEditing(false);
-                refresh();
-              }}
+              close={() => setEditing(false)}
             />
           ) : null}
         </div>
@@ -406,7 +537,7 @@ function ViewportRoutingRow() {
 export function LiveVoiceSettingsSection() {
   const gt = useGT();
   const setting = useSearchableSetting();
-  const enabled = useScopedSettings((settings) => settings.liveVoiceEnabled);
+  const { enabled, showCodex, showStreaming } = useLiveVoiceSettingsVisibility();
   const updateSettings = useUpdateScopedSettings();
   return (
     <SettingsSection id="live-voice" title={gt`Live voice`}>
@@ -423,9 +554,10 @@ export function LiveVoiceSettingsSection() {
           />
         }
       />
-      {enabled ? (
+      {enabled ? <EngineRow /> : null}
+      {showStreaming ? <StreamingSpeechRow /> : null}
+      {showCodex ? (
         <>
-          <EngineRow />
           <AccountRow />
           <AccountVoiceRow />
           <RequestedModelRow />

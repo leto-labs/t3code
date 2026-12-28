@@ -81,6 +81,17 @@ describe("searchSettings", () => {
     }
   });
 
+  it("finds the Streaming speech setting by name and provider", () => {
+    expect(searchSettings("streaming speech")[0]).toMatchObject({
+      id: "live-voice-streaming-speech",
+      to: "/settings/voice",
+      scope: "project-defaults",
+    });
+    expect(searchSettings("streaming elevenlabs").map((item) => item.id)).toContain(
+      "live-voice-streaming-speech",
+    );
+  });
+
   it("finds settings by the section heading they sit under", () => {
     const ids = (query: string) => searchSettings(query).map((item) => item.id);
     expect(ids("creation")).toEqual(

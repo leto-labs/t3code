@@ -1,8 +1,11 @@
 import { ThreadId, type MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
 import { LiveVoiceRpcError } from "@t3tools/contracts/liveVoice";
 import { isManagedSettingPath, managedPolicyDeniedMessage } from "@t3tools/contracts/managedPolicy";
+import { resolveStreamingSpeechProvider } from "@t3tools/contracts/speech";
+import type { ServerSettings as Settings } from "@t3tools/contracts/settings";
 import type { StreamingVoiceCommand } from "@t3tools/contracts/streamingVoice";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -20,8 +23,8 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as ServerSettings from "../../serverSettings.ts";
 import type * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
 import type { PresentationStop } from "../liveVoicePresentation.ts";
-import type { StreamingStt, StreamingSttEvent } from "./StreamingStt.ts";
-import type { StreamingTts } from "./StreamingTts.ts";
+import type { StreamingSttEvent } from "./StreamingStt.ts";
+import * as StreamingSpeech from "./streamingSpeechLayer.ts";
 import { listen, makeMicrophone } from "./streamingVoiceInput.ts";
 import {
   makeStreamingVoiceOutput,
@@ -118,9 +121,8 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const settings = yield* ServerSettings.ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;
+  const speech = yield* StreamingSpeech.StreamingSpeech;
   const engine = yield* Effect.context<
-    | StreamingStt
-    | StreamingTts
     | ThreadManagementService.ThreadManagementService
     | ProviderSessionManager.ProviderSessionManagerV2
     | LiveVoiceHandoffContext.LiveVoiceHandoffContext
@@ -171,6 +173,7 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     pickedAfter: number,
     presentation: PresentationHooks | undefined,
+    savedSettings: Settings,
   ) {
     const { rejoinOf } = start;
     const left = owed.get(threadId);
@@ -181,6 +184,15 @@ const make = Effect.gen(function* () {
     const { thread } = yield* threads
       .getThreadRecords(threadId, [])
       .pipe(Effect.mapError(readError(threadId)));
+    const { liveVoiceStreamingSpeechProvider, cloudSpeechCredentials } = resolveProjectSettings(
+      savedSettings,
+      thread.projectId,
+    ).settings;
+    const provider = resolveStreamingSpeechProvider(liveVoiceStreamingSpeechProvider, {
+      openai: Boolean(cloudSpeechCredentials.openai),
+      elevenlabs: Boolean(cloudSpeechCredentials.elevenlabs),
+    });
+    const callEngine = Context.merge(engine, speech.forCall(provider));
     const callId = yield* random.uuidV4();
     const scope = yield* Scope.fork(serviceScope);
     const microphone = makeMicrophone();
@@ -211,7 +223,7 @@ const make = Effect.gen(function* () {
       return { output, turns };
     }).pipe(
       Scope.provide(scope),
-      Effect.provide(engine),
+      Effect.provide(callEngine),
       Effect.mapError(readError(threadId)),
       Effect.onError(() => Scope.close(scope, Exit.void)),
     );
@@ -254,6 +266,7 @@ const make = Effect.gen(function* () {
     calls.set(threadId, call);
     // Only now, so that a call that could not start leaves them to the next one.
     owed.delete(threadId);
+    yield* Effect.logInfo("Selected streaming speech provider.", { callId, provider });
 
     let isReady = false;
     const onConnected = Effect.sync(() => {
@@ -280,7 +293,7 @@ const make = Effect.gen(function* () {
     });
     yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
     yield* listen({ callId, microphone: microphone.take, onConnected, onEvent }).pipe(
-      Effect.provide(engine),
+      Effect.provide(callEngine),
       Effect.raceFirst(Effect.as(Deferred.await(overloaded), OVERLOADED)),
       // It runs in the call's scope, which cannot close before it is over.
       Effect.flatMap((error) =>
@@ -294,9 +307,10 @@ const make = Effect.gen(function* () {
   const open: StreamingVoiceService["Service"]["open"] = Effect.fn("StreamingVoiceService.open")(
     function* (start, claim, presentation) {
       const { rejoinOf } = start;
-      const { liveVoiceEnabled, liveVoiceEngine } = yield* settings.getSettings.pipe(
+      const savedSettings = yield* settings.getSettings.pipe(
         Effect.mapError(readError(start.threadId)),
       );
+      const { liveVoiceEnabled, liveVoiceEngine } = savedSettings;
       const { managedPolicy } = settings;
       if (managedPolicy !== undefined) {
         const denied =
@@ -340,7 +354,7 @@ const make = Effect.gen(function* () {
             yield* endCall(current, { dropped: rejoinOf !== undefined });
           }
           return yield* Effect.acquireRelease(
-            startCall(start, threadId, pickedAfter, presentation),
+            startCall(start, threadId, pickedAfter, presentation, savedSettings),
             (call) => endCall(call, { dropped: true }),
           );
         }),

@@ -108,6 +108,7 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`hardware keyboard`,
   ],
   SettingsVoice: [
+    msg("Streaming speech"),
     msg("Model memory"),
     msg("Unload now"),
     msg("Raw audio"),

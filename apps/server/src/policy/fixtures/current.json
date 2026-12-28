@@ -66,6 +66,7 @@
     "liveVoiceDecisionsEnabled": { "value": false, "locked": true },
     "liveVoiceEnabled": { "value": false, "locked": true },
     "liveVoiceEngine": { "value": "streaming", "locked": true },
+    "liveVoiceStreamingSpeechProvider": { "value": "openai", "locked": true },
     "liveVoiceModel": { "value": null, "locked": true },
     "liveVoiceProviderInstanceId": { "value": null, "locked": true },
     "mcpServers": { "value": {}, "locked": true },

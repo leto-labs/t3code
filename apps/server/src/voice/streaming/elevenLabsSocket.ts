@@ -25,7 +25,7 @@ const REJECTED_KEY_CODES = new Set([
   "missing_api_key",
 ]);
 const QUOTA_CODES = new Set(["quota_exceeded", "insufficient_credits", "payment_required"]);
-/** ElevenLabs may also say it in a sentence. In doubt it counts: that only means a fallback. */
+/** ElevenLabs can report exhausted credits in a sentence instead of a status code. */
 const QUOTA_WORDS = /quota|credit/i;
 const USED_UP =
   /exceed|used|\bout\b|insufficient|enough|exhaust|deplet|remain|reach|left|limit|require|\b(?:no|0|zero|low)\b/i;
@@ -48,7 +48,7 @@ function accountError(code: string, words = code) {
   return undefined;
 }
 
-const PROVIDER_FAILURES = new Set([
+const PROVIDER_CODES = new Set([
   "error",
   "internal_error",
   "queue_overflow",
@@ -56,8 +56,6 @@ const PROVIDER_FAILURES = new Set([
   "service_unavailable",
   "transcriber_error",
   "unaccepted_terms",
-]);
-const OTHER_PROVIDER_CODES = new Set([
   "chunk_size_exceeded",
   "input_error",
   "insufficient_audio_activity",
@@ -67,15 +65,12 @@ const OTHER_PROVIDER_CODES = new Set([
   "validation_error",
 ]);
 
-export const isProviderFailure = (code: string) =>
-  code === "unrecognized" || PROVIDER_FAILURES.has(code);
-
 /** Only documented provider codes can reach an error or trace. */
 export const providerError = (code: string, words = code): StreamingSpeechError =>
   accountError(code, words) ??
   new StreamingSpeechProviderError({
     provider,
-    code: PROVIDER_FAILURES.has(code) || OTHER_PROVIDER_CODES.has(code) ? code : "unrecognized",
+    code: PROVIDER_CODES.has(code) ? code : "unrecognized",
   });
 
 function socketError({ reason }: Socket.SocketError): StreamingSpeechError {

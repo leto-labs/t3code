@@ -66,6 +66,7 @@ import {
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
+  LiveVoiceStreamingSpeechProvider,
   SpeechAcceleration,
   SpeechCorrectionCue,
   SpeechCustomWords,
@@ -1440,6 +1441,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "continueThreadsAfterServerUpdate",
   "responseStreamingMode",
   "speechProjectCustomWords",
+  "liveVoiceStreamingSpeechProvider",
   "mcpServers",
   "disabledSkills",
 ] as const;
@@ -1480,6 +1482,9 @@ export const ProjectSettingsOverrides = Schema.Struct({
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
+  liveVoiceStreamingSpeechProvider: Schema.optionalKey(
+    Schema.NullOr(LiveVoiceStreamingSpeechProvider),
+  ),
   providerInstances: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, ProjectProviderInstanceOverride),
   ),
@@ -1513,6 +1518,7 @@ const NULLABLE_PROJECT_SETTINGS_OVERRIDES: ReadonlySet<ProjectScopedServerSettin
   "reviewGuideModelSelection",
   "pullRequestMergeMethod",
   "sidebarAutoSettleAfterDays",
+  "liveVoiceStreamingSpeechProvider",
 ]);
 
 /** Free bytes from which a database is worth reclaiming, offline or by faster automatic shrinking. */
@@ -1729,6 +1735,9 @@ export const ServerSettings = Schema.Struct({
   liveVoiceEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   liveVoiceEngine: LiveVoiceEngine.pipe(
     Schema.withDecodingDefault(Effect.succeed("codex_live" as const)),
+  ),
+  liveVoiceStreamingSpeechProvider: Schema.NullOr(LiveVoiceStreamingSpeechProvider).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   /** The Codex account or pool calls use. Null picks one, a Codex Auto pool first. */
   liveVoiceProviderInstanceId: Schema.NullOr(ProviderInstanceId).pipe(
@@ -2547,6 +2556,9 @@ export const ServerSettingsPatch = Schema.Struct({
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   liveVoiceEnabled: Schema.optionalKey(Schema.Boolean),
   liveVoiceEngine: Schema.optionalKey(LiveVoiceEngine),
+  liveVoiceStreamingSpeechProvider: Schema.optionalKey(
+    Schema.NullOr(LiveVoiceStreamingSpeechProvider),
+  ),
   liveVoiceProviderInstanceId: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
   liveVoiceModel: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   liveVoiceDecisionsEnabled: Schema.optionalKey(Schema.Boolean),

@@ -65,6 +65,7 @@ export const listen = Effect.fn("StreamingVoice.listen")(function* (input: {
     const error = Result.isFailure(ended) ? ended.failure : undefined;
     yield* Effect.logWarning("Streaming voice lost speech-to-text.", {
       callId: input.callId,
+      provider: error?.provider,
       error: error?._tag ?? "Closed",
       connections: connection.count,
     });

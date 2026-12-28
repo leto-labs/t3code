@@ -1,6 +1,5 @@
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import * as Cause from "effect/Cause";
-import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -31,10 +30,6 @@ export function handshakeStatus(reason: Socket.SocketOpenError) {
   return status ? Number(status) : undefined;
 }
 
-export const ObserveFailure = Context.Reference<
-  (error: StreamingSpeechError) => Effect.Effect<void>
->("t3/voice/streaming/ObserveFailure", { defaultValue: () => () => Effect.void });
-
 /**
  * Messages are handled in order and never wait for the consumer. So an error the provider sent
  * before it closed the socket is the one reported, also to a write that notices the close first.
@@ -47,7 +42,6 @@ export const connect = Effect.fn("streamingSpeechSocket.connect")(function* <Eve
   /** The bytes of audio or text in an event. */
   readonly sizeOf: (event: Event) => number;
 }) {
-  const observeFailure = yield* ObserveFailure;
   const queue = yield* Queue.unbounded<
     { readonly event: Event; readonly bytes: number },
     StreamingSpeechError | Cause.Done
@@ -100,7 +94,6 @@ export const connect = Effect.fn("streamingSpeechSocket.connect")(function* <Eve
 
   const settle = Effect.fnUntraced(function* (error: StreamingSpeechError) {
     ending = true;
-    yield* observeFailure(error);
     yield* Deferred.fail(failed, error);
     yield* Queue.fail(queue, error);
     yield* close;

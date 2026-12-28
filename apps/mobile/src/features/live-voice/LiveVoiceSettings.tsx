@@ -10,6 +10,11 @@ import {
 } from "@t3tools/contracts/liveVoice";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { LiveVoiceEngine, type ServerSettingsPatch } from "@t3tools/contracts/settings";
+import {
+  CLOUD_SPEECH_PROVIDER_NAMES,
+  LiveVoiceStreamingSpeechProvider,
+  resolveStreamingSpeechProvider,
+} from "@t3tools/contracts/speech";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   liveVoiceAccountAudit,
@@ -167,6 +172,64 @@ function ViewportRoutingRows(props: {
   );
 }
 
+function StreamingSpeechRows(props: {
+  readonly environment: EnvironmentPresentation;
+  readonly chosen: LiveVoiceStreamingSpeechProvider | null;
+  readonly canWrite: boolean;
+  readonly onSelect: (provider: LiveVoiceStreamingSpeechProvider | null) => void;
+}) {
+  const gt = useGT();
+  const result = useAtomValue(cloudVoiceKeysAtom(props.environment.environmentId));
+  const keys = AsyncResult.isSuccess(result) ? result.value : undefined;
+  const provider = props.chosen ?? (keys ? resolveStreamingSpeechProvider(null, keys) : null);
+  const automatic = gt`Automatic`;
+  const name = provider === null ? null : CLOUD_SPEECH_PROVIDER_NAMES[provider];
+  const value =
+    props.chosen === null
+      ? name === null
+        ? automatic
+        : gt`Automatic (${{ name }})`
+      : CLOUD_SPEECH_PROVIDER_NAMES[props.chosen];
+  return (
+    <>
+      <SettingsSelectRow
+        borderTop
+        label={gt`Streaming speech`}
+        value={value}
+        actions={
+          props.canWrite
+            ? [
+                { id: AUTOMATIC, title: automatic, state: props.chosen === null ? "on" : "off" },
+                ...LiveVoiceStreamingSpeechProvider.literals.map((id) => ({
+                  id,
+                  title: CLOUD_SPEECH_PROVIDER_NAMES[id],
+                  state: id === props.chosen ? ("on" as const) : ("off" as const),
+                })),
+              ]
+            : []
+        }
+        onSelect={(id) => {
+          if (id === AUTOMATIC) props.onSelect(null);
+          else {
+            const provider = LiveVoiceStreamingSpeechProvider.literals.find(
+              (value) => value === id,
+            );
+            if (provider !== undefined) props.onSelect(provider);
+          }
+        }}
+      />
+      <AppText textRole="footnote" className="px-4 pb-3 text-foreground-muted">
+        {provider === null && keys
+          ? `${gt`No API key is saved for streaming speech.`} `
+          : provider !== null && name !== null && keys?.[provider] === false
+            ? `${gt`An API key is required for ${{ name }}.`} `
+            : null}
+        {gt`Calls from this device use Codex Live.`}
+      </AppText>
+    </>
+  );
+}
+
 function EnvironmentLiveVoiceSettings(props: {
   readonly environment: EnvironmentPresentation;
   readonly config: EnvironmentServerConfig;
@@ -236,9 +299,16 @@ function EnvironmentLiveVoiceSettings(props: {
               if (liveVoiceEngine !== undefined) write({ liveVoiceEngine });
             }}
           />
-          <AppText textRole="footnote" className="px-4 pb-3 text-foreground-muted">
-            {gt`Calls from this device use Codex Live.`}
-          </AppText>
+          {settings.liveVoiceEngine === "streaming" ? (
+            <StreamingSpeechRows
+              environment={props.environment}
+              chosen={settings.liveVoiceStreamingSpeechProvider ?? null}
+              canWrite={enabled("liveVoiceStreamingSpeechProvider")}
+              onSelect={(liveVoiceStreamingSpeechProvider) =>
+                write({ liveVoiceStreamingSpeechProvider })
+              }
+            />
+          ) : null}
           <SettingsSelectRow
             borderTop
             label={gt({ context: "a provider sign-in" })`Account`}

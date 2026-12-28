@@ -1,5 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { resolveStreamingSpeechProvider } from "@t3tools/contracts/speech";
+import * as Context from "effect/Context";
 import { expect, it } from "@effect/vitest";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Deferred from "effect/Deferred";
@@ -19,7 +21,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as CloudSpeech from "../../speech/CloudSpeech.ts";
 import * as OpenAiStreamingStt from "./OpenAiStreamingStt.ts";
 import * as OpenAiStreamingTts from "./OpenAiStreamingTts.ts";
-import * as StreamingSpeechLayer from "./streamingSpeechLayer.ts";
+import * as StreamingSpeech from "./streamingSpeechLayer.ts";
 import {
   StreamingStt,
   type StreamingSttConnection,
@@ -902,8 +904,10 @@ it.effect(
 
 it.effect("closes OpenAI's socket and cancels speech requests when their scope closes", () =>
   Effect.gen(function* () {
-    const fake = yield* setup();
-    const layer = StreamingSpeechLayer.layer.pipe(Layer.provide(fake.services));
+    const fake = yield* setup({ elevenlabs: ELEVENLABS_KEY, openai: OPENAI_KEY });
+    const speech = yield* StreamingSpeech.StreamingSpeech.pipe(
+      Effect.provide(StreamingSpeech.layer.pipe(Layer.provide(fake.services))),
+    );
     yield* Effect.gen(function* () {
       const stt = yield* StreamingStt;
       const tts = yield* StreamingTts;
@@ -924,153 +928,79 @@ it.effect("closes OpenAI's socket and cancels speech requests when their scope c
       yield* Deferred.await(exchange.aborted);
       expect(yield* Stream.runCollect(listening.events)).toEqual([]);
       expect(yield* Stream.runCollect(speaking.events)).toEqual([]);
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(speech.forCall("openai")));
   }),
 );
 
-it.effect("requires a saved key for either connection", () =>
+it.effect.each([
+  [false, false, null],
+  [true, false, "openai"],
+  [false, true, "elevenlabs"],
+  [true, true, "elevenlabs"],
+] as const)(
+  "chooses automatic speech by saved key (OpenAI: %s, ElevenLabs: %s)",
+  ([openai, elevenlabs, expected]) =>
+    Effect.sync(() => {
+      expect(resolveStreamingSpeechProvider(null, { openai, elevenlabs })).toBe(expected);
+    }),
+);
+
+it.effect.each([
+  [null, "No API key is saved"],
+  ["openai", "No OpenAI API key is saved"],
+  ["elevenlabs", "No ElevenLabs API key is saved"],
+] as const)("reports a missing key for either connection with %s selected", ([provider, message]) =>
   Effect.gen(function* () {
-    const fake = yield* setup({});
-    yield* Effect.gen(function* () {
-      const stt = yield* StreamingStt;
-      const tts = yield* StreamingTts;
-      expect(yield* Effect.flip(stt.connect())).toMatchObject({
-        _tag: "StreamingSpeechKeyMissingError",
+    const fake = yield* setup(
+      provider === "openai"
+        ? { elevenlabs: ELEVENLABS_KEY }
+        : provider === "elevenlabs"
+          ? { openai: OPENAI_KEY }
+          : {},
+    );
+    const speech = yield* StreamingSpeech.StreamingSpeech.pipe(
+      Effect.provide(StreamingSpeech.layer.pipe(Layer.provide(fake.services))),
+    );
+    const call = speech.forCall(provider);
+    const stt = Context.get(call, StreamingStt);
+    const tts = Context.get(call, StreamingTts);
+    for (const failure of [Effect.flip(stt.connect()), Effect.flip(tts.connect())]) {
+      const error = yield* failure;
+      expect(error).toMatchObject({ _tag: "StreamingSpeechKeyMissingError", provider });
+      expect(error.message).toContain(message);
+    }
+    expect(yield* Queue.size(fake.connections)).toBe(0);
+    expect(yield* Queue.size(fake.requests)).toBe(0);
+  }),
+);
+
+it.effect.each([
+  [401, { _tag: "StreamingSpeechKeyRejectedError" }],
+  [402, { _tag: "StreamingSpeechLimitError", limit: "quota" }],
+  [429, { _tag: "StreamingSpeechLimitError", limit: "rate" }],
+  [503, { _tag: "StreamingSpeechConnectionError" }],
+] as const)("keeps the chosen provider when ElevenLabs returns %s", ([status, expected]) =>
+  Effect.gen(function* () {
+    const fake = yield* setup({ elevenlabs: ELEVENLABS_KEY, openai: OPENAI_KEY }, status);
+    const speech = yield* StreamingSpeech.StreamingSpeech.pipe(
+      Effect.provide(StreamingSpeech.layer.pipe(Layer.provide(fake.services))),
+    );
+    const call = speech.forCall("elevenlabs");
+    const connections = [
+      Context.get(call, StreamingStt).connect().pipe(Effect.asVoid),
+      Context.get(call, StreamingTts).connect().pipe(Effect.asVoid),
+    ];
+    for (const connection of connections) {
+      const opening = yield* Effect.forkChild(Effect.result(connection));
+      const socket = yield* Queue.take(fake.connections);
+      expect(socket.url).toContain("api.elevenlabs.io");
+      expect(yield* Fiber.join(opening)).toMatchObject({
+        _tag: "Failure",
+        failure: { ...expected, provider: "elevenlabs" },
       });
-      expect(yield* Effect.flip(tts.connect())).toMatchObject({
-        _tag: "StreamingSpeechKeyMissingError",
-      });
+      yield* Deferred.await(socket.closed);
       expect(yield* Queue.size(fake.connections)).toBe(0);
       expect(yield* Queue.size(fake.requests)).toBe(0);
-    }).pipe(Effect.provide(StreamingSpeechLayer.layer.pipe(Layer.provide(fake.services))));
+    }
   }),
-);
-
-it.effect.each([401, 402, 503])(
-  "uses OpenAI for the same connection after ElevenLabs returns %s",
-  (status) =>
-    Effect.gen(function* () {
-      const fake = yield* setup({ elevenlabs: ELEVENLABS_KEY, openai: OPENAI_KEY }, status);
-      yield* Effect.gen(function* () {
-        const tts = yield* StreamingTts;
-        const voiceId = "elevenlabs-only-voice";
-        const connecting = yield* Effect.forkChild(tts.connect({ voiceId }));
-        const primary = yield* Queue.take(fake.connections);
-        expect(primary.url).toContain(`api.elevenlabs.io/v1/text-to-speech/${voiceId}/`);
-        expect(yield* Deferred.await(primary.closed)).toBe(1000);
-        const next = yield* Fiber.join(connecting);
-        const reply = yield* next.startReply;
-        yield* reply.write("Fallback.");
-        yield* reply.finish;
-        const speech = yield* Queue.take(fake.requests);
-        expect(speech.authorization).toBe(`Bearer ${OPENAI_KEY}`);
-        expect(speech.request.voice).toBe("alloy");
-
-        const retry = yield* Effect.forkChild(tts.connect());
-        if (status === 401) {
-          expect((yield* Queue.take(fake.connections)).url).toContain("api.elevenlabs.io");
-        }
-        yield* Fiber.join(retry);
-        expect(yield* Queue.size(fake.connections)).toBe(0);
-      }).pipe(Effect.provide(StreamingSpeechLayer.layer.pipe(Layer.provide(fake.services))));
-    }),
-);
-
-it.effect(
-  "keeps ElevenLabs after a network drop and falls back for ten minutes after a provider failure",
-  () =>
-    Effect.gen(function* () {
-      const fake = yield* setup({ elevenlabs: ELEVENLABS_KEY, openai: OPENAI_KEY });
-      yield* Effect.gen(function* () {
-        const tts = yield* StreamingTts;
-        const stt = yield* StreamingStt;
-        const first = yield* tts.connect();
-        const network = yield* Queue.take(fake.connections);
-        expect(network.options).toMatchObject({ headers: { "xi-api-key": ELEVENLABS_KEY } });
-        network.drop(1006);
-        expect(yield* Effect.flip(Stream.runDrain(first.events))).toMatchObject({
-          _tag: "StreamingSpeechConnectionError",
-        });
-        const second = yield* tts.connect();
-        const provider = yield* Queue.take(fake.connections);
-        expect(provider.url).toContain("api.elevenlabs.io");
-        provider.receive({ error: "quota_exceeded" });
-        // The layer sees the error even before anyone reads the failed connection's events.
-        yield* Deferred.await(provider.closed);
-        const opening = yield* Effect.forkChild(stt.connect());
-        const fallback = yield* Queue.take(fake.connections);
-        expect(fallback.url).toContain("api.openai.com");
-        yield* Queue.take(fallback.sent);
-        fallback.receive({ type: "session.updated" });
-        yield* Fiber.join(opening);
-        expect(yield* Effect.flip(Stream.runDrain(second.events))).toMatchObject({
-          _tag: "StreamingSpeechLimitError",
-          limit: "quota",
-        });
-        yield* TestClock.adjust("10 minutes");
-        yield* tts.connect();
-        expect((yield* Queue.take(fake.connections)).url).toContain("api.elevenlabs.io");
-      }).pipe(Effect.provide(StreamingSpeechLayer.layer.pipe(Layer.provide(fake.services))));
-    }),
-);
-
-it.effect("uses ElevenLabs during its cooldown when OpenAI has no key", () =>
-  Effect.gen(function* () {
-    const fake = yield* setup({ elevenlabs: ELEVENLABS_KEY });
-    yield* Effect.gen(function* () {
-      const tts = yield* StreamingTts;
-      const connection = yield* tts.connect();
-      const socket = yield* Queue.take(fake.connections);
-      socket.receive({ error: "quota_exceeded" });
-      expect(yield* Effect.flip(Stream.runDrain(connection.events))).toMatchObject({
-        _tag: "StreamingSpeechLimitError",
-        limit: "quota",
-      });
-      yield* tts.connect();
-      expect((yield* Queue.take(fake.connections)).url).toContain("api.elevenlabs.io");
-    }).pipe(Effect.provide(StreamingSpeechLayer.layer.pipe(Layer.provide(fake.services))));
-  }),
-);
-
-it.effect.each(["unaccepted_terms", "auth_error"])(
-  "uses OpenAI for the next connection after ElevenLabs ends one with %s",
-  (code) =>
-    Effect.gen(function* () {
-      const fake = yield* setup({ elevenlabs: ELEVENLABS_KEY, openai: OPENAI_KEY });
-      yield* Effect.gen(function* () {
-        const stt = yield* StreamingStt;
-        const opening = yield* Effect.forkChild(stt.connect());
-        const socket = yield* Queue.take(fake.connections);
-        socket.receive({ message_type: "session_started" });
-        yield* Fiber.join(opening);
-        socket.receive({ message_type: code, error: "Not now" });
-        yield* Deferred.await(socket.closed);
-        yield* Effect.forkChild(stt.connect());
-        expect((yield* Queue.take(fake.connections)).url).toContain("api.openai.com");
-      }).pipe(Effect.provide(StreamingSpeechLayer.layer.pipe(Layer.provide(fake.services))));
-    }),
-);
-
-it.effect.each(["insufficient_audio_activity", "session_time_limit_exceeded", "input_error"])(
-  "keeps using ElevenLabs after %s",
-  (code) =>
-    Effect.gen(function* () {
-      const fake = yield* setup({ elevenlabs: ELEVENLABS_KEY, openai: OPENAI_KEY });
-      yield* Effect.gen(function* () {
-        const stt = yield* StreamingStt;
-        const tts = yield* StreamingTts;
-        const opening = yield* Effect.forkChild(stt.connect());
-        const socket = yield* Queue.take(fake.connections);
-        expect(socket.url).toContain("api.elevenlabs.io");
-        socket.receive({ message_type: "session_started" });
-        const connection = yield* Fiber.join(opening);
-        socket.receive({ message_type: code, error: "Session ended" });
-        expect(yield* Effect.flip(Stream.runDrain(connection.events))).toMatchObject({
-          _tag: "StreamingSpeechProviderError",
-          code,
-        });
-        yield* tts.connect();
-        expect((yield* Queue.take(fake.connections)).url).toContain("api.elevenlabs.io");
-      }).pipe(Effect.provide(StreamingSpeechLayer.layer.pipe(Layer.provide(fake.services))));
-    }),
 );

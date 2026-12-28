@@ -32,6 +32,16 @@ export const CloudSpeechKeys = Schema.Struct({
 });
 export type CloudSpeechKeys = typeof CloudSpeechKeys.Type;
 
+export const LiveVoiceStreamingSpeechProvider = Schema.Literals(["openai", "elevenlabs"]);
+export type LiveVoiceStreamingSpeechProvider = typeof LiveVoiceStreamingSpeechProvider.Type;
+
+export function resolveStreamingSpeechProvider(
+  provider: LiveVoiceStreamingSpeechProvider | null,
+  keys: Pick<CloudSpeechKeys, LiveVoiceStreamingSpeechProvider>,
+): LiveVoiceStreamingSpeechProvider | null {
+  return provider ?? (keys.elevenlabs ? "elevenlabs" : keys.openai ? "openai" : null);
+}
+
 /**
  * Starts signing in with OpenRouter, which creates a key for this environment. With a callback
  * URL, OpenRouter returns there; without one, it shows a code to paste instead.

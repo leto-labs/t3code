@@ -66,6 +66,7 @@ Ask to maximize the Stage to give the open items the workspace. On web and deskt
 Open **Settings → Voice → Live voice** to turn calls off or choose:
 
 - **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** on web or desktop to send spoken requests directly to the thread's selected model and hear its reply as it writes. Save an ElevenLabs or OpenAI API key in **Settings → Voice** on that environment first. Streaming calls stay on the thread where they started. The mobile app uses Codex Live for calls started on the device.
+- **Streaming speech** sets which provider transcribes you and speaks replies. **Automatic** uses the provider with a saved key and picks ElevenLabs when both keys are saved. Choose **OpenAI** or **ElevenLabs** to use that provider for the entire call. On web and desktop, use the key button on the row to add or replace its key. Provider changes apply when you start a call.
 
 Codex Live also has these settings:
 
