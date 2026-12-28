@@ -451,6 +451,11 @@ where they were picked.
 - **WHEN** a call moves onto a thread with an open composer whose previous call ended on the server
 - **THEN** the client sends the settings already shown by the composer for the incoming call
 
+#### Scenario: the call moves while settings are picked
+
+- **WHEN** the user picks looser permissions just as the server moves a Codex Live call to another thread
+- **THEN** they do not apply there, and the other thread's open composer or its own settings do
+
 ### Requirement: context after a move
 
 When a call moves, the server MUST give it a compact snapshot of the new thread: its title and
@@ -1648,11 +1653,6 @@ apply once the call has moved to another thread.
 - **WHEN** the user picks stricter permissions in the composer and goes on talking
 - **THEN** the next spoken request runs with the stricter permissions
 
-#### Scenario: the call moves while settings are picked
-
-- **WHEN** the user picks looser permissions just as the server moves the call to another thread
-- **THEN** they do not apply there, and the other thread's open composer or its own settings do
-
 ### Requirement: images during a call
 
 A message with an image MUST go to the thread's agent while the call goes on. When its turn
@@ -1698,7 +1698,7 @@ as ended by the user. A T3 connection loss alone MUST leave the media path runni
 - **WHEN** an environment with calls on this client is removed, including during T3 Connect sign-out
 - **THEN** the client releases their media without offering recovery
 - **AND** calls in other environments keep their current state
-- **AND** the server detects the closed peer, and a later call on that thread MAY repeat a recent result
+- **AND** the server learns that the call ended, and a later call on that thread MAY repeat a recent result
 
 #### Scenario: work finishes while a call is ending
 
