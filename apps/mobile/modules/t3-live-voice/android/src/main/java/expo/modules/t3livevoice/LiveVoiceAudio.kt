@@ -34,8 +34,13 @@ internal class LiveVoiceAudio(context: Context, onInterrupted: () -> Unit) {
   private var previousSpeakerphone = false
   private var sco = false
   private val devices = object : AudioDeviceCallback() {
-    override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) = route()
-    override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) = route()
+    override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) {
+      runCatching { route() }
+    }
+
+    override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) {
+      runCatching { route() }
+    }
   }
 
   fun acquire(): Boolean {
