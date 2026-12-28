@@ -23,9 +23,11 @@ import { useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { getClientSettings } from "../hooks/useSettings";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { createLiveVoicePeer, sampleLevel } from "../speech/liveVoicePeer";
+import { hasNotificationSound } from "../threadNotifications";
 import { buildThreadRouteParams } from "../threadRoutes";
 import type { ChatMessage } from "../types";
 import { environmentPresentations } from "./presentation";
@@ -63,7 +65,8 @@ const platform: LiveVoicePlatform<MediaStream> = {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     return { tracks: stream.getAudioTracks(), stream };
   },
-  createPeer: createLiveVoicePeer,
+  createPeer: (events) =>
+    createLiveVoicePeer(events, () => hasNotificationSound(getClientSettings().notificationMode)),
   startMeter: (stream, onLevel) => {
     let level = 0;
     return sampleLevel(stream, READ_ALOUD_LEVEL_INTERVAL_MS, (loudness) => {

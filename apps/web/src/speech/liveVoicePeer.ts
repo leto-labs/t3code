@@ -1,7 +1,53 @@
-import type { LiveVoicePeerEvents } from "@t3tools/client-runtime/live-voice";
+import {
+  readLiveVoiceMediaEvent,
+  type LiveVoicePeerEvents,
+} from "@t3tools/client-runtime/live-voice";
 
 const ICE_GATHERING_LIMIT_MS = 2_500;
 const RECONNECT_WINDOW_MS = 10_000;
+const DUCKED_VOLUME = 0.15;
+
+const CHIME_RESUME_LIMIT_MS = 250;
+
+async function playReadyChime(isAudible: () => boolean): Promise<void> {
+  if (typeof AudioContext === "undefined") return;
+  let context: AudioContext | undefined;
+  let timer: number | undefined;
+  let playing = false;
+  try {
+    context = new AudioContext();
+    const audio = context;
+    await Promise.race([
+      audio.resume(),
+      new Promise<void>((resolve) => {
+        timer = window.setTimeout(resolve, CHIME_RESUME_LIMIT_MS);
+      }),
+    ]);
+    if (audio.state !== "running" || !isAudible()) return;
+    for (const [index, frequency] of [587.33, 880].entries()) {
+      const start = audio.currentTime + 0.01 + index * 0.1;
+      const tone = new OscillatorNode(audio, { frequency });
+      const gain = new GainNode(audio, { gain: 0 });
+      tone.connect(gain).connect(audio.destination);
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(0.08, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.15);
+      if (index === 1)
+        tone.addEventListener("ended", () => void audio.close().catch(() => undefined), {
+          once: true,
+        });
+      tone.start(start);
+      tone.stop(start + 0.16);
+    }
+    playing = true;
+  } catch {
+    // Audio context startup may be blocked by the browser.
+  } finally {
+    window.clearTimeout(timer);
+    if (!playing && context) await context.close().catch(() => undefined);
+  }
+}
+
 /** Samples a stream's loudness (0–1) until the returned function runs. */
 export function sampleLevel(
   stream: MediaStream,
@@ -27,7 +73,7 @@ export function sampleLevel(
 }
 
 /** The WebRTC side of one call: the provider's audio, its event channel, and hold. */
-export function createLiveVoicePeer(events: LiveVoicePeerEvents) {
+export function createLiveVoicePeer(events: LiveVoicePeerEvents, playReadySound?: () => boolean) {
   const connection = new RTCPeerConnection({
     iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
   });
@@ -37,27 +83,16 @@ export function createLiveVoicePeer(events: LiveVoicePeerEvents) {
   let channel = connection.createDataChannel("oai-events");
   let remote: MediaStream | null = null;
   let held = false;
+  let playbackPaused = false;
+  let connected = false;
   let reconnectTimer: number | undefined;
 
   const flush = () => {
     while (channel.readyState === "open" && pending.length > 0) channel.send(pending.shift()!);
   };
+  const speech: { latestItem?: string | undefined } = {};
   const onMessage = (event: MessageEvent<unknown>) => {
-    if (
-      typeof event.data !== "string" ||
-      event.data.length > 1024 ||
-      !event.data.includes("input_audio_buffer.speech_") ||
-      !events.onSpeech
-    )
-      return;
-    try {
-      const frame: unknown = JSON.parse(event.data);
-      if (frame === null || typeof frame !== "object" || !("type" in frame)) return;
-      if (frame.type === "input_audio_buffer.speech_started") events.onSpeech("started");
-      if (frame.type === "input_audio_buffer.speech_stopped") events.onSpeech("stopped");
-    } catch {
-      // Ignore frames that are not realtime events.
-    }
+    if (typeof event.data === "string") readLiveVoiceMediaEvent(event.data, events, speech);
   };
   const listen = () => {
     channel.addEventListener("open", flush);
@@ -74,7 +109,7 @@ export function createLiveVoicePeer(events: LiveVoicePeerEvents) {
   });
 
   const playLive = () => {
-    audio.muted = held;
+    audio.muted = held || playbackPaused;
     void audio.play().catch(() => undefined);
   };
 
@@ -90,6 +125,12 @@ export function createLiveVoicePeer(events: LiveVoicePeerEvents) {
     const state = connection.connectionState;
     if (state === "connected") {
       window.clearTimeout(reconnectTimer);
+      if (!connected) {
+        connected = true;
+        const audible = () =>
+          !held && !playbackPaused && connection.connectionState === "connected";
+        if (audible() && playReadySound?.()) void playReadyChime(audible);
+      }
       events.onReconnecting(false);
     } else if (state === "disconnected") {
       events.onReconnecting(true);
@@ -128,6 +169,14 @@ export function createLiveVoicePeer(events: LiveVoicePeerEvents) {
     sendRealtimeEvent: (message: string) => {
       pending.push(message);
       flush();
+    },
+    setPlaybackDuck: (ducked: boolean) => {
+      audio.volume = ducked ? DUCKED_VOLUME : 1;
+    },
+    setPlaybackPaused: (paused: boolean) => {
+      if (playbackPaused === paused) return;
+      playbackPaused = paused;
+      audio.muted = held || paused;
     },
     readPlaybackLevel: async () => {
       if (held || audio.paused || audio.muted || audio.volume === 0 || !remote) return null;

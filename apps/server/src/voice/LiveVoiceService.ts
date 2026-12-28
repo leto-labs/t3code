@@ -44,7 +44,11 @@ import {
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { readAutoPools, resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { splitLiveVoiceText } from "@t3tools/shared/liveVoiceText";
+import {
+  liveVoicePlaybackCommand,
+  normalizeLiveVoiceCommand,
+  splitLiveVoiceText,
+} from "@t3tools/shared/liveVoiceText";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { resolveProviderTurnServiceTier } from "@t3tools/provider-core/server/turnTiming";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -151,6 +155,7 @@ type HandoffUpdate = {
 
 /** Whether Codex has something it was given: certainly, certainly not, or it cannot be known. */
 type AppendOutcome = "taken" | "refused" | "unknown";
+type Playback = NonNullable<Extract<LiveVoiceEvent, { readonly type: "status" }>["playback"]>;
 
 /** A Codex account a call can run on. */
 interface Seat {
@@ -226,6 +231,17 @@ interface Call {
    * refuse, and nothing lands between the pieces of a long answer.
    */
   readonly giving: Semaphore.Semaphore;
+  narrationGeneration: number;
+  narrationInterrupted: Deferred.Deferred<void>;
+  playback?: Playback;
+  playbackRevision: number;
+  playbackInput?: MessageId;
+  readonly playbackInputs: Set<MessageId>;
+  pendingSwitch?: {
+    readonly thread: LiveVoiceThread;
+    readonly destination: Destination;
+    readonly expiresAt: number;
+  };
   status: Exclude<LiveVoiceCallStatus, "closed">;
 }
 
@@ -250,6 +266,8 @@ interface Handoff {
     turnId?: RunId;
     readonly handoffToStageApplyMs: number | null;
     readonly confirmation: string | null;
+    readonly directAction?: "playback" | "thread";
+    readonly pausedForWork?: true;
     logged?: true;
     completed?: true;
   };
@@ -302,9 +320,13 @@ const FINISHED_SUBAGENT_STATUSES: ReadonlySet<OrchestrationV2Subagent["status"]>
 ]);
 
 const describeCheckIn = (subagent: OrchestrationV2Subagent): string => {
-  const name = subagent.title ?? "A background task";
-  const result = subagent.result?.trim();
-  return result ? `${name} ${subagent.status}: ${result}` : `${name} ${subagent.status}.`;
+  const name = subagent.title?.trim().slice(0, 100) || "A background task";
+  const result = subagent.result?.trim().split(/\n|(?<=[.!?])\s/u, 1)[0];
+  const status = `${name} ${subagent.status}`;
+  if (!result) return `${status}.`;
+  return result.length <= 180 && !/[`/\\|#]/u.test(result)
+    ? `${status}: ${result}`
+    : `${status}. The report is in the thread.`;
 };
 
 // Protocol wrappers keep the provider's message in payload or cause.
@@ -386,10 +408,41 @@ const make = Effect.gen(function* () {
       callId: call.callId,
       status,
       providerInstanceId: call.providerInstanceId,
+      ...(call.playback === undefined
+        ? {}
+        : { playback: call.playback, playbackRevision: call.playbackRevision }),
       ...(end.error === undefined ? {} : { error: end.error }),
       ...(end.dropped === undefined ? {} : { dropped: end.dropped }),
     });
   const isCurrent = (call: Call) => voices.get(call.destination.threadId)?.call === call;
+  const setPlayback = Effect.fnUntraced(function* (call: Call, playback: Playback) {
+    if (!isCurrent(call) || call.playback === playback) return;
+    if (playback === "ready" && call.playback !== "paused") return;
+    call.playbackRevision += 1;
+    if (playback === "paused") {
+      const previous = call.narrationInterrupted;
+      call.narrationGeneration += 1;
+      call.narrationInterrupted = Deferred.makeUnsafe<void>();
+      call.playback = playback;
+      yield* Deferred.succeed(previous, undefined);
+    } else {
+      call.playback = playback;
+    }
+    yield* publishStatus(call, call.status);
+  });
+  const hearPlaybackInput = (call: Call, messageId: MessageId, text: string) =>
+    Effect.suspend(() => {
+      if (text.trim() === "" || call.playbackInputs.has(messageId)) return Effect.void;
+      call.playbackInputs.add(messageId);
+      if (call.playbackInputs.size > 16)
+        call.playbackInputs.delete(call.playbackInputs.values().next().value!);
+      call.playbackInput = messageId;
+      const command = liveVoicePlaybackCommand(text);
+      return setPlayback(
+        call,
+        command === "pause" ? "paused" : command === "resume" ? "resumed" : "ready",
+      );
+    });
   /** Holds the lock of the thread that `threadOf` names, also when that changed while it waited. */
   const withCurrentLock = Effect.fnUntraced(function* <A, E, R>(
     threadOf: () => ThreadId,
@@ -744,18 +797,54 @@ const make = Effect.gen(function* () {
     call: Call,
     binding: Binding,
     text: string,
-  ): Effect.fn.Return<{ readonly outcome: AppendOutcome; readonly rest: string }> {
+    narrationGeneration: number,
+  ): Effect.fn.Return<{ readonly outcome: AppendOutcome | "suppressed"; readonly rest: string }> {
+    if (narrationGeneration !== call.narrationGeneration || call.playback === "paused")
+      return { outcome: "suppressed", rest: "" };
     const { appendSpeech } = binding.realtime;
     if (appendSpeech === undefined) return { outcome: "refused", rest: text };
+    const interrupted = Deferred.await(call.narrationInterrupted).pipe(
+      Effect.as("suppressed" as const),
+    );
     const pieces = splitLiveVoiceText(text);
     for (const [index, piece] of pieces.entries()) {
-      const outcome = yield* appendToCall(
-        call,
-        appendSpeech({ providerThreadId: binding.nativeThreadId, text: piece }),
+      const outcome = yield* Effect.raceFirst(
+        Effect.suspend(() =>
+          narrationGeneration === call.narrationGeneration
+            ? appendToCall(
+                call,
+                appendSpeech({ providerThreadId: binding.nativeThreadId, text: piece }),
+              )
+            : Effect.succeed("suppressed" as const),
+        ),
+        interrupted,
       );
+      if (outcome === "suppressed" || narrationGeneration !== call.narrationGeneration)
+        return { outcome: "suppressed", rest: "" };
       if (outcome !== "taken") return { outcome, rest: pieces.slice(index).join("") };
     }
     return { outcome: "taken", rest: "" };
+  });
+
+  const giveSilentResult = Effect.fnUntraced(function* (
+    call: Call,
+    binding: Binding,
+    text: string,
+  ) {
+    const { appendText } = binding.realtime;
+    if (appendText === undefined) return false;
+    for (const piece of splitLiveVoiceText(text, 400)) {
+      const outcome = yield* appendToCall(
+        call,
+        appendText({
+          providerThreadId: binding.nativeThreadId,
+          role: "developer",
+          text: `[Context only. Do not speak or delegate. The T3 thread handled this.]\n\n${piece}`,
+        }),
+      );
+      if (outcome !== "taken") return false;
+    }
+    return true;
   });
 
   /** Returns a handoff's result to the call. Caller holds `call.giving`. */
@@ -771,18 +860,27 @@ const make = Effect.gen(function* () {
     telemetry.finishWork(handoff.telemetryId);
     const { threadId } = handoff.destination;
     const otherThread =
-      result === "" || threadId === call.destination.threadId
+      result === "" || routing?.directAction === "thread" || threadId === call.destination.threadId
         ? undefined
         : yield* threads.getThreadRecords(threadId, []).pipe(
             Effect.map(({ thread }) => thread.title),
             Effect.orElseSucceed(() => ""),
           );
-    const text = result === "" ? "" : describeResult(request, result, otherThread);
+    const text =
+      result === "" || routing?.directAction === "thread"
+        ? result
+        : describeResult(request, result, otherThread);
+    if (routing?.pausedForWork && call.playbackInput === handoff.messageId)
+      yield* setPlayback(call, "ready");
     const speechStartedAt = yield* Clock.currentTimeMillis;
-    const { rest } = text === "" ? { rest: "" } : yield* speak(call, binding, text);
+    const speech =
+      text === "" ? undefined : yield* speak(call, binding, text, call.narrationGeneration);
+    const contextGiven =
+      speech?.outcome === "suppressed" && (yield* giveSilentResult(call, binding, text));
+    const rest = speech?.rest ?? "";
     const now = yield* Clock.currentTimeMillis;
     call.returnedAt.set(handoffId, now);
-    const speechAcknowledgedAt = rest === "" && text !== "" ? now : undefined;
+    const speechAcknowledgedAt = speech?.outcome === "taken" ? now : undefined;
     yield* settleLiveVoiceHandoff(telemetry, threads, adapters, {
       handoffId: handoff.telemetryId,
       threadId,
@@ -810,7 +908,7 @@ const make = Effect.gen(function* () {
           run?.startedAt && run.completedAt
             ? DateTime.toEpochMillis(run.completedAt) - DateTime.toEpochMillis(run.startedAt)
             : null,
-        handoffToSpeechAckMs: rest === "" && text !== "" ? now - receivedAt : null,
+        handoffToSpeechAckMs: speechAcknowledgedAt === undefined ? null : now - receivedAt,
         provider: selection ? (scrubModelId(selection.instanceId) ?? null) : null,
         model: selection ? (scrubModelId(selection.model) ?? null) : null,
         effort:
@@ -829,6 +927,7 @@ const make = Effect.gen(function* () {
       handoffId,
       kind: "handoff",
       text: rest === "" ? result : undelivered,
+      ...(contextGiven ? { deliveredByServer: true } : {}),
       done: true,
       phase: "done",
       ...(speechAcknowledgedAt === undefined
@@ -949,7 +1048,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const moveStage = Effect.fn("LiveVoiceService.moveStage")(function* (
+  const routeHandoff = Effect.fn("LiveVoiceService.routeHandoff")(function* (
     call: Call,
     handoff: Handoff,
   ): Effect.fn.Return<NonNullable<Handoff["routing"]>> {
@@ -957,19 +1056,95 @@ const make = Effect.gen(function* () {
     const { messageId, request, receivedAt } = handoff;
     const { threadId } = handoff.destination;
     const decisionsStartedAt = yield* Clock.currentTimeMillis;
-    const { decision, details } = yield* decisions.decide(threadId, request);
+    const pending =
+      call.pendingSwitch?.destination === handoff.destination &&
+      call.pendingSwitch.expiresAt >= receivedAt
+        ? call.pendingSwitch
+        : undefined;
+    delete call.pendingSwitch;
+    const command = normalizeLiveVoiceCommand(request);
+    const accept =
+      pending !== undefined &&
+      /^(?:(?:yes|yeah|yep|yup)(?:,? (?:switch|that one|go ahead))?|sure|correct|that['’]s right|ok|okay|confirm|do it|go ahead)(?:,? please)?$/u.test(
+        command,
+      );
+    const decline =
+      pending !== undefined &&
+      /^(?:nope|nah|no(?:,? (?:thanks|thank you))?|(?:no,? )?(?:not that one|cancel|never mind|stay here|don[’']t (?:switch|move)))(?:,? please)?$/u.test(
+        command,
+      );
+    const { decision, details } =
+      accept || decline
+        ? {
+            decision: null,
+            details: {
+              decisionsEnabled: false,
+              decisionsStatus: "skipped" as const,
+              decisionsLatencyMs: null,
+              selectedAction: "switch_thread",
+              actionConfidence: null,
+              needsAgentProbability: null,
+              skipReason: "confirmation",
+            },
+          }
+        : yield* decisions.decide(threadId, request);
     const decisionsEndedAt = yield* Clock.currentTimeMillis;
-    const handoffToDecisionsMs = details.decisionsEnabled ? decisionsEndedAt - receivedAt : null;
+    const handoffToDecisionsMs =
+      details.decisionsLatencyMs === null ? null : decisionsEndedAt - receivedAt;
+    let response: string | null = null;
+    let directAction: "playback" | "thread" | undefined;
+    let pausedForWork = false;
+    if (decision?.kind === "pause" || decision?.kind === "resume") {
+      if (call.playbackInput === messageId) {
+        yield* setPlayback(call, decision.kind === "pause" ? "paused" : "resumed");
+        pausedForWork = decision.kind === "pause" && decision.needsAgent;
+      }
+      if (!decision.needsAgent) {
+        directAction = "playback";
+        response = "";
+      }
+    } else if (
+      call.destination === handoff.destination &&
+      (decline || accept || (decision?.kind === "switch_thread" && !decision.needsAgent))
+    ) {
+      const switched = decline
+        ? undefined
+        : yield* switchThread({
+            threadId,
+            callId: call.callId,
+            ...(accept ? { toThreadId: pending.thread.threadId } : { query: request }),
+          }).pipe(Effect.orElseSucceed(() => undefined));
+      if (switched?.status === "unsure") {
+        const [candidate] = switched.candidates ?? [];
+        if (candidate !== undefined && call.destination === handoff.destination) {
+          call.pendingSwitch = {
+            thread: candidate,
+            destination: handoff.destination,
+            expiresAt: decisionsEndedAt + 30_000,
+          };
+          response = `Did you mean ${candidate.title}?`;
+        }
+      } else if (switched?.thread !== undefined) {
+        response =
+          switched.status === "already-there"
+            ? `You're already on ${switched.thread.title}.`
+            : `You're now on ${switched.thread.title}.`;
+      } else if (decline) {
+        response = "Staying on this thread.";
+      }
+      if (response !== null) directAction = "thread";
+    }
     // Finish recording the move before a dropped call can pass this request to a new call.
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
-        const applied = decision && (yield* Effect.result(decision.apply));
+        const applied =
+          decision?.kind === "stage" ? yield* Effect.result(decision.apply) : undefined;
         const moved = applied?._tag === "Success";
         const stageEndedAt = yield* Clock.currentTimeMillis;
         telemetry.route(
           handoff.telemetryId,
-          details.decisionsEnabled ? decisionsEndedAt - decisionsStartedAt : undefined,
-          decision ? stageEndedAt - decisionsEndedAt : undefined,
+          details.decisionsLatencyMs === null ? undefined : decisionsEndedAt - decisionsStartedAt,
+          decision?.kind === "stage" ? stageEndedAt - decisionsEndedAt : undefined,
         );
         const skipReason =
           applied?._tag === "Failure"
@@ -978,12 +1153,16 @@ const make = Effect.gen(function* () {
               : "stage_error"
             : details.skipReason;
         const confirmation =
-          moved && decision && !decision.needsAgent ? decision.confirmation : null;
+          moved && decision?.kind === "stage" && !decision.needsAgent
+            ? decision.confirmation
+            : response;
         handoff.routing = {
           details: { ...details, skipReason },
           handoffToDecisionsMs,
           handoffToStageApplyMs: moved ? stageEndedAt - receivedAt : null,
           confirmation,
+          ...(directAction === undefined ? {} : { directAction }),
+          ...(pausedForWork ? { pausedForWork: true } : {}),
         };
         if (moved && applied.success !== undefined)
           yield* updateHandoff(call, {
@@ -1072,7 +1251,7 @@ const make = Effect.gen(function* () {
   ) {
     const { messageId } = handoff;
     const { projectId, threadId } = handoff.destination;
-    const routing = yield* moveStage(call, handoff);
+    const routing = yield* routeHandoff(call, handoff);
     const logRoute = Effect.fnUntraced(function* (turnId?: RunId) {
       if (turnId) routing.turnId = turnId;
       if (routing.logged) return;
@@ -1084,11 +1263,12 @@ const make = Effect.gen(function* () {
         turnId: turnId ?? null,
         ...details,
         route:
-          confirmation !== null
+          routing.directAction ??
+          (confirmation !== null
             ? "stage_only"
             : handoffToStageApplyMs === null
               ? "agent_only"
-              : "both",
+              : "both"),
         ...(handoffToDecisionsMs === null ? {} : { handoffToDecisionsMs }),
         handoffToStageApplyMs,
         handoffToAgentDispatchMs: turnId
@@ -1242,11 +1422,23 @@ const make = Effect.gen(function* () {
             const { threadId, transcript } = call.destination;
             const heard = { type: "transcript", threadId, callId: call.callId, role } as const;
             const row = done ? transcript.finish(role, text, at) : transcript.hear(role, text, at);
+            // Codex can send a completed Stop after handing over the user's next request.
+            const playback =
+              done &&
+              role === "user" &&
+              row !== null &&
+              (!transcript.hasPendingRequestTranscript(at) ||
+                liveVoicePlaybackCommand(text) !== "pause")
+                ? hearPlaybackInput(call, row.messageId, text)
+                : Effect.void;
             const said = done ? Effect.void : publish({ ...heard, text, done: false });
             if (row === null)
               // Nothing new, so clients drop the phrase they were showing.
-              return done ? publish({ ...heard, text: "", done: true }) : said;
-            return saveRow(threadId, call, row).pipe(
+              return playback.pipe(
+                Effect.andThen(done ? publish({ ...heard, text: "", done: true }) : said),
+              );
+            return playback.pipe(
+              Effect.andThen(saveRow(threadId, call, row)),
               Effect.andThen(
                 publish({ ...heard, text: row.text, done: true, messageId: row.messageId }),
               ),
@@ -1293,7 +1485,9 @@ const make = Effect.gen(function* () {
                   done: true,
                   messageId: request.messageId,
                 }),
-                followHandoff(call, binding, request),
+                hearPlaybackInput(call, request.messageId, request.request).pipe(
+                  Effect.andThen(followHandoff(call, binding, request)),
+                ),
               ],
               { discard: true },
             );
@@ -1405,6 +1599,7 @@ const make = Effect.gen(function* () {
             yield* Effect.gen(function* () {
               if (call.destination !== destination)
                 return yield* voiceError(threadId, "The call has moved to another thread.");
+              const generation = call.narrationGeneration;
               const outcome = yield* restore(
                 appendToCall(
                   call,
@@ -1417,6 +1612,8 @@ const make = Effect.gen(function* () {
               );
               if (outcome === "refused")
                 return yield* voiceError(threadId, "The call did not take that message.");
+              if (outcome === "taken" && generation === call.narrationGeneration)
+                yield* setPlayback(call, "ready");
               call.heardTyped.add(attempt);
               destination.transcript.remember(messageId, text, yield* Clock.currentTimeMillis);
             }).pipe(Effect.ensuring(call.giving.release(1)));
@@ -1465,14 +1662,24 @@ const make = Effect.gen(function* () {
           if (!FINISHED_SUBAGENT_STATUSES.has(subagent.status) || call.handoffs.has(handoffId))
             return;
           const text = boundAppendText(describeCheckIn(subagent));
-          const { outcome, rest } = yield* call.giving.withPermits(1)(speak(call, binding, text));
+          const generation = call.narrationGeneration;
+          const { outcome, rest, delivered } = yield* call.giving.withPermits(1)(
+            Effect.gen(function* () {
+              const speech = yield* speak(call, binding, text, generation);
+              const delivered =
+                speech.outcome === "suppressed"
+                  ? yield* giveSilentResult(call, binding, text)
+                  : speech.outcome !== "refused";
+              return { ...speech, delivered };
+            }),
+          );
           yield* updateHandoff(call, {
             handoffId,
             kind: "checkin",
             text: outcome === "refused" ? rest : text,
             done: true,
             // Nobody asked for it, so one that may have been spoken is not worth hearing twice.
-            ...(outcome === "refused" ? {} : { deliveredByServer: true }),
+            ...(delivered ? { deliveredByServer: true } : {}),
           });
         }),
       ),
@@ -1560,7 +1767,13 @@ const make = Effect.gen(function* () {
           let outcome: AppendOutcome = "refused";
           if (answer !== undefined && speech !== undefined) {
             call.destination.transcript.willReadBack(answer.text, yield* Clock.currentTimeMillis);
-            outcome = (yield* speak(call, binding, speech)).outcome;
+            const spoken = yield* speak(call, binding, speech, call.narrationGeneration);
+            if (spoken.outcome === "suppressed") {
+              if (yield* giveSilentResult(call, binding, speech))
+                for (const { id } of turn) call.knownMessages.add(id);
+              return;
+            }
+            outcome = spoken.outcome;
           }
           if (outcome === "refused" && appendText !== undefined)
             outcome = yield* appendToCall(
@@ -1815,16 +2028,24 @@ const make = Effect.gen(function* () {
             typing: yield* Semaphore.make(1),
             refusedText: null,
             giving: yield* Semaphore.make(1),
+            narrationGeneration: 0,
+            playbackRevision: 0,
+            playbackInputs: new Set(),
+            narrationInterrupted: yield* Deferred.make<void>(),
             status: "starting",
           };
           const now = yield* Clock.currentTimeMillis;
           const waiting = owed.get(threadId);
           const unheard = (
             waiting === undefined || now - waiting.since > OWED_RESULT_MS ? [] : waiting.handoffs
-          ).map((handoff) =>
+          ).map((handoff) => {
             // The last call may have asked for it on another thread before it moved to this one.
-            handoff.destination.threadId === threadId ? { ...handoff, destination } : handoff,
-          );
+            return {
+              ...handoff,
+              destination:
+                handoff.destination.threadId === threadId ? destination : handoff.destination,
+            };
+          });
           for (const handoff of unheard)
             if (handoff.destination === destination)
               destination.transcript.remember(handoff.messageId, handoff.request, now, true);
@@ -2038,6 +2259,7 @@ const make = Effect.gen(function* () {
         transcript: next,
         handoffConfig: undefined,
       };
+      delete call.pendingSwitch;
       voices.delete(from.threadId);
       voices.set(threadId, voice);
       for (const [callId, moved] of movedTo)
@@ -2119,6 +2341,7 @@ const make = Effect.gen(function* () {
     const { binding, call } = yield* askingVoice(input);
     const found = yield* findThread(input, call.destination.threadId);
     if (found.type === "none") return { status: "not-found" };
+    if (found.type === "unsure") return { status: "unsure", candidates: [named(found.candidate)] };
     if (found.type === "ambiguous")
       return { status: "ambiguous", candidates: found.candidates.map(named) };
     const thread = named(found.thread);
@@ -2198,6 +2421,9 @@ const make = Effect.gen(function* () {
                   callId: call.callId,
                   status: call.status,
                   providerInstanceId: call.providerInstanceId,
+                  ...(call.playback === undefined
+                    ? {}
+                    : { playback: call.playback, playbackRevision: call.playbackRevision }),
                   handoffs: Array.from(call.handoffs.values()),
                 },
               ],

@@ -1,3 +1,4 @@
+import { liveVoicePlaybackCommand } from "@t3tools/shared/liveVoiceText";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
 
 import { isNegation, readsBack, spokenWords, wordsOf } from "./liveVoiceReadback.ts";
@@ -307,6 +308,10 @@ export class LiveVoiceTranscript {
     this.answers = [...this.answers.slice(1 - KEPT_ANSWERS), { text, at, heard: false }];
   }
 
+  hasPendingRequestTranscript(at: number): boolean {
+    return this.untranscribed.some((request) => at - request.at <= LATE_TRANSCRIPT_MS);
+  }
+
   /** Finds what a handoff is about and marks it as taken. */
   request(input: string, at: number): LiveVoiceRequest {
     const last = this.lastRequest;
@@ -460,7 +465,12 @@ export class LiveVoiceTranscript {
     if (previous === undefined || previous.closed || previous.handedOff) return null;
     if (startedAt - previous.endedAt > CARRY_ON_MS) return null;
     // What the user says becomes a prompt, so two of their requests must not run into one.
-    if (role === "user") return ACKNOWLEDGMENT.test(between) ? previous : null;
+    if (role === "user")
+      return !liveVoicePlaybackCommand(previous.text) &&
+        !liveVoicePlaybackCommand(text) &&
+        ACKNOWLEDGMENT.test(between)
+        ? previous
+        : null;
     return wordsOf(between).length <= INTERJECTION_WORDS &&
       (startsMidSentence(text) || (!endsSentence(previous.text) && ACKNOWLEDGMENT.test(between)))
       ? previous

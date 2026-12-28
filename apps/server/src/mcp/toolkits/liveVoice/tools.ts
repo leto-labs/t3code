@@ -29,7 +29,7 @@ const shared = {
 const SwitchThreadTool = Tool.make("t3_live_voice_switch_thread", {
   ...shared,
   description:
-    "Move the user's live voice call from this thread to another when they ask to switch, in any project. Give `threadId` or `query`. On `ambiguous`, nothing moved: ask which candidate, naming each briefly. Work started here stays here.",
+    "Move the live call to another thread in any project. Give `threadId` or `query`. On `unsure`, confirm the one candidate. On `ambiguous`, ask which candidate. Work stays on its original thread.",
   parameters: Schema.Struct({
     threadId: Schema.optional(ThreadId),
     query: LiveVoiceSwitchThreadInput.fields.query.pipe(

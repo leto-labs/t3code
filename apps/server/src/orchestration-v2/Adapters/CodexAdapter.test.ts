@@ -2949,6 +2949,62 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("interrupts a turnless shadow turn while its Realtime stream stays open", () =>
+    Effect.gen(function* () {
+      const interrupt = yield* Deferred.make<unknown>();
+      const acknowledge = yield* Deferred.make<void>();
+      const { adapter, controller } = yield* openCodexHarness({
+        ensureThread: false,
+        client: {
+          onRequest: (method, params, _controller, fallback) => {
+            if (method === "turn/interrupt")
+              return Deferred.succeed(interrupt, params).pipe(
+                Effect.andThen(Deferred.await(acknowledge)),
+                Effect.as({}),
+              );
+            return method.startsWith("thread/realtime/") ? Effect.succeed({}) : fallback();
+          },
+        },
+      });
+      const open = {
+        threadId: ThreadId.make("live-voice-shadow"),
+        providerSessionId: ProviderSessionId.make("live-voice-shadow"),
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+      };
+      const session = yield* adapter.openSession({ ...open, turnless: true });
+      const thread = yield* session.ensureThread(open);
+      const threadId = thread.nativeThreadRef!.nativeId!;
+      const realtime = session.realtime!;
+      const heard = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterRealtimeEvent>();
+      const subscribed = yield* realtime.subscribe;
+      yield* subscribed.pipe(
+        Stream.runForEach((event) => Queue.offer(heard, event)),
+        Effect.forkScoped,
+      );
+      yield* realtime.start({ providerThreadId: threadId, offerSdp: "v=0\r\n" });
+      yield* controller.emitTurnStarted({ threadId, turnId: "shadow-turn" });
+      assert.deepEqual(yield* Deferred.await(interrupt), { threadId, turnId: "shadow-turn" });
+      yield* controller.emitNotification("thread/realtime/transcript/done", {
+        threadId,
+        role: "user",
+        text: "Still here",
+      });
+      assert.deepEqual(yield* Queue.take(heard), {
+        type: "transcript",
+        threadId,
+        role: "user",
+        text: "Still here",
+        done: true,
+      });
+      yield* Deferred.succeed(acknowledge, undefined);
+      assert.isFalse(controller.requests().some(({ method }) => method === "thread/realtime/stop"));
+      const start = controller.requests().find(({ method }) => method === "thread/start");
+      assert.deepInclude(start?.params, { sandbox: "read-only", approvalPolicy: "never" });
+      assert.include(JSON.stringify(start?.params), '"web_search":"disabled"');
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([
     { lane: "speech", method: "thread/realtime/appendSpeech" },
     { lane: "text", method: "thread/realtime/appendText" },

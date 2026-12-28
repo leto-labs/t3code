@@ -25,6 +25,8 @@ export interface LiveVoicePeer<Stream> {
   }) => Promise<void>;
   /** Queued until the provider's data channel opens. */
   readonly sendRealtimeEvent: (message: string) => void;
+  readonly setPlaybackDuck: (ducked: boolean) => void;
+  readonly setPlaybackPaused: (paused: boolean) => void;
   readonly hold: () => void;
   readonly resume: () => void;
   readonly close: () => void;
@@ -144,6 +146,14 @@ export class LiveVoiceCall<Stream> {
 
   sendRealtimeEvent(message: string): void {
     this.peer?.sendRealtimeEvent(message);
+  }
+
+  setPlaybackDuck(ducked: boolean): void {
+    this.peer?.setPlaybackDuck(ducked);
+  }
+
+  setPlaybackPaused(paused: boolean): void {
+    this.peer?.setPlaybackPaused(paused);
   }
 
   /**
