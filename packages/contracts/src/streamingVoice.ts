@@ -1,0 +1,90 @@
+import * as Schema from "effect/Schema";
+
+import { NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { LiveVoiceAttemptInput, LiveVoiceHandoffConfig, LiveVoiceStartInput } from "./liveVoice.ts";
+
+/** @public */
+export const STREAMING_VOICE_PATH = "/ws/live-voice";
+/** @public */
+export const STREAMING_VOICE_MIC_SAMPLE_RATE = 16_000;
+/** @public */
+export const STREAMING_VOICE_REPLY_SAMPLE_RATE = 24_000;
+export const STREAMING_VOICE_MAX_MIC_CHUNK_BYTES = STREAMING_VOICE_MIC_SAMPLE_RATE * 2;
+
+/** After ready, the client can send mono little-endian PCM16 as binary frames of up to one second. */
+export const StreamingVoiceMicChunk = Schema.Uint8Array.check(
+  Schema.makeFilter(
+    ({ byteLength }) =>
+      byteLength > 0 && byteLength <= STREAMING_VOICE_MAX_MIC_CHUNK_BYTES && byteLength % 2 === 0,
+    { expected: "a nonempty chunk of complete PCM16 samples up to one second" },
+  ),
+);
+
+const Reply = { replyId: TrimmedNonEmptyString };
+
+/** @public */
+export const StreamingVoiceCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("start"),
+    ...LiveVoiceAttemptInput.fields,
+    runConfig: LiveVoiceHandoffConfig,
+    /** Continues a dropped call on its latest thread, without replacing any other client's call. */
+    rejoinOf: LiveVoiceStartInput.fields.rejoinOf,
+  }),
+  /**
+   * Names the reply being heard. The server cancels it and all later replies already started
+   * when it handles this command, and stops any presentation. It sends every resulting
+   * `reply-interrupted` before any new `reply-started`. The client plays nothing until
+   * it receives `reply-interrupted` for the named reply.
+   */
+  Schema.Struct({
+    type: Schema.Literal("interrupt"),
+    ...Reply,
+    /** Milliseconds of this reply actually played before the interruption. */
+    playedMs: NonNegativeInt,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("playback-finished"),
+    ...Reply,
+  }),
+  Schema.Struct({ type: Schema.Literal("stop") }),
+]);
+export type StreamingVoiceCommand = typeof StreamingVoiceCommand.Type;
+
+/**
+ * Clients ignore event types they don't recognize. A socket ending without `closed` is a dropped call.
+ *
+ * @public
+ */
+export const StreamingVoiceEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("ready"), callId: TrimmedNonEmptyString }),
+  /**
+   * The same call continues on this thread. Also sent right after `ready` if a rejoined
+   * call is on a different thread from the one named by `start`.
+   */
+  Schema.Struct({ type: Schema.Literal("switched"), threadId: ThreadId }),
+  /** Replaces any previous partial text for the current utterance. */
+  Schema.Struct({ type: Schema.Literal("transcript-partial"), text: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("transcript-final"), text: Schema.String }),
+  /**
+   * Marks the following binary frames as this reply's 24 kHz mono little-endian PCM16.
+   * No frame for an earlier reply may follow a new marker, even after an interruption.
+   * Each independently played segment, including a presentation cue, gets a fresh reply id.
+   * The server ends every started reply with reply-audio-finished or reply-interrupted, even after an error.
+   */
+  Schema.Struct({ type: Schema.Literal("reply-started"), ...Reply }),
+  Schema.Struct({ type: Schema.Literal("reply-text"), ...Reply, delta: Schema.String }),
+  /** Sent after the last frame. A client reports playback-finished once all of it has played. */
+  Schema.Struct({ type: Schema.Literal("reply-audio-finished"), ...Reply }),
+  /**
+   * Sent for each reply canceled by `interrupt`, even if all its audio was sent, and for replies
+   * cut short by an error. The client discards buffered and arriving audio for those replies
+   * and never sends `playback-finished` for them.
+   */
+  Schema.Struct({ type: Schema.Literal("reply-interrupted"), ...Reply }),
+  /** This turn failed. The call continues. */
+  Schema.Struct({ type: Schema.Literal("error"), message: Schema.String }),
+  /** The call ended. Includes an error if the call itself failed. */
+  Schema.Struct({ type: Schema.Literal("closed"), error: Schema.optionalKey(Schema.String) }),
+]);
+export type StreamingVoiceEvent = typeof StreamingVoiceEvent.Type;

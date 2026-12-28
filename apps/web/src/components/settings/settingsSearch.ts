@@ -727,6 +727,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("live voice call codex realtime speech microphone")],
   },
   {
+    id: "live-voice-engine",
+    title: msg("Call engine"),
+    to: "/settings/voice",
+    scope: "environment",
+    searchTerms: [msg("live voice streaming experimental codex")],
+  },
+  {
     id: "live-voice-account-voice",
     title: msg("Account voice"),
     to: "/settings/voice",

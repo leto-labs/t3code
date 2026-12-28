@@ -9,7 +9,7 @@ import {
   type LiveVoiceAccountVoice,
 } from "@t3tools/contracts/liveVoice";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
-import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
+import { LiveVoiceEngine, type ServerSettingsPatch } from "@t3tools/contracts/settings";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   liveVoiceAccountAudit,
@@ -21,7 +21,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
-import { AppTextInput } from "../../components/ui/AppText";
+import { AppText, AppTextInput } from "../../components/ui/AppText";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -195,6 +195,10 @@ function EnvironmentLiveVoiceSettings(props: {
   const automatic = pool ? gt`Automatic (${{ pool: pool.displayName }})` : gt`Automatic`;
   const codexDefault = gt`Codex default`;
   const customLabel = gt({ context: "option to type a model name" })`Custom`;
+  const engineLabels = {
+    codex_live: gt`Codex Live`,
+    streaming: gt`Streaming (experimental)`,
+  };
 
   return (
     <SettingsSection
@@ -214,6 +218,27 @@ function EnvironmentLiveVoiceSettings(props: {
       />
       {settings.liveVoiceEnabled ? (
         <>
+          <SettingsSelectRow
+            borderTop
+            label={gt`Call engine`}
+            value={engineLabels[settings.liveVoiceEngine]}
+            actions={
+              enabled("liveVoiceEngine")
+                ? LiveVoiceEngine.literals.map((value) => ({
+                    id: value,
+                    title: engineLabels[value],
+                    state: value === settings.liveVoiceEngine ? "on" : "off",
+                  }))
+                : []
+            }
+            onSelect={(id) => {
+              const liveVoiceEngine = LiveVoiceEngine.literals.find((value) => value === id);
+              if (liveVoiceEngine !== undefined) write({ liveVoiceEngine });
+            }}
+          />
+          <AppText textRole="footnote" className="px-4 pb-3 text-foreground-muted">
+            {gt`Streaming is in development. Calls use Codex Live for now.`}
+          </AppText>
           <SettingsSelectRow
             borderTop
             label={gt({ context: "a provider sign-in" })`Account`}

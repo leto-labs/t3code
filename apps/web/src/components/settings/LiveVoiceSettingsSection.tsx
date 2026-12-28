@@ -17,6 +17,7 @@ import {
   type LiveVoiceAccountVoice,
 } from "@t3tools/contracts/liveVoice";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { LiveVoiceEngine } from "@t3tools/contracts/settings";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
@@ -45,6 +46,46 @@ const AUTOMATIC = "automatic";
 const CODEX_DEFAULT = "codex-default";
 const CUSTOM = "custom";
 const NO_ACCOUNTS: ReadonlyArray<LiveVoiceAccountVoice> = [];
+
+function EngineRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const engine = useScopedSettings((settings) => settings.liveVoiceEngine);
+  const mixed = useScopedSettingsMixed(["liveVoiceEngine"]);
+  const updateSettings = useUpdateScopedSettings();
+  const labels = {
+    codex_live: gt`Codex Live`,
+    streaming: gt`Streaming (experimental)`,
+  };
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["liveVoiceEngine"]}
+      mixed={mixed}
+      {...setting("live-voice-engine")}
+      description={gt`Streaming is in development. Calls use Codex Live for now.`}
+      control={
+        <Select<LiveVoiceEngine>
+          value={mixed ? null : engine}
+          onValueChange={(liveVoiceEngine) => {
+            if (liveVoiceEngine !== null) updateSettings({ liveVoiceEngine });
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt`Call engine`}>
+            <SelectValue>{mixed ? gt`Mixed` : labels[engine]}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {LiveVoiceEngine.literals.map((value) => (
+              <SelectItem key={value} value={value}>
+                {labels[value]}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
 
 /** Nothing in a call can change the voice, so this shows where it comes from. */
 function AccountVoiceRow() {
@@ -384,6 +425,7 @@ export function LiveVoiceSettingsSection() {
       />
       {enabled ? (
         <>
+          <EngineRow />
           <AccountRow />
           <AccountVoiceRow />
           <RequestedModelRow />

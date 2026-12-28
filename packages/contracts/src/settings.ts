@@ -1637,6 +1637,9 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+export const LiveVoiceEngine = Schema.Literals(["codex_live", "streaming"]);
+export type LiveVoiceEngine = typeof LiveVoiceEngine.Type;
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1724,6 +1727,9 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
   ),
   liveVoiceEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  liveVoiceEngine: LiveVoiceEngine.pipe(
+    Schema.withDecodingDefault(Effect.succeed("codex_live" as const)),
+  ),
   /** The Codex account or pool calls use. Null picks one, a Codex Auto pool first. */
   liveVoiceProviderInstanceId: Schema.NullOr(ProviderInstanceId).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -2540,6 +2546,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   liveVoiceEnabled: Schema.optionalKey(Schema.Boolean),
+  liveVoiceEngine: Schema.optionalKey(LiveVoiceEngine),
   liveVoiceProviderInstanceId: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
   liveVoiceModel: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   liveVoiceDecisionsEnabled: Schema.optionalKey(Schema.Boolean),

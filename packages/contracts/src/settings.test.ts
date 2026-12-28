@@ -39,6 +39,16 @@ const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
+it("keeps Codex Live for existing settings and persists an explicit streaming choice", () => {
+  const saved = decodeServerSettings({ liveVoiceEnabled: true });
+  expect(saved.liveVoiceEngine).toBe("codex_live");
+  expect(decodeServerSettingsPatch({ liveVoiceEnabled: true })).toEqual({ liveVoiceEnabled: true });
+
+  const patch = decodeServerSettingsPatch({ liveVoiceEngine: "streaming" });
+  const updated = { ...encodeServerSettings(saved), ...encodeServerSettingsPatch(patch) };
+  expect(decodeServerSettings(updated).liveVoiceEngine).toBe("streaming");
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();

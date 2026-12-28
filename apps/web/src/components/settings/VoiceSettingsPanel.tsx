@@ -1580,6 +1580,7 @@ export function VoiceSettingsPanel() {
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
         ...(settingsScope?.target?.settings.liveVoiceEnabled === false
           ? {
+              "live-voice-engine": "live-voice-enabled",
               "live-voice-account-voice": "live-voice-enabled",
               "live-voice-account": "live-voice-enabled",
               "live-voice-model": "live-voice-enabled",
