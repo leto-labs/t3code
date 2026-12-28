@@ -257,7 +257,7 @@ or being ended. Speech MUST be saved in the thread the call is on when it is sai
 - **WHEN** the user is on a call on a core thread and says "Switch to the Markets RS thread"
 - **THEN** the same call goes on with the Markets RS thread, without a gap in its audio
 - **AND** the client shows that thread and its Stage
-- **AND** the next request runs there with that thread's own settings, until its composer picks others
+- **AND** the next request uses the settings of the Markets RS composer if it is open, or the thread's own settings otherwise
 
 #### Scenario: the client was suspended while the call moved
 
@@ -365,6 +365,18 @@ deleted by the time the call would move. Moving a call to one thread twice at on
 - **WHEN** two requests move a call to the same thread at once
 - **THEN** it moves once and gets one snapshot
 
+### Requirement: run settings after a move
+
+When the client learns of a move, it MUST send the run settings shown by the destination's open
+composer. A composer kept mounted under Settings counts as open. When no composer is open there,
+the destination thread's own settings MUST apply. Composer settings MUST apply only to the thread
+where they were picked.
+
+#### Scenario: a call moves where the composer still shows a call that ended
+
+- **WHEN** a call moves onto a thread with an open composer whose previous call ended on the server
+- **THEN** the client sends the settings already shown by the composer for the incoming call
+
 ### Requirement: context after a move
 
 When a call moves, the server MUST give it a compact snapshot of the new thread: its title and
@@ -453,20 +465,22 @@ error, T3 MUST start the call once more without it.
 ### Requirement: exclusive focus
 
 Several calls MAY stay connected, but at most one per environment has the microphone and
-speaker. Focusing or starting another call MUST hold the previous one. Only that and the
-user MAY hold a call. Environments MUST NOT affect each other.
+speaker. The call started or focused last MUST keep focus, even while it connects. Starting or
+focusing a call MUST hold the previous one. When the focused call fails, ends, or is put on hold,
+the next call to finish connecting MUST take focus. Environments MUST NOT affect each other.
 
 #### Scenario: a second call starts
 
-- **WHEN** the user starts a call while another one in the environment is live
-- **THEN** the first call is held and stays connected
+- **WHEN** the user starts a second call before the first one finishes connecting
+- **THEN** the second call keeps focus even if the first call connects first
+- **AND** the first call stays connected on hold
 
 ### Requirement: Hold and Resume
 
 Hold MUST keep the call connected while muting its local microphone and remote audio.
-Other audio on the device MUST keep playing. Resume MUST restore the microphone and the speaker
-immediately, also when the user had interrupted the call before the hold. The client MUST NOT record or replay
-audio heard on hold.
+The call MUST stay on hold until the user resumes it. Other audio on the device MUST keep playing.
+Resume MUST restore the microphone and the speaker immediately, also when the user had interrupted
+the call before the hold. The client MUST NOT record or replay audio heard on hold.
 
 #### Scenario: a held call answers
 

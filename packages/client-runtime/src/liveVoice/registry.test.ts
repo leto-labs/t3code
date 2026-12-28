@@ -721,6 +721,93 @@ describe("createLiveVoiceRegistry", () => {
     expect(view(environmentA, threadA)?.state).toBe("active");
   });
 
+  it.each(["connects", "fails", "ends", "is held"] as const)(
+    "chooses the microphone owner during overlapping starts when the last call %s",
+    async (outcome) => {
+      const { registry, platform, leg, view } = setup();
+      const firstOffer = Promise.withResolvers<void>();
+      const secondOffer = Promise.withResolvers<void>();
+      const firstAnswer = Promise.withResolvers<{ callId: string; answerSdp: string }>();
+      const secondAnswer = Promise.withResolvers<{ callId: string; answerSdp: string }>();
+      platform.start
+        .mockImplementationOnce(() => {
+          firstOffer.resolve();
+          return firstAnswer.promise;
+        })
+        .mockImplementationOnce(() => {
+          secondOffer.resolve();
+          return secondAnswer.promise;
+        });
+      const first = request(environmentA, threadA);
+      const second = request(environmentA, threadB);
+      const startingFirst = registry.start(first);
+      await firstOffer.promise;
+      const startingSecond = registry.start(second);
+      await secondOffer.promise;
+
+      const firstMic = leg(environmentA, threadA).media.tracks[0]!;
+      const secondMic = leg(environmentA, threadB).media.tracks[0]!;
+      if (outcome === "connects") {
+        firstAnswer.resolve({ callId: "call-1", answerSdp: "answer-1" });
+        await startingFirst;
+        expect(view(environmentA, threadA)?.state).toBe("held");
+        expect([firstMic.enabled, secondMic.enabled]).toEqual([false, true]);
+        secondAnswer.resolve({ callId: "call-2", answerSdp: "answer-2" });
+        await startingSecond;
+        expect(view(environmentA, threadB)?.state).toBe("active");
+        expect([firstMic.enabled, secondMic.enabled]).toEqual([false, true]);
+        return;
+      }
+
+      const finishStop = Promise.withResolvers<undefined>();
+      const failed =
+        outcome === "fails" ? expect(startingSecond).rejects.toThrow("Start failed") : undefined;
+      if (outcome === "fails") {
+        const stopping = Promise.withResolvers<void>();
+        platform.stop.mockImplementationOnce(() => {
+          stopping.resolve();
+          return finishStop.promise;
+        });
+        secondAnswer.reject(new Error("Start failed"));
+        await stopping.promise;
+      } else {
+        secondAnswer.resolve({ callId: "call-2", answerSdp: "answer-2" });
+        await startingSecond;
+        if (outcome === "ends") await registry.stop(second);
+        else registry.setHeld(second, true);
+      }
+
+      firstAnswer.resolve({ callId: "call-1", answerSdp: "answer-1" });
+      await startingFirst;
+      finishStop.resolve(undefined);
+      await failed;
+      expect(view(environmentA, threadA)?.state).toBe("active");
+      expect(firstMic.enabled).toBe(true);
+    },
+  );
+
+  it.each([
+    { hold: "manual", outcome: "is held" },
+    { hold: "automatic", outcome: "ends" },
+  ])("keeps a $hold hold when the focused call $outcome", async ({ hold, outcome }) => {
+    const { registry, leg, view } = setup();
+    const first = request(environmentA, threadA);
+    const second = request(environmentA, threadB);
+    await registry.start(first);
+    if (hold === "manual") registry.setHeld(first, true);
+    await registry.start(second);
+    expect(view(environmentA, threadA)?.state).toBe("held");
+    expect(view(environmentA, threadB)?.state).toBe("active");
+
+    if (outcome === "ends") await registry.stop(second);
+    else registry.setHeld(second, true);
+
+    const { media, peer } = leg(environmentA, threadA);
+    expect(view(environmentA, threadA)?.state).toBe("held");
+    expect(media.tracks[0]!.enabled).toBe(false);
+    expect(peer.resume).not.toHaveBeenCalled();
+  });
+
   it("creates a draft's thread before preparing the call", async () => {
     const { registry, order } = setup();
     await registry.start({
@@ -937,6 +1024,33 @@ describe("createLiveVoiceRegistry", () => {
       await ending;
       expect(platform.stop).toHaveBeenCalledOnce();
       expect(registry.getSnapshot().size).toBe(0);
+    },
+  );
+
+  it.each(["open", "closed"] as const)(
+    "uses the destination's settings on a move with its composer %s",
+    async (composer) => {
+      const { registry, platform, emit } = setup();
+      const source = request(environmentA, threadA);
+      const destination = request(environmentA, threadB);
+      const tighter = config("codex", "approval-required");
+      await registry.start(destination);
+      await registry.start({ ...source, handoffConfig: config("codex", "full-access") });
+      const on = (threadId: ThreadId, callId: string) =>
+        ({ threadId, callId, status: "active", handoffs: [] }) as const;
+      emit(environmentA, {
+        type: "snapshot",
+        calls: [on(threadA, "call-2"), on(threadB, "call-1")],
+      });
+      const closeComposer = registry.configure(destination, tighter);
+      platform.configure.mockClear();
+      if (composer === "closed") closeComposer();
+
+      emit(environmentA, { type: "snapshot", calls: [on(threadB, "call-2")] });
+
+      expect(platform.configure.mock.calls).toEqual(
+        composer === "open" ? [[destination, tighter]] : [],
+      );
     },
   );
 

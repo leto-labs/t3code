@@ -99,7 +99,7 @@ export function useLiveVoiceHandoffConfig(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Sends composer run settings to the server for the next handoff.
   useEffect(() => {
     if (environmentId === undefined || threadId === undefined) return;
-    liveVoiceCalls.configure(
+    return liveVoiceCalls.configure(
       { environmentId, threadId },
       JSON.parse(configKey) as LiveVoiceHandoffConfig,
     );

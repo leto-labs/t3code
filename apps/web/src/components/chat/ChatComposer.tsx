@@ -5131,7 +5131,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     runtimeMode,
     interactionMode: DEFAULT_INTERACTION_MODE,
   };
-  useLiveVoiceHandoffConfig(liveVoiceTarget, liveVoiceHandoffConfig);
+  useLiveVoiceHandoffConfig(
+    liveVoiceThreadId === null ? null : { environmentId, threadId: liveVoiceThreadId },
+    liveVoiceHandoffConfig,
+  );
   const liveVoiceAvailability = liveVoiceAccountAvailability(
     providerStatuses,
     settings,

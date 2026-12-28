@@ -36,6 +36,11 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
+import type {
+  LiveVoiceConfigureInput,
+  LiveVoiceEvent,
+  LiveVoiceStartInput,
+} from "@t3tools/contracts/liveVoice";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -1483,6 +1488,99 @@ it("says when the thread a call has moved to is on screen, once", async () => {
   await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await expect.element(screen.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
   await vi.waitFor(() => expect(shown).toHaveBeenCalledExactlyOnceWith(call.target));
+});
+
+it("sends the open composer's tighter permissions to a call that replaces its own", async () => {
+  const source = threadWithHistory("thread-voice-move-source", 1);
+  const destination = threadWithHistory("thread-voice-move-destination", 1);
+  const from = scopeThreadRef(ENVIRONMENT_ID, source.id);
+  const to = scopeThreadRef(ENVIRONMENT_ID, destination.id);
+  using _environment = installFakeEnvironment([source, destination]);
+  const feed = Promise.withResolvers<Queue.Enqueue<LiveVoiceEvent>>();
+  using _feed = answerRpc(WS_METHODS.liveVoiceSubscribe, () =>
+    Stream.callback<LiveVoiceEvent>((queue) => Effect.sync(() => feed.resolve(queue))),
+  );
+  using _prepare = answerRpc(WS_METHODS.liveVoicePrepare, () => Effect.succeed({ prepared: true }));
+  using _start = answerRpc(WS_METHODS.liveVoiceStart, ({ threadId }: LiveVoiceStartInput) =>
+    Effect.succeed({ callId: threadId, answerSdp: "answer" }),
+  );
+  using _stop = answerRpc(WS_METHODS.liveVoiceStop, () => Effect.succeed({ stopped: true }));
+  const configure = vi.fn((_input: LiveVoiceConfigureInput) =>
+    Effect.succeed({ configured: true }),
+  );
+  using _configure = answerRpc(WS_METHODS.liveVoiceConfigure, configure);
+  const context = new AudioContext();
+  await using _audio = { [Symbol.asyncDispose]: () => context.close() };
+  using _microphone = vi
+    .spyOn(navigator.mediaDevices, "getUserMedia")
+    .mockImplementation(async () => context.createMediaStreamDestination().stream);
+  using _ice = vi
+    .spyOn(RTCPeerConnection.prototype, "iceGatheringState", "get")
+    .mockReturnValue("complete");
+  using _offer = vi
+    .spyOn(RTCPeerConnection.prototype, "setLocalDescription")
+    .mockImplementation(async function (this: RTCPeerConnection) {
+      this.dispatchEvent(new Event("icegatheringstatechange"));
+    });
+  using _answer = vi.spyOn(RTCPeerConnection.prototype, "setRemoteDescription").mockResolvedValue();
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${destination.id}`);
+  await expect.element(screen.getByText(`Answer 0 for ${destination.id}.`)).toBeVisible();
+  await using _calls = {
+    [Symbol.asyncDispose]: async () => {
+      await liveVoiceCalls.stop(from);
+      await liveVoiceCalls.stop(to);
+    },
+  };
+  await act(async () => {
+    await liveVoiceCalls.start(to);
+    await liveVoiceCalls.start(from);
+  });
+  const on = (threadId: ThreadId, callId: string) =>
+    ({ threadId, callId, status: "active", handoffs: [] }) as const;
+  const events = await feed.promise;
+  Queue.offerUnsafe(events, {
+    type: "snapshot",
+    calls: [on(from.threadId, from.threadId), on(to.threadId, to.threadId)],
+  });
+  await vi.waitFor(() => expect(liveVoiceCalls.serverCall(to)?.callId).toBe(to.threadId));
+  await act(() => useComposerDraftStore.getState().setRuntimeMode(to, "approval-required"));
+  const tighter = expect.objectContaining({
+    threadId: to.threadId,
+    handoffConfig: expect.objectContaining({ runtimeMode: "approval-required" }),
+  });
+  await vi.waitFor(() => expect(configure).toHaveBeenLastCalledWith(tighter, ENVIRONMENT_ID));
+  configure.mockClear();
+
+  Queue.offerUnsafe(events, {
+    type: "snapshot",
+    calls: [on(to.threadId, from.threadId)],
+  });
+  await vi.waitFor(() => expect(liveVoiceCalls.serverCall(to)?.callId).toBe(from.threadId));
+  await vi.waitFor(() =>
+    expect(configure).toHaveBeenCalledExactlyOnceWith(tighter, ENVIRONMENT_ID),
+  );
+});
+
+it("sends tighter live call permissions from the composer under Settings", async () => {
+  const thread = threadWithHistory("thread-voice-under-settings", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  await call.show({});
+  using configure = vi.spyOn(liveVoiceCalls, "configure");
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(screen.getByRole("button", { name: "End call" })).toBeVisible();
+  await vi.waitFor(() => expect(configure).toHaveBeenCalled());
+
+  await act(() => screen.router.navigate({ to: "/settings/voice" }));
+  await expect.element(page.getByRole("switch", { name: "Enable live voice" })).toBeChecked();
+  configure.mockClear();
+  await act(() =>
+    useComposerDraftStore.getState().setRuntimeMode(call.target, "approval-required"),
+  );
+  expect(configure).toHaveBeenCalledWith(
+    call.target,
+    expect.objectContaining({ runtimeMode: "approval-required" }),
+  );
 });
 
 it("returns to the same Call button when the call ends", async () => {

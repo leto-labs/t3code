@@ -58,6 +58,10 @@ export class LiveVoiceCall<Stream> {
     this.dependencies = dependencies;
   }
 
+  get ended() {
+    return this.closed;
+  }
+
   get mediaStream(): Stream | undefined {
     return this.media?.stream;
   }

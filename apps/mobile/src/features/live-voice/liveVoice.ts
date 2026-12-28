@@ -470,14 +470,14 @@ export function useMobileLiveVoiceHandoffConfig(
   { modelSelection, runtimeMode, interactionMode }: LiveVoiceHandoffConfig,
 ) {
   const call = useSyncExternalStore(subscribe, () =>
-    current?.getTarget().environmentId === environmentId &&
-    current.getTarget().threadId === threadId
-      ? current
-      : null,
+    current?.getTarget().environmentId === environmentId ? current : null,
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends the composer's resolved run settings to the server for the next handoff
   useEffect(() => {
-    call?.configure({ environmentId, threadId }, { modelSelection, runtimeMode, interactionMode });
+    return call?.configure(
+      { environmentId, threadId },
+      { modelSelection, runtimeMode, interactionMode },
+    );
   }, [call, environmentId, threadId, modelSelection, runtimeMode, interactionMode]);
 }
 

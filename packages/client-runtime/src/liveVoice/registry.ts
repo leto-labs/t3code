@@ -478,6 +478,9 @@ export function createLiveVoiceRegistry<Stream>(
   dropped = new Map<string, string>(),
 ) {
   const entries = new Map<string, Entry<Stream>>();
+  /** The call given each environment's microphone last, even while connecting. */
+  const focused = new Map<EnvironmentId, Entry<Stream>>();
+  const composers = new Map<string, LiveVoiceHandoffConfig>();
   const followers = new Map<EnvironmentId, () => void>();
   const serverStates = new Map<EnvironmentId, LiveVoiceServerState>();
   const linkDown = new Set<EnvironmentId>();
@@ -558,6 +561,7 @@ export function createLiveVoiceRegistry<Stream>(
 
   /** Ends what is left of a call that is no longer one of the entries. */
   const discard = (entry: Entry<Stream>) => {
+    unfocus(entry);
     syncMeter(entry);
     clearTimeout(entry.speechTimer);
     entry.telemetry?.close();
@@ -606,11 +610,18 @@ export function createLiveVoiceRegistry<Stream>(
 
   /** Gives this call the environment's microphone and speaker; never two at once. */
   const focus = (entry: Entry<Stream>) => {
+    if (entry.state === "stopping") return;
+    focused.set(entry.environmentId, entry);
     for (const other of entries.values()) {
       if (other !== entry && other.environmentId === entry.environmentId) hold(other);
     }
     release(entry);
     publish();
+  };
+
+  /** Whichever call connects next can have the microphone. */
+  const unfocus = (entry: Entry<Stream>) => {
+    if (focused.get(entry.environmentId) === entry) focused.delete(entry.environmentId);
   };
 
   const deliverHandoffs = (entry: Entry<Stream>, call: LiveVoiceServerCall) => {
@@ -881,8 +892,7 @@ export function createLiveVoiceRegistry<Stream>(
       if (entries.has(key)) return false;
       entry.threadId = to;
       entry.key = key;
-      // The settings were the other thread's. This one's composer sends its own once it shows.
-      entry.handoffConfig = undefined;
+      entry.handoffConfig = composers.get(key);
       entry.sentConfig = null;
       entry.configuring = null;
       entries.set(key, entry);
@@ -895,6 +905,7 @@ export function createLiveVoiceRegistry<Stream>(
       entry.telemetry?.switched(to);
       const show = entry.state !== "held" && entry.state !== "stopping";
       for (const listener of moveListeners) listener({ environmentId, threadId: to, show });
+      sendConfig(entry);
     }
   };
 
@@ -974,6 +985,7 @@ export function createLiveVoiceRegistry<Stream>(
     if (entry === undefined) return;
     // Someone who ends a call while it reconnects does not want it back.
     dropped.delete(entry.key);
+    unfocus(entry);
     entry.state = "stopping";
     syncMeter(entry);
     publish();
@@ -1116,11 +1128,8 @@ export function createLiveVoiceRegistry<Stream>(
     }
     if (entries.get(entry.key) !== entry) return;
     dropped.delete(key);
-    // Another call may have taken focus while this one connected.
-    const foreground = !Array.from(entries.values()).some(
-      (other) =>
-        other !== entry && other.environmentId === entry.environmentId && other.state === "active",
-    );
+    const owner = focused.get(entry.environmentId);
+    const foreground = owner === undefined || owner === entry || owner.call.ended;
     entry.state = "active";
     if (foreground) focus(entry);
     else {
@@ -1142,16 +1151,25 @@ export function createLiveVoiceRegistry<Stream>(
       const entry = entryFor(target);
       if (entry === undefined || entry.state === "starting" || entry.state === "stopping") return;
       if (!held) return focus(entry);
+      unfocus(entry);
       hold(entry);
       publish();
     },
-    /** Settings the next handoff snapshots; a running handoff keeps its own. */
-    configure: (target: LiveVoiceTarget, config: LiveVoiceHandoffConfig): void => {
+    /**
+     * Settings the next handoff snapshots; a running handoff keeps its own. The composer that shows
+     * them calls what this returns once it no longer does.
+     */
+    configure: (target: LiveVoiceTarget, config: LiveVoiceHandoffConfig): (() => void) => {
       const key = liveVoiceKey(target.environmentId, target.threadId);
+      composers.set(key, config);
       const entry = entries.get(key);
-      if (entry === undefined) return;
-      entry.handoffConfig = config;
-      sendConfig(entry);
+      if (entry !== undefined) {
+        entry.handoffConfig = config;
+        sendConfig(entry);
+      }
+      return () => {
+        if (composers.get(key) === config) composers.delete(key);
+      };
     },
     /** Types a message into a call that is live, which answers it aloud. */
     sendText: async (target: LiveVoiceTarget, text: string): Promise<void> => {
