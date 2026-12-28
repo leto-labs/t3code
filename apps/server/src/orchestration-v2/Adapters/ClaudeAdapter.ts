@@ -3510,6 +3510,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__t3_chat_navigate",
   "mcp__t3-code__t3_live_voice_switch_thread",
   "mcp__t3-code__t3_live_voice_refresh_context",
+  "mcp__t3-code__t3_live_voice_present",
   "mcp__t3-code__send_to_user",
   "mcp__t3-code__t3_submit_output",
 ];

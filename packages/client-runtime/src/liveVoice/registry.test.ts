@@ -957,6 +957,75 @@ describe("createLiveVoiceRegistry", () => {
     await registry.stop(request(environmentA, threadB));
   });
 
+  it("tells the server of a hold and an interruption, also after the connection was down", async () => {
+    const { registry, platform, emit, setLink } = setup();
+    const reportTiming = vi.fn();
+    Object.assign(platform, { reportTiming });
+    const target = request(environmentA, threadA);
+    await registry.start(target);
+    const told = () =>
+      reportTiming.mock.calls.flatMap(([, { listening }]) => (listening ? [listening] : []));
+    const says = (role: "user" | "assistant", text: string): LiveVoiceEvent => ({
+      type: "transcript",
+      threadId: threadA,
+      callId: "call-1",
+      role,
+      text,
+      done: false,
+    });
+    const started: LiveVoiceEvent = {
+      type: "snapshot",
+      calls: [{ threadId: threadA, callId: "call-1", status: "active", handoffs: [] }],
+    };
+    emit(environmentA, started, says("assistant", "The gateway takes"));
+    emit(environmentA, started, says("assistant", "The gateway takes"), says("user", "Wait, why?"));
+    expect(told()).toEqual(["interrupted"]);
+    registry.setHeld(target, true);
+    setLink(environmentA, false);
+    registry.setHeld(target, false);
+    setLink(environmentA, true);
+    expect(told()).toEqual(["interrupted", "held", "live", "live"]);
+    await registry.stop(target);
+  });
+
+  it("reports how long a step of a presentation took to be painted, once", async () => {
+    const { registry, platform, emit } = setup();
+    const reportTiming = vi.fn();
+    Object.assign(platform, { reportTiming });
+    using _date = vi.spyOn(Date, "now").mockReturnValue(5_000);
+    using _now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    const target = request(environmentA, threadA);
+    await registry.start(target);
+    const cueId = "d1f01300-a297-461a-928e-048dd1d33514";
+    const cue = { cueId, startedAtMs: 4_800, stageThreadId: threadA, stageRevision: 3 };
+    const status = {
+      type: "status",
+      threadId: threadA,
+      callId: "call-1",
+      status: "active",
+    } as const;
+    const started: LiveVoiceEvent = {
+      type: "snapshot",
+      calls: [{ threadId: threadA, callId: "call-1", status: "active", handoffs: [] }],
+    };
+    emit(environmentA, started);
+    // The Stage can be on screen before the call's own event says which step made it.
+    registry.reportStagePaint(target, 3);
+    const { calls } = [started, { ...status, cue }].reduce(
+      reduceLiveVoiceEvent,
+      EMPTY_LIVE_VOICE_SERVER_STATE,
+    );
+    expect(calls.get(threadA)).toMatchObject({ status: "active", cue });
+    emit(environmentA, started, { ...status, cue });
+    registry.reportStagePaint(target, 3);
+    expect(reportTiming).toHaveBeenCalledExactlyOnceWith(environmentA, {
+      attemptId: "attempt-1",
+      cueId,
+      cueStepToPaintMs: 200,
+    });
+    await registry.stop(target);
+  });
+
   it("reports how long the app took to show the thread a request moved the call to", async () => {
     const { registry, platform, emit } = setup();
     const reportTiming = vi.fn();

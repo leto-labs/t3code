@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
+  LiveVoiceCueTiming,
   LiveVoiceHandoffTiming,
   LiveVoiceReportTimingInput,
 } from "@t3tools/contracts/liveVoice";
@@ -43,6 +44,8 @@ export class LiveVoiceClientTelemetry {
     | { readonly to: ThreadId; readonly at: number; shownAt?: number; handoffId?: string }
     | undefined;
   private readonly mediaEvents = new Map<string, number>();
+  /** The step of a presentation whose visual has not been seen painted yet. */
+  private cue: (LiveVoiceCueTiming & { readonly noticedAt: number }) | undefined;
   private bargeIns = 0;
   private mediaReportedAt: number | undefined;
   private speechStoppedAt: number | undefined;
@@ -167,6 +170,30 @@ export class LiveVoiceClientTelemetry {
     for (const [handoffId, handoff] of this.handoffs) {
       if (handoff.stagePaints.has(paint)) this.reportStagePaint(handoffId, handoff);
     }
+    this.reportCuePaint();
+  }
+
+  /** A presentation changed the Stage, which can have been painted before this is known. */
+  cueShown(cue: LiveVoiceCueTiming): void {
+    this.cue = { ...cue, noticedAt: this.now() };
+    this.reportCuePaint();
+  }
+
+  private reportCuePaint(): void {
+    const { cue } = this;
+    const paintedAt = cue && this.paints.get(paintKey(cue.stageThreadId, cue.stageRevision));
+    if (cue === undefined || paintedAt === undefined) return;
+    this.cue = undefined;
+    const sinceStart =
+      this.serverNow === undefined
+        ? paintedAt - cue.noticedAt
+        : this.serverNow() - cue.startedAtMs - (this.now() - paintedAt);
+    this.report({ cueId: cue.cueId, cueStepToPaintMs: Math.max(0, Math.round(sinceStart)) });
+  }
+
+  /** Tells the server what it cannot hear of the user. */
+  listening(state: "live" | "held" | "interrupted"): void {
+    this.report({ listening: state });
   }
 
   /** The call has moved, and the app begins to show its new thread. */
@@ -214,6 +241,7 @@ export class LiveVoiceClientTelemetry {
     this.stopPlaybackWatch?.();
     this.handoffs.clear();
     this.paints.clear();
+    this.cue = undefined;
   }
 
   private reportStagePaint(handoffId: string, handoff: HandoffTiming): void {

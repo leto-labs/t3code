@@ -28,7 +28,7 @@ const MESSAGE_MAX_BYTES = 6_000;
 export const STARTUP_READ_LIMIT = 200;
 
 export const VOICE_HANDOFF_CONTEXT =
-  "\n\n[Your final reply will be spoken aloud on a live voice call. Use 1–4 short, conversational sentences unless the user asks for detail. Summarize file references, line numbers and tables in plain language. Give delegated results in 1–2 sentences. Apply requested Stage updates before replying. In a walkthrough, show one coherent visual step per reply and explain exactly that one: the user hears only your final reply, so earlier highlights pass unexplained. Prefer `highlightNodes` on a diagram that is already open to drawing another.]";
+  "\n\n[Your final reply will be spoken aloud on a live voice call. Use 1–4 short, conversational sentences unless the user asks for detail. Summarize file references, line numbers and tables in plain language. Give delegated results in 1–2 sentences. Apply requested Stage updates before replying. For one visual beat, use t3_stage_show and explain exactly that in your reply. To explain several (diagrams, code, diffs, docs or layouts), use t3_live_voice_present: each visual then appears as it is spoken about, and your final reply is a short summary that is not read aloud. Prefer `highlightNodes` on a diagram that is already open to drawing another.]";
 
 /** A provider reads a command only at the start of its prompt, so nothing can go before one. */
 export const takesVoiceContext = (text: string): boolean => !text.trimStart().startsWith("/");
@@ -278,15 +278,13 @@ const SENTENCE_END = /[.!?…]["'”’)\]]*(?=\s)|[。！？]["'”’)\]]*/gu;
 /**
  * What a call says at once, after `lead`: at most one frame, since a longer text takes many seconds
  * to say. It ends with a sentence unless that loses more than half of what fits, else with a word.
+ * `rest` then says where to find what is left out.
  */
-export const boundSpeech = (text: string, lead = ""): string => {
+export const boundSpeech = (text: string, lead = "", rest = REST_IN_THREAD): string => {
   const said = text.trim();
   const room = LIVE_VOICE_FRAME_MAX_BYTES - utf8.encode(lead).byteLength;
   if (utf8.encode(said).byteLength <= room) return `${lead}${said}`;
-  const { read } = utf8.encodeInto(
-    said,
-    new Uint8Array(room - utf8.encode(`…${REST_IN_THREAD}`).byteLength),
-  );
+  const { read } = utf8.encodeInto(said, new Uint8Array(room - utf8.encode(`…${rest}`).byteLength));
   // One character more tells whether the last mark ends a sentence or sits inside a name.
   const sentence = Array.from(
     said.slice(0, read + 1).matchAll(SENTENCE_END),
@@ -295,9 +293,9 @@ export const boundSpeech = (text: string, lead = ""): string => {
     .filter((end) => end <= read)
     .at(-1);
   if (sentence !== undefined && sentence >= read / 2)
-    return `${lead}${said.slice(0, sentence)}${REST_IN_THREAD}`;
+    return `${lead}${said.slice(0, sentence)}${rest}`;
   const word = /\s/.test(said[read]!) ? read : said.slice(0, read).search(/\s\S*$/);
-  return `${lead}${said.slice(0, word > 0 ? word : read).trimEnd()}…${REST_IN_THREAD}`;
+  return `${lead}${said.slice(0, word > 0 ? word : read).trimEnd()}…${rest}`;
 };
 
 const REQUEST_REMINDER_MAX_BYTES = 120;
@@ -340,6 +338,8 @@ export function describeThread(input: {
   /** What its agent is doing right now. */
   readonly working: string | undefined;
   readonly stage: { readonly layout: "chat" | "split" | "stage"; readonly open: readonly string[] };
+  /** Whether a presentation waits for a call on it. */
+  readonly prepared?: boolean;
 }): LiveVoiceThreadSnapshot {
   const { stage } = input;
   const messages = input.conversation.slice(-SNAPSHOT_MESSAGES);
@@ -366,6 +366,9 @@ export function describeThread(input: {
     stage.open.length === 0
       ? "Nothing is open on its Stage."
       : `${stage.layout === "chat" ? "Open on its hidden Stage" : "On its Stage"}: ${clip(stage.open.join(" "), SNAPSHOT_STAGE_MAX_BYTES)}`,
+    ...(input.prepared === true
+      ? ["Its agent has prepared a presentation. Hand it over when the user wants to hear it."]
+      : []),
   ];
   const label = (at: number, of: number) =>
     `[Context only, ${at}/${of}: do not read aloud, answer, or delegate.]\n`;

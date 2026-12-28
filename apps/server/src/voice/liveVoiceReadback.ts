@@ -60,6 +60,17 @@ const withDigits = (text: string): string =>
     .replace(DIGIT, (word) => String(DIGITS.indexOf(word.toLowerCase())))
     .replace(/(\d)[-\s]point[-\s](?=\d)/gi, "$1.");
 
+/** Every word, however it is inflected, with numbers as digits. */
+export const stemsOf = (text: string): ReadonlyArray<string> =>
+  wordsOf(withDigits(text)).map(stemOf);
+/** The ones that say something of their own. */
+export const contentStemsOf = (text: string): ReadonlySet<string> =>
+  new Set(
+    wordsOf(withDigits(text))
+      .filter((word) => !FILLER.has(word))
+      .map(stemOf),
+  );
+
 const JOINING = words("of and while whereas or then so because but however although though");
 
 interface Told {

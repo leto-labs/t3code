@@ -695,13 +695,151 @@ without restarting media.
 The coding agent MUST be told that its final reply will be spoken. It MUST be asked for one to four
 short, conversational sentences unless the user asks for detail, to summarize file references and
 tables naturally, to give a short summary of delegated work, and to apply requested Stage changes
-before it replies. In a walkthrough it MUST be asked to show one coherent visual step per reply and to
-explain that one, and to prefer highlighting nodes of a diagram that is open over drawing another.
+before it replies. It MUST be asked to explain one visual beat with its reply and several with a
+presentation, and to prefer highlighting nodes of an open diagram over drawing another.
 
 #### Scenario: a spoken request reaches a coding agent
 
 - **WHEN** a handoff starts or steers a turn
 - **THEN** the agent receives the spoken request and instructions for a concise spoken reply
+
+### Requirement: presentations
+
+An agent MUST be able to present one to twelve steps on the call that asked for its turn, each with words to
+say and optionally a change of the Stage: anything it can show, arrange, focus or close there. For each step
+the Stage MUST change first, then the call says the words. What is said MUST fit one frame and end with a
+sentence or a word. The request MUST return once the presentation has begun. A step whose Stage change fails
+MUST still be said.
+
+#### Scenario: the agent explains a flow
+
+- **WHEN** a turn presents a diagram, then some of its nodes, then lines of a file
+- **THEN** each visual appears as the call begins to speak about it
+
+### Requirement: a presentation waits for the voice
+
+A step MUST NOT begin before the call has said the one before it, by the end of that reply as the provider
+reports it. The reply MUST have most of the step's words and the ones it ends with, or say it in other words
+with nothing after it. How a step begins, a reply that was going on when it was asked for, and talk about
+something else MUST NOT count. Nothing else MUST be said between two steps.
+
+#### Scenario: the user says okay in the middle of a step
+
+- **WHEN** the provider ends the reply at the user's "okay" and then goes on with it
+- **THEN** the Stage stays as it is until the step has been said
+
+#### Scenario: the call says something else first
+
+- **WHEN** the call says "One moment while I open that" before the step
+- **THEN** that is not taken for the step, also when the step is "Open the first one"
+
+#### Scenario: a step uses its last words twice
+
+- **WHEN** the reply to "It goes to the worker and returns to the worker" ends at the first "worker"
+- **THEN** the step has not been said yet
+
+### Requirement: a step nobody heard
+
+Each step MUST have a longest time, which no sound or talk can extend without end. A step that was heard in
+part by then MUST let the next one begin. When the provider refuses a step or nothing of it was heard, the
+presentation MUST stop at that step and keep it to be resumed.
+
+#### Scenario: the call stays silent
+
+- **WHEN** the provider takes the first step and never says it
+- **THEN** no other step changes the Stage or is given to the call
+
+### Requirement: interrupting a presentation
+
+A presentation MUST stop at once when the user talks over it with more than an acknowledgement, asks for or
+types something, or arranges the Stage by hand, and when the call is held, moves, ends, or begins another
+presentation. Clients MUST tell the server of a hold, its end, and an interruption they are sure of.
+
+#### Scenario: the user asks a question
+
+- **WHEN** the user talks during the second of five steps
+- **THEN** no later step changes the Stage or is said
+
+#### Scenario: the words arrive only once complete
+
+- **WHEN** the provider reports "Hold on, what is that?" without its parts
+- **THEN** the presentation stops, but not when it reports the request that began it that late
+
+### Requirement: nothing of a stopped presentation comes late
+
+A change of the Stage that has not been made when a presentation stops MUST NOT be made, and none MUST be
+made over what the user has arranged since. Of several presentations asked for at once, the last MUST be the
+one that is played. None MUST begin over what the user said or arranged since the agent asked for it, however
+long it takes to find its call.
+
+#### Scenario: the user holds the call while a file is read
+
+- **WHEN** a step still looks up the lines of a file and the user holds the call
+- **THEN** the Stage stays as it is
+
+### Requirement: resuming a presentation
+
+The call MUST keep the steps that were not said to their end until it moves, ends or begins another
+presentation, and the next spoken request MUST tell the agent how many there are. The agent MUST be able to
+resume them as they are, without giving them again. The step that was cut off MUST be said from its
+beginning, and none before it. What it has already changed on the Stage MUST NOT be repeated, not even to
+bring back what it showed.
+
+#### Scenario: the user says keep going
+
+- **WHEN** the user has interrupted the second of five steps and then says "Keep going"
+- **THEN** the agent can resume the second to fifth steps
+
+#### Scenario: the step had closed a pane
+
+- **WHEN** a step that closes the first pane is cut off and resumed
+- **THEN** the pane that is first by then stays open
+
+### Requirement: a presentation without a call
+
+A presentation made while the call that asked for it, or any call for other turns, is not on the thread MUST
+wait for one. The server MUST keep one for each of the sixteen threads used last, for 15 minutes. Its first
+Stage change MUST be made right away unless a call is on the thread by then. A spoken request on the thread MUST tell the
+agent that it waits. It MUST NOT play by itself.
+
+#### Scenario: background research finishes before the call
+
+- **WHEN** an agent presents its findings without a call, and the user then calls and asks for them
+- **THEN** the first visual is open already
+- **AND** the agent can play all steps by resuming
+
+#### Scenario: a turn of an ended call presents
+
+- **WHEN** another call has started on the thread since
+- **THEN** that call goes on undisturbed, with its own presentation and Stage
+
+### Requirement: a presented answer is said once
+
+Once the call has taken words of the steps a turn asked for, the turn's final reply MUST NOT be read out for the
+requests it had by then. Words of another turn's steps MUST NOT count. A
+request that joins the turn later MUST still get it as its answer, and so MUST the next call when this one
+ended before the turn did.
+
+#### Scenario: the turn ends while the call presents
+
+- **WHEN** the turn's final reply arrives
+- **THEN** the thread shows it and the call says nothing of it
+
+#### Scenario: the provider refuses the presentation
+
+- **WHEN** the provider does not take the first step
+- **THEN** the call gets the turn's final reply like that of any other turn
+
+### Requirement: presentation diagnostics
+
+The server MUST log one `live_voice.presentation.step` event at INFO for each step that ends or is cut off:
+its number, how many there are, whether and how fast it changed the Stage, how long until the client painted
+that, what ended the wait and how it went. It MUST NOT contain what is said, titles, paths or sources.
+
+#### Scenario: a client paints a step
+
+- **WHEN** the client paints the Stage revision a step made while the step is being said
+- **THEN** the event has the time from the start of the step to that frame
 
 ### Requirement: what the agent has not heard
 

@@ -13,14 +13,18 @@ import {
   liveVoiceHandoffMessageId,
   liveVoiceMessageId,
   LiveVoiceRpcError,
+  LIVE_VOICE_MAX_CUES,
   liveVoiceTypedMessageId,
   type LiveVoiceCallStatus,
   type LiveVoiceConfigureInput,
+  type LiveVoiceCueTiming,
   type LiveVoiceHandoffConfig,
   type LiveVoiceHandoffPhase,
   type LiveVoiceHandoffTiming,
   type LiveVoiceEvent,
   type LiveVoicePrepareInput,
+  type LiveVoicePresentInput,
+  type LiveVoicePresentResult,
   type LiveVoiceRefreshContextInput,
   type LiveVoiceRefreshContextResult,
   type LiveVoiceReportTimingInput,
@@ -46,7 +50,13 @@ import { StageSnapshot } from "@t3tools/contracts/stage";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { readAutoPools, resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { normalizeLiveVoiceCommand, splitLiveVoiceText } from "@t3tools/shared/liveVoiceText";
+import {
+  isLiveVoiceBackchannel,
+  isLiveVoiceHum,
+  mayBeLiveVoiceBackchannel,
+  normalizeLiveVoiceCommand,
+  splitLiveVoiceText,
+} from "@t3tools/shared/liveVoiceText";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { resolveProviderTurnServiceTier } from "@t3tools/provider-core/server/turnTiming";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -62,6 +72,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -74,6 +85,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { applyStageStep } from "../stage/stageCue.ts";
 import * as StageService from "../stage/StageService.ts";
 import { describeStage } from "../stage/stageState.ts";
 import {
@@ -97,6 +109,19 @@ import {
 import { selectionChangedSince } from "./liveVoiceSelection.ts";
 import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
 import * as LiveVoiceHandoffContext from "./LiveVoiceHandoffContext.ts";
+import {
+  awaitSpoken,
+  describeStepsLeft,
+  noSteps,
+  playDeck,
+  stepsLeft,
+  WaitingPresentations,
+  type HeardReply,
+  type PreparedSteps,
+  type PresentationDeck,
+  type PresentationStep,
+  type PresentationStop,
+} from "./liveVoicePresentation.ts";
 import { asksForNamedThread, asksForPreviousThread, matchThread } from "./liveVoiceThreadMatch.ts";
 import {
   LiveVoiceSpeechCadence,
@@ -141,6 +166,13 @@ export interface LiveVoiceServiceShape {
   readonly refreshContext: (
     input: Omit<LiveVoiceRefreshContextInput, "callId"> & LiveVoiceCaller,
   ) => Effect.Effect<LiveVoiceRefreshContextResult, LiveVoiceRpcError>;
+  /**
+   * Has the call that asked for the calling turn say several things, each with its change on the
+   * Stage, and returns once it has begun. Without such a call on the thread, they wait for one.
+   */
+  readonly present: (
+    input: LiveVoicePresentInput & { readonly threadId: ThreadId; readonly runId: RunId | null },
+  ) => Effect.Effect<LiveVoicePresentResult, LiveVoiceRpcError>;
   readonly reportTiming: (input: LiveVoiceReportTimingInput) => Effect.Effect<void>;
   /** Starts with a snapshot of every call, so a reconnecting client can catch up. */
   readonly subscribe: Stream.Stream<LiveVoiceEvent>;
@@ -244,6 +276,29 @@ interface Call {
   /** The thread the call was on before this one. */
   previousThreadId: ThreadId | undefined;
   readonly cadence: LiveVoiceSpeechCadence;
+  /** On hold, as its client last said. */
+  held: boolean;
+  /** What it presents, or was presenting when something stopped it. */
+  deck: PresentationDeck | undefined;
+  /** Follows the call's words while a presentation waits for them. */
+  hearing: Queue.Queue<HeardReply> | undefined;
+  /** Whether it is in the middle of a reply. */
+  replying: boolean;
+  /** Held while a presentation is replaced, extended or resumed, so the last to ask wins. */
+  readonly presenting: Semaphore.Semaphore;
+  /**
+   * When something last stopped a presentation or would have, when one was last asked for that the
+   * call took, and when the last one was that took the place of another. All by `ticks`.
+   */
+  stoppedAt: number;
+  presentedAt: number;
+  replacedAt: number;
+  /** What the user has said of a turn that is not over, since a presentation began. */
+  userTurn: { said: string; readonly isEarlier: boolean } | undefined;
+  /** Requests Codex made before it reported the user's words, whose transcript can still come. */
+  unheardRequests: ReadonlyArray<{ readonly words: string; readonly at: number }>;
+  /** Turns that presented their answer, and whether the call took it. */
+  readonly presentedRuns: Map<RunId, ReadonlyArray<Deferred.Deferred<boolean>>>;
   pendingSwitch?: {
     readonly thread: LiveVoiceThread;
     readonly destination: Destination;
@@ -271,6 +326,11 @@ interface Handoff {
   };
   /** An earlier call asked for it and ended before anyone could hear the result. */
   readonly owed?: true;
+  /**
+   * Presentations of its turn, and whether the call took their words. If it took any, the final reply
+   * is only for the thread.
+   */
+  presented?: ReadonlyArray<Deferred.Deferred<boolean>>;
   readonly receivedAt: number;
   /** A dropped call can replay delivery, but must neither apply nor log the route twice. */
   routing?: {
@@ -305,6 +365,8 @@ const OWED_RESULT_MS = 15 * 60 * 1_000;
 const UNHEARD_RESULT_MS = 60_000;
 /** Later turns wait behind this one, so sharing gives up on a stuck steer sooner. */
 const SHARE_SETTLE_WAIT = "30 seconds";
+/** How long the user's words can take to arrive after the request that Codex made of them. */
+const LATE_REQUEST_MS = 20_000;
 /** More than one request carries, since what is said on one thread can matter on the next. */
 const KEPT_SPOKEN_ROWS = 24;
 
@@ -428,11 +490,22 @@ const make = Effect.gen(function* () {
     { readonly handoffs: ReadonlyArray<Handoff>; readonly since: number }
   >();
 
+  const waitingPresentations = new WaitingPresentations();
+  /** Orders what asks for a presentation and what stops one, however long reads take in between. */
+  let ticks = 0;
+
   const publish = (event: LiveVoiceEvent) => PubSub.publish(events, event).pipe(Effect.asVoid);
   const publishStatus = (
     call: Call,
     status: LiveVoiceCallStatus,
-    end: { readonly error?: string | undefined; readonly dropped?: true } = {},
+    {
+      cue,
+      ...end
+    }: {
+      readonly error?: string | undefined;
+      readonly dropped?: true;
+      readonly cue?: LiveVoiceCueTiming;
+    } = {},
   ) =>
     publish({
       type: "status",
@@ -442,6 +515,7 @@ const make = Effect.gen(function* () {
       providerInstanceId: call.providerInstanceId,
       ...(end.error === undefined ? {} : { error: end.error }),
       ...(end.dropped === undefined ? {} : { dropped: end.dropped }),
+      ...(cue === undefined ? {} : { cue }),
     });
   const isCurrent = (call: Call) => voices.get(call.destination.threadId)?.call === call;
   /** Holds the lock of the thread that `threadOf` names, also when that changed while it waited. */
@@ -459,6 +533,38 @@ const make = Effect.gen(function* () {
       );
       if (Option.isSome(done)) return done.value;
     }
+  });
+
+  /** The call takes no more of these words for now, so whoever asked for them is not answered. */
+  const refuseRest = (owners: ReadonlySet<Deferred.Deferred<boolean>>) =>
+    // Read only then, since a request can add its own while the others play.
+    Effect.suspend(() =>
+      Effect.forEach(Array.from(owners), (owner) => Deferred.succeed(owner, false), {
+        discard: true,
+      }),
+    );
+
+  /** Stops a presentation where it is. What is left of it can be resumed. */
+  const stopPresenting = (call: Call, stoppedBy: PresentationStop) =>
+    Effect.suspend(() => {
+      if (stoppedBy !== "replaced") call.stoppedAt = ticks += 1;
+      const { deck } = call;
+      if (deck?.playing !== true) return Effect.void;
+      deck.playing = false;
+      deck.stoppedBy = stoppedBy;
+      const { owners } = deck;
+      return (deck.fiber === undefined ? Effect.void : Fiber.interrupt(deck.fiber)).pipe(
+        // One that had not begun yet has nothing that could do so.
+        Effect.andThen(refuseRest(owners)),
+      );
+    });
+
+  /** Whether the call took the words of any of these. Waits for those that are about to begin. */
+  const tookAny = Effect.fnUntraced(function* (
+    presentations: ReadonlyArray<Deferred.Deferred<boolean>> = [],
+  ) {
+    for (const accepted of presentations) if (yield* Deferred.await(accepted)) return true;
+    return false;
   });
 
   /** Keeps something said for the next request, or more of it. */
@@ -783,7 +889,8 @@ const make = Effect.gen(function* () {
     Effect.suspend(() => {
       const { threadId, followers } = call.destination;
       if (isCurrent(call)) voices.delete(threadId);
-      return Scope.close(followers, Exit.void).pipe(
+      return stopPresenting(call, "call_ended").pipe(
+        Effect.andThen(Scope.close(followers, Exit.void)),
         Effect.andThen(stopProvider(threadId, binding)),
       );
     });
@@ -1241,6 +1348,7 @@ const make = Effect.gen(function* () {
   });
 
   const dispatchHandoff = Effect.fn("LiveVoiceService.dispatchHandoff")(function* (
+    call: Call,
     handoff: Handoff,
   ) {
     const { destination, messageId } = handoff;
@@ -1283,8 +1391,16 @@ const make = Effect.gen(function* () {
       if (!changed) modelSelection = pick.modelSelection;
       break;
     }
-    const { note } = handoff.speech;
-    if (note !== undefined) yield* handoffContext.set(messageId, note);
+    const now = yield* Clock.currentTimeMillis;
+    const left =
+      call.destination === destination
+        ? describeStepsLeft(
+            stepsLeft(call.deck).length,
+            waitingPresentations.get(threadId, now).steps.length,
+          )
+        : undefined;
+    const notes = [left, handoff.speech.note].filter((note) => note !== undefined);
+    if (notes.length > 0) yield* handoffContext.set(messageId, notes.join("\n\n"));
     handoff.dispatchedAt ??= yield* Clock.currentTimeMillis;
     if (modelSelection !== undefined) handoff.requestedSelection ??= modelSelection;
     return yield* threads.sendToThread({
@@ -1377,7 +1493,7 @@ const make = Effect.gen(function* () {
       return yield* finish(routing.confirmation);
     }
     const stageBefore = yield* stage.get(threadId);
-    yield* dispatchHandoff(handoff).pipe(
+    yield* dispatchHandoff(call, handoff).pipe(
       Effect.onError(() => giveBack),
       Effect.onExit((exit) => logRoute(Exit.isSuccess(exit) ? exit.value.run.id : undefined)),
     );
@@ -1405,6 +1521,8 @@ const make = Effect.gen(function* () {
     const run = executed.value;
     telemetry.finishWork(handoff.telemetryId);
     completedRun = run;
+    // It speaks nothing, so it does not wait for the presentation to end either.
+    if (run.status === "completed" && (yield* tookAny(handoff.presented))) return yield* give("");
     const { messages, turnItems } = yield* threads.getProjectThreadRecords(
       { projectId, threadId },
       ["messages", "turnItems"],
@@ -1493,6 +1611,37 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  /**
+   * Whether the user talks now, with more than an "okay". `isNews` is false for a turn whose words
+   * the thread already has.
+   */
+  const userTalks = (
+    call: Call,
+    { done, text }: { readonly done: boolean; readonly text: string },
+    at: number,
+    isNews: boolean,
+  ): boolean => {
+    const turn = call.userTurn;
+    if (!done) {
+      const said = (turn?.said ?? "") + text;
+      call.userTurn = { said, isEarlier: turn?.isEarlier ?? false };
+      return !mayBeLiveVoiceBackchannel(said);
+    }
+    call.userTurn = undefined;
+    const words = normalizeLiveVoiceCommand(text);
+    const late = call.unheardRequests.find(
+      (request) => request.words === words && at - request.at <= LATE_REQUEST_MS,
+    );
+    // Said once more, the same words are a new question.
+    call.unheardRequests = call.unheardRequests.filter((request) => request !== late);
+    // A turn can end long after its words, so the end of an earlier one says nothing new.
+    if (turn !== undefined) {
+      const said = turn.isEarlier ? turn.said : text || turn.said;
+      return !isLiveVoiceBackchannel(said);
+    }
+    return isNews && late === undefined && !isLiveVoiceBackchannel(text);
+  };
+
   const handleRealtimeEvent = (
     call: Call,
     binding: Binding,
@@ -1524,12 +1673,20 @@ const make = Effect.gen(function* () {
             const heard = { type: "transcript", threadId, callId: call.callId, role } as const;
             const row = done ? transcript.finish(role, text, at) : transcript.hear(role, text, at);
             const said = done ? Effect.void : publish({ ...heard, text, done: false });
+            if (role === "assistant") {
+              call.replying = !done && (call.replying || !isLiveVoiceHum(text));
+              if (call.hearing !== undefined) Queue.offerUnsafe(call.hearing, { text, done });
+            }
+            const followed =
+              role === "user" && userTalks(call, event, at, row !== null)
+                ? Effect.andThen(stopPresenting(call, "barge_in"), diagnosed)
+                : diagnosed;
             if (row === null)
               // Nothing new, so clients drop the phrase they were showing.
-              return diagnosed.pipe(
+              return followed.pipe(
                 Effect.andThen(done ? publish({ ...heard, text: "", done: true }) : said),
               );
-            return diagnosed.pipe(
+            return followed.pipe(
               Effect.andThen(saveRow(threadId, call, row)),
               Effect.andThen(
                 publish({ ...heard, text: row.text, done: true, messageId: row.messageId }),
@@ -1558,6 +1715,11 @@ const make = Effect.gen(function* () {
                 phase: "done",
               });
             telemetry.begin(telemetryId, call.attemptId, at);
+            if (requested.messageId === null)
+              call.unheardRequests = [
+                ...call.unheardRequests.filter((request) => at - request.at <= LATE_REQUEST_MS),
+                { words: normalizeLiveVoiceCommand(requested.text), at },
+              ];
             const messageId = requested.messageId ?? liveVoiceHandoffMessageId(threadId, handoffId);
             const speech = reserveSpeech(call, threadId, messageId, requested.text);
             noteSpoken(call, { messageId, role: "user", text: requested.text });
@@ -1572,6 +1734,7 @@ const make = Effect.gen(function* () {
             };
             return Effect.all(
               [
+                stopPresenting(call, "new_request"),
                 publish({
                   type: "transcript",
                   threadId,
@@ -1676,6 +1839,7 @@ const make = Effect.gen(function* () {
       if (appendText === undefined)
         return yield* voiceError(threadId, "This Codex version takes no text during a call.");
       const { destination } = call;
+      yield* stopPresenting(call, "new_request");
       const attempt = attemptId ?? (yield* random.uuidV4());
       const messageId = liveVoiceTypedMessageId(attempt);
       const deliver = Effect.uninterruptibleMask((restore) =>
@@ -1810,7 +1974,9 @@ const make = Effect.gen(function* () {
         ),
       ).pipe(Effect.timeoutOption(SHARE_SETTLE_WAIT));
       const prompts = yield* readPrompts(threadId, runId);
-      const handedOff = yield* answersHandoff(threadId, call, prompts);
+      const handedOff =
+        (yield* answersHandoff(threadId, call, prompts)) ||
+        (yield* tookAny(call.presentedRuns.get(runId)));
       yield* call.giving.withPermits(1)(
         Effect.gen(function* () {
           // Read last and sent in one piece: undoing or clearing the turn must not leave half of it.
@@ -2112,6 +2278,17 @@ const make = Effect.gen(function* () {
             // A client that rejoins goes on with the same conversation.
             previousThreadId: rejoinOf === undefined ? undefined : movedTo.get(rejoinOf)?.from,
             cadence: new LiveVoiceSpeechCadence(),
+            held: false,
+            deck: undefined,
+            hearing: undefined,
+            replying: false,
+            presenting: yield* Semaphore.make(1),
+            stoppedAt: 0,
+            presentedAt: 0,
+            replacedAt: 0,
+            userTurn: undefined,
+            unheardRequests: [],
+            presentedRuns: new Map(),
             status: "starting",
           };
           const now = yield* Clock.currentTimeMillis;
@@ -2169,7 +2346,7 @@ const make = Effect.gen(function* () {
           // Only now, so that a call that could not start leaves them to the next one.
           owed.delete(threadId);
           for (const handoff of unheard)
-            yield* followHandoff(call, binding, { ...handoff, owed: true });
+            yield* followHandoff(call, binding, { ...handoff, owed: true, presented: [] });
           return { callId: call.callId, answerSdp };
         }),
       );
@@ -2179,19 +2356,23 @@ const make = Effect.gen(function* () {
   );
 
   /**
-   * The live call that asks for something about itself. A turn acts on the call that asked for it,
-   * wherever that is by now, and never on another one that has started on the turn's thread since.
+   * The live call that asks for something about itself, and what it asked the turn for. A turn acts
+   * on the call that asked for it, wherever that is by now, and never on another one that has started
+   * on the turn's thread since. Undefined when that call has ended.
    */
-  const askingVoice = Effect.fn("LiveVoiceService.askingVoice")(
+  const findAskingVoice = Effect.fn("LiveVoiceService.findAskingVoice")(
     function* (input: { readonly threadId: ThreadId } & LiveVoiceCaller) {
       const { threadId } = input;
-      const active = (matches: (call: Call) => boolean) => {
+      const active = (matches: (call: Call) => boolean, asked: ReadonlyArray<MessageId> = []) => {
         const voice = findVoice((call) => call.status === "active" && matches(call));
-        return voice === undefined
-          ? Effect.fail(voiceError(threadId, "There is no live call here to change."))
-          : Effect.succeed({ ...voice, asked: undefined as Handoff | undefined });
+        return (
+          voice && {
+            ...voice,
+            asked: asked.flatMap((id) => voice.call.requests.get(id) ?? []),
+          }
+        );
       };
-      if ("callId" in input) return yield* active(({ callId }) => callId === input.callId);
+      if ("callId" in input) return active(({ callId }) => callId === input.callId);
       const asked: Array<MessageId> = [];
       for (let runId = input.runId ?? undefined; runId !== undefined;) {
         const { messageIds, run } = yield* readPrompts(threadId, runId);
@@ -2214,18 +2395,25 @@ const make = Effect.gen(function* () {
           "More than one call asked for this turn. Have the user ask again once it is done.",
         );
       const [asker] = askers;
-      if (asked.length === 0)
-        return yield* active(({ destination }) => destination.threadId === threadId);
-      const voice = yield* active((call) => call === asker);
-      // The last thing it asked for, since a turn can take several requests.
-      const last = asked.findLast((id) => voice.call.requests.has(id));
-      return { ...voice, asked: last && voice.call.requests.get(last) };
+      return asked.length === 0
+        ? active(({ destination }) => destination.threadId === threadId)
+        : active((call) => call === asker, asked);
     },
     (effect, { threadId }) =>
       effect.pipe(
         Effect.mapError((cause) => voiceError(threadId, "Could not read the thread.", cause)),
       ),
   );
+
+  const askingVoice = Effect.fn("LiveVoiceService.askingVoice")(function* (
+    input: { readonly threadId: ThreadId } & LiveVoiceCaller,
+  ) {
+    const voice = yield* findAskingVoice(input);
+    if (voice === undefined)
+      return yield* voiceError(input.threadId, "There is no live call here to change.");
+    // The last thing it asked for, since a turn can take several requests.
+    return { ...voice, asked: voice.asked.at(-1) };
+  });
 
   /** Whether a call can go on there. Workflow steps and native subagents take no messages. */
   const takesCalls = (threadId: ThreadId) =>
@@ -2261,6 +2449,8 @@ const make = Effect.gen(function* () {
         // What the call itself asked for is no news to it.
         working: working === undefined || call.requests.has(working.id) ? undefined : working.text,
         stage: { layout: shown.layout, open: describeStage(shown) },
+        prepared:
+          waitingPresentations.get(threadId, yield* Clock.currentTimeMillis).steps.length > 0,
       });
       const thread: LiveVoiceThread = { threadId, title, project };
       return { afterSequence, projectId, snapshot, thread };
@@ -2343,6 +2533,7 @@ const make = Effect.gen(function* () {
         handoffConfig: undefined,
       };
       call.previousThreadId = from.threadId;
+      call.deck = undefined;
       delete call.pendingSwitch;
       voices.delete(from.threadId);
       voices.set(threadId, voice);
@@ -2434,6 +2625,7 @@ const make = Effect.gen(function* () {
     const thread = named(found.thread);
     if (thread.threadId === call.destination.threadId) return { status: "already-there", thread };
     const target = yield* readThread(thread.threadId, call, "switched");
+    yield* stopPresenting(call, "thread_switched");
     return yield* inCall(
       thread.threadId,
       call,
@@ -2453,6 +2645,7 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const { binding, call } = yield* askingVoice(input);
     const { snapshot, thread } = yield* readThread(call.destination.threadId, call, "refreshed");
+    yield* stopPresenting(call, "new_request");
     const contextUpdated = yield* inCall(
       thread.threadId,
       call,
@@ -2465,6 +2658,308 @@ const make = Effect.gen(function* () {
     );
     return { thread, contextUpdated };
   });
+
+  /** Plays a deck from where it is. Whoever calls this has made it the call's own just before. */
+  const playOnCall = Effect.fn("LiveVoiceService.playOnCall")(function* (
+    call: Call,
+    binding: Binding,
+    threadId: ThreadId,
+    deck: PresentationDeck,
+  ) {
+    const play = playDeck(deck, {
+      mayGoOn: () =>
+        isCurrent(call) &&
+        call.status === "active" &&
+        !call.held &&
+        call.deck === deck &&
+        call.destination.threadId === threadId,
+      newCueId: random.uuidV4(),
+      applyStageStep: Effect.fnUntraced(
+        function* (step, progress, cueId) {
+          const startedAtMs = yield* Clock.currentTimeMillis;
+          const before = yield* stage.get(threadId);
+          const applied = yield* applyStageStep(stage, threadId, step, progress, deck.stageSince);
+          const after = yield* stage.get(threadId);
+          if (applied === "applied" && after.revision > before.revision)
+            yield* publishStatus(call, call.status, {
+              cue: { cueId, startedAtMs, stageThreadId: threadId, stageRevision: after.revision },
+            });
+          return applied;
+        },
+        // What it says is worth hearing without the visual too.
+        Effect.catch((error) =>
+          Effect.logWarning("A presentation step could not change the Stage.", {
+            callId: call.callId,
+            reason: error._tag,
+          }).pipe(Effect.as("failed" as const)),
+        ),
+      ),
+      speakAndWait: Effect.fnUntraced(
+        function* ({ accepted, say }) {
+          const { replying } = call;
+          // Heard from here on, since the voice can begin before Codex confirms the text.
+          const hearing = (call.hearing = yield* Queue.unbounded<HeardReply>());
+          const { outcome } = yield* speak(call, binding, say);
+          if (outcome === "refused") return "speech_refused" as const;
+          if (outcome === "taken" && accepted) yield* Deferred.succeed(accepted, true);
+          const end = yield* awaitSpoken(say, hearing, replying);
+          // Codex did not say whether it had the text, but it has said it.
+          if (end !== "no_speech" && accepted) yield* Deferred.succeed(accepted, true);
+          return end;
+        },
+        Effect.ensuring(
+          Effect.sync(() => {
+            call.hearing = undefined;
+          }),
+        ),
+      ),
+      log: (record) =>
+        Effect.logInfo("live_voice.presentation.step", {
+          callId: call.callId,
+          attemptId: call.attemptId,
+          presentationId: deck.presentationId,
+          ...record,
+        }),
+    });
+    const { owners } = deck;
+    const stageTaken = stage.userChanges(threadId).pipe(
+      Stream.runHead,
+      Effect.andThen(
+        Effect.sync(() => {
+          deck.playing = false;
+          deck.stoppedBy = "stage_changed";
+        }),
+      ),
+    );
+    // Held to the end, so no other result is said between two steps or taken for one of them.
+    deck.fiber = yield* call.giving
+      .withPermits(1)(Effect.raceFirst(play, stageTaken))
+      .pipe(Effect.ensuring(refuseRest(owners)), Effect.forkIn(call.scope));
+  });
+
+  type PresentRequest = Pick<LiveVoicePresentInput, "mode"> & {
+    readonly threadId: ThreadId;
+    readonly added: ReadonlyArray<PresentationStep>;
+    readonly resume: boolean;
+    /** Of the steps it adds or resumes. */
+    readonly accepted: Deferred.Deferred<boolean>;
+    /** When it came, by `ticks` and by the Stage's revision, before anything was read for it. */
+    readonly askedAt: number;
+    readonly stageSince: number;
+  };
+
+  const outdated = (threadId: ThreadId) =>
+    voiceError(
+      threadId,
+      "A presentation that was asked for later has taken the place of this one.",
+    );
+
+  /** `added` after the steps that are still to be said. */
+  const joinSteps = (
+    { added, threadId }: PresentRequest,
+    before: PreparedSteps,
+  ): Effect.Effect<PreparedSteps, LiveVoiceRpcError> => {
+    const { length } = before.steps;
+    if (length + added.length > LIVE_VOICE_MAX_CUES)
+      return Effect.fail(
+        voiceError(
+          threadId,
+          `${length} steps are still to be said, and there can be ${LIVE_VOICE_MAX_CUES}.`,
+        ),
+      );
+    return length + added.length === 0
+      ? Effect.fail(voiceError(threadId, "There is no presentation to resume."))
+      : Effect.succeed({ steps: [...before.steps, ...added], progress: before.progress });
+  };
+
+  /**
+   * The deck the call has after a request, and what tells whether the call took the words that were
+   * asked for. Undefined when the call has left the thread. Caller holds `call.presenting`.
+   */
+  const presentOnCall = Effect.fn("LiveVoiceService.presentOnCall")(function* (
+    call: Call,
+    binding: Binding,
+    request: PresentRequest,
+  ): Effect.fn.Return<
+    | {
+        readonly deck: PresentationDeck;
+        readonly accepted: Deferred.Deferred<boolean> | undefined;
+      }
+    | undefined,
+    LiveVoiceRpcError
+  > {
+    const { accepted, added, askedAt, mode, resume, stageSince, threadId } = request;
+    const goesOn = resume || mode === "append";
+    const isHere = () =>
+      isCurrent(call) && call.status === "active" && call.destination.threadId === threadId;
+    if (!isHere()) return undefined;
+    if ((goesOn ? call.replacedAt : call.presentedAt) > askedAt) return yield* outdated(threadId);
+    const extended = yield* Effect.suspend(() => {
+      const { deck } = call;
+      if (!isHere() || !goesOn || deck === undefined || stepsLeft(deck).length === 0)
+        return Effect.undefined;
+      if (resume)
+        return Effect.succeed(
+          deck.playing ? { deck, accepted: deck.steps[deck.next]?.accepted } : undefined,
+        );
+      return joinSteps(request, { ...deck, steps: stepsLeft(deck) }).pipe(
+        Effect.map(() => {
+          call.presentedAt = Math.max(call.presentedAt, askedAt);
+          deck.steps = [...deck.steps, ...added];
+          if (deck.playing) deck.owners.add(accepted);
+          return { deck, accepted };
+        }),
+      );
+    });
+    if (extended !== undefined) return extended;
+    while (call.deck?.playing === true) yield* stopPresenting(call, "replaced");
+    const isStageTaken = (yield* stage.userRevision(threadId)) > stageSince;
+    const presentationId = yield* random.uuidV4();
+    const now = yield* Clock.currentTimeMillis;
+    // In one step, since the user can stop, hold or move the call at any time before it.
+    const deck = yield* Effect.suspend(
+      (): Effect.Effect<PresentationDeck | undefined, LiveVoiceRpcError> => {
+        if (!isHere()) return Effect.undefined;
+        const playing = !call.held && !isStageTaken && call.stoppedAt < askedAt;
+        const begin = (next: PresentationDeck) => {
+          call.deck = next;
+          call.presentedAt = Math.max(call.presentedAt, askedAt);
+          if (!goesOn) call.replacedAt = askedAt;
+          if (playing) call.userTurn &&= { said: "", isEarlier: true };
+          return next;
+        };
+        const paused = resume && stepsLeft(call.deck).length > 0 ? call.deck : undefined;
+        if (paused !== undefined)
+          return Effect.succeed(
+            begin(
+              Object.assign(paused, {
+                // Whoever resumes them is answered by them.
+                steps: paused.steps.map((step, index) =>
+                  index < paused.next ? step : { ...step, accepted },
+                ),
+                playing,
+                owners: new Set([accepted]),
+                stageSince,
+                stoppedBy: undefined,
+              }),
+            ),
+          );
+        const kept = goesOn ? waitingPresentations.get(threadId, now) : noSteps();
+        return joinSteps(request, kept).pipe(
+          Effect.map(({ progress, steps }) => {
+            waitingPresentations.take(threadId, now);
+            return begin({
+              steps: resume ? steps.map((step) => ({ ...step, accepted })) : steps,
+              progress,
+              presentationId,
+              next: 0,
+              playing,
+              owners: new Set([accepted]),
+              stageSince,
+            });
+          }),
+        );
+      },
+    );
+    if (deck === undefined) return undefined;
+    if (deck.playing) yield* playOnCall(call, binding, threadId, deck);
+    return { deck, accepted };
+  }, Effect.uninterruptible);
+
+  /** Keeps steps for the next call. Caller holds the thread lock, so no call can come or go. */
+  const queueForCall = Effect.fn("LiveVoiceService.queueForCall")(function* (
+    request: PresentRequest,
+  ): Effect.fn.Return<LiveVoicePresentResult, LiveVoiceRpcError> {
+    const { askedAt, mode, resume, stageSince, threadId } = request;
+    const now = yield* Clock.currentTimeMillis;
+    const before = waitingPresentations.get(threadId, now);
+    const goesOn = resume || mode === "append";
+    if (!goesOn && before.askedAt > askedAt) return yield* outdated(threadId);
+    const waiting = goesOn ? before : noSteps();
+    const { progress, steps } = yield* joinSteps(request, waiting);
+    const [first] = steps;
+    let appliedFirstStage = false;
+    // Another call on the thread can be showing something else.
+    if (
+      waiting.steps.length === 0 &&
+      first?.stage !== undefined &&
+      voices.get(threadId)?.call == null
+    ) {
+      const applied = yield* applyStageStep(
+        stage,
+        threadId,
+        first.stage,
+        progress,
+        stageSince,
+      ).pipe(
+        Effect.catch((error) =>
+          // Asked for again, what it has already closed would be gone twice.
+          progress.done > 0
+            ? Effect.succeed("failed" as const)
+            : Effect.fail(voiceError(threadId, error.message)),
+        ),
+      );
+      appliedFirstStage = applied === "applied";
+    }
+    if (!resume)
+      waitingPresentations.put(
+        threadId,
+        { steps, progress, askedAt: Math.max(before.askedAt, askedAt) },
+        now,
+      );
+    return {
+      status: "queued_for_call",
+      totalSteps: steps.length,
+      appliedFirstStage,
+      note: "No live call of this turn is on the thread. The steps wait 15 minutes for one, and nothing has been said yet: reply as usual.",
+    };
+  });
+
+  const present: LiveVoiceServiceShape["present"] = Effect.fn("LiveVoiceService.present")(
+    function* ({ mode, resume = false, runId, steps, threadId }) {
+      if (resume === (steps !== undefined))
+        return yield* voiceError(threadId, "Give either `steps` or `resume: true`.");
+      const askedAt = (ticks += 1);
+      const { revision: stageSince } = yield* stage.get(threadId);
+      const accepted = yield* Deferred.make<boolean>();
+      const added = (steps ?? []).map((cue): PresentationStep => ({
+        ...cue,
+        say: boundSpeech(cue.say, "", ""),
+        accepted,
+      }));
+      const request = { threadId, added, mode, resume, accepted, askedAt, stageSince };
+      const voice = yield* findAskingVoice({ threadId, runId });
+      const presented =
+        voice === undefined || voice.call.destination.threadId !== threadId
+          ? undefined
+          : voice.binding.realtime.appendSpeech === undefined
+            ? yield* voiceError(threadId, "This Codex version cannot present on a call.")
+            : yield* voice.call.presenting.withPermits(1)(
+                presentOnCall(voice.call, voice.binding, request),
+              );
+      if (voice === undefined || presented === undefined)
+        return yield* locks.withLock(threadId, queueForCall(request));
+      const { deck } = presented;
+      const totalSteps = stepsLeft(deck).length;
+      if (!deck.playing)
+        return {
+          status: "paused",
+          totalSteps,
+          note: "The user has paused the call or its presentation, so these steps are not being said. Reply as usual.",
+        };
+      const owners = presented.accepted === undefined ? [] : [presented.accepted];
+      for (const handoff of voice.asked)
+        handoff.presented = [...(handoff.presented ?? []), ...owners];
+      const { presentedRuns } = voice.call;
+      if (runId !== null)
+        presentedRuns.set(runId, [...(presentedRuns.get(runId) ?? []), ...owners]);
+      return {
+        status: "presenting",
+        totalSteps,
+        note: "The call is saying these steps aloud now. Do not repeat them: end with a one-sentence summary for the chat, which is not read aloud.",
+      };
+    },
+  );
 
   const stop: LiveVoiceServiceShape["stop"] = Effect.fn("LiveVoiceService.stop")(function* (input) {
     // A client can end a call before it learns that the call has moved.
@@ -2527,6 +3022,7 @@ const make = Effect.gen(function* () {
     sendText,
     switchThread,
     refreshContext,
+    present,
     reportTiming: Effect.fn("LiveVoiceService.reportTiming")(function* (input) {
       if (input.media !== undefined) {
         // The client is not trusted to have sent only names.
@@ -2542,6 +3038,15 @@ const make = Effect.gen(function* () {
         });
       }
       telemetry.report(input, yield* Clock.currentTimeMillis);
+      if (input.listening === undefined && input.cueId === undefined) return;
+      const call = findVoice(({ attemptId }) => attemptId === input.attemptId)?.call;
+      if (call === undefined) return;
+      const step = call.deck?.current;
+      if (step !== undefined && step.cueId === input.cueId)
+        step.record.cueStepToPaintMs ??= input.cueStepToPaintMs ?? null;
+      if (input.listening === undefined) return;
+      if (input.listening !== "interrupted") call.held = input.listening === "held";
+      if (input.listening !== "live") yield* stopPresenting(call, call.held ? "held" : "barge_in");
     }),
     subscribe,
     composerRevision: (threadId) => composerRevisions.get(threadId),

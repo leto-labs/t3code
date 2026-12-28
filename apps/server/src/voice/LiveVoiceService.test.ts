@@ -16,6 +16,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   liveVoiceHandoffMessageId,
   liveVoiceMessageId,
+  type LiveVoiceCue,
   type LiveVoiceEvent,
   type LiveVoiceHandoffConfig,
 } from "@t3tools/contracts/liveVoice";
@@ -126,6 +127,10 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
     /** Runs once, before a typed message is given to the call. */
     beforeTyped: undefined as Effect.Effect<void> | undefined,
     beforeDispatch: Effect.void,
+    /** Runs once, while the prompts of a turn are read to find the call that asked for it. */
+    beforePrompts: undefined as Effect.Effect<void> | undefined,
+    /** Runs once, while a change of the Stage is being prepared. */
+    beforeStage: undefined as Effect.Effect<void> | undefined,
     /** Fails reads of a single steer's row until `failed` reaches `until`. */
     steerReads: { failed: 0, until: 0 },
   };
@@ -455,6 +460,11 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
                 script.beforeDispatch.pipe(Effect.andThen(threads.sendToThread(input))),
               getThreadRecords: (id, fields, filter) =>
                 Effect.suspend(() => {
+                  const prompts = script.beforePrompts;
+                  if (prompts !== undefined && filter?.turnItemTypes?.[0] === "user_message") {
+                    script.beforePrompts = undefined;
+                    return prompts;
+                  }
                   const hook = script.beforeTyped;
                   if (hook === undefined || !filter?.messageIds?.[0]?.startsWith("voice:typed:"))
                     return Effect.void;
@@ -512,6 +522,12 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
             databaseLayer: layerDatabase,
             wrapProjectionStore: (store) => ({
               ...store,
+              findThread: (id) =>
+                Effect.suspend(() => {
+                  const hook = script.beforeStage ?? Effect.void;
+                  script.beforeStage = undefined;
+                  return hook;
+                }).pipe(Effect.andThen(store.findThread(id))),
               getTurnItem: (input) =>
                 store.getTurnItem(input).pipe(
                   Effect.filterOrFail(
@@ -4159,4 +4175,797 @@ it.effect.each(["its own recovery", "another device"] as const)(
       assert.match(refused.message, /on a call on another device/);
       assert.deepEqual(callsIn((yield* collect(service)).snapshot), [[markets, current.callId]]);
     }).pipe(Effect.scoped),
+);
+
+const walkthrough = [
+  {
+    say: "Requests enter the gateway and fan out to three workers.",
+    stage: {
+      show: { kind: "diagram", title: "Flow", source: "graph TD; A[Gateway]-->B[Workers]" },
+    },
+  },
+  {
+    say: "The workers are where every private secret gets checked.",
+    stage: { show: { kind: "diagram", title: "Flow", highlightNodes: ["B"] } },
+  },
+  {
+    say: "This function is the one that does the checking.",
+    stage: {
+      show: { kind: "file", path: "src/secret-check.ts", startLine: 4, endLine: 9, pane: "new" },
+      layout: { layout: "stage", scale: 1.5 },
+      focus: { pane: 1 },
+    },
+  },
+] satisfies ReadonlyArray<LiveVoiceCue>;
+
+/** A call on a thread of a project, and the log of each step a presentation has ended. */
+const makePresentation = Effect.fnUntraced(function* (withCall = true) {
+  const harness = yield* makeHarness;
+  const { appended, emit, service, stage } = harness;
+  const steps = yield* Queue.unbounded<Record<string, unknown>>();
+  const logging = Logger.layer([
+    Logger.make(({ message }) => {
+      if (Array.isArray(message) && message[0] === "live_voice.presentation.step")
+        Queue.offerUnsafe(steps, message[1]);
+    }),
+  ]);
+  const thread = yield* harness.addThread("Markets RS", "markets-rs");
+  const { events } = yield* collect(service);
+  const connect = Effect.gen(function* () {
+    const started = yield* service.start({ ...attempt, offerSdp });
+    yield* service.switchThread({ threadId, callId: started.callId, toThreadId: thread });
+    yield* takeUntil(events, (event) => event.type === "switched");
+    yield* Queue.clear(appended);
+    return started.callId;
+  });
+  const callId = withCall ? yield* connect : "";
+  return {
+    ...harness,
+    thread,
+    events,
+    steps,
+    callId,
+    connect,
+    present: (input: Partial<Parameters<typeof service.present>[0]> = {}) =>
+      service.present({ threadId: thread, runId: null, ...input }).pipe(Effect.provide(logging)),
+    /** Stops the next change of the Stage before it is made. */
+    holdStage: Effect.gen(function* () {
+      const [reached, gate] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+      harness.script.beforeStage = Deferred.succeed(reached, undefined).pipe(
+        Effect.andThen(Deferred.await(gate)),
+      );
+      return {
+        reached: Deferred.await(reached),
+        release: Deferred.succeed(gate, undefined).pipe(Effect.asVoid),
+      };
+    }),
+    /** Has the next speech given to the call take until `release` to be given up. */
+    holdSpeechStop: Effect.gen(function* () {
+      const [stopping, gate] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+      const appendSpeech = harness.realtime.appendSpeech!;
+      harness.realtime.appendSpeech = (input) => {
+        harness.realtime.appendSpeech = appendSpeech;
+        return appendSpeech(input).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() =>
+            Deferred.succeed(stopping, undefined).pipe(Effect.andThen(Deferred.await(gate))),
+          ),
+        );
+      };
+      return {
+        stopping: Deferred.await(stopping),
+        release: Deferred.succeed(gate, undefined).pipe(Effect.asVoid),
+      };
+    }),
+    /** What the call is told to say next. */
+    told: Effect.map(Queue.take(appended), ({ text }) => text),
+    /** The call says part of something, and has not finished. */
+    begins: Effect.fnUntraced(function* (text: string) {
+      yield* emit({
+        type: "transcript",
+        threadId: nativeThreadId,
+        role: "assistant",
+        text,
+        done: false,
+      });
+      yield* takeUntil(events, (event) => event.type === "transcript" && event.text === text);
+    }),
+    shown: Effect.map(stage.get(thread), ({ activePane, layout, panes }) => ({
+      layout,
+      activePane,
+      items: panes.map(({ activeItemId, items }) => items.find(({ id }) => id === activeItemId)),
+    })),
+    /** Asks for work by voice, and resolves to its run once the agent has it. */
+    askAgent: Effect.fnUntraced(function* (handoffId: string, request: string) {
+      const afterSequence = yield* harness.eventSink.latestSequence({ threadId: thread });
+      yield* harness.ask(handoffId, request, nativeThreadId, true);
+      yield* harness.eventSink.stream({ threadId: thread, afterSequence }).pipe(
+        Stream.takeUntil(
+          ({ event }) =>
+            event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.runDrain,
+      );
+      return (yield* harness.orchestrator.getThreadProjection(thread)).runs.at(-1)!.id;
+    }),
+  };
+});
+
+it.effect("a presentation shows and says each step only once the one before it was said", () =>
+  Effect.gen(function* () {
+    const { appended, begins, events, present, shown, speak, steps, told } =
+      yield* makePresentation();
+    assert.deepInclude(yield* present({ steps: walkthrough }), {
+      status: "presenting",
+      totalSteps: 3,
+    });
+    assert.equal(yield* told, walkthrough[0]!.say);
+    const isWaiting = Effect.gen(function* () {
+      yield* TestClock.adjust("2 seconds");
+      assert.equal(yield* Queue.size(appended), 0);
+      assert.equal(yield* Queue.size(steps), 0);
+      const { items } = yield* shown;
+      assert.lengthOf(items, 1);
+      assert.deepInclude(items[0], { kind: "diagram", title: "Flow" });
+      assert.notProperty(items[0], "highlightNodes");
+    });
+    yield* isWaiting;
+    // Something else it still had to say, and an "okay" that cut the step in two, are not its end.
+    yield* speak("assistant", "One moment while I open that.");
+    yield* takeUntil(events, (event) => event.type === "transcript" && event.done);
+    yield* isWaiting;
+    yield* begins("Requests enter the gateway");
+    yield* isWaiting;
+    yield* speak("assistant", "");
+    yield* speak("user", "Okay.");
+    yield* takeUntil(events, (event) => event.type === "transcript" && event.role === "user");
+    yield* isWaiting;
+    yield* speak("assistant", " and fan out to three workers.");
+    assert.equal(yield* told, walkthrough[1]!.say);
+    assert.deepInclude(yield* Queue.take(steps), {
+      stepIndex: 0,
+      waitReason: "reply_done",
+      outcome: "completed",
+    });
+    assert.deepInclude((yield* shown).items[0], { kind: "diagram", highlightNodes: ["B"] });
+
+    // In its own words, it is over once nothing follows.
+    yield* speak("assistant", "Workers check secrets.");
+    yield* takeUntil(events, (event) => event.type === "transcript" && event.done);
+    yield* TestClock.adjust("2 seconds");
+    assert.equal(yield* Queue.size(appended), 0);
+    yield* TestClock.adjust("1 second");
+    assert.equal(yield* told, walkthrough[2]!.say);
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 1, waitReason: "reply_quiet" });
+    const { items, ...arranged } = yield* shown;
+    assert.deepEqual(arranged, { layout: "stage", activePane: 1 });
+    assert.deepInclude(items[1], {
+      kind: "file",
+      path: "src/secret-check.ts",
+      highlight: { startLine: 4, endLine: 9 },
+    });
+    yield* speak("assistant", walkthrough[2]!.say);
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 2, outcome: "completed" });
+    yield* Effect.flip(present({ resume: true }));
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  ["barge_in", "the user talks"],
+  ["barge_in", "the client hears them talk over it"],
+  ["new_request", "the user asks for something"],
+  ["new_request", "the user types"],
+  ["held", "the call is held"],
+  ["stage_changed", "the user arranges the Stage"],
+  ["replaced", "another presentation replaces it"],
+  ["thread_switched", "the call moves"],
+  ["call_ended", "the user ends the call"],
+  ["call_ended", "the provider ends the call"],
+] as const)("a presentation stops at once (%s) when %s", ([reason, how]) =>
+  Effect.gen(function* () {
+    const harness = yield* makePresentation();
+    const { appended, callId, emit, present, service, speak, stage, steps, thread, told } = harness;
+    yield* present({ steps: walkthrough });
+    yield* told;
+    yield* speak("assistant", walkthrough[0]!.say);
+    yield* told;
+    yield* Queue.take(steps);
+    const report = (listening: "held" | "interrupted" | "live") =>
+      service.reportTiming({ attemptId, listening });
+    const other = { say: "Something else entirely." };
+    yield* {
+      "the user talks": speak("user", "Wait, what does that do?"),
+      "the client hears them talk over it": report("interrupted"),
+      "the user asks for something": emit({
+        type: "item",
+        threadId: nativeThreadId,
+        item: {
+          type: "handoff_request",
+          handoff_id: "question",
+          input_transcript: "What does that do?",
+        },
+      }),
+      "the user types": service.sendText({ threadId: thread, text: "What does that do?" }),
+      "the call is held": report("held"),
+      "the user arranges the Stage": Effect.flatMap(stage.get(thread), ({ revision }) =>
+        stage.syncFromClient(thread, { baseRevision: revision, layout: "chat" }),
+      ),
+      "another presentation replaces it": present({ steps: [other] }),
+      "the call moves": service.switchThread({ threadId: thread, callId, toThreadId: threadId }),
+      "the user ends the call": service.stop(attempt),
+      "the provider ends the call": emit({
+        type: "closed",
+        threadId: nativeThreadId,
+        reason: "transport_closed",
+      }),
+    }[how];
+    assert.deepInclude(yield* Queue.take(steps), {
+      stepIndex: 1,
+      totalSteps: 3,
+      outcome: "interrupted",
+      waitReason: reason,
+    });
+    const { revision } = yield* stage.get(thread);
+    if (reason === "call_ended" || reason === "thread_switched") {
+      // It was for that call on that thread.
+      const next = reason === "thread_switched" ? threadId : thread;
+      yield* Effect.flip(present({ resume: true, threadId: next }));
+      return;
+    }
+    if (reason === "replaced") {
+      assert.equal(yield* told, other.say);
+      yield* speak("assistant", other.say);
+      assert.deepInclude(yield* Queue.take(steps), { stepIndex: 0, totalSteps: 1 });
+      yield* Effect.flip(present({ resume: true }));
+      return;
+    }
+    if (reason === "held") {
+      assert.deepInclude(yield* present({ resume: true }), { status: "paused", totalSteps: 2 });
+      yield* report("live");
+    }
+    if (reason === "new_request") yield* told;
+    yield* speak("assistant", "Sure, it checks them.");
+    yield* TestClock.adjust("3 minutes");
+    assert.equal(yield* Queue.size(appended), 0);
+    assert.equal((yield* stage.get(thread)).revision, revision);
+
+    // It goes on with the step that was cut off, and repeats none that was heard.
+    assert.deepInclude(yield* present({ resume: true }), { status: "presenting", totalSteps: 2 });
+    for (const [index, { say }] of walkthrough.entries()) {
+      if (index === 0) continue;
+      assert.equal(yield* told, say);
+      yield* speak("assistant", say);
+      assert.deepInclude(yield* Queue.take(steps), { stepIndex: index, outcome: "completed" });
+    }
+  }).pipe(Effect.scoped),
+);
+
+it.effect("tells the agent of the presentation the user interrupted, whose turn resumes it", () =>
+  Effect.gen(function* () {
+    const { askAgent, holdTurns, present, sent, speak, steps, told } = yield* makePresentation();
+    yield* present({ steps: walkthrough });
+    yield* told;
+    yield* speak("assistant", walkthrough[0]!.say);
+    yield* told;
+    const release = yield* holdTurns;
+    const runId = yield* askAgent("go-on", "Keep going");
+    assert.match(
+      sent.at(-1)!.message.text,
+      /^\[2 presentation steps paused; you can resume with t3_live_voice_present\(\{ resume: true \}\) or continue normally\.\]\n/,
+    );
+    // Its own turn adds a step. That alone does not talk over the user.
+    const more = { say: "That is all there is to it." };
+    assert.deepInclude(yield* present({ steps: [more], mode: "append", runId }), {
+      status: "paused",
+      totalSteps: 3,
+    });
+    yield* present({ resume: true, runId });
+    for (const { say } of [...walkthrough.slice(1), more]) {
+      assert.equal(yield* told, say);
+      yield* speak("assistant", say);
+    }
+    yield* Queue.take(steps);
+    yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a presentation made without a call for the next one on its thread", () =>
+  Effect.gen(function* () {
+    const { appended, ask, connect, events, present, sent, shown, speak, told } =
+      yield* makePresentation(false);
+    const missing = yield* Effect.flip(
+      present({ steps: [{ say: "Look.", stage: { show: { kind: "diagram" } } }] }),
+    );
+    assert.match(missing.message, /needs `source`/);
+    assert.deepInclude(yield* present({ steps: walkthrough }), {
+      status: "queued_for_call",
+      totalSteps: 3,
+      appliedFirstStage: true,
+    });
+    assert.deepInclude((yield* shown).items[0], { kind: "diagram", title: "Flow" });
+    yield* connect;
+    yield* ask("present", "Show me what you found", nativeThreadId, true);
+    yield* handoffResult(events);
+    yield* told;
+    assert.include(sent.at(-1)!.message.text, "[3 presentation steps prepared for this thread;");
+    assert.equal(yield* Queue.size(appended), 0);
+    assert.deepInclude(yield* present({ resume: true }), { status: "presenting", totalSteps: 3 });
+    for (const { say } of walkthrough) {
+      assert.equal(yield* told, say);
+      yield* speak("assistant", say);
+    }
+  }).pipe(Effect.scoped),
+);
+
+it.effect("does not read out the answer of a turn that presents it, only that of a question", () =>
+  Effect.gen(function* () {
+    const harness = yield* makePresentation();
+    const { appended, askAgent, events, holdTurns, present, script, speak, steered, told } =
+      harness;
+    script.replies.set("Walk me through it", [{ text: "Walked through the flow." }]);
+    const release = yield* holdTurns;
+    const runId = yield* askAgent("walk", "Walk me through it");
+    yield* present({ steps: walkthrough.slice(0, 1), runId });
+    yield* told;
+    yield* release;
+    // It is over for the thread while the call still speaks.
+    assert.equal(yield* handoffResult(events), "");
+    yield* speak("assistant", walkthrough[0]!.say);
+    yield* harness.drain;
+    yield* TestClock.adjust("1 minute");
+    assert.equal(yield* Queue.size(appended), 0);
+
+    // The user interrupts with a question that joins the turn, whose final reply answers it.
+    script.replies.set("Once more", [{ text: "Workers retry twice." }]);
+    const releaseAgain = yield* holdTurns;
+    const nextRun = yield* askAgent("again", "Once more");
+    yield* present({ steps: walkthrough, runId: nextRun });
+    yield* told;
+    yield* harness.ask("question", "How often do workers retry?");
+    yield* Queue.take(steered);
+    yield* releaseAgain;
+    assert.include(yield* told, "Workers retry twice.");
+    assert.equal(yield* Queue.size(appended), 0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a turn of an ended call neither starts nor stops a presentation of the next call", () =>
+  Effect.gen(function* () {
+    const { askAgent, holdTurns, present, service, shown, speak, starts, steps, thread, told } =
+      yield* makePresentation();
+    const release = yield* holdTurns;
+    const runId = yield* askAgent("walk", "Walk me through it");
+    yield* service.stop(attempt);
+    yield* service.start({ ...secondAttempt, threadId: thread, offerSdp });
+    const callOn = starts.at(-1)!.providerThreadId;
+    yield* present({ steps: walkthrough });
+    yield* told;
+    const before = yield* shown;
+    const stale = { say: "An old story.", stage: { close: {} } };
+    for (const mode of ["replace", "append"] as const)
+      assert.deepInclude(yield* present({ steps: [stale], mode, runId }), {
+        status: "queued_for_call",
+        appliedFirstStage: false,
+      });
+    assert.deepEqual(yield* shown, before);
+    yield* speak("assistant", walkthrough[0]!.say, callOn);
+    assert.equal(yield* told, walkthrough[1]!.say);
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 0, outcome: "completed" });
+    yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "logs how each step of a presentation went, with its paint and without a word of it",
+  () =>
+    Effect.gen(function* () {
+      const { callId, events, present, service, speak, stage, steps, thread, told } =
+        yield* makePresentation();
+      yield* present({ steps: walkthrough.slice(1, 2).concat(walkthrough.slice(0, 1)) });
+      // There is no diagram yet whose nodes could light up, but what it says is still worth hearing.
+      yield* told;
+      yield* speak("assistant", walkthrough[1]!.say);
+      const failed = yield* Queue.take(steps);
+      yield* told;
+      const [cue] = (yield* takeUntil(
+        events,
+        (event) => event.type === "status" && event.cue !== undefined,
+      )).flatMap((event) => (event.type === "status" && event.cue ? [event.cue] : []));
+      const { revision } = yield* stage.get(thread);
+      assert.deepInclude(cue, { stageThreadId: thread, stageRevision: revision });
+      yield* service.reportTiming({ attemptId, cueId: secondAttemptId, cueStepToPaintMs: 999 });
+      yield* service.reportTiming({ attemptId, cueId: cue!.cueId, cueStepToPaintMs: 42 });
+      yield* speak("assistant", walkthrough[0]!.say);
+      const painted = yield* Queue.take(steps);
+      const common = { callId, attemptId, totalSteps: 2, hasStage: true, waitReason: "reply_done" };
+      assert.deepInclude(failed, {
+        ...common,
+        stepIndex: 0,
+        stageApplyMs: null,
+        cueStepToPaintMs: null,
+        outcome: "stage_failed",
+      });
+      assert.deepInclude(painted, {
+        ...common,
+        stepIndex: 1,
+        stageApplyMs: 0,
+        cueStepToPaintMs: 42,
+        outcome: "completed",
+      });
+      assert.notMatch(
+        JSON.stringify([failed, painted]),
+        /secret|worker|gateway|Flow|graph|src|thread-/i,
+      );
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["the call is held", "the user arranges the Stage"] as const)(
+  "a presentation changes nothing on the Stage once %s, however far its change was",
+  (how) =>
+    Effect.gen(function* () {
+      const { appended, holdStage, present, service, stage, steps, thread, told } =
+        yield* makePresentation();
+      yield* stage.show(thread, { kind: "diff" });
+      const held = yield* holdStage;
+      yield* present({ steps: walkthrough });
+      yield* held.reached;
+      if (how === "the call is held") yield* service.reportTiming({ attemptId, listening: "held" });
+      else {
+        const { revision } = yield* stage.get(thread);
+        yield* stage.syncFromClient(thread, { baseRevision: revision, chatWidthPct: 70 });
+      }
+      const mine = yield* stage.get(thread);
+      yield* held.release;
+      assert.deepInclude(yield* Queue.take(steps), {
+        stepIndex: 0,
+        outcome: "interrupted",
+        waitReason: how === "the call is held" ? "held" : "stage_changed",
+      });
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual(yield* stage.get(thread), mine);
+      assert.equal(yield* Queue.size(appended), 0);
+      yield* service.reportTiming({ attemptId, listening: "live" });
+      yield* present({ resume: true });
+      assert.equal(yield* told, walkthrough[0]!.say);
+      assert.equal((yield* stage.get(thread)).panes[0]?.items.length, 2);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("an older presentation never takes the place of a newer one it was stopped for", () =>
+  Effect.gen(function* () {
+    const { appended, holdSpeechStop, present, speak, steps, told } = yield* makePresentation();
+    const [second, third, more] = ["The second.", "The third.", "And one more."];
+    const held = yield* holdSpeechStop;
+    yield* present({ steps: walkthrough });
+    yield* told;
+    const older = yield* present({ steps: [{ say: second }] }).pipe(Effect.forkChild);
+    yield* held.stopping;
+    const newer = yield* Effect.all(
+      [present({ steps: [{ say: third }] }), present({ steps: [{ say: more }], mode: "append" })],
+      { concurrency: "unbounded" },
+    ).pipe(Effect.forkChild);
+    yield* TestClock.adjust("1 second");
+    yield* held.release;
+    yield* Fiber.join(older);
+    assert.deepEqual(
+      (yield* Fiber.join(newer)).map(({ status, totalSteps }) => [status, totalSteps]),
+      [
+        ["presenting", 1],
+        ["presenting", 2],
+      ],
+    );
+    yield* Stream.fromQueue(appended).pipe(
+      Stream.takeUntil(({ text }) => text === third),
+      Stream.runDrain,
+    );
+    yield* speak("assistant", third);
+    assert.equal(yield* told, more);
+    yield* speak("assistant", more);
+    yield* Stream.fromQueue(steps).pipe(
+      Stream.takeUntil(({ outcome, stepIndex }) => outcome === "completed" && stepIndex === 1),
+      Stream.runDrain,
+    );
+    yield* Effect.flip(present({ resume: true }));
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a presentation does not begin over what the user says while it replaces another", () =>
+  Effect.gen(function* () {
+    const { appended, holdSpeechStop, present, service, stage, thread, told } =
+      yield* makePresentation();
+    const held = yield* holdSpeechStop;
+    yield* present({ steps: walkthrough });
+    yield* told;
+    const next = yield* present({ steps: walkthrough.slice(1) }).pipe(Effect.forkChild);
+    yield* held.stopping;
+    yield* service.reportTiming({ attemptId, listening: "interrupted" });
+    const { revision } = yield* stage.get(thread);
+    yield* held.release;
+    assert.deepInclude(yield* Fiber.join(next), { status: "paused", totalSteps: 2 });
+    yield* TestClock.adjust("1 minute");
+    assert.equal(yield* Queue.size(appended), 0);
+    assert.equal((yield* stage.get(thread)).revision, revision);
+    assert.deepInclude(yield* present({ resume: true }), { status: "presenting", totalSteps: 2 });
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "presentations made at once without a call keep every step, and leave a call its Stage",
+  () =>
+    Effect.gen(function* () {
+      const { events, holdStage, present, service, shown, speak, stage, thread, told } =
+        yield* makePresentation(false);
+      const { callId } = yield* service.start({ ...attempt, offerSdp });
+      const held = yield* holdStage;
+      const first = yield* present({ steps: walkthrough.slice(0, 1), mode: "append" }).pipe(
+        Effect.forkChild,
+      );
+      yield* held.reached;
+      const second = yield* present({ steps: walkthrough.slice(1), mode: "append" }).pipe(
+        Effect.forkChild,
+      );
+      const moved = yield* service
+        .switchThread({ threadId, callId, toThreadId: thread })
+        .pipe(Effect.forkChild);
+      yield* held.release;
+      assert.isTrue((yield* Fiber.join(first)).appliedFirstStage);
+      assert.equal((yield* Fiber.join(second)).totalSteps, 3);
+      yield* Fiber.join(moved);
+      yield* takeUntil(events, (event) => event.type === "switched");
+      const { revision } = yield* stage.get(thread);
+      // The first visual is open already, so it is not opened again.
+      yield* present({ resume: true });
+      for (const { say } of walkthrough) {
+        const next = Stream.fromEffect(told).pipe(Stream.forever);
+        yield* next.pipe(
+          Stream.takeUntil((text) => text === say),
+          Stream.runDrain,
+        );
+        if (say === walkthrough[0]!.say)
+          assert.equal((yield* stage.get(thread)).revision, revision);
+        yield* speak("assistant", say);
+      }
+      assert.lengthOf((yield* shown).items, 2);
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["on a call", "before a call"] as const)(
+  "resuming a presentation begun %s closes nothing twice",
+  (when) =>
+    Effect.gen(function* () {
+      const { appended, connect, present, service, stage, steps, thread, told } =
+        yield* makePresentation(when === "on a call");
+      for (const path of ["a", "b", "c"])
+        yield* stage.show(thread, { kind: "diff", path, pane: "new" });
+      const paths = Effect.map(stage.get(thread), ({ panes }) =>
+        panes.map(({ activeItemId }) => activeItemId),
+      );
+      yield* present({ steps: [{ say: "These two are left.", stage: { close: { pane: 1 } } }] });
+      if (when === "before a call") {
+        assert.deepEqual(yield* paths, ["diff:b", "diff:c"]);
+        yield* connect;
+        yield* present({ resume: true });
+      }
+      yield* told;
+      assert.deepEqual(yield* paths, ["diff:b", "diff:c"]);
+      yield* service.reportTiming({ attemptId, listening: "interrupted" });
+      yield* Queue.take(steps);
+      yield* Queue.clear(appended);
+      yield* present({ resume: true });
+      assert.equal(yield* told, "These two are left.");
+      assert.deepEqual(yield* paths, ["diff:b", "diff:c"]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("resuming a presentation leaves the Stage as the user has it since", () =>
+  Effect.gen(function* () {
+    const { appended, present, service, stage, steps, thread, told } = yield* makePresentation();
+    const first = walkthrough[0]!;
+    yield* present({
+      steps: [
+        {
+          say: first.say,
+          stage: { show: { ...first.stage.show, pane: "active" }, layout: { rows: 2 } },
+        },
+      ],
+    });
+    yield* told;
+    yield* service.reportTiming({ attemptId, listening: "interrupted" });
+    yield* Queue.take(steps);
+    yield* stage.close(thread, { all: true });
+    for (let index = 0; index < 12; index += 1)
+      yield* stage.show(thread, { kind: "diff", path: `mine-${index}` });
+    const { revision } = yield* stage.get(thread);
+    yield* stage.syncFromClient(thread, { baseRevision: revision, layout: "stage", rows: 1 });
+    const mine = yield* stage.get(thread);
+    yield* Queue.clear(appended);
+    yield* present({ resume: true });
+    assert.equal(yield* told, first.say);
+    assert.deepEqual(yield* stage.get(thread), mine);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a presentation leaves what the user arranged while it replaced another", () =>
+  Effect.gen(function* () {
+    const { appended, holdSpeechStop, present, stage, thread, told } = yield* makePresentation();
+    yield* stage.show(thread, { kind: "diff" });
+    const held = yield* holdSpeechStop;
+    yield* present({ steps: [{ say: "First." }] });
+    yield* told;
+    const next = yield* present({ steps: [{ say: "Second.", stage: { close: {} } }] }).pipe(
+      Effect.forkChild,
+    );
+    yield* held.stopping;
+    const { revision } = yield* stage.get(thread);
+    yield* stage.syncFromClient(thread, { baseRevision: revision, chatWidthPct: 70 });
+    const mine = yield* stage.get(thread);
+    yield* held.release;
+    assert.deepInclude(yield* Fiber.join(next), { status: "paused", totalSteps: 1 });
+    yield* TestClock.adjust("1 minute");
+    assert.deepEqual(yield* stage.get(thread), mine);
+    assert.equal(yield* Queue.size(appended), 0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a presentation whose turn was looked up slowly never replaces a newer one", () =>
+  Effect.gen(function* () {
+    const { appended, askAgent, holdTurns, present, script, speak, steps, told } =
+      yield* makePresentation();
+    const release = yield* holdTurns;
+    const runId = yield* askAgent("walk", "Walk me through it");
+    const [reached, gate] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+    script.beforePrompts = Deferred.succeed(reached, undefined).pipe(
+      Effect.andThen(Deferred.await(gate)),
+    );
+    const older = yield* Effect.flip(present({ steps: [{ say: "Old." }], runId })).pipe(
+      Effect.forkChild,
+    );
+    yield* Deferred.await(reached);
+    yield* present({ steps: walkthrough.slice(0, 1), runId });
+    assert.equal(yield* told, walkthrough[0]!.say);
+    yield* Deferred.succeed(gate, undefined);
+    assert.match((yield* Fiber.join(older)).message, /asked for later/);
+    assert.equal(yield* Queue.size(appended), 0);
+    yield* speak("assistant", walkthrough[0]!.say);
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 0, outcome: "completed" });
+    yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a presentation looked up slowly waits when the user has talked since", () =>
+  Effect.gen(function* () {
+    const { appended, askAgent, events, holdTurns, present, script, speak } =
+      yield* makePresentation();
+    const release = yield* holdTurns;
+    const runId = yield* askAgent("walk", "Walk me through it");
+    const [reached, gate] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+    script.beforePrompts = Deferred.succeed(reached, undefined).pipe(
+      Effect.andThen(Deferred.await(gate)),
+    );
+    const slow = yield* present({ steps: walkthrough, runId }).pipe(Effect.forkChild);
+    yield* Deferred.await(reached);
+    yield* Queue.clear(events);
+    yield* speak("user", "Wait, not yet.");
+    yield* takeUntil(events, (event) => event.type === "transcript" && event.done);
+    yield* Deferred.succeed(gate, undefined);
+    assert.deepInclude(yield* Fiber.join(slow), { status: "paused", totalSteps: 3 });
+    assert.equal(yield* Queue.size(appended), 0);
+    yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("reads out the answer after all when the call refuses the presentation of it", () =>
+  Effect.gen(function* () {
+    const { askAgent, events, holdTurns, present, realtime, script, steps } =
+      yield* makePresentation();
+    script.replies.set("Walk me through it", [{ text: "The gateway calls the workers." }]);
+    const release = yield* holdTurns;
+    const runId = yield* askAgent("walk", "Walk me through it");
+    realtime.appendSpeech = () => Effect.fail(codexError("unknown method"));
+    yield* present({ steps: walkthrough, runId });
+    assert.deepInclude(yield* Queue.take(steps), {
+      stepIndex: 0,
+      outcome: "speech_failed",
+      waitReason: "speech_refused",
+    });
+    yield* release;
+    assert.include(yield* handoffResult(events), "The gateway calls the workers.");
+    assert.equal(yield* Queue.size(steps), 0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("reads out the answer of a turn whose own steps the call refused", () =>
+  Effect.gen(function* () {
+    const { askAgent, events, holdTurns, present, realtime, script, speak, steps, told } =
+      yield* makePresentation();
+    script.replies.set("And the workers?", [{ text: "The workers retry twice." }]);
+    const release = yield* holdTurns;
+    const runId = yield* askAgent("workers", "And the workers?");
+    // Something else presents, and the turn adds to it.
+    yield* present({ steps: walkthrough.slice(0, 1) });
+    yield* told;
+    assert.deepInclude(yield* present({ steps: walkthrough.slice(1, 2), mode: "append", runId }), {
+      status: "presenting",
+      totalSteps: 2,
+    });
+    realtime.appendSpeech = () => Effect.fail(codexError("unknown method"));
+    yield* speak("assistant", walkthrough[0]!.say);
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 0, outcome: "completed" });
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 1, outcome: "speech_failed" });
+    yield* release;
+    assert.include(yield* handoffResult(events), "The workers retry twice.");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("stops for a question that repeats one from before the presentation", () =>
+  Effect.gen(function* () {
+    const { ask, emit, events, holdTurns, present, steps, told } = yield* makePresentation();
+    const release = yield* holdTurns;
+    yield* ask("question", "What does this do?", nativeThreadId, true);
+    yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
+    yield* present({ steps: walkthrough });
+    yield* told;
+    yield* TestClock.adjust("10 seconds");
+    yield* emit({
+      type: "transcript",
+      threadId: nativeThreadId,
+      role: "user",
+      text: "What does this do?",
+      done: true,
+    });
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 0, waitReason: "barge_in" });
+    yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("stops for words that arrive only once complete, but not for the request itself", () =>
+  Effect.gen(function* () {
+    const { emit, events, holdTurns, present, steps, told, ...rest } = yield* makePresentation();
+    const says = (text: string) =>
+      emit({ type: "transcript", threadId: nativeThreadId, role: "user", text, done: true });
+    const release = yield* holdTurns;
+    yield* emit({
+      type: "item",
+      threadId: nativeThreadId,
+      item: {
+        type: "handoff_request",
+        handoff_id: "walk",
+        input_transcript: "Walk me through the workers",
+      },
+    });
+    yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
+    // Long enough for the transcript to have forgotten that it still waits for these words.
+    yield* TestClock.adjust("20 seconds");
+    yield* present({ steps: walkthrough });
+    yield* told;
+    for (const text of ["Walk me through the workers.", "Okay."]) {
+      yield* says(text);
+      yield* takeUntil(events, (event) => event.type === "transcript" && event.done);
+    }
+    yield* rest.begins("Requests enter");
+    assert.equal(yield* Queue.size(steps), 0);
+    yield* says("Hold on, what is a gateway?");
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 0, waitReason: "barge_in" });
+    yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a call that stays silent does not run through its presentation", () =>
+  Effect.gen(function* () {
+    const { appended, present, speak, steps, told } = yield* makePresentation();
+    yield* present({ steps: walkthrough });
+    yield* told;
+    yield* TestClock.adjust("10 minutes");
+    assert.deepInclude(yield* Queue.take(steps), {
+      stepIndex: 0,
+      outcome: "speech_failed",
+      waitReason: "no_speech",
+    });
+    assert.equal(yield* Queue.size(steps), 0);
+    assert.equal(yield* Queue.size(appended), 0);
+    assert.deepInclude(yield* present({ resume: true }), { status: "presenting", totalSteps: 3 });
+    assert.equal(yield* told, walkthrough[0]!.say);
+    yield* speak("assistant", walkthrough[0]!.say);
+    assert.equal(yield* told, walkthrough[1]!.say);
+  }).pipe(Effect.scoped),
 );

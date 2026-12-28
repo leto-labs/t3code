@@ -39,4 +39,9 @@ export const layer = McpToolAccess.toLayer(LiveVoiceToolkit, {
       voice.refreshContext({ threadId, runId }),
     ),
   ),
+  t3_live_voice_present: McpToolAccess.actsAsCaller((input, runId) =>
+    onCall("t3_live_voice_present", (voice, threadId) =>
+      voice.present({ ...input, threadId, runId }),
+    ),
+  ),
 });

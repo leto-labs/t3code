@@ -57,6 +57,8 @@ While a call is on hold, and after it ends, everything you send goes to the agen
 
 Ask the call to show a file, highlight a range, or open a diff. On web and desktop, the Stage can show up to eight panes in one or two rows. On narrow windows and on Android, use the Stage tabs to switch items in a single pane. On Android, tap **Stage** to open existing items. Closing the sheet keeps the Stage open on your other devices. On web and desktop, select lines in a file before asking a question about them.
 
+Ask the call to walk you through something, such as a design, a change or a document. The agent can then present it step by step, and each diagram, file or diff appears as the call talks about it. Interrupt at any time with a question, then say “keep going” to continue from the step you interrupted. An agent can also prepare a presentation before you call. Start a call on its thread and ask to hear it.
+
 Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls float in a small pill at the bottom of the workspace. Press **Show chat** to return to the split view. Say it in your own words, such as “hide the sidebar”, “half and half”, “zoom in” or “scroll down”. With **Fast viewport routing** on, these changes don't wait for the agent.
 
 ## Settings

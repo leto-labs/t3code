@@ -1,5 +1,7 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  LiveVoicePresentInput,
+  LiveVoicePresentResult,
   LiveVoiceRefreshContextResult,
   LiveVoiceSwitchThreadInput,
   LiveVoiceSwitchThreadResult,
@@ -60,4 +62,31 @@ const RefreshContextTool = Tool.make("t3_live_voice_refresh_context", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const LiveVoiceToolkit = Toolkit.make(SwitchThreadTool, RefreshContextTool);
+const PresentTool = Tool.make("t3_live_voice_present", {
+  ...shared,
+  description:
+    "Explain several visual beats on the user's live voice call: each step changes the Stage, then `say` is spoken aloud, and the next waits until that was heard. Returns while the call speaks, so keep your final reply short. The user can interrupt. `resume: true`, without steps, plays what is left. Without a call, the steps wait for one.",
+  parameters: Schema.Struct({
+    steps: LiveVoicePresentInput.fields.steps.pipe(
+      Schema.annotateEncoded({
+        description:
+          "In order. `say`: one to three spoken sentences, up to 500 bytes. `stage`: as in t3_stage_show, t3_stage_layout and t3_stage_close (no `pane` closes all).",
+      }),
+    ),
+    mode: LiveVoicePresentInput.fields.mode.pipe(
+      Schema.annotateEncoded({
+        description: 'Default "replace". "append" adds to the steps still to be said.',
+      }),
+    ),
+    resume: LiveVoicePresentInput.fields.resume,
+  }),
+  success: LiveVoicePresentResult,
+})
+  .annotate(Tool.Title, "Present on the voice call")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const LiveVoiceToolkit = Toolkit.make(SwitchThreadTool, RefreshContextTool, PresentTool);

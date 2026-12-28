@@ -528,6 +528,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Refresh", "Refreshing", "Refreshed", "the voice call's context"],
     "voice-call",
   ),
+  t3_live_voice_present: tool(
+    ["Present", "Presenting", "Presented", "on the voice call"],
+    "voice-call",
+  ),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),

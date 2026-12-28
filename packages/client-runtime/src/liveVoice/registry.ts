@@ -2,6 +2,7 @@ import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/base
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
   LiveVoiceCallStatus,
+  LiveVoiceCueTiming,
   LiveVoiceEvent,
   LiveVoiceHandoffConfig,
   LiveVoiceHandoffTiming,
@@ -45,6 +46,8 @@ export interface LiveVoiceServerCall {
   /** Closed on its own rather than by someone. */
   readonly dropped?: boolean;
   readonly handoffs: ReadonlyMap<string, LiveVoiceHandoff>;
+  /** The last step of a presentation that changed the Stage. */
+  readonly cue?: LiveVoiceCueTiming;
   /** How many turns the call has begun to speak. Codex ends one at every interruption. */
   readonly turns: number;
   /** How many of them by their words began a reply, rather than went on with an interrupted one. */
@@ -173,6 +176,7 @@ export function reduceLiveVoiceEvent(
             : { providerInstanceId: event.providerInstanceId }),
           ...(event.error === undefined ? {} : { error: event.error }),
           ...(event.dropped === undefined ? {} : { dropped: event.dropped }),
+          ...(event.cue === undefined ? {} : { cue: event.cue }),
         }
       : event.type === "handoff"
         ? {
@@ -387,6 +391,7 @@ interface Entry<Stream> {
   readonly telemetry: LiveVoiceClientTelemetry | undefined;
   /** As the server last told them, to see what is new. */
   handoffs: LiveVoiceServerCall["handoffs"] | undefined;
+  cue: LiveVoiceCueTiming | undefined;
 }
 
 interface Voice {
@@ -577,13 +582,17 @@ export function createLiveVoiceRegistry<Stream>(
     if (entry.state === "held") return;
     entry.telemetry?.microphoneUnavailable();
     entry.call.hold();
-    if (entry.state === "active") entry.state = "held";
+    if (entry.state === "active") {
+      entry.state = "held";
+      entry.telemetry?.listening("held");
+    }
     syncMeter(entry);
   };
 
   const release = (entry: Entry<Stream>) => {
     if (entry.state === "held") {
       entry.state = "active";
+      entry.telemetry?.listening("live");
       // Someone who comes back to the call wants to hear it.
       hearAgain(entry);
     }
@@ -643,6 +652,7 @@ export function createLiveVoiceRegistry<Stream>(
     if (!confirmed || entry.bargeIn.confirmed) return;
     entry.bargeIn.confirmed = true;
     entry.telemetry?.bargeIn();
+    entry.telemetry?.listening("interrupted");
   };
 
   /** Ends a silence that no words and no lasting voice confirmed. */
@@ -914,6 +924,8 @@ export function createLiveVoiceRegistry<Stream>(
       }
     }
     entry.handoffs = call.handoffs;
+    if (call.cue !== undefined && entry.cue !== call.cue) entry.telemetry?.cueShown(call.cue);
+    entry.cue = call.cue;
     deliverHandoffs(entry, call);
   };
 
@@ -939,6 +951,9 @@ export function createLiveVoiceRegistry<Stream>(
               if (entry.environmentId !== environmentId) continue;
               if (entry.configuring === null) sendConfig(entry);
               else entry.configuring.retryOnFailure = true;
+              // What it did while the connection was down did not get through.
+              if (entry.callId !== null && entry.state !== "stopping")
+                entry.telemetry?.listening(entry.state === "held" ? "held" : "live");
             }
           } else linkDown.add(environmentId);
           publish();
@@ -1081,6 +1096,7 @@ export function createLiveVoiceRegistry<Stream>(
           )
         : undefined,
       handoffs: undefined,
+      cue: undefined,
     };
     entries.set(key, entry);
     // Subscribe before starting so no server event for this call is missed.

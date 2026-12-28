@@ -1,10 +1,32 @@
 import * as Schema from "effect/Schema";
 
-import { MessageId, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  MessageId,
+  NonNegativeInt,
+  PositiveInt,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 import type { ServerProvider } from "./server.ts";
+import {
+  STAGE_MAX_HIGHLIGHTS,
+  StageAlignment,
+  StageArtifactId,
+  StageDiagramNodes,
+  StageDiagramSource,
+  StageFoldedRanges,
+  StageLayout,
+  StagePaneIndex,
+  StagePath,
+  StageQuote,
+  StageRows,
+  StageText,
+  StageTurnId,
+  StageWeights,
+} from "./stage.ts";
 
 export class LiveVoiceRpcError extends Schema.TaggedError<LiveVoiceRpcError>()(
   "LiveVoiceRpcError",
@@ -134,6 +156,106 @@ export const LiveVoiceRefreshContextResult = Schema.Struct({
 });
 export type LiveVoiceRefreshContextResult = typeof LiveVoiceRefreshContextResult.Type;
 
+/** Steps one presentation can still have to say. */
+export const LIVE_VOICE_MAX_CUES = 12;
+/** Longer than anything said at once, so it bounds the request. The server says less of it. */
+const LIVE_VOICE_CUE_MAX_CHARS = 4_000;
+
+/** What `t3_stage_show` takes, for a change that belongs to something said. */
+export const StageCueShow = Schema.Struct({
+  kind: Schema.Literals(["file", "diff", "html", "diagram"]),
+  path: Schema.optional(StagePath),
+  startLine: Schema.optional(PositiveInt),
+  endLine: Schema.optional(PositiveInt),
+  text: Schema.optional(StageQuote),
+  highlights: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        startLine: Schema.optional(PositiveInt),
+        endLine: Schema.optional(PositiveInt),
+        text: Schema.optional(StageQuote),
+      }),
+    ).check(Schema.isMaxLength(STAGE_MAX_HIGHLIGHTS)),
+  ),
+  dimOthers: Schema.optional(Schema.Boolean),
+  foldedRanges: Schema.optional(StageFoldedRanges),
+  foldUnfocused: Schema.optional(Schema.Boolean),
+  label: Schema.optional(StageText),
+  scrollToLine: Schema.optional(PositiveInt),
+  revealAlignment: Schema.optional(StageAlignment),
+  turnId: Schema.optional(StageTurnId),
+  artifactId: Schema.optional(StageArtifactId),
+  source: Schema.optional(StageDiagramSource),
+  highlightNodes: Schema.optional(StageDiagramNodes),
+  sketch: Schema.optional(Schema.Boolean),
+  title: Schema.optional(StageText),
+  pane: Schema.optional(Schema.Literals(["active", "new", ...StagePaneIndex.literals])),
+  rows: Schema.optional(StageRows),
+  layout: Schema.optional(Schema.Literals(["split", "stage"])),
+}).check(
+  Schema.makeFilter(
+    ({ artifactId, kind, path }) =>
+      !(kind === "file" && path === undefined) && !(kind === "html" && artifactId === undefined),
+    { expected: "a `path` for a file and an `artifactId` for html" },
+  ),
+);
+export type StageCueShow = typeof StageCueShow.Type;
+
+/** Everything one step changes on the Stage, applied in this order. */
+export const StageCueStep = Schema.Struct({
+  /** Every pane without `pane`. */
+  close: Schema.optional(Schema.Struct({ pane: Schema.optional(StagePaneIndex) })),
+  show: Schema.optional(StageCueShow),
+  layout: Schema.optional(
+    Schema.Struct({
+      layout: Schema.optional(StageLayout),
+      chatWidthPct: Schema.optional(Schema.Finite),
+      rows: Schema.optional(StageRows),
+      columnRatios: Schema.optional(StageWeights),
+      rowRatios: Schema.optional(StageWeights),
+      equalize: Schema.optional(Schema.Boolean),
+      sidebarVisible: Schema.optional(Schema.Boolean),
+      scale: Schema.optional(Schema.Finite),
+    }),
+  ),
+  focus: Schema.optional(Schema.Struct({ pane: StagePaneIndex })),
+});
+export type StageCueStep = typeof StageCueStep.Type;
+
+/** One beat of a presentation: the Stage changes, then the call says this. */
+export const LiveVoiceCue = Schema.Struct({
+  say: TrimmedNonEmptyString.check(Schema.isMaxLength(LIVE_VOICE_CUE_MAX_CHARS)),
+  stage: Schema.optional(StageCueStep),
+});
+export type LiveVoiceCue = typeof LiveVoiceCue.Type;
+
+/** Takes either `steps` or `resume`. */
+export const LiveVoicePresentInput = Schema.Struct({
+  steps: Schema.optional(
+    Schema.Array(LiveVoiceCue).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(LIVE_VOICE_MAX_CUES),
+    ),
+  ),
+  /** "replace" without it. */
+  mode: Schema.optional(Schema.Literals(["replace", "append"])),
+  /** Goes on with the steps that an interruption left, or plays those that waited for a call. */
+  resume: Schema.optional(Schema.Boolean),
+});
+export type LiveVoicePresentInput = typeof LiveVoicePresentInput.Type;
+
+export const LiveVoicePresentResult = Schema.Struct({
+  /** "paused" waits on the call, and "queued_for_call" for one on this thread. */
+  status: Schema.Literals(["presenting", "paused", "queued_for_call"]),
+  /** Steps that have not been said yet. */
+  totalSteps: NonNegativeInt,
+  /** With "queued_for_call": whether the first step is on the Stage already. */
+  appliedFirstStage: Schema.optional(Schema.Boolean),
+  /** What the agent should do now. */
+  note: Schema.String,
+});
+export type LiveVoicePresentResult = typeof LiveVoicePresentResult.Type;
+
 export const LiveVoiceStartResult = Schema.Struct({
   callId: TrimmedNonEmptyString,
   answerSdp: Schema.String,
@@ -225,6 +347,14 @@ export const LiveVoiceReportTimingInput = Schema.Struct({
   firstAudioPlaybackMs: Schema.optional(LiveVoiceTimingMs),
   micReadyWhileWorking: Schema.optional(Schema.Boolean),
   threadSwitchUiReadyMs: Schema.optional(LiveVoiceTimingMs),
+  /** Which step of a presentation `cueStepToPaintMs` is about. */
+  cueId: Schema.optional(LiveVoiceTimingId),
+  cueStepToPaintMs: Schema.optional(LiveVoiceTimingMs),
+  /**
+   * What only the client knows of its user: whether the call is on hold, or that they talked over it.
+   * Either ends a presentation. Here rather than in a request of its own, so older servers ignore it.
+   */
+  listening: Schema.optional(Schema.Literals(["live", "held", "interrupted"])),
 });
 export type LiveVoiceReportTimingInput = typeof LiveVoiceReportTimingInput.Type;
 
@@ -261,6 +391,15 @@ const LiveVoiceHandoffFields = {
   deliveredByServer: Schema.optional(Schema.Boolean),
 };
 
+/** The Stage revision that a step of a presentation made, for its client to time the paint. */
+export const LiveVoiceCueTiming = Schema.Struct({
+  cueId: LiveVoiceTimingId,
+  startedAtMs: NonNegativeInt,
+  stageThreadId: ThreadId,
+  stageRevision: NonNegativeInt,
+});
+export type LiveVoiceCueTiming = typeof LiveVoiceCueTiming.Type;
+
 export const LiveVoiceCallSnapshot = Schema.Struct({
   threadId: ThreadId,
   callId: TrimmedNonEmptyString,
@@ -286,6 +425,8 @@ export const LiveVoiceEvent = Schema.Union([
     error: Schema.optional(Schema.String),
     /** With "closed": the connection or Codex ended the call, so its client can offer to rejoin. */
     dropped: Schema.optional(Schema.Boolean),
+    /** Comes with a status that has not changed, since older clients cannot read a new event. */
+    cue: Schema.optional(LiveVoiceCueTiming),
   }),
   /** The same call goes on, on another thread. Its later events name that one. */
   Schema.Struct({

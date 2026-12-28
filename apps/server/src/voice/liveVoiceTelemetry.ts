@@ -31,7 +31,10 @@ const HANDOFF_CAP = 512;
 const HANDOFF_TTL_MS = 60 * 60 * 1_000;
 const LATE_CLIENT_WINDOW_MS = 5_000;
 
-type ClientTiming = Omit<LiveVoiceReportTimingInput, "handoffId" | "attemptId" | "media">;
+type ClientTiming = Omit<
+  LiveVoiceReportTimingInput,
+  "handoffId" | "attemptId" | "media" | "cueId" | "cueStepToPaintMs" | "listening"
+>;
 type Outcome = "ok" | "failed" | "timeout" | "cancelled" | "error" | "expired";
 
 interface BackendTiming {

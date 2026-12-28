@@ -206,6 +206,8 @@ export type StageError =
 interface ChangeOptions {
   /** Refuses the change unless this is still the revision, for one decided on what it showed. */
   readonly expectedRevision?: number | undefined;
+  /** Runs in the same step as the change, so an interruption cannot separate the two. */
+  readonly onCommit?: ((stage: StageSnapshot) => void) | undefined;
 }
 
 interface ShowOptions extends ChangeOptions {
@@ -305,6 +307,10 @@ export class StageService extends Context.Service<
       threadId: ThreadId,
       input: Omit<StageSyncInput, "threadId">,
     ) => Mutation;
+    /** Each arrangement the user makes by hand, from now on. */
+    readonly userChanges: (threadId: ThreadId) => Stream.Stream<StageSnapshot>;
+    /** The revision of the last one, or 0. */
+    readonly userRevision: (threadId: ThreadId) => Effect.Effect<number>;
     /**
      * What the user's screen measured since the Stage last changed. Null while it is not in view
      * or no client has reported since.
@@ -390,6 +396,8 @@ const make = Effect.gen(function* () {
     { revision: number; visible?: boolean | undefined; sidebar?: StageSidebarReport | undefined }
   >();
   const changes = yield* PubSub.unbounded<StageSnapshot>();
+  const changesByHand = yield* PubSub.unbounded<StageSnapshot>();
+  const userRevisions = new Map<ThreadId, number>();
 
   const current = (threadId: ThreadId): StageSnapshot =>
     stages.get(threadId) ?? { threadId, revision: 0, updatedAt: NEVER, ...EMPTY_STAGE };
@@ -402,9 +410,11 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     change: (stage: StageSnapshot, updatedAt: string) => Result.Result<StageState, E>,
     {
+      byHand = false,
       expectedRevision,
+      onCommit,
       skipUnchanged = false,
-    }: ChangeOptions & { readonly skipUnchanged?: boolean } = {},
+    }: ChangeOptions & { readonly byHand?: boolean; readonly skipUnchanged?: boolean } = {},
   ) {
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     return yield* Effect.suspend((): Effect.Effect<StageSnapshot, E | StageChangedError> => {
@@ -415,9 +425,13 @@ const make = Effect.gen(function* () {
       const changed = change(before, updatedAt);
       if (Result.isFailure(changed)) return Effect.fail(changed.failure);
       const next = { ...before, ...changed.success };
-      if (skipUnchanged && isSameStage(before, next)) return Effect.succeed(before);
+      if (skipUnchanged && isSameStage(before, next)) {
+        onCommit?.(before);
+        return Effect.succeed(before);
+      }
       // Only a selection moves nothing on screen. After anything else, clients measure again.
-      if (!isSameStage(before, { ...next, selection: before.selection })) {
+      const moves = !isSameStage(before, { ...next, selection: before.selection });
+      if (moves) {
         const previous = measurements.get(threadId);
         if (previous?.ready) Deferred.doneUnsafe(previous.ready, Effect.void);
         measurements.set(threadId, { revision: revision + 1 });
@@ -425,6 +439,11 @@ const make = Effect.gen(function* () {
       const committed = { ...next, revision: revision + 1, updatedAt };
       stages.set(threadId, committed);
       PubSub.publishUnsafe(changes, committed);
+      if (byHand && moves) {
+        userRevisions.set(threadId, committed.revision);
+        PubSub.publishUnsafe(changesByHand, committed);
+      }
+      onCommit?.(committed);
       return Effect.succeed(committed);
     });
   });
@@ -904,9 +923,15 @@ const make = Effect.gen(function* () {
             arrangement === undefined || baseRevision !== stage.revision,
           ),
         ),
-      { skipUnchanged: true },
+      { skipUnchanged: true, byHand: true },
     );
   });
+
+  const userChanges: StageService["Service"]["userChanges"] = (threadId) =>
+    Stream.fromPubSub(changesByHand).pipe(Stream.filter((next) => next.threadId === threadId));
+
+  const userRevision: StageService["Service"]["userRevision"] = (threadId) =>
+    Effect.sync(() => userRevisions.get(threadId) ?? 0);
 
   const viewport: StageService["Service"]["viewport"] = Effect.fn("StageService.viewport")(
     function* (threadId, observation) {
@@ -971,6 +996,8 @@ const make = Effect.gen(function* () {
     setLayout,
     close,
     syncFromClient,
+    userChanges,
+    userRevision,
     viewport,
     sidebarVisible,
     sidebar,

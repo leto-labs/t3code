@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { showFeedback, type StageArrangement } from "../../../stage/stageState.ts";
+import { stageShowInput } from "../../../stage/stageCue.ts";
 import * as StageService from "../../../stage/StageService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -178,50 +179,17 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
         .pipe(Effect.mapError((error) => invalid(error.message)));
     }),
   ),
-  t3_stage_show: McpToolAccess.actsAsCaller(
-    ({
-      kind,
-      observe = false,
-      path,
-      turnId,
-      artifactId,
-      source,
-      highlightNodes,
-      sketch,
-      title,
-      pane,
-      layout,
-      rows,
-      ...lines
-    }) =>
-      change(
-        "t3_stage_show",
-        (stage, threadId) => {
-          const where = { pane, layout, rows };
-          switch (kind) {
-            case "file":
-              return path === undefined
-                ? Effect.fail(invalid("A file needs a `path`."))
-                : stage.show(threadId, { kind, path, title, ...lines, ...where });
-            case "diff":
-              return stage.show(threadId, { kind, path, turnId, ...where });
-            case "html":
-              return artifactId === undefined
-                ? Effect.fail(invalid("An html page needs the `artifactId` html_render returned."))
-                : stage.show(threadId, { kind, artifactId, title, ...where });
-            case "diagram":
-              return stage.show(threadId, {
-                kind,
-                source,
-                title,
-                highlightNodes,
-                sketch,
-                ...where,
-              });
-          }
-        },
-        { observe },
-      ),
+  t3_stage_show: McpToolAccess.actsAsCaller(({ observe = false, ...request }) =>
+    change(
+      "t3_stage_show",
+      (stage, threadId) => {
+        const input = stageShowInput(request);
+        return typeof input === "string"
+          ? Effect.fail(invalid(input))
+          : stage.show(threadId, input);
+      },
+      { observe },
+    ),
   ),
   t3_stage_layout: McpToolAccess.actsAsCaller(({ pane, swapPanes, ...arrangement }) =>
     change(
