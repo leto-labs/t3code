@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { MessageId, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { LiveVoiceAttemptInput, LiveVoiceHandoffConfig, LiveVoiceStartInput } from "./liveVoice.ts";
 
 /** @public */
@@ -22,6 +22,9 @@ export const StreamingVoiceMicChunk = Schema.Uint8Array.check(
 
 const Reply = { replyId: TrimmedNonEmptyString };
 
+/** The saved row that holds this text, or will hold it. Without one, clients go by the words. */
+const SavedRow = { messageId: Schema.optionalKey(MessageId) };
+
 /** @public */
 export const StreamingVoiceCommand = Schema.Union([
   Schema.Struct({
@@ -30,6 +33,16 @@ export const StreamingVoiceCommand = Schema.Union([
     runConfig: LiveVoiceHandoffConfig,
     /** Continues a dropped call on its latest thread, without replacing any other client's call. */
     rejoinOf: LiveVoiceStartInput.fields.rejoinOf,
+  }),
+  /**
+   * Replaces the run settings of every spoken request not yet sent to the thread. The server ignores
+   * it when the call is no longer on that thread. After a move, the new thread's own settings apply
+   * until a `configure` arrives for it.
+   */
+  Schema.Struct({
+    type: Schema.Literal("configure"),
+    threadId: ThreadId,
+    runConfig: LiveVoiceHandoffConfig,
   }),
   /**
    * Names the reply being heard. The server cancels it and all later replies already started
@@ -65,7 +78,7 @@ export const StreamingVoiceEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("switched"), threadId: ThreadId }),
   /** Replaces any previous partial text for the current utterance. */
   Schema.Struct({ type: Schema.Literal("transcript-partial"), text: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("transcript-final"), text: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("transcript-final"), text: Schema.String, ...SavedRow }),
   /**
    * Marks the following binary frames as this reply's 24 kHz mono little-endian PCM16.
    * No frame for an earlier reply may follow a new marker, even after an interruption.
@@ -73,7 +86,12 @@ export const StreamingVoiceEvent = Schema.Union([
    * The server ends every started reply with reply-audio-finished or reply-interrupted, even after an error.
    */
   Schema.Struct({ type: Schema.Literal("reply-started"), ...Reply }),
-  Schema.Struct({ type: Schema.Literal("reply-text"), ...Reply, delta: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("reply-text"),
+    ...Reply,
+    delta: Schema.String,
+    ...SavedRow,
+  }),
   /** Sent after the last frame. A client reports playback-finished once all of it has played. */
   Schema.Struct({ type: Schema.Literal("reply-audio-finished"), ...Reply }),
   /**
@@ -85,6 +103,15 @@ export const StreamingVoiceEvent = Schema.Union([
   /** This turn failed. The call continues. */
   Schema.Struct({ type: Schema.Literal("error"), message: Schema.String }),
   /** The call ended. Includes an error if the call itself failed. */
-  Schema.Struct({ type: Schema.Literal("closed"), error: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({
+    type: Schema.Literal("closed"),
+    error: Schema.optionalKey(Schema.String),
+    /**
+     * The thread's call belongs to another device, so the client must not start one by itself.
+     * Older clients can't decode a value they don't know and would miss that the call closed, so a
+     * new one needs a capability check first.
+     */
+    reason: Schema.optionalKey(Schema.Literal("on-another-device")),
+  }),
 ]);
 export type StreamingVoiceEvent = typeof StreamingVoiceEvent.Type;
