@@ -150,7 +150,7 @@ const ELEVENLABS_API = "https://api.elevenlabs.io";
 const MAX_ELEVENLABS_CATALOG_BYTES = 4 * 1024 * 1024;
 const ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2";
 // George, a premade voice every account has, as in ElevenLabs' own examples.
-const ELEVENLABS_DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb";
+export const ELEVENLABS_DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb";
 // ElevenLabs authenticates with its own header rather than a bearer token.
 const authorize = (provider: CloudSpeechProvider, key: string) =>
   provider === "elevenlabs"
