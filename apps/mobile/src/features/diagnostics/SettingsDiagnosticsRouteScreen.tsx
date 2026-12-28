@@ -3,7 +3,7 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -29,6 +29,8 @@ import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { connectionDiagnostics } from "@t3tools/client-runtime/connection";
 import { useEnvironments } from "../../state/environments";
+import { clearNativeCrash, readNativeCrash, usesNativeCrashRecord } from "../live-voice/liveVoice";
+import { nativeCrashRecord } from "../live-voice/nativeCrash";
 import {
   formatStartupCrashReport,
   parseStartupCrashRecords,
@@ -69,12 +71,27 @@ const crashLogAtom = Atom.make(
   ),
 ).pipe(Atom.withLabel("mobile:diagnostics-crash-log"));
 
+// Fork APKs have no expo-updates log. They keep the last native crash instead.
+const nativeCrashLogAtom = Atom.make(() => {
+  const crash = readNativeCrash();
+  return AsyncResult.success<CrashLogState>({
+    status: "ready",
+    records: crash === null ? [] : [nativeCrashRecord(crash)],
+  });
+}).pipe(Atom.withLabel("mobile:diagnostics-native-crash-log"));
+
 const UNAVAILABLE_CRASH_LOG_ATOM = Atom.make(
   AsyncResult.success<CrashLogState>({ status: "unavailable" }),
 );
 
 function useCrashLogState(): CrashLogState {
-  const result = useAtomValue(Updates.isEnabled ? crashLogAtom : UNAVAILABLE_CRASH_LOG_ATOM);
+  const result = useAtomValue(
+    usesNativeCrashRecord
+      ? nativeCrashLogAtom
+      : Updates.isEnabled
+        ? crashLogAtom
+        : UNAVAILABLE_CRASH_LOG_ATOM,
+  );
   return AsyncResult.isSuccess(result) ? result.value : { status: "loading" };
 }
 
@@ -91,6 +108,7 @@ export function SettingsDiagnosticsRouteScreen() {
   const insets = useSafeAreaInsets();
   const state = useCrashLogState();
   const gt = useGT();
+  const refreshNativeCrashLog = useAtomRefresh(nativeCrashLogAtom);
   const [copied, setCopied] = useState(false);
   const { environments } = useEnvironments();
 
@@ -111,7 +129,7 @@ export function SettingsDiagnosticsRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        {crashReportingAvailable ? <CrashReportsSetting /> : null}
+        {crashReportingAvailable || usesNativeCrashRecord ? <CrashReportsSetting /> : null}
         {connectionTracesAvailable ? <ConnectionTracesSetting /> : null}
 
         {environments.length > 0 ? (
@@ -126,7 +144,7 @@ export function SettingsDiagnosticsRouteScreen() {
             ))}
           </SettingsSection>
         ) : null}
-        <SettingsSection title={gt`Startup crashes`}>
+        <SettingsSection title={usesNativeCrashRecord ? gt`Last crash` : gt`Startup crashes`}>
           {state.status === "loading" ? (
             <View className="items-center gap-3 px-6 py-8">
               <AppActivityIndicator />
@@ -139,6 +157,12 @@ export function SettingsDiagnosticsRouteScreen() {
               icon="exclamationmark.triangle"
               title={gt`Crash log unavailable`}
               detail={gt`Startup crash records are only kept in store and TestFlight builds.`}
+            />
+          ) : records.length === 0 && usesNativeCrashRecord ? (
+            <EmptyState
+              icon="checkmark.circle"
+              title={gt`No crash recorded`}
+              detail={gt`If the app crashes, the details stay here until you clear them.`}
             />
           ) : records.length === 0 ? (
             <EmptyState
@@ -158,16 +182,36 @@ export function SettingsDiagnosticsRouteScreen() {
             <SettingsActionRow
               icon={copied ? "checkmark" : "doc.on.doc"}
               label={copied ? gt`Copied` : gt`Copy crash report`}
-              disabled={state.status !== "ready"}
+              disabled={state.status !== "ready" || (usesNativeCrashRecord && records.length === 0)}
               onPress={() => void copyReport()}
             />
+            {usesNativeCrashRecord && records.length > 0 ? (
+              <SettingsActionRow
+                icon="trash"
+                label={gt`Clear`}
+                tone="danger"
+                onPress={() => {
+                  clearNativeCrash();
+                  refreshNativeCrashLog();
+                  setCopied(false);
+                }}
+              />
+            ) : null}
           </SettingsSection>
           <Text className="px-2 text-sm leading-normal text-foreground-muted">
-            <T>
-              Paste the report into a GitHub issue. It contains the app version, the JavaScript
-              error message, and the component stack. Error messages can quote values from the app,
-              so read it over before sharing.
-            </T>
+            {usesNativeCrashRecord ? (
+              <T>
+                Paste the report into a GitHub issue. It contains the app version, the device model,
+                the Android version, the type of error, and where in the code it happened. It does
+                not contain the error message.
+              </T>
+            ) : (
+              <T>
+                Paste the report into a GitHub issue. It contains the app version, the JavaScript
+                error message, and the component stack. Error messages can quote values from the
+                app, so read it over before sharing.
+              </T>
+            )}
           </Text>
         </View>
       </ScrollView>
@@ -215,13 +259,24 @@ function CrashReportsSetting() {
           onValueChange={change}
         />
       </SettingsSection>
-      <Text className="px-2 text-sm leading-normal text-foreground-muted">
-        <T>
-          When the app crashes or hits an error, it sends the error message, the stack trace, the
-          app version, and the device model and OS version to the T3 Code team. Each launch also
-          sends startup timings. Reports carry a random ID for this install.
-        </T>
-      </Text>
+      {crashReportingAvailable ? (
+        <Text className="px-2 text-sm leading-normal text-foreground-muted">
+          <T>
+            When the app crashes or hits an error, it sends the error message, the stack trace, the
+            app version, and the device model and OS version to the T3 Code team. Each launch also
+            sends startup timings. Reports carry a random ID for this install.
+          </T>
+        </Text>
+      ) : null}
+      {usesNativeCrashRecord ? (
+        <Text className="px-2 text-sm leading-normal text-foreground-muted">
+          <T>
+            When the app starts again after a crash, it sends the type of error, where in the code
+            and when it happened, the device model, and the Android version to the server log of one
+            of your connected environments. It does not send the error message.
+          </T>
+        </Text>
+      ) : null}
     </View>
   );
 }

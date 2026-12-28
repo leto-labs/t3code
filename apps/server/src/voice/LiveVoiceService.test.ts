@@ -1686,11 +1686,25 @@ it.effect("logs a voice that loops, and what the client counted, without a word 
         },
       })
       .pipe(Effect.provide(logging));
+    const clientCrash = {
+      id: secondAttemptId,
+      occurredAt: "2026-12-28T10:00:00.000Z",
+      source: "android_native" as const,
+      androidSdk: 36,
+      deviceModel: "Pixel 9",
+      exceptionClass: "java.lang.SecurityException",
+      frames: ["expo.modules.t3livevoice.LiveVoiceAudio.route(LiveVoiceAudio.kt:80)"],
+    };
+    const report = { attemptId: secondAttemptId, clientCrash };
+    const logs = yield* service.reportTiming(report).pipe(Effect.provide(logging));
+    assert.deepEqual(logs, { loggedCrashId: secondAttemptId });
+    assert.isUndefined(yield* service.reportTiming({ attemptId, listening: "live" }));
     yield* service.stop(attempt).pipe(Effect.provide(logging));
     const find = (name: string) => logged.filter(([logName]) => logName === name).map(([, x]) => x);
     assert.lengthOf(find("live_voice.speech.anomaly"), 1);
     assert.deepInclude(find("live_voice.speech.anomaly")[0], { kind: "loop", attemptId });
     assert.deepInclude(find("live_voice.call.speech")[0], { loops: 1, turns: 1, dropped: false });
+    assert.deepEqual(find("live_voice.client.crash"), [clientCrash]);
     assert.deepEqual(find("live_voice.media.diagnostics"), [
       {
         attemptId,

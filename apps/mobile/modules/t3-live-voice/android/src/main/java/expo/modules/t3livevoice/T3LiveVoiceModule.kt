@@ -14,6 +14,19 @@ class T3LiveVoiceModule : Module() {
     Name("T3LiveVoice")
     Events("onCallEvent")
 
+    OnCreate {
+      appContext.reactContext?.let(LiveVoiceCrashStore::install)
+    }
+
+    Function("readLastCrash") {
+      appContext.reactContext?.let(LiveVoiceCrashStore::read)
+    }
+
+    Function("clearLastCrash") {
+      appContext.reactContext?.let(LiveVoiceCrashStore::clear)
+      Unit
+    }
+
     AsyncFunction("start") { id: String, labels: Map<String, String>, promise: Promise ->
       val activity = requireNotNull(appContext.currentActivity)
       LiveVoiceService.start(activity, id, labels, promise) { event ->

@@ -341,11 +341,49 @@ export const LiveVoiceMediaDiagnostics = Schema.Struct({
 });
 export type LiveVoiceMediaDiagnostics = typeof LiveVoiceMediaDiagnostics.Type;
 
+const LiveVoiceClassName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.$]{1,128}$/));
+
+/** `SourceFile` is the name R8 gives every file in a release build. */
+const JVM_FRAME =
+  /^(?:[A-Za-z_$][\w$]*\.)+(?:[A-Za-z_$][\w$]*|<init>|<clinit>)\((?:(?:[A-Za-z_$][\w$]*\.(?:kt|java)|SourceFile):\d{1,9}|Unknown Source|Native Method)\)$/;
+const JS_FRAME = /^(?:[A-Za-z_$][\w$.]{0,99}|<anonymous>)@\d{1,9}:\d{1,9}$/;
+
+/** Whether a frame is only a function's name and position. Other text could quote what was said. */
+export const isLiveVoiceCrashFrame = (frame: string): boolean =>
+  frame.length <= 200 && (JVM_FRAME.test(frame) || JS_FRAME.test(frame));
+
+/**
+ * The uncaught exception that ended the mobile app's last session. It has no field for the
+ * exception's message, which can quote paths, tokens or speech.
+ */
+export const LiveVoiceClientCrash = Schema.Struct({
+  id: Schema.String.check(Schema.isUUID()),
+  occurredAt: Schema.String.check(
+    Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/),
+  ),
+  source: Schema.Literals(["android_native", "mobile_js"]),
+  androidSdk: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 99 })),
+  deviceModel: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.()+ -]{1,64}$/)),
+  exceptionClass: LiveVoiceClassName,
+  /** The innermost cause. Absent when the exception has none. */
+  causeClass: Schema.optional(LiveVoiceClassName),
+  frames: Schema.Array(
+    Schema.String.check(
+      Schema.makeFilter(isLiveVoiceCrashFrame, {
+        expected: "`Class.method(File.kt:1)` or `function@1:2`",
+      }),
+    ),
+  ).check(Schema.isMaxLength(12)),
+});
+export type LiveVoiceClientCrash = typeof LiveVoiceClientCrash.Type;
+
 export const LiveVoiceReportTimingInput = Schema.Struct({
   /** Absent when the report is about the call and not about one handoff. */
   handoffId: Schema.optional(LiveVoiceTimingId),
   attemptId: LiveVoiceTimingId,
   media: Schema.optional(LiveVoiceMediaDiagnostics),
+  /** Not about a call: `attemptId` is then the crash's own id. */
+  clientCrash: Schema.optional(LiveVoiceClientCrash),
   speechEndToHandoffMs: Schema.optional(LiveVoiceTimingMs),
   stagePaintMs: Schema.optional(LiveVoiceTimingMs),
   firstAudioPlaybackMs: Schema.optional(LiveVoiceTimingMs),
@@ -361,6 +399,10 @@ export const LiveVoiceReportTimingInput = Schema.Struct({
   listening: Schema.optional(Schema.Literals(["live", "held", "interrupted"])),
 });
 export type LiveVoiceReportTimingInput = typeof LiveVoiceReportTimingInput.Type;
+
+/** Older servers return nothing, having dropped the `clientCrash` they do not know. */
+export const LiveVoiceReportTimingResult = Schema.Struct({ loggedCrashId: LiveVoiceTimingId });
+export type LiveVoiceReportTimingResult = typeof LiveVoiceReportTimingResult.Type;
 
 const LiveVoiceHandoffTiming = Schema.Struct({
   handoffId: LiveVoiceTimingId,

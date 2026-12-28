@@ -117,6 +117,7 @@ import {
   LiveVoiceRefreshContextInput,
   LiveVoiceRefreshContextResult,
   LiveVoiceReportTimingInput,
+  LiveVoiceReportTimingResult,
   LiveVoiceRpcError,
   LiveVoiceSendTextInput,
   LiveVoiceSendTextResult,
@@ -2180,7 +2181,7 @@ const WsLiveVoiceRefreshContextRpc = Rpc.make(WS_METHODS.liveVoiceRefreshContext
 });
 const WsLiveVoiceReportTimingRpc = Rpc.make(WS_METHODS.liveVoiceReportTiming, {
   payload: LiveVoiceReportTimingInput,
-  success: Schema.Void,
+  success: Schema.UndefinedOr(LiveVoiceReportTimingResult),
   error: EnvironmentAuthorizationError,
 });
 const WsLiveVoiceAccountVoicesRpc = Rpc.make(WS_METHODS.liveVoiceAccountVoices, {

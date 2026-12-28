@@ -23,6 +23,7 @@ import { describe, expect } from "vite-plus/test";
 import {
   LiveVoiceSpeechCadence,
   LiveVoiceTelemetryTracker,
+  logLiveVoiceClientCrash,
   logLiveVoiceTelemetry,
   summarizeLiveVoiceRun,
 } from "./liveVoiceTelemetry.ts";
@@ -36,6 +37,7 @@ const messageId = MessageId.make("voice-request");
 const now = (ms: number) => DateTime.makeUnsafe(ms);
 const turnId = ProviderTurnId.make("voice-provider-turn");
 const instanceId = ProviderInstanceId.make("codex");
+const decodeReport = Schema.decodeUnknownEffect(LiveVoiceReportTimingInput);
 const secret = "sk-fake-credential-012345";
 const run: OrchestrationV2Run = {
   id: RunId.make("voice-run"),
@@ -274,6 +276,36 @@ describe("Live Voice backend telemetry", () => {
       }),
   );
 });
+
+it.effect("warns of a client crash with nothing but its decoded fields", () =>
+  Effect.gen(function* () {
+    const crash = {
+      id: attemptId,
+      occurredAt: "2026-12-28T10:00:00.000Z",
+      source: "mobile_js",
+      androidSdk: 36,
+      deviceModel: "Pixel 9",
+      exceptionClass: "com.facebook.react.common.JavascriptException",
+      frames: ["render@1:2345"],
+    };
+    const { clientCrash } = yield* decodeReport({
+      attemptId,
+      clientCrash: { ...crash, message: secret },
+    });
+    const logged: unknown[] = [];
+    const unchecked = [...clientCrash!.frames, `/private/path ${secret}`];
+    yield* logLiveVoiceClientCrash({ ...clientCrash!, frames: unchecked }).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.make(({ logLevel, message }) => {
+            logged.push([logLevel, message]);
+          }),
+        ]),
+      ),
+    );
+    expect(logged).toEqual([["Warn", ["live_voice.client.crash", crash]]]);
+  }),
+);
 
 describe("LiveVoiceSpeechCadence", () => {
   it("tells of a stall and a loop once for each turn, and counts both", () => {

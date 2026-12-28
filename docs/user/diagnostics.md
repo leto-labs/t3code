@@ -21,7 +21,7 @@ Open **Settings → Maintenance → Diagnostics** (select an environment) to ins
 - Running child processes (with controls to signal or stop them)
 - **OpenTelemetry export** (OTLP HTTP endpoints; see [Export diagnostics](./telemetry.md#export-diagnostics-to-your-own-opentelemetry-receiver))
 
-On mobile, startup crashes from the last 7 days are recorded under **Settings → Diagnostics** for bug reports.
+On mobile, startup crashes from the last 7 days are recorded under **Settings → Diagnostics** for bug reports. Android builds without over-the-air updates keep the last crash there until you clear it. Unless crash reports are turned off, they also add it once to a connected environment's server log. The record never contains the error message.
 
 ## Inspect local trace files (`t3 trace`)
 

@@ -1391,6 +1391,59 @@ that is not a documented type as unknown.
 - **WHEN** an event's type, or that of something inside it, is a path
 - **THEN** the log counts an unknown event and has no path
 
+### Requirement: Android crash record
+
+The Android app MUST keep a record of the last uncaught exception, native or JavaScript, and then let the
+previous handler run. The record MUST have only the exception and cause classes, at most 12 stack frames,
+the time, the device model and the Android version. It MUST NOT have the exception's message.
+
+#### Scenario: a call takes the app down
+
+- **WHEN** an audio exception whose message has a path ends the app
+- **THEN** the record names the exception and its frames and not the path
+
+### Requirement: crash record frames
+
+A frame MUST be only a function's name and its position in the code. The contract MUST reject a report
+with any other frame, and the server MUST NOT log one.
+
+#### Scenario: a frame has a path
+
+- **WHEN** a client reports a crash with a file path or words as a frame
+- **THEN** the server rejects the report
+
+### Requirement: showing the crash record
+
+An Android build without expo-updates MUST show the record in Settings until the user clears it, and let
+the user copy it. The text around it MUST NOT say that it holds an error message or expires.
+
+#### Scenario: nothing is recorded
+
+- **WHEN** the user opens Diagnostics and the app has not crashed since the record was cleared
+- **THEN** it says that no crash is recorded and has nothing to copy or clear
+
+### Requirement: reporting the crash record
+
+A build that shows the record MUST send it to its connected environments, one after the other, until one
+confirms that it logged `live_voice.client.crash` at WARN. The app MUST NOT send a record that was
+confirmed or cleared, or any while crash reports are turned off. Such a build MUST have the switch for
+crash reports in Settings and say there what is sent and where.
+
+#### Scenario: the app reconnects and restarts
+
+- **WHEN** an environment has confirmed a record and the app is opened again
+- **THEN** the record is still in Settings and is not sent again
+
+#### Scenario: an older server
+
+- **WHEN** a server that does not know crash records takes the report
+- **THEN** the app offers the record to the next environment, or again on its next launch
+
+#### Scenario: the user clears the record while it is sent
+
+- **WHEN** the first environment has not confirmed the record and the user clears it
+- **THEN** no other environment gets it
+
 ### Requirement: handoff telemetry privacy
 
 Telemetry MUST NEVER contain transcripts, prompts, assistant output, tool input or

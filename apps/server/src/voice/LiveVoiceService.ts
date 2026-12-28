@@ -28,6 +28,7 @@ import {
   type LiveVoiceRefreshContextInput,
   type LiveVoiceRefreshContextResult,
   type LiveVoiceReportTimingInput,
+  type LiveVoiceReportTimingResult,
   type LiveVoiceSendTextInput,
   type LiveVoiceSendTextResult,
   type LiveVoiceStartInput,
@@ -125,6 +126,7 @@ import {
 import { asksForNamedThread, asksForPreviousThread, matchThread } from "./liveVoiceThreadMatch.ts";
 import {
   LiveVoiceSpeechCadence,
+  logLiveVoiceClientCrash,
   makeLiveVoiceTelemetry,
   settleLiveVoiceHandoff,
 } from "./liveVoiceTelemetry.ts";
@@ -173,7 +175,9 @@ export interface LiveVoiceServiceShape {
   readonly present: (
     input: LiveVoicePresentInput & { readonly threadId: ThreadId; readonly runId: RunId | null },
   ) => Effect.Effect<LiveVoicePresentResult, LiveVoiceRpcError>;
-  readonly reportTiming: (input: LiveVoiceReportTimingInput) => Effect.Effect<void>;
+  readonly reportTiming: (
+    input: LiveVoiceReportTimingInput,
+  ) => Effect.Effect<LiveVoiceReportTimingResult | undefined>;
   /** Starts with a snapshot of every call, so a reconnecting client can catch up. */
   readonly subscribe: Stream.Stream<LiveVoiceEvent>;
 }
@@ -3036,6 +3040,10 @@ const make = Effect.gen(function* () {
           events,
           bargeIns: input.media.bargeIns,
         });
+      }
+      if (input.clientCrash !== undefined) {
+        yield* logLiveVoiceClientCrash(input.clientCrash);
+        return { loggedCrashId: input.clientCrash.id };
       }
       telemetry.report(input, yield* Clock.currentTimeMillis);
       if (input.listening === undefined && input.cueId === undefined) return;

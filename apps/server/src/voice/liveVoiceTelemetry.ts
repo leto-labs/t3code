@@ -1,5 +1,9 @@
 import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { LiveVoiceReportTimingInput } from "@t3tools/contracts/liveVoice";
+import {
+  isLiveVoiceCrashFrame,
+  type LiveVoiceClientCrash,
+  type LiveVoiceReportTimingInput,
+} from "@t3tools/contracts/liveVoice";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
@@ -33,7 +37,7 @@ const LATE_CLIENT_WINDOW_MS = 5_000;
 
 type ClientTiming = Omit<
   LiveVoiceReportTimingInput,
-  "handoffId" | "attemptId" | "media" | "cueId" | "cueStepToPaintMs" | "listening"
+  "handoffId" | "attemptId" | "media" | "clientCrash" | "cueId" | "cueStepToPaintMs" | "listening"
 >;
 type Outcome = "ok" | "failed" | "timeout" | "cancelled" | "error" | "expired";
 
@@ -137,6 +141,13 @@ const elapsed = (start: number | undefined, end: number | undefined) =>
 
 export const logLiveVoiceTelemetry = (payload: TelemetryLog) =>
   Effect.logInfo("live_voice.handoff.telemetry", payload);
+
+export const logLiveVoiceClientCrash = (crash: LiveVoiceClientCrash) =>
+  Effect.logWarning("live_voice.client.crash", {
+    ...crash,
+    // The client is not trusted to have sent only positions.
+    frames: crash.frames.filter(isLiveVoiceCrashFrame),
+  });
 
 export class LiveVoiceTelemetryTracker {
   private readonly handoffs = new Map<string, Entry>();

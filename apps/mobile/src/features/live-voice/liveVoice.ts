@@ -16,6 +16,7 @@ import {
   type AtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import { requireOptionalNativeModule } from "expo";
+import * as Updates from "expo-updates";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getMessages, msg } from "gt-react-native";
@@ -31,9 +32,12 @@ import {
   releaseAudioSession,
 } from "../../lib/audioSession";
 import { uuidv4 } from "../../lib/uuid";
+import { loadPreferences } from "../../persistence/imperative";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentPresentations } from "../../state/presentation";
+import { saveMobilePreferences } from "../../state/preferences";
+import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { createVoiceRecordingPermission } from "../voice-input/voiceRecordingPermission";
+import { createNativeCrashReport, parseNativeCrash } from "./nativeCrash";
 
 async function notificationLabels() {
   const m = await getMessages();
@@ -80,6 +84,8 @@ interface NativeLiveVoice {
   setPlaybackMuted?(id: string, muted: boolean): Promise<void>;
   setHeld(id: string, held: boolean): Promise<boolean>;
   stop(id: string): Promise<void>;
+  readLastCrash?(): string | null;
+  clearLastCrash?(): void;
 }
 
 const native =
@@ -95,6 +101,40 @@ async function run<W, A, E>(command: AtomCommand<W, A, E>, value: W): Promise<A>
   const result = await runAtomCommand(appAtomRegistry, command, value, { reportFailure: false });
   if (result._tag === "Failure") throw squashAtomCommandFailure(result);
   return result.value;
+}
+
+/** Builds with expo-updates show its crash log instead, so there the record stays unseen and unsent. */
+export const usesNativeCrashRecord = !Updates.isEnabled && native?.readLastCrash !== undefined;
+
+/** The exception that last took the app down, until it is cleared or a newer one replaces it. */
+export const readNativeCrash = () => parseNativeCrash(native?.readLastCrash?.());
+export const clearNativeCrash = () => native?.clearLastCrash?.();
+
+/** Has one connected environment log how the app last crashed, once for each crash. */
+export function installNativeCrashReport(): () => void {
+  if (!usesNativeCrashRecord || readNativeCrash() === null) return () => {};
+  const offer = createNativeCrashReport({
+    readCrash: readNativeCrash,
+    loadPreferences,
+    send: (environmentId, clientCrash) =>
+      run(rpc.reportTiming, {
+        environmentId,
+        input: { attemptId: clientCrash.id, clientCrash },
+      }),
+    markReported: async (reportedCrashId) => {
+      await run(saveMobilePreferences, { reportedCrashId });
+    },
+  });
+  const stop = appAtomRegistry.subscribe(
+    connectedEnvironmentIdsAtom,
+    (environmentIds) => {
+      void offer(environmentIds).then((over) => {
+        if (over) stop();
+      });
+    },
+    { immediate: true },
+  );
+  return stop;
 }
 
 async function ensurePermissions(signal: AbortSignal) {
