@@ -254,7 +254,12 @@ the chat MUST NOT follow the scale.
 
 - **WHEN** the user says "zoom in" while a page with a table and two cards is in view
 - **THEN** its text, table and cards are larger, and what no longer fits side by side wraps
-- **AND** the pane scrolls to the last line of the page
+- **AND** the page scrolls to its last line
+
+#### Scenario: a slide as high as its window
+
+- **WHEN** a page is laid out for the height of its window, and the scale or the pane changes
+- **THEN** it fills the pane exactly, without anything to scroll
 
 ### Requirement: zooming code
 
@@ -700,8 +705,8 @@ chat's width, the rows or the sidebar change on another client.
 
 A pane MUST start with its file tree closed when the agent opened the file, when it shares the Stage
 with another pane, in any grid, or when it is narrower than 560 pixels. The user MUST be able to open the tree
-there, and one they opened MUST stay when they pick another file. An HTML page MUST fill at least the height of its
-pane, and the pane MUST scroll a taller one. While a Stage is open, one button on web and desktop MUST
+there, and one they opened MUST stay when they pick another file. An HTML page MUST have the size of its pane as its
+window, and scroll in it when it is longer. While a Stage is open, one button on web and desktop MUST
 hide the chat and show it again.
 
 #### Scenario: an agent opens two files side by side

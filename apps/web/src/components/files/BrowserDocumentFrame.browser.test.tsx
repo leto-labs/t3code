@@ -202,33 +202,67 @@ describe("HtmlRenderDocument", () => {
     expect(onContentHeight).toHaveBeenCalledTimes(2);
   });
 
-  it("lays a zoomed page out for the width left and scrolls to its end, from the same place", async () => {
-    const page = injectHtmlRenderBootstrap(
-      "<!doctype html><html><style>html{height:800px}@media(max-width:500px){html{height:1000px}}</style><body></body></html>",
-    );
-    // Not a blob, whose URL takes no parameters.
-    stagePage.url = `data:text/html,${encodeURIComponent(page)}`;
-    const pane = (scale: number) => (
-      <div data-testid="pane" style={{ width: 900, height: 600, overflow: "auto" }}>
-        <HtmlRenderFrame
-          fill
-          scale={scale}
-          environmentId={EnvironmentId.make("environment")}
-          threadRef={undefined}
-          htmlRender={{ attachmentId: "page", title: "Zoomed", height: 600 }}
-        />
-      </div>
-    );
-    await using screen = await render(pane(1));
-    const scroller = screen.getByTestId("pane").element();
-    await vi.waitFor(() => expect(scroller.scrollHeight).toBe(800));
-    scroller.scrollTop = 80;
-    await screen.rerender(pane(2.25));
-    // 900 px are 400 of the page's own, where it is 1000 high.
-    await vi.waitFor(() => expect(scroller.scrollHeight).toBe(2250));
-    expect(scroller.scrollTop).toBeCloseTo(225, -1);
-    const frame = screen.getByTitle("Zoomed").element();
-    expect(frame.getBoundingClientRect().height).toBe(2250);
+  it("keeps a page on the Stage as large as its pane, and the reader's place in a longer one", async () => {
+    // A page tells how it is laid out, and which of its parts is at the top.
+    const report = `<script>
+      const tell = () => parent.postMessage({ page: {
+        width: innerWidth,
+        height: innerHeight,
+        below: Math.floor(document.documentElement.scrollHeight - innerHeight - scrollY),
+        part: Number(document.elementFromPoint(20, 5)?.id),
+      } }, "*");
+      addEventListener("message", ({ data }) => { if (data === "end") scrollTo(0, 1e6); });
+      for (const change of ["load", "resize", "scroll"]) addEventListener(change, tell);
+    </script>`;
+    const pages = {
+      slide: '<section style="height:100vh"></section>',
+      long: `<style>p{margin:0;height:50px}@media(max-width:500px){p{height:90px}}</style>${Array.from({ length: 40 }, (_, id) => `<p id="${id}"></p>`).join("")}`,
+    };
+    const pane = (name: keyof typeof pages, scale: number, height = 600) => {
+      const html = injectHtmlRenderBootstrap(
+        `<!doctype html><html style="padding:0"><body>${pages[name]}${report}</body></html><!--`,
+      );
+      // Not a blob, whose URL takes no parameters. Here they end up in the comment.
+      stagePage.url = `data:text/html,${encodeURIComponent(html)}`;
+      return (
+        <div style={{ width: 900, height }}>
+          <HtmlRenderFrame
+            key={name}
+            fill
+            scale={scale}
+            environmentId={EnvironmentId.make("environment")}
+            threadRef={undefined}
+            htmlRender={{ attachmentId: name, title: name, height: 600 }}
+          />
+        </div>
+      );
+    };
+    const told = vi.fn();
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener("message", ({ data }) => data?.page && told(data.page), {
+      signal: listener.signal,
+    });
+    const laidOut = (expected: object) =>
+      vi.waitFor(() => expect(told).toHaveBeenLastCalledWith(expect.objectContaining(expected)));
+
+    await using screen = await render(pane("slide", 1));
+    await laidOut({ height: 600, below: 0 });
+    await screen.rerender(pane("slide", 2.25, 450));
+    await laidOut({ width: 400, height: 200, below: 0 });
+    await screen.rerender(pane("slide", 1));
+    await laidOut({ width: 900, height: 600, below: 0 });
+
+    await screen.rerender(pane("long", 2.25));
+    await laidOut({ width: 400 });
+    const frame = screen.getByTitle("long").element() as HTMLIFrameElement;
+    frame.contentWindow?.postMessage("end", "*");
+    await laidOut({ below: 0 });
+    // The shorter page still ends with the pane, and what is at its top then stays there.
+    await screen.rerender(pane("long", 1));
+    await laidOut({ width: 900, below: 0, part: 28 });
+    await screen.rerender(pane("long", 2.25));
+    await laidOut({ width: 400, part: 28 });
   });
 
   it("opens a clicked issue link beside the thread, as chat Markdown does", async () => {

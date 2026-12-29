@@ -2380,7 +2380,7 @@ function FilePreviewPanelContent({
       {highlight?.label ? (
         <div className="shrink-0 border-b border-primary/20 bg-primary/5 px-3 py-1.5 text-foreground">
           <div
-            className="line-clamp-2 leading-snug"
+            className="line-clamp-2 leading-snug wrap-anywhere"
             // As large as the Stage's code, and never smaller than the panel's own text.
             style={{ fontSize: "max(var(--text-xs), var(--font-size-code, 0px))" }}
             dir="auto"

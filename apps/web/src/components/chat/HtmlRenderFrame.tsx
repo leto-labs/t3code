@@ -11,14 +11,7 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, Var } from "gt-react";
 import { Maximize2Icon } from "lucide-react";
-import {
-  type ComponentProps,
-  type ReactNode,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ComponentProps, type ReactNode, useEffect, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
@@ -68,13 +61,16 @@ export function HtmlRenderFrame(props: {
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
-  /** Never shorter than its container, which scrolls a taller page. */
+  /**
+   * As large as its container, and a taller page scrolls in it, as in a browser's own tab. A frame that
+   * grew with its page would grow without end around one that is laid out for the height of its window.
+   */
   readonly fill?: boolean;
   /** As with a browser's zoom, the page is drawn at this size and laid out for the width left. */
   readonly scale?: number;
   /** Shown beside the full-screen button. */
   readonly zoom?: ReactNode;
-  /** The frame took another size, such as when its page grew. */
+  /** The frame or its page took another size. */
   readonly onResize?: () => void;
 }) {
   const gt = useGT();
@@ -83,31 +79,18 @@ export function HtmlRenderFrame(props: {
   const { onResize, scale = 1 } = props;
   // The page's own pixels, in which it reports its height.
   const width = boxWidth / scale;
-  const boxRef = useRef<HTMLDivElement>(null);
   const observeBox = (box: HTMLDivElement) => {
-    boxRef.current = box;
     setWidth(box.clientWidth);
     return observeResize(box, ([entry]) => {
       if (entry) setWidth(entry.contentRect.width);
       onResize?.();
     });
   };
-  const [content, setContent] = useState<{ height: number; width: number | undefined }>();
+  const [contentHeight, setContentHeight] = useState<number>();
   const [remembered] = useState(readRenderHeights);
   const knownHeight =
-    content?.height ?? remembered.get(renderHeightKey(props.environmentId, attachmentId, width));
+    contentHeight ?? remembered.get(renderHeightKey(props.environmentId, attachmentId, width));
   const height = htmlRenderFitHeight(props.htmlRender, width, knownHeight) * scale;
-  const layout = `${scale}:${content?.width}`;
-  const laidOut = useRef({ layout, height });
-  // The page is drawn larger at once, and reports its height after it has reflowed.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the reader's place in the scroll container, which only the DOM knows
-  useLayoutEffect(() => {
-    const before = laidOut.current;
-    laidOut.current = { layout, height };
-    const scroller = boxRef.current?.parentElement;
-    if (!props.fill || !scroller || before.layout === layout) return;
-    scroller.scrollTo({ top: (scroller.scrollTop * height) / before.height, behavior: "instant" });
-  }, [layout, height, props.fill]);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -141,8 +124,12 @@ export function HtmlRenderFrame(props: {
     <div
       ref={observeBox}
       data-html-render
-      className={cn("group/html-render relative", props.fill && "min-h-full")}
-      style={{ height }}
+      data-page-height={height}
+      // Before the zoom buttons, which would stay in view and which Space would press for everyone.
+      {...(props.fill
+        ? { "data-workspace-focus-default": true, tabIndex: -1 }
+        : { style: { height } })}
+      className={cn("group/html-render relative", props.fill && "h-full outline-none")}
     >
       {src !== null ? (
         <>
@@ -157,12 +144,15 @@ export function HtmlRenderFrame(props: {
               containScroll
               awaitingHeight={knownHeight === undefined}
               onContentHeight={(displayHeight, measured) => {
-                // Older published pages only send a height.
-                rememberRenderHeight(
-                  renderHeightKey(props.environmentId, attachmentId, measured.width ?? width),
-                  measured.height,
-                );
-                setContent({ height: displayHeight, width: measured.width });
+                // Older published pages only send a height. One in a frame that fills its container
+                // can be that container's, and is not for the chat.
+                if (!props.fill)
+                  rememberRenderHeight(
+                    renderHeightKey(props.environmentId, attachmentId, measured.width ?? width),
+                    measured.height,
+                  );
+                setContentHeight(displayHeight);
+                onResize?.();
               }}
               onFullscreenChange={onFullscreenChange}
             />

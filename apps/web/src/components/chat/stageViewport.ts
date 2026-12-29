@@ -110,7 +110,7 @@ function measurePane(pane: HTMLElement): StagePaneViewport[] {
       ...(frame
         ? {
             // The most a report may have, which a long page at a large scale is past.
-            frameHeightPx: Math.min(32_768, frame.clientHeight),
+            frameHeightPx: Math.min(32_768, Math.round(Number(frame.dataset.pageHeight))),
             loaded: frame.querySelector("[data-html-render-loaded]") !== null,
           }
         : {}),

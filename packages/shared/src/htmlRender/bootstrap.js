@@ -118,6 +118,17 @@ function reportSize() {
   });
 }
 
+// A page that scrolls in its own frame keeps its place when a zoom or a new size lays it out anew. The
+// resize event comes before the scroll event of a page that got shorter, which has lost it.
+function keepPlace() {
+  const root = document.documentElement;
+  let place = 0;
+  window.addEventListener("scroll", () => (place = window.scrollY / root.scrollHeight));
+  window.addEventListener("resize", () => {
+    if (place > 0) window.scrollTo({ top: place * root.scrollHeight, behavior: "instant" });
+  });
+}
+
 const sheet = document.getElementById("t3-theme");
 if (sheet) {
   const containScroll = new RegExp(`[#&]${CONTAIN_SCROLL_FRAGMENT_KEY}(?:&|$)`).test(location.hash);
@@ -144,6 +155,7 @@ if (sheet) {
   if (window.parent !== window) {
     if (containScroll) Element.prototype.scrollIntoView = containedScrollIntoView;
     reportSize();
+    keepPlace();
     listenForImages((message) => window.parent.postMessage(message, "*"));
     listenForShortcuts();
   }
