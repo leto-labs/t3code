@@ -47,7 +47,12 @@ const PREVIOUS = new RegExp(
   "u",
 );
 
-export const withoutLeadIn = (text: string): string => text.trim().replace(LEAD_IN, "");
+export const withoutLeadIn = (text: string): string =>
+  text
+    .trim()
+    .replace(LEAD_IN, "")
+    // Speech recognition writes "Switch back." as one word.
+    .replace(/^switchback\b/iu, "switch back");
 
 /** Whether the user means the thread the call was on before, without naming it. */
 export const asksForPreviousThread = (text: string): boolean =>

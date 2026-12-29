@@ -119,6 +119,7 @@ it.each([
   ["All right, let's switch to Markets-RS", VERIFICATION, MARKETS],
   ["Switch two markets", VERIFICATION, MARKETS],
   ["Alright, switch back to stage verification V8", MARKETS, VERIFICATION],
+  ["Switchback to stage verification V8", MARKETS, VERIFICATION],
   [
     "Okay, can you go ahead and move this call over to the Markets RS project?",
     VERIFICATION,
@@ -158,6 +159,8 @@ it.each([
 
 it.each([
   ["Switch back.", true],
+  ["Switchback.", true],
+  ["Okay, switchback please", true],
   ["Okay, let's switch back please", true],
   ["Alright, go back to the previous thread", true],
   ["Can you return to the last thread we were on?", true],
