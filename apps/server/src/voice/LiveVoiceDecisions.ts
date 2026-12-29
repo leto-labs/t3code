@@ -31,6 +31,8 @@ const DECISIONS_MODEL = "gpt-6-luna";
 /** The user is waiting on a call, and the agent can do all of this too. */
 const DECISION_TIMEOUT = "1500 millis";
 const MIN_ACTION_CONFIDENCE = 0.7;
+/** For what the user takes back with a word or a tap, so doing it wrongly costs less than waiting. */
+const UNDOABLE_CONFIDENCE = 0.5;
 /** Well below even odds: an agent that was not needed costs less than work that never ran. */
 const AGENT_PROBABILITY = 0.25;
 /** Two answers take under a kilobyte. */
@@ -106,6 +108,8 @@ interface StageChoice {
   readonly value: string;
   readonly description: string;
   readonly confirmation: string;
+  /** How sure Decisions has to be of it. `MIN_ACTION_CONFIDENCE` without it. */
+  readonly minConfidence?: number;
   readonly apply: Effect.Effect<StageSnapshot, StageService.StageError>;
 }
 
@@ -240,39 +244,37 @@ const viewportChoices = (
   const all = openItems >= 2 ? `the Stage with ${it}` : it;
   const kept = `Keeps ${openItems >= 2 ? "everything on it" : "it"} open, out of view`;
   const layouts: ReadonlyArray<StageChoice | false> = [
-    screen.sheet &&
-      !inView && {
-        value: "stage_show",
-        description: `Show ${all} again: bring back what is hidden, over the chat`,
-        confirmation: "The Stage is in view again.",
-        // A phone that closed its sheet alone opens it for a change, and shows both layouts the same.
-        apply: stage.setLayout(threadId, {
-          layout: layout === "split" ? "stage" : "split",
-          ...seen,
-        }),
-      },
+    !inView && {
+      value: "stage_show",
+      description: `Bring ${all} back: show it again, ${screen.sheet ? "over" : "beside"} the chat`,
+      confirmation: "The Stage is in view again.",
+      minConfidence: UNDOABLE_CONFIDENCE,
+      // A phone that closed its sheet alone opens it for a change, and shows both layouts the same.
+      apply: stage.setLayout(threadId, { layout: layout === "split" ? "stage" : "split", ...seen }),
+    },
     !screen.sheet &&
       screen.layout !== "stage" && {
         value: "layout_stage",
-        description: `Full screen: ${all} fills the window, without the chat`,
+        description: `Full screen: make ${all} fill the window, and hide the chat`,
         confirmation: "The Stage fills the screen now.",
+        minConfidence: UNDOABLE_CONFIDENCE,
         apply: stage.setLayout(threadId, { layout: "stage", ...seen }),
       },
     !screen.sheet &&
-      screen.layout !== "split" && {
+      screen.layout === "stage" && {
         value: "layout_split",
-        description: inView
-          ? `Show the chat pane again, beside ${all}`
-          : `Show ${all} again: bring back what is hidden, beside the chat`,
+        description: `Show the chat pane again, beside ${all}`,
         confirmation: "The chat and the Stage are side by side now.",
+        minConfidence: UNDOABLE_CONFIDENCE,
         apply: stage.setLayout(threadId, { layout: "split", ...seen }),
       },
     !screen.sheet &&
+      inView &&
       chatWidthPct !== 50 && {
         value: "layout_split_half",
-        description:
-          "Half and half, 50/50: the chat and the Stage each get half of the width. Adds no Stage pane",
+        description: "Half and half: the chat and the Stage each get half of the screen, 50/50",
         confirmation: "The chat and the Stage have half the width each now.",
+        minConfidence: UNDOABLE_CONFIDENCE,
         apply: stage.setLayout(threadId, { layout: "split", chatWidthPct: 50, ...seen }),
       },
     inView && {
@@ -281,6 +283,7 @@ const viewportChoices = (
         ? `Hide ${all} and show the chat pane behind it. ${kept}`
         : `Hide ${all} and leave only the chat. ${kept}`,
       confirmation: "The Stage is hidden.",
+      minConfidence: UNDOABLE_CONFIDENCE,
       apply: stage.setLayout(threadId, { layout: "chat", ...seen }),
     },
   ];
@@ -339,6 +342,7 @@ const viewportChoices = (
         value: "stage_scale_up",
         description: `Zoom in: make ${size} bigger${normal(larger)}`,
         confirmation: `${sized} is larger.`,
+        minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(larger),
       },
     zooms &&
@@ -346,13 +350,15 @@ const viewportChoices = (
         value: "stage_scale_down",
         description: `Zoom out: make ${size} smaller${normal(smaller)}`,
         confirmation: `${sized} is smaller.`,
+        minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(smaller),
       },
     zooms &&
       ![scale, larger, smaller].includes(1) && {
         value: "stage_scale_reset",
-        description: `Reset the zoom: ${size} at its normal size, 100 percent`,
+        description: "Back to normal size: reset the zoom to 100 percent",
         confirmation: `${sized} is at its normal size.`,
+        minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(1),
       },
   ];
@@ -373,6 +379,7 @@ const viewportChoices = (
             value,
             description: `Arrange the Stage panes in ${label}`,
             confirmation: `The Stage is set to ${label}.`,
+            minConfidence: UNDOABLE_CONFIDENCE,
             apply: stage.setLayout(threadId, { rows, ...seen }),
           })),
           splitPane(stage, shown) ?? false,
@@ -394,6 +401,7 @@ const viewportChoices = (
     value,
     description,
     confirmation: "Scrolled.",
+    minConfidence: UNDOABLE_CONFIDENCE,
     apply: stage.show(threadId, { kind: "file", path, ...target, ...seen }),
   });
   const reading: ReadonlyArray<StageChoice | false> =
@@ -431,6 +439,7 @@ const viewportChoices = (
     value,
     description: `Switch to ${describeStageItem(item)}${where}`,
     confirmation: `Showing ${itemName(item)}.`,
+    minConfidence: UNDOABLE_CONFIDENCE,
     apply: stage.setLayout(threadId, { itemId: item.id, ...seen }),
   });
   const others = panes.flatMap(({ paneIndex, activeItemId, items }) =>
@@ -449,6 +458,7 @@ const viewportChoices = (
           value: visible ? "sidebar_show" : "sidebar_hide",
           description: visible ? "Show the thread-list sidebar" : "Hide the thread-list sidebar",
           confirmation: visible ? "The sidebar is open." : "The sidebar is hidden.",
+          minConfidence: UNDOABLE_CONFIDENCE,
           apply: stage.setLayout(threadId, { sidebarRequest: { visible }, ...seen }),
         },
     ),
@@ -458,6 +468,7 @@ const viewportChoices = (
       value: "open_diff",
       description: "Open the git diff view",
       confirmation: "The diff is open.",
+      minConfidence: UNDOABLE_CONFIDENCE,
       apply: stage.show(threadId, { kind: "diff", ...seen }),
     },
     ...others
@@ -476,7 +487,7 @@ const viewportChoices = (
 /** What is in view, in words for a model. */
 const describeScreen = ({ panes }: StageSnapshot, { layout, sheet }: Screen) =>
   layout === "chat"
-    ? `only the chat is in view${panes.length > 0 ? ", and the Stage is hidden" : ""}`
+    ? `only the chat is in view${panes.length > 0 ? ". The Stage is hidden, and this is still open on it" : ""}`
     : sheet
       ? "the Stage covers the chat, on a screen too narrow for both"
       : layout === "split"
@@ -500,7 +511,7 @@ const decisionRequest = (
       type: "choice",
       name: "viewport_action",
       instructions:
-        "Which one Stage, sidebar, or live-call action does the user ask for? The Stage shows code, diffs, pages, and diagrams. Only choose switch_thread for a request to move the call to another thread or project, and never a layout for one. An action that is already in effect is not listed. Choose none for unlisted actions or files that are not open. The words are recognized speech: ignore fillers, false starts, and what is left over from an earlier sentence.",
+        "Which one Stage, sidebar, or live-call action does the user ask for? The Stage shows code, diffs, pages, and diagrams. Only choose switch_thread for a request to move the call to another thread or project, and never a layout for one. An action that is already in effect is not listed. Choose none for unlisted actions or files that are not open.",
       choices: [
         { value: "none", description: "No listed action" },
         ...choices.map(({ value, description }) => ({ value, description })),
@@ -511,7 +522,8 @@ const decisionRequest = (
       type: "predicate",
       name: "needs_coding_agent",
       instructions:
-        "Does the user ask for anything beyond that single action, such as opening a new file, explaining code, editing files, running commands, or answering a technical question?",
+        // Names the actions: each question is answered without the other.
+        "Does the user ask for any work beyond just zooming, scrolling, hiding, showing, closing, resizing, or switching panes, opening the diff, or moving the call to another thread, such as adding, renaming, removing, or highlighting diagram nodes, opening a file, explaining, summarizing, editing code, running commands, or answering a question?",
     },
   ],
 });
@@ -667,7 +679,7 @@ const make = Effect.gen(function* () {
           ? selectedAction === "none"
             ? "no_action"
             : "unknown_action"
-          : action.confidence < MIN_ACTION_CONFIDENCE
+          : action.confidence < (chosen?.minConfidence ?? MIN_ACTION_CONFIDENCE)
             ? "below_threshold"
             : null;
       return {

@@ -261,13 +261,12 @@ it.effect("offers one diagram's actions by what each would change on that screen
     expect(yield* act("layout_stage")).toBe("stage");
     expect(yield* offered()).toEqual(["layout_split", ...beside]);
     expect(yield* act("layout_chat")).toBe("chat");
-    expect(yield* offered()).toEqual([
-      "layout_stage",
-      "layout_split",
-      "layout_split_half",
-      "sidebar_hide",
-      "open_diff",
-    ]);
+    // One way back beside the chat, for what the model has to know is open still.
+    expect(yield* offered()).toEqual(["stage_show", "layout_stage", "sidebar_hide", "open_diff"]);
+    expect(body().input).toContain(
+      "The Stage is hidden, and this is still open on it.\nPane 1: the",
+    );
+    expect(yield* act("stage_show")).toBe("split");
 
     // The recorded failure: on a phone, two layouts seemed to show the chat, and one did not.
     for (const layout of ["split", "stage"] as const) {
@@ -429,25 +428,31 @@ it.effect("balances several Stage panes and keeps their contents and scale", () 
 );
 
 it.effect.each([
-  ["layout_stage", { layout: "stage" }],
-  ["layout_chat", { layout: "chat" }],
-  ["open_diff", { layout: "split", panes: [{ activeItemId: "diff" }] }],
-  ["close_active_pane", { layout: "chat", panes: [] }],
-  ["sidebar_hide", { sidebarRequest: { visible: false } }],
-  ["close_all_panes", { layout: "chat", panes: [] }, 3],
-  ["focus_pane_1", { activePane: 1 }, 3],
-  ["layout_three_rows", { rows: 3 }, 3],
+  ["layout_stage", { layout: "stage" }, 0.5],
+  ["layout_chat", { layout: "chat" }, 0.5],
+  ["stage_scale_up", { scale: 1.25 }, 0.5],
+  ["open_diff", { layout: "split", panes: [{ activeItemId: "diff" }] }, 0.5],
+  ["sidebar_hide", { sidebarRequest: { visible: false } }, 0.5],
+  ["focus_pane_1", { activePane: 1 }, 0.5, 3],
+  ["layout_three_rows", { rows: 3 }, 0.5, 3],
+  ["close_active_pane", { layout: "chat", panes: [] }, 0.7],
+  ["close_all_panes", { layout: "chat", panes: [] }, 0.7, 3],
 ] as const)(
-  "moves the Stage for %s, also when the agent has more to do",
-  ([choice, expected, panes = 1]) =>
+  "moves the Stage for %s once OpenAI is sure enough, also when the agent has more to do",
+  ([choice, expected, minConfidence, panes = 1]) =>
     Effect.gen(function* () {
       const { stage, upstream, decide } = yield* makeHarness({});
       for (let pane = 1; pane <= panes; pane++)
         yield* stage.show(threadId, { kind: "file", path: `src/${pane}.ts`, pane: "new" });
-      upstream.reply = () => Effect.succeed(Response.json(answers(choice, 0.7, 0.25)));
-      const { decision } = yield* decide("Do that and run the tests");
+      const answer = (confidence: number) => {
+        upstream.reply = () => Effect.succeed(Response.json(answers(choice, confidence, 0.25)));
+        return decide("Do that and run the tests");
+      };
+      const unsure = yield* answer(minConfidence - 0.01);
+      expect(unsure.decision).toBeNull();
+      expect(unsure.details.skipReason).toBe("below_threshold");
+      const { decision } = yield* answer(minConfidence);
       expect(decision?.needsAgent).toBe(true);
-      expect(decision?.kind).toBe("stage");
       if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
       yield* decision.apply;
       expect(yield* stage.get(threadId)).toMatchObject(expected);
@@ -494,7 +499,7 @@ it.effect("offers at most eight tabs, and never the one in view", () =>
 
 const refusal = { type: "refusal", name: "needs_coding_agent" };
 it.effect.each<readonly [string, () => Response | null]>([
-  ["is unsure", () => Response.json(answers("layout_stage", 0.69, 0))],
+  ["is unsure of a move to another thread", () => Response.json(answers("switch_thread", 0.69, 0))],
   ["sees no change to the Stage", () => Response.json(answers("none", 0.99, 0))],
   ["names something that is not open", () => Response.json(answers("focus_pane_3", 0.99, 0))],
   ["fails", () => new Response("secret upstream text", { status: 500 })],
