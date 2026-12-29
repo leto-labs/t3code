@@ -89,6 +89,7 @@ import { isBrowserPreviewFile, openFileInPreview } from "~/browser/openFileInPre
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useOpenAssetUrlState } from "~/assets/openAssetUrl";
 import { clientHostEnvironmentAtom } from "~/state/clientHostEnvironment";
+import { CALL_OVERLAY_ROOM } from "~/components/chat/callOverlayRoom";
 import { dismissChatOverlaysIn } from "~/components/chat/dismissChatOverlaysIn";
 import { OpenInPicker } from "~/components/chat/OpenInPicker";
 import { fileManagerActionForPath } from "~/components/chat/OpenInPicker.logic";
@@ -1522,7 +1523,10 @@ function EditableFileSurface({
     <EditProvider createEditor={createFileEditor}>
       <div ref={setSurfaceElement} className="flex min-h-0 flex-1">
         <Virtualizer
-          className="file-preview-virtualizer min-h-0 flex-1 overflow-auto [overflow-anchor:none]"
+          className={cn(
+            "file-preview-virtualizer min-h-0 flex-1 overflow-auto [overflow-anchor:none]",
+            CALL_OVERLAY_ROOM,
+          )}
           config={{
             overscrollSize: 600,
             intersectionObserverMargin: 1200,

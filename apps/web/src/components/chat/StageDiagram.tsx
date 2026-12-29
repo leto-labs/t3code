@@ -15,6 +15,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 
 import { Button } from "../ui/button";
+import { CALL_OVERLAY_ROOM } from "./callOverlayRoom";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { connectStageDiagram } from "./stageDiagramView";
@@ -347,8 +348,10 @@ export default function StageDiagram({
         data-stage-diagram-view
         tabIndex={-1}
         aria-keyshortcuts="Space Shift+Space"
-        // On a phone, a call's controls float over the end of it.
-        className="@container group/diagram scrollbar-gutter-both flex min-h-0 flex-1 touch-pan-x touch-pan-y overflow-auto overscroll-contain p-6 outline-none in-[[data-slot=sheet-popup]:has([data-live-voice-dock])]:pb-16"
+        className={cn(
+          "@container group/diagram scrollbar-gutter-both flex min-h-0 flex-1 touch-pan-x touch-pan-y overflow-auto overscroll-contain p-6 outline-none",
+          CALL_OVERLAY_ROOM,
+        )}
       >
         <div
           data-stage-diagram-canvas

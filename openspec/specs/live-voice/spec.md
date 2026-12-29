@@ -819,6 +819,12 @@ or be read out by a screen reader as they arrive.
 - **THEN** two lines above the controls follow its voice
 - **AND** the diagram is free again shortly after it stops
 
+#### Scenario: a highlight at the end of a diagram or a file
+
+- **WHEN** the call highlights the last node of a zoomed diagram, or the last lines of a source file, on a
+  Stage that hides the chat
+- **THEN** they come into view above the two lines and the controls
+
 #### Scenario: the text of a streaming reply is far ahead of its voice
 
 - **WHEN** all text of a long streaming reply has arrived and its first sentence is being heard

@@ -1502,6 +1502,9 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
     )!;
     const { bottom, left, right } = panel.getBoundingClientRect();
     const dock = pill.element().closest("[data-live-voice-dock]")!;
+    // What scrolls in the panes leaves room for them by this.
+    const maximized = panel.closest('[data-preview-panel-maximized="true"]')!;
+    expect(maximized.matches(":has(~ [data-live-voice-dock])")).toBe(true);
     const controls = dock.firstElementChild!.getBoundingClientRect();
     // The controls float over the panes, which keep the whole height and stay in reach beside them.
     expect(bottom).toBeCloseTo(dock.parentElement!.getBoundingClientRect().bottom, 0);
