@@ -560,11 +560,11 @@ const threadChoices = (threads: SwitchChoices["threads"]) =>
 /** By slug, since Decisions scores the value too: a made-up one costs up to 0.43 of confidence. */
 const modelChoices = (models: SwitchChoices["models"]) =>
   models.map((model) => {
-    const { instanceId, isDefault, name, provider, slug } = model;
+    const { instanceId, name, provider, slug } = model;
     const isShared = models.filter((other) => other.slug === slug).length > 1;
     return {
       value: isShared ? `${slug}:${instanceId}` : slug,
-      description: `${name}, from ${provider}${isDefault ? " (default)" : ""}`,
+      description: `${name}, from ${provider}`,
       minConfidence: MIN_MODEL_CONFIDENCE,
       model,
     };
@@ -637,7 +637,7 @@ const decisionRequest = (
       ...choose(
         "model",
         { value: UNCHANGED, description: "Keep the model" },
-        "Which AI model does the user ask to switch this thread to? They name it as speech recognition heard it, so names may have phonetic typos. A name without a version means the newest one. Choose unchanged for a question about models or for a code or data model edit.",
+        "Which AI model does the user ask to switch this thread to? They name it as speech recognition heard it (names may have phonetic typos). A name without a version means the newest one. Choose unchanged for a question about models or a code/data model edit.",
       ),
       ...choose(
         "speed",

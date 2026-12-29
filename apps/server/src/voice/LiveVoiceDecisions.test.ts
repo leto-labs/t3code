@@ -481,7 +481,6 @@ const SWITCHES = {
       ...codex,
       slug: "gpt-6.2-sol",
       name: "GPT-6.2-Sol",
-      isDefault: true,
       options: [
         effort("reasoningEffort", "low", "low"),
         effort("reasoningEffort", "xhigh", "extra high"),
@@ -493,15 +492,14 @@ const SWITCHES = {
       ...claude,
       slug: "claude-opus-5-6",
       name: "Claude Opus 5.6",
-      isDefault: false,
       options: [
         effort("effort", "low", "low"),
         speed("fastMode", false, "standard"),
         speed("fastMode", true, "fast"),
       ],
     },
-    { ...claude, slug: "sonnet", name: "Claude Sonnet", isDefault: false, options: [] },
-    { ...codex, slug: "sonnet", name: "Claude Sonnet", isDefault: false, options: [] },
+    { ...claude, slug: "sonnet", name: "Claude Sonnet", options: [] },
+    { ...codex, slug: "sonnet", name: "Claude Sonnet", options: [] },
   ],
 };
 
@@ -534,7 +532,7 @@ it.effect("asks everything in one request", () =>
         "model",
         [
           ["unchanged", "Keep the model"],
-          ["gpt-6.2-sol", "GPT-6.2-Sol, from Codex Auto (default)"],
+          ["gpt-6.2-sol", "GPT-6.2-Sol, from Codex Auto"],
           ["claude-opus-5-6", "Claude Opus 5.6, from Claude Auto"],
           ["sonnet:claude-auto", "Claude Sonnet, from Claude Auto"],
           ["sonnet:codex-auto", "Claude Sonnet, from Codex Auto"],

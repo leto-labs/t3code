@@ -36,7 +36,6 @@ export interface ModelChoice {
   readonly slug: string;
   readonly name: string;
   readonly provider: string;
-  readonly isDefault: boolean;
   readonly options: ReadonlyArray<ModelOption>;
 }
 
@@ -237,7 +236,6 @@ export const makeLiveVoiceModels = Effect.gen(function* () {
             slug: model.slug,
             name: model.name,
             provider: provider.displayName ?? provider.instanceId,
-            isDefault: model.isDefault === true,
             options: modelOptions(model),
           })),
         ),
