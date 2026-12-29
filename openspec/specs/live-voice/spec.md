@@ -229,6 +229,18 @@ calling composer MUST adopt the pick, and a later user pick MUST take precedence
 - **THEN** the destination uses its own model selection
 - **AND** a pick that could not yet be saved on the source thread expires when the call leaves
 
+### Requirement: a rate-limited voice request
+
+When a voice request fails because the text model is rate-limited or out of quota, the call MUST
+explain the limit and suggest switching models. The call MUST keep provider error details out of its
+spoken reply. It MUST skip the notice when T3 is already recovering the run.
+
+#### Scenario: a gateway reports a rate limit
+
+- **WHEN** a terminal failure item reports a provider HTTP 429 or exhausted token quota
+- **THEN** the call says the model reached its rate limit and offers a spoken model switch
+- **AND** if the call has moved, the notice names the thread whose model hit the limit
+
 ### Requirement: settings
 
 Live voice settings MUST sit together in Voice settings: whether calls are on, the

@@ -1,3 +1,4 @@
+import { isProviderRateLimitFailure } from "@t3tools/provider-core/server/failure";
 import type { ProjectId, RunAttemptId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -46,14 +47,7 @@ type FailureItem = Pick<
   "id" | "providerThreadId" | "startedAt" | "status" | "retry" | "failure" | "updatedAt"
 >;
 
-const pressureCodes = new Set([
-  "serverOverloaded",
-  "429",
-  "api_error_529",
-  "overloaded",
-  "rate_limit",
-  "provider.rate-limit",
-]);
+const pressureCodes = new Set(["serverOverloaded", "api_error_529", "overloaded"]);
 
 type LimitSignal =
   | FailureItem
@@ -75,11 +69,8 @@ function retryAt(item: LimitSignal, rateLimited: boolean, timedRetries?: Map<str
   const { failure } = item;
   if (
     !rateLimited &&
-    failure.class !== "usage_limit" &&
     !pressureCodes.has(failure.code ?? "") &&
-    !/\b(?:HTTP(?: status)?[: ]+429|429 Too Many Requests|rate limit exceeded)\b/i.test(
-      failure.message,
-    )
+    !isProviderRateLimitFailure(failure)
   )
     return;
   const at = DateTime.toEpochMillis(item.updatedAt);

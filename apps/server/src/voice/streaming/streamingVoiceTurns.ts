@@ -32,6 +32,7 @@ import type * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { cancelledBeforeStart } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { describeElsewhere, nameAloud } from "../liveVoiceContext.ts";
+import { liveVoiceLimitOutcome, MODEL_RATE_LIMIT_NOTICE } from "../liveVoiceFailure.ts";
 import * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
 import type { PendingVoiceChoice } from "../liveVoiceRouter.ts";
 import { makeSpokenTextFilter, type SpokenTextFilter } from "./spokenText.ts";
@@ -46,6 +47,7 @@ const SPOKEN_NOTE =
 const NOTICES = {
   unsent: "Sorry, that did not reach the thread. Please say it again.",
   failed: "Sorry, that request failed. The details are in the thread. You can ask again.",
+  rateLimited: MODEL_RATE_LIMIT_NOTICE,
   stopped: "That request was stopped.",
   silent: "That is done. The details are in the thread.",
   approval: "I need your approval in the thread before I can go on.",
@@ -59,6 +61,8 @@ const NOTICES_ELSEWHERE: Record<Notice, (thread: string) => string> = {
   unsent: (thread) => `Sorry, something you said did not reach the other thread ${thread}.`,
   failed: (thread) =>
     `Sorry, your request on the other thread ${thread} failed. The details are there.`,
+  rateLimited: (thread) =>
+    `The model on the other thread ${thread} hit its rate limit. Switch back to choose another model there.`,
   stopped: (thread) => `Your request on the other thread ${thread} was stopped.`,
   silent: (thread) =>
     `The other thread ${thread} is done with your request. The details are there.`,
@@ -317,7 +321,8 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   const tell = Effect.fnUntraced(function* (notice: Notice, owner?: ReplyOwner) {
     const name = nameAloud(yield* threadName);
     const text = isHere() ? NOTICES[notice] : NOTICES_ELSEWHERE[notice](name);
-    if (notice === "failed" || notice === "unsent") output.send({ type: "error", message: text });
+    if (notice === "failed" || notice === "rateLimited" || notice === "unsent")
+      output.send({ type: "error", message: text });
     const reply = yield* announce(text, owner);
     for (const other of notices.keys())
       if (Deferred.isDoneUnsafe(other.outcome)) notices.delete(other);
@@ -482,6 +487,13 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
       return track;
     });
 
+  const tellFailure = Effect.fnUntraced(function* (track: RunTrack, run: OrchestrationV2Run) {
+    if (track.toldFailure) return;
+    track.toldFailure = true;
+    const limit = yield* liveVoiceLimitOutcome(threads, run);
+    if (limit !== "recovering") yield* tell(limit === "limited" ? "rateLimited" : "failed");
+  });
+
   /** Says how a run ended to those of its requests that still wait for an answer. */
   const concludeRun = Effect.fn("StreamingVoice.concludeRun")(function* (
     track: RunTrack,
@@ -514,9 +526,8 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     const latest = latestTurn();
     // An interruption silences the answer, but the user still has to know that there is none.
     const isLatest = latest !== undefined && latest.silenced && taken.has(latest);
-    if (run.status === "failed" && !track.toldFailure && (waiting.length > 0 || isLatest)) {
-      track.toldFailure = true;
-      yield* tell("failed");
+    if (run.status === "failed" && (waiting.length > 0 || isLatest)) {
+      yield* tellFailure(track, run);
     }
     if (waiting.length === 0) return;
     const { movedBy } = position;
@@ -559,8 +570,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     );
     const answer = answers.findLast(({ item }) => item.phase === "final_answer") ?? answers.at(-1);
     if (run.status === "failed") {
-      if (!track.toldFailure) yield* tell("failed");
-      track.toldFailure = true;
+      yield* tellFailure(track, run);
     } else if (run.status === "interrupted") {
       // A provider can stop a turn to take the next request.
       if (waiting.some((other) => other === latestTurn())) yield* tell("stopped");

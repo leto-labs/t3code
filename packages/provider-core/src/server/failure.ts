@@ -410,6 +410,34 @@ function boundedText(value: string, maxLength: number): string {
 
 const decodeVerificationUrl = Schema.decodeUnknownOption(GoogleAccountVerificationUrl);
 
+const rateLimitCodes = new Set([
+  "429",
+  "rate_limit",
+  "rate_limit_error",
+  "rate_limit_exceeded",
+  "provider.rate-limit",
+  "insufficient_quota",
+  "token_quota_exceeded",
+  "quota_exceeded",
+  "usageLimitExceeded",
+  "RESOURCE_EXHAUSTED",
+]);
+
+export function isProviderRateLimitFailure(
+  failure: Pick<OrchestrationV2ProviderFailure, "class" | "code" | "message">,
+): boolean {
+  return (
+    failure.class === "usage_limit" ||
+    rateLimitCodes.has(failure.code ?? "") ||
+    (!/\b(?:github(?:'s)? (?:api )?rate[- ]limit|(?:api|docs)\.github\.com)\b/iu.test(
+      failure.message,
+    ) &&
+      /(?:^\s*(?:API Error:\s*)?429\b|\bRequest rejected \(429\)|\b(?:HTTP(?: status(?: code)?)?[: ]+429|status code[: ]+429|429 Too Many Requests|rate[- ]limit(?:ed| exceeded| reached)|too_many_tokens_error|insufficient_quota|token_quota_exceeded|rate_limit_error|RESOURCE_EXHAUSTED|exceeded your current quota|(?:subscription|token|usage|account|api) quota exceeded)\b)/iu.test(
+        failure.message,
+      ))
+  );
+}
+
 export function makeProviderFailure(input: {
   readonly cause?: unknown;
   readonly message?: string | undefined;

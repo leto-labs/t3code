@@ -1,3 +1,4 @@
+import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -116,6 +117,10 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
       ReadonlyArray<{ text: string; phase?: "commentary" | "final_answer" }>
     >(),
     endings: new Map<string, "failed" | "interrupted">(),
+    failures: new Map<string, OrchestrationV2ProviderFailure>(),
+    beforeReadFailure: undefined as
+      | Effect.Effect<void, Orchestrator.OrchestratorV2Error>
+      | undefined,
     steer: "reads" as
       | "reads"
       | "declines"
@@ -339,9 +344,8 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
                     runOrdinal: turn.runOrdinal,
                     threadDisposition: "reusable",
                   } as const;
-                  const ending = script.endings.get(
-                    turn.message.text.replace(VOICE_HANDOFF_CONTEXT, ""),
-                  );
+                  const request = turn.message.text.replace(VOICE_HANDOFF_CONTEXT, "");
+                  const ending = script.endings.get(request);
                   const finish = Queue.offerAll(providerEvents, [
                     ...replies.flatMap(
                       (
@@ -397,7 +401,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
                           ...terminal,
                           status: "failed",
                           failureItemOrdinal: turn.runOrdinal * 100 + 99,
-                          failure: {
+                          failure: script.failures.get(request) ?? {
                             class: "provider_error",
                             message: "The model failed.",
                             code: null,
@@ -487,6 +491,14 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
                 ),
               getThreadRecords: (id, fields, filter) =>
                 Effect.suspend(() => {
+                  if (
+                    filter?.turnItemTypes?.[0] === "error" &&
+                    script.beforeReadFailure !== undefined
+                  ) {
+                    const action = script.beforeReadFailure;
+                    script.beforeReadFailure = undefined;
+                    return action;
+                  }
                   const modes = script.beforeTurnModes;
                   if (modes !== undefined && fields.some((field) => field === "attempts")) {
                     script.beforeTurnModes = undefined;
@@ -2066,6 +2078,90 @@ it.effect("uses the mobile composer's provider pick at call start", () =>
     yield* ask("mobile-handoff", "Run the tests.");
     yield* handoffResult(events);
     assert.deepEqual(sent.at(-1)?.modelSelection, picked.modelSelection);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("tells Codex Live about exhausted quota without reading the raw provider error", () =>
+  Effect.gen(function* () {
+    const { service, ask, appended, script } = yield* makeHarness;
+    const { events } = yield* collect(service);
+    const request = "Check the build.";
+    script.endings.set(request, "failed");
+    script.replies.set(request, []);
+    script.failures.set(request, {
+      class: "provider_error",
+      code: "insufficient_quota",
+      retryable: false,
+      message: "Private gateway diagnostic.",
+    });
+    yield* service.start({ ...attempt, offerSdp });
+    yield* ask("limited-work", request);
+    const notice = "The model hit its rate limit. Say switch to another model to keep going.";
+    assert.equal(yield* handoffResult(events), notice);
+    const said = (yield* Queue.take(appended)).text;
+    assert.include(said, notice);
+    assert.notInclude(said, "Private gateway diagnostic.");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("names the source of a rate-limited Codex Live follow-up after the call moves", () =>
+  Effect.gen(function* () {
+    const { service, ask, addThread, appended, holdTurns, script } = yield* makeHarness;
+    const markets = yield* addThread("Markets RS", "Trading");
+    const release = yield* holdTurns;
+    const work = "check the build.";
+    script.replies.set(work, []);
+    script.endings.set(work, "failed");
+    script.failures.set(work, {
+      class: "usage_limit",
+      code: null,
+      retryable: false,
+      message: "Allowance depleted.",
+    });
+    const { events } = yield* collect(service);
+    const { callId } = yield* service.start({ ...attempt, offerSdp });
+    yield* ask("switch-and-work", "Switch to Inkling and check the build.");
+    yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
+    yield* service.switchThread({ threadId, callId, toThreadId: markets });
+    yield* Queue.clear(appended);
+    yield* release;
+    const notice = "The model hit its rate limit. Say switch to another model to keep going.";
+    assert.equal(yield* handoffResult(events), notice);
+    const said = (yield* Queue.take(appended)).text;
+    assert.include(said, "From the other thread “Voice call”");
+    assert.include(said, notice);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("stays quiet when the thread already has automatic quota recovery armed", () =>
+  Effect.gen(function* () {
+    const { service, ask, appended, script, sent, orchestrator } = yield* makeHarness;
+    const { events } = yield* collect(service);
+    const request = "Check the build.";
+    const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 2 }));
+    script.endings.set(request, "failed");
+    script.replies.set(request, []);
+    script.failures.set(request, {
+      class: "usage_limit",
+      code: null,
+      retryable: false,
+      message: "Allowance depleted.",
+      resetAt,
+    });
+    script.beforeReadFailure = Effect.suspend(() =>
+      orchestrator
+        .dispatch({
+          type: "thread.metadata.update",
+          threadId,
+          commandId: CommandId.make("armed-recovery"),
+          limitRecovery: { runId: sent[0]!.runId, autoResume: true, resetAt },
+        })
+        .pipe(Effect.asVoid),
+    );
+    yield* service.start({ ...attempt, offerSdp });
+    yield* ask("recovering-work", request);
+    assert.equal(yield* handoffResult(events), "");
+    assert.equal(Queue.sizeUnsafe(appended), 0);
   }).pipe(Effect.scoped),
 );
 

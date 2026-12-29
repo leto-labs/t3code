@@ -15,7 +15,10 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ProviderFailure,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   STREAMING_VOICE_MAX_MIC_CHUNK_BYTES,
@@ -255,7 +258,10 @@ interface ModelTurn {
   ) => Effect.Effect<void>;
   readonly emit: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>;
   /** "dropped" is a failure before the model took the prompt, which T3 may retry. */
-  readonly end: (status: "completed" | "interrupted" | "failed" | "dropped") => Effect.Effect<void>;
+  readonly end: (
+    status: "completed" | "interrupted" | "failed" | "dropped",
+    failure?: OrchestrationV2ProviderFailure,
+  ) => Effect.Effect<void>;
 }
 
 type WriteOptions = NonNullable<Parameters<ModelTurn["write"]>[2]>;
@@ -422,7 +428,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (
                 });
                 yield* emit({ type: "turn_item.updated", driver, turnItem });
               }),
-              end: (status) =>
+              end: (status, failure) =>
                 emit(
                   status === "completed" || status === "interrupted"
                     ? { ...terminal, status, failure: null }
@@ -431,7 +437,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (
                         status: "failed",
                         ...(status === "dropped" ? { promptDropped: true } : {}),
                         failureItemOrdinal: input.runOrdinal * 100 + 99,
-                        failure: {
+                        failure: failure ?? {
                           class: status === "dropped" ? "transport_error" : "provider_error",
                           message: "The provider stopped responding.",
                           code: null,
@@ -1424,16 +1430,34 @@ it.effect("answers a request that had to wait for the running turn", () =>
   }).pipe(Effect.scoped),
 );
 
-it.effect("says plainly that a turn failed and answers the next one", () =>
+it.effect.each([
+  {
+    name: "ordinary failure",
+    failure: undefined,
+    notice: "Sorry, that request failed. The details are in the thread. You can ask again.",
+  },
+  {
+    name: "gateway rate limit",
+    failure: {
+      class: "provider_error",
+      message:
+        '429: {"message":"Tokens per minute limit exceeded - too many tokens processed.","type":"too_many_tokens_error","param":"quota","code":"token_quota_exceeded"}',
+      code: null,
+      retryable: false,
+    },
+    notice: "The model hit its rate limit. Say switch to another model to keep going.",
+  },
+] as const)("reports $name and answers the next request", ({ failure, notice }) =>
   Effect.gen(function* () {
     const { hearing, hears, open, turns } = yield* makeHarness;
     const client = yield* open();
     const ear = yield* Queue.take(hearing);
     yield* hears(ear, "Summarize it.");
-    yield* (yield* Queue.take(turns)).end("failed");
+    yield* (yield* Queue.take(turns)).end("failed", failure);
     const failed = yield* client.until("reply-audio-finished 1");
     expect(failed.filter((line) => line.startsWith("error"))).toHaveLength(1);
-    expect(failed.join("\n")).toContain("audio Sorry, that request failed.");
+    expect(failed.join(" ")).toContain(`audio ${notice.split(". ")[0]}.`);
+    expect(failed).toContain(`error ${notice}`);
     expect(failed.join("\n")).not.toContain("token_quota_exceeded");
     yield* client.played(1);
 
@@ -2823,6 +2847,29 @@ it.effect("moves first and makes the voice model pick on the destination thread"
     expect((yield* orchestrator.getThreadProjection(otherThreadId)).thread.modelSelection).toEqual(
       selection("claude"),
     );
+  }).pipe(Effect.scoped),
+);
+
+it.effect("names the thread it left when its model hits a rate limit", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, turns } = yield* makeHarness;
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Run the tests.");
+    const left = yield* Queue.take(turns);
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* client.until(`switched ${otherThreadId}`);
+    yield* left.end("failed", {
+      class: "provider_error",
+      message: "Request failed with status code 429.",
+      code: null,
+      retryable: false,
+    });
+    const notice =
+      "The model on the other thread “Voice call” hit its rate limit. Switch back to choose another model there.";
+    const frames = yield* client.until(`audio ${notice}`);
+    expect(frames).toContain(`error ${notice}`);
+    expect(client.call.threadId).toBe(otherThreadId);
   }).pipe(Effect.scoped),
 );
 

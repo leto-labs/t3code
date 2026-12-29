@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import {
+  isProviderRateLimitFailure,
   knownProviderFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
@@ -26,6 +27,25 @@ import {
 } from "./failure.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+
+it.each([
+  ['429 {"message":"Too many requests"}', true],
+  ["API Error: Request rejected (429)", true],
+  ["Request failed with status code 429", true],
+  ["GitHub API rate limit exceeded", false],
+  ["API rate limit exceeded (https://docs.github.com/rest)", false],
+  ["GitHub Copilot: Request failed with status code 429", true],
+  ["rate_limit_error", true],
+  ["RESOURCE_EXHAUSTED", true],
+  ["You exceeded your current quota", true],
+  ["EDQUOT: disk quota exceeded", false],
+  ["Provider connection closed", false],
+] as const)("classifies provider failure text %s", (message, expected) => {
+  assert.equal(
+    isProviderRateLimitFailure({ class: "provider_error", code: null, message }),
+    expected,
+  );
+});
 
 it("preserves a confirmed usage limit and reset through session wrappers", () => {
   const resetAt = "2026-10-19T12:00:00.000Z";

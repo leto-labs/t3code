@@ -133,6 +133,7 @@ import {
   type PresentationStop,
 } from "./liveVoicePresentation.ts";
 import { makeLiveVoiceRouter, type PendingVoiceChoice } from "./liveVoiceRouter.ts";
+import { liveVoiceLimitOutcome, MODEL_RATE_LIMIT_NOTICE } from "./liveVoiceFailure.ts";
 import { asksForPreviousThread, matchThread } from "./liveVoiceThreadMatch.ts";
 import {
   LiveVoiceSpeechCadence,
@@ -1057,24 +1058,23 @@ const make = Effect.gen(function* () {
     run?: OrchestrationV2Run,
   ) {
     const { handoffId, request, routing, receivedAt } = handoff;
+    const direct = routing?.directAction !== undefined && routing.followUp === undefined;
     // The call can have moved on since, also while this waited for its turn to speak.
     const isStale =
+      direct &&
       routing?.confirmsThreadId !== undefined &&
       routing.confirmsThreadId !== call.destination.threadId;
     const result = isStale ? "" : boundSpeech(answer);
     telemetry.finishWork(handoff.telemetryId);
     const { threadId } = handoff.destination;
     const otherThread =
-      result === "" || routing?.directAction !== undefined || threadId === call.destination.threadId
+      result === "" || direct || threadId === call.destination.threadId
         ? undefined
         : yield* threads.getThreadRecords(threadId, []).pipe(
             Effect.map(({ thread }) => thread.title),
             Effect.orElseSucceed(() => ""),
           );
-    const text =
-      result === "" || routing?.directAction !== undefined
-        ? result
-        : describeResult(request, answer, otherThread);
+    const text = result === "" || direct ? result : describeResult(request, answer, otherThread);
     const speechStartedAt = yield* Clock.currentTimeMillis;
     const speech = text === "" ? undefined : yield* speak(call, binding, text);
     const rest = speech?.rest ?? "";
@@ -1621,6 +1621,9 @@ const make = Effect.gen(function* () {
     const run = executed.value;
     telemetry.finishWork(handoff.telemetryId);
     completedRun = run;
+    const limit = yield* liveVoiceLimitOutcome(threads, run);
+    if (limit === "limited") return yield* finish(MODEL_RATE_LIMIT_NOTICE);
+    if (limit === "recovering") return yield* give("");
     // It speaks nothing, so it does not wait for the presentation to end either.
     if (run.status === "completed" && (yield* tookAny(handoff.presented))) return yield* give("");
     const { messages, turnItems } = yield* threads.getProjectThreadRecords(

@@ -24,6 +24,8 @@ The call and any running turn continue. The composer on the device you're callin
 
 You can also ask to adjust the current model’s settings, such as “Switch the text agent to low reasoning.”
 
+If the model hits a rate limit, say “Switch to another model.” The call asks which one. Say the name, then repeat your request. You can also say “Forget it” or go straight back to asking for work.
+
 During a call, its thread stays at the top of your active threads, also while its agent works. A pinned thread stays where you pinned it, and a thread in a group stays with its group. Suggested prompts are back once the call ends.
 
 ## Switch threads during a call
