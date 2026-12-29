@@ -1852,11 +1852,11 @@ it.effect("a request that only moves the Stage does so at once and never becomes
     // Permissions are for turns, and this starts none.
     yield* service.configure({ threadId, handoffConfig: handoffConfig("codex", "full-access") });
     yield* ask("handoff-1", "Maximize the code");
-    assert.equal(yield* handoffResult(events), "The Stage fills the screen now.");
+    assert.equal(yield* handoffResult(events), "The diff fills the screen now.");
     assert.equal((yield* stage.get(threadId)).layout, "stage");
     assert.deepEqual(yield* Queue.take(appended), {
       lane: "speech",
-      text: "About the user's request “Maximize the code”: The Stage fills the screen now.",
+      text: "About the user's request “Maximize the code”: The diff fills the screen now.",
     });
     assert.deepEqual(yield* conversation, [["user", "Maximize the code", false]]);
     const { runs, thread } = yield* orchestrator.getThreadProjection(threadId);
@@ -1878,7 +1878,7 @@ it.effect("a request that only moves the Stage does so at once and never becomes
     yield* service.start({ ...secondAttempt, offerSdp });
     assert.include(
       (yield* Queue.take(appended)).text,
-      "“Maximize the code”: The Stage fills the screen now.",
+      "“Maximize the code”: The diff fills the screen now.",
     );
     yield* handoffResult(events);
     assert.equal((yield* stage.get(threadId)).layout, "split");
@@ -1922,7 +1922,7 @@ it.effect(
       yield* service.start({ ...secondAttempt, offerSdp });
       assert.include(
         (yield* Queue.take(appended)).text,
-        "“Maximize the code”: The Stage fills the screen now.",
+        "“Maximize the code”: The diff fills the screen now.",
       );
       assert.equal((yield* stage.get(threadId)).layout, "split");
       assert.equal(openai.asked, 1);

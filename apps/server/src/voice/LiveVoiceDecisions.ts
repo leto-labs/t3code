@@ -141,6 +141,9 @@ export const itemName = (item: StageItem): string => {
   }
 };
 
+/** At the start of what the call says and the thread shows. A file name stays as it is. */
+const asStart = (name: string): string => name.replace(/^the /u, "The ");
+
 /** One arrangement of the panes for another, decided on what the Stage shows now. */
 const rearrange = (
   stage: StageService.StageService["Service"],
@@ -185,7 +188,7 @@ const splitPane = (
   return {
     value: "split_stage_pane",
     description: `Split the Stage itself: open another Stage pane, with ${describeStageItem(item)} from a background tab`,
-    confirmation: `${itemName(item)} has its own pane now.`,
+    confirmation: `${asStart(itemName(item))} is in view too now.`,
     apply: rearrange(
       stage,
       shown,
@@ -237,6 +240,8 @@ const viewportChoices = (
   const focusedPane = panes.find(({ paneIndex }) => paneIndex === activePane);
   const focused = focusedPane?.items.find(({ id }) => id === focusedPane.activeItemId);
   const it = focused === undefined ? "the Stage" : KIND[focused.kind];
+  // The user never hears of a Stage or its panes: those are words of ours.
+  const only = panes.length === 1 && focused !== undefined ? KIND[focused.kind] : undefined;
   const file = inView && focused?.kind === "file" ? focused : undefined;
 
   const tabs = focusedPane?.items.length ?? 0;
@@ -247,7 +252,7 @@ const viewportChoices = (
     !inView && {
       value: "stage_show",
       description: `Show ${all}: open the hidden Stage panel again`,
-      confirmation: "The Stage is in view again.",
+      confirmation: only === undefined ? "It's all back." : `${asStart(only)} is back.`,
       minConfidence: UNDOABLE_CONFIDENCE,
       // A phone that closed its sheet alone opens it for a change, and shows both layouts the same.
       apply: stage.setLayout(threadId, { layout: layout === "split" ? "stage" : "split", ...seen }),
@@ -256,7 +261,8 @@ const viewportChoices = (
       screen.layout !== "stage" && {
         value: "layout_stage",
         description: `Full screen: make ${all} fill the window, and hide the chat`,
-        confirmation: "The Stage fills the screen now.",
+        confirmation:
+          only === undefined ? "The chat is hidden." : `${asStart(only)} fills the screen now.`,
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: stage.setLayout(threadId, { layout: "stage", ...seen }),
       },
@@ -264,7 +270,8 @@ const viewportChoices = (
       screen.layout === "stage" && {
         value: "layout_split",
         description: `Show the chat pane again, beside ${all}`,
-        confirmation: "The chat and the Stage are side by side now.",
+        confirmation:
+          only === undefined ? "The chat is back." : `The chat is back, beside ${only}.`,
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: stage.setLayout(threadId, { layout: "split", ...seen }),
       },
@@ -275,7 +282,10 @@ const viewportChoices = (
       !(screen.layout === "split" && screen.viewport?.chatWidthPct === 50) && {
         value: "layout_split_half",
         description: "Half and half: the chat and the Stage each get half of the screen, 50/50",
-        confirmation: "The chat and the Stage have half the width each now.",
+        confirmation:
+          only === undefined
+            ? "The chat has half of the screen now."
+            : `The chat and ${only} have half of the screen each now.`,
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: stage.setLayout(threadId, { layout: "split", chatWidthPct: 50, ...seen }),
       },
@@ -284,7 +294,11 @@ const viewportChoices = (
       description: screen.sheet
         ? `Hide ${all} and show the chat pane behind it. ${kept}`
         : `Hide ${all} and leave only the chat. ${kept}`,
-      confirmation: "The Stage is hidden.",
+      confirmation: screen.sheet
+        ? "Here's the chat."
+        : only === undefined
+          ? "Only the chat is in view now."
+          : `${asStart(only)} is hidden.`,
       minConfidence: UNDOABLE_CONFIDENCE,
       apply: stage.setLayout(threadId, { layout: "chat", ...seen }),
     },
@@ -321,13 +335,13 @@ const viewportChoices = (
       tabs >= 2 && {
         value: "close_active_pane",
         description: `Close the whole focused pane: remove all ${tabs} of its tabs from the Stage`,
-        confirmation: "That pane is closed.",
+        confirmation: `${tabs === 2 ? "Both" : `Those ${tabs}`} tabs are closed.`,
         apply: stage.close(threadId, { paneIndex: activePane, ...seen }),
       },
     openItems >= 2 && {
       value: "close_all_panes",
       description: `Close everything: remove all ${openItems} items from the Stage`,
-      confirmation: "Everything on the Stage is closed.",
+      confirmation: openItems === 2 ? "Both are closed." : `All ${openItems} are closed.`,
       apply: stage.close(threadId, { all: true, ...seen }),
     },
   ];
@@ -380,7 +394,7 @@ const viewportChoices = (
           ).map(({ rows, value, label }) => ({
             value,
             description: `Arrange the Stage panes in ${label}`,
-            confirmation: `The Stage is set to ${label}.`,
+            confirmation: `They're in ${label} now.`,
             minConfidence: UNDOABLE_CONFIDENCE,
             apply: stage.setLayout(threadId, { rows, ...seen }),
           })),
@@ -388,7 +402,7 @@ const viewportChoices = (
           !(isEven(tracks.columns, shown.columnRatios) && isEven(tracks.rows, shown.rowRatios)) && {
             value: "equalize_panes",
             description: "Balance the open Stage panes so they have equal widths and heights",
-            confirmation: "The Stage panes are evenly sized.",
+            confirmation: "They're all the same size now.",
             apply: stage.setLayout(threadId, { equalize: true, ...seen }),
           },
         ];
@@ -414,7 +428,7 @@ const viewportChoices = (
             file.foldedRanges.length > 0 && {
               value: "clear_folds",
               description: "Unfold all lines in the focused Stage file",
-              confirmation: "The focused file is unfolded.",
+              confirmation: "All the lines are showing now.",
               apply: stage.show(threadId, {
                 kind: "file",
                 path: file.path,

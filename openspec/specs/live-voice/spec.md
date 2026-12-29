@@ -1491,7 +1491,7 @@ at once and hand the whole request over.
 #### Scenario: the user maximizes the code
 
 - **WHEN** the user says "maximize the code" while a file is open
-- **THEN** the Stage fills the screen and the call says so
+- **THEN** the Stage fills the screen and the call says that the file does
 - **AND** no agent turn starts
 
 #### Scenario: the user asks for more than the Stage
