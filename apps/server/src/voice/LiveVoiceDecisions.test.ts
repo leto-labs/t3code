@@ -271,7 +271,7 @@ it.effect("offers one diagram's actions by what each would change on that screen
     // One way back beside the chat, for what the model has to know is open still.
     expect(yield* offered()).toEqual(["stage_show", "layout_stage", "sidebar_hide", "open_diff"]);
     expect(body().input).toContain(
-      "The Stage is hidden, and this is still open on it.\nPane 1: the",
+      "the Stage is minimized (the open items below are ready to show again).\nPane 1: the",
     );
     expect(yield* act("stage_show")).toBe("split");
 

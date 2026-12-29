@@ -246,7 +246,7 @@ const viewportChoices = (
   const layouts: ReadonlyArray<StageChoice | false> = [
     !inView && {
       value: "stage_show",
-      description: `Bring ${all} back: show it again, ${screen.sheet ? "over" : "beside"} the chat`,
+      description: `Show ${all}: open the hidden Stage panel again`,
       confirmation: "The Stage is in view again.",
       minConfidence: UNDOABLE_CONFIDENCE,
       // A phone that closed its sheet alone opens it for a change, and shows both layouts the same.
@@ -489,7 +489,7 @@ const viewportChoices = (
 /** What is in view, in words for a model. */
 const describeScreen = ({ panes }: StageSnapshot, { layout, sheet }: Screen) =>
   layout === "chat"
-    ? `only the chat is in view${panes.length > 0 ? ". The Stage is hidden, and this is still open on it" : ""}`
+    ? `only the chat is in view${panes.length > 0 ? "; the Stage is minimized (the open items below are ready to show again)" : ""}`
     : sheet
       ? "the Stage covers the chat, on a screen too narrow for both"
       : layout === "split"
