@@ -84,6 +84,26 @@ it("swaps Snooze into full swipe without promoting the second button when snooze
 });
 
 describe("buildThreadListItems", () => {
+  it("lists a thread on a call above groups, also without a Working section", () => {
+    const group = { id: "group-a", name: "Release", createdAt: "2026-06-01T00:00:00.000Z" };
+    const threads = [
+      { ...working!, group },
+      { ...settledOther!, group },
+      active!,
+    ] as unknown as Parameters<typeof buildThreadListItems>[0]["threads"];
+    for (const workingShelfEnabled of [false, true]) {
+      const { items } = buildThreadListItems({
+        threads,
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+        workingShelfEnabled,
+        calledThreadKeys: new Set([`${active!.environmentId}:${active!.id}`]),
+      });
+      expect(items[0]!.thread.id).toBe(active!.id);
+    }
+  });
+
   it("starts each shelf where its rows begin and keeps the open thread under a collapsed one", () => {
     const threads = [
       { ...settledOther!, settledOverride: "settled" as const },

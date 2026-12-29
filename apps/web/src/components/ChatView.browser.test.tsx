@@ -1414,6 +1414,48 @@ function applyAppStyles() {
   return { [Symbol.dispose]: () => style.remove() };
 }
 
+it("keeps Stop apart from End call on a phone", async () => {
+  const history = threadWithHistory("thread-voice-stop", 1);
+  const run = { ...history.runs[0]!, status: "running" as const, completedAt: null };
+  const thread = { ...history, runs: [run] };
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using _styles = applyAppStyles();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(412, 915);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await call.show({});
+  const composer = () =>
+    document.querySelector<HTMLElement>("[data-chat-composer-mobile-collapsed]")!;
+  const canvas = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true })!;
+  const redness = (element: HTMLElement) => {
+    canvas.fillStyle = "white";
+    canvas.fillRect(0, 0, 1, 1);
+    canvas.fillStyle = getComputedStyle(element).backgroundColor;
+    canvas.fillRect(0, 0, 1, 1);
+    const [red, green] = canvas.getImageData(0, 0, 1, 1).data;
+    return red! - green!;
+  };
+  for (const collapsed of ["true", "false"]) {
+    if (collapsed === "false")
+      await userEvent.click(screen.getByRole("button", { name: "Expand composer" }));
+    await vi.waitFor(() => {
+      expect(composer().dataset.chatComposerMobileCollapsed).toBe(collapsed);
+      const button = (name: string) =>
+        composer().querySelector<HTMLElement>(`[aria-label="${name}"]:is(button)`)!;
+      const [end, stop] = [button("End call"), button("Stop generation")];
+      const gap = stop.getBoundingClientRect().left - end.getBoundingClientRect().right;
+      // A thumb covers about 44 px around where it aims.
+      expect(gap).toBeGreaterThanOrEqual(16);
+      expect(redness(end)).toBeGreaterThan(100);
+      expect(redness(stop)).toBeLessThan(20);
+    });
+  }
+});
+
 it("keeps live call controls in reach while the Stage fills the workspace", async () => {
   const thread = threadWithHistory("thread-voice-stage", 1);
   using _environment = installFakeEnvironment([thread]);

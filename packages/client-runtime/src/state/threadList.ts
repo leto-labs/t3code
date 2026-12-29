@@ -208,6 +208,8 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly delegatedUnderParent?: ReadonlySet<string> | undefined;
   /** Settled threads with queued offline outbox messages stay out of Settled. */
   readonly queuedThreadKeys?: ReadonlySet<string> | undefined;
+  /** Threads with a voice call here, oldest call first. Each keeps one place until its call ends. */
+  readonly calledThreadKeys?: ReadonlySet<string> | undefined;
   readonly workingShelfEnabled?: boolean | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
@@ -245,6 +247,7 @@ export function partitionThreadList<T extends PartitionableThread>(
   const workingShelfEnabled = input.workingShelfEnabled === true;
   const checkWorking = input.isWorking ?? isThreadWorking;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
+  const calledThreadKeys = input.calledThreadKeys?.size ? input.calledThreadKeys : undefined;
   const pinned: T[] = [];
   const active: T[] = [];
   const working: T[] = [];
@@ -266,9 +269,14 @@ export function partitionThreadList<T extends PartitionableThread>(
       );
       continue;
     }
+    const isPinned = thread.pinnedAt != null;
+    // Each request of a call starts a turn, which would take its thread to Working and back.
+    if (calledThreadKeys?.has(key)) {
+      (isPinned ? pinned : active).push(thread);
+      continue;
+    }
     const isSnoozed = effectiveSnoozed(thread, { now: input.now });
     const isSettled = thread.settledOverride === "settled" && queuedThreadKeys?.has(key) !== true;
-    const isPinned = thread.pinnedAt != null;
     const section = resolveThreadListSection({
       snoozed: isSnoozed,
       settled: isSettled,
@@ -290,15 +298,19 @@ export function partitionThreadList<T extends PartitionableThread>(
     input.sortSections?.pinned(pinned) ?? sortPinnedThreadsByOrderKey(pinned),
   );
   // Project folders show flat rows, so hidden groups must not change send order.
-  const activeThreads = input.sortActiveBySend
-    ? sortWorkingThreadsBySend(active)
-    : adjacentGroupMembers(
-        workingShelfEnabled
-          ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)
-          : (input.sortSections?.active(active, visibleThreads) ??
-              sortActiveThreadsByOrderKey(active, undefined, visibleThreads)),
-        true,
-      );
+  const activeThreads = calledThreadsFirst(
+    input.sortActiveBySend
+      ? sortWorkingThreadsBySend(active)
+      : adjacentGroupMembers(
+          workingShelfEnabled
+            ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)
+            : (input.sortSections?.active(active, visibleThreads) ??
+                sortActiveThreadsByOrderKey(active, undefined, visibleThreads)),
+          true,
+        ),
+    calledThreadKeys,
+    input.sortActiveBySend !== true,
+  );
   const workingThreads = adjacentGroupMembers(sortWorkingThreadsBySend(working), true);
   const snoozedByWake = sortSnoozedThreads(snoozed);
   const snoozedThreads = adjacentGroupMembers(snoozedByWake, true);
@@ -324,6 +336,23 @@ export function partitionThreadList<T extends PartitionableThread>(
     ],
     nextSnoozeWakeAt,
   };
+}
+
+/** A turn does not move a group, so its threads stay under its heading where groups show. */
+export function calledThreadsFirst<T extends PartitionableThread>(
+  threads: readonly T[],
+  calledThreadKeys: ReadonlySet<string> | undefined,
+  showsGroups: boolean,
+): readonly T[] {
+  if (!calledThreadKeys?.size) return threads;
+  const called = new Map<string, T>();
+  for (const thread of threads) {
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (calledThreadKeys.has(key) && !(showsGroups && thread.group)) called.set(key, thread);
+  }
+  if (called.size === 0) return threads;
+  const leading = Array.from(calledThreadKeys).flatMap((key) => called.get(key) ?? []);
+  return [...leading, ...threads.filter((thread) => !leading.includes(thread))];
 }
 
 function pushToSection<T>(

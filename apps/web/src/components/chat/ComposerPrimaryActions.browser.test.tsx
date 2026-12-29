@@ -181,6 +181,7 @@ it("swaps the collapsed composer's send button for Stop while a turn can be stop
     <CollapsedComposerStopAction
       canOperateThread
       canInterrupt={overrides.canInterrupt ?? true}
+      isOnCall={false}
       runId="run"
       hasSendableContent={overrides.hasSendableContent ?? false}
       isEditingQueuedMessage={false}

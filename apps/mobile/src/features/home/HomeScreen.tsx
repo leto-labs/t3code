@@ -83,6 +83,7 @@ import {
   useThreadList,
   useThreadListSnoozePresets,
 } from "../threads/useThreadList";
+import { useCalledThreadKeys } from "../live-voice/liveVoice";
 import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
@@ -289,6 +290,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const selectedThreadKey = activeNewTask ? null : sidebarRowThreadKey;
   const fullSwipeWidth = primaryColumn && columnMetrics ? columnMetrics.width - 20 : undefined;
   const queuedThreadKeys = useQueuedThreadKeys();
+  const calledThreadKeys = useCalledThreadKeys();
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const homeScrollGesture = useNativeGesture();
   const insets = useSafeAreaInsets();
@@ -567,6 +569,7 @@ export function HomeScreen(props: HomeScreenProps) {
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     queuedThreadKeys,
+    calledThreadKeys,
     settledLimit: settledVisibleCount,
     now,
     pendingOrder,

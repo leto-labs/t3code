@@ -63,6 +63,8 @@ interface ComposerPrimaryActionsProps {
   sendDisabledReason: string | null;
   /** Send speaks to the live call instead of the thread's agent. */
   sendsToCall?: boolean;
+  /** `children` hold the call's End, which nobody may take for Stop. */
+  isOnCall?: boolean;
   isEnvironmentUnavailable: boolean;
   isPreparingWorktree: boolean;
   hasSendableContent: boolean;
@@ -166,14 +168,17 @@ function useStopPhase(input: {
 function StopGenerationButton({
   stopPhase,
   canOperateThread,
-  insidePendingAction,
+  sizeClassName,
+  isOnCall,
   stopShortcutLabel,
   preserveComposerFocusOnPointerDown,
   onStop,
 }: {
   stopPhase: StopPhase;
   canOperateThread: boolean;
-  insidePendingAction: boolean;
+  /** As large as the action it stands in for, so nothing beside it moves. */
+  sizeClassName: string;
+  isOnCall: boolean;
   stopShortcutLabel: string | null;
   preserveComposerFocusOnPointerDown: boolean;
   onStop: () => void;
@@ -186,8 +191,11 @@ function StopGenerationButton({
         <button
           type="button"
           className={cn(
-            "flex shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-xs shadow-destructive/24 inset-shadow-control-highlight transition-colors duration-150 hover:bg-destructive active:inset-shadow-control-pressed active:shadow-none disabled:cursor-default disabled:opacity-64 disabled:hover:bg-destructive/90 [&_svg]:pointer-events-none",
-            insidePendingAction ? "size-8 sm:size-7" : "size-8 sm:h-8 sm:w-8",
+            "flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors duration-150 disabled:cursor-default disabled:opacity-64 [&_svg]:pointer-events-none",
+            isOnCall
+              ? "bg-foreground/10 text-foreground hover:bg-foreground/16 active:bg-foreground/20 disabled:hover:bg-foreground/10"
+              : "bg-destructive/90 text-white shadow-xs shadow-destructive/24 inset-shadow-control-highlight hover:bg-destructive active:inset-shadow-control-pressed active:shadow-none disabled:hover:bg-destructive/90",
+            sizeClassName,
           )}
           onPointerDown={preserveComposerFocusOnPointerDown ? preventPointerFocus : undefined}
           disabled={!canOperateThread || isStopDisabled}
@@ -216,6 +224,7 @@ export function CollapsedComposerStopAction({
   stopShortcutLabel = null,
   canOperateThread,
   canInterrupt,
+  isOnCall,
   runId,
   hasSendableContent,
   isEditingQueuedMessage,
@@ -226,6 +235,7 @@ export function CollapsedComposerStopAction({
   stopShortcutLabel?: string | null;
   canOperateThread: boolean;
   canInterrupt: boolean;
+  isOnCall: boolean;
   runId: string | null;
   hasSendableContent: boolean;
   isEditingQueuedMessage: boolean;
@@ -262,7 +272,8 @@ export function CollapsedComposerStopAction({
       <StopGenerationButton
         stopPhase={stopPhase}
         canOperateThread={canOperateThread}
-        insidePendingAction={false}
+        sizeClassName="size-8"
+        isOnCall={isOnCall}
         stopShortcutLabel={stopShortcutLabel}
         preserveComposerFocusOnPointerDown
         onStop={() => requestStop(true)}
@@ -288,6 +299,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isSendHeld = false,
   sendDisabledReason,
   sendsToCall = false,
+  isOnCall = false,
   isEnvironmentUnavailable,
   isPreparingWorktree,
   hasSendableContent,
@@ -367,7 +379,10 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       key="interrupt"
       stopPhase={stopPhase}
       canOperateThread={canOperateThread}
-      insidePendingAction={insidePendingAction}
+      sizeClassName={
+        insidePendingAction ? "size-8 sm:size-7" : isOnCall ? "size-9 sm:size-8" : "size-8"
+      }
+      isOnCall={isOnCall}
       stopShortcutLabel={stopShortcutLabel}
       preserveComposerFocusOnPointerDown={preserveComposerFocusOnPointerDown}
       onStop={() => requestStop(true)}

@@ -175,6 +175,7 @@ export function useThreadList(input: {
   readonly pinReorderEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly activeReorderEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly queuedThreadKeys: ReadonlySet<string>;
+  readonly calledThreadKeys?: ReadonlySet<string>;
   readonly settledLimit: number;
   readonly now: string;
   readonly pendingOrder: LayoutInput["pendingOrder"];
@@ -300,6 +301,7 @@ export function useThreadList(input: {
           ? {}
           : { environmentLabelById: input.environmentLabelById }),
         queuedThreadKeys: input.queuedThreadKeys,
+        calledThreadKeys: input.calledThreadKeys,
         settledLimit: input.settledLimit,
         now: layoutTime,
         workingShelfEnabled,
@@ -334,6 +336,7 @@ export function useThreadList(input: {
       input.projectTitleByKey,
       input.environmentLabelById,
       input.queuedThreadKeys,
+      input.calledThreadKeys,
       input.settledLimit,
       layoutTime,
       workingShelfEnabled,

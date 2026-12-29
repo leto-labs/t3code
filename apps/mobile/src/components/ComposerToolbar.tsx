@@ -290,7 +290,7 @@ export function ComposerActionButton(props: {
   readonly disabled?: boolean;
   readonly icon: ComponentProps<typeof SymbolView>["name"];
   readonly onPress: () => void;
-  readonly variant?: "primary" | "danger";
+  readonly variant?: "primary" | "danger" | "neutral";
   // Menu injects onLongPress on Android and onTouchStart/onPress on iOS.
   readonly onLongPress?: PressableProps["onLongPress"];
   readonly onTouchStart?: PressableProps["onTouchStart"];
@@ -316,7 +316,7 @@ export function ComposerActionButton(props: {
           "items-center justify-center rounded-full",
           props.variant === "danger"
             ? "bg-danger"
-            : props.disabled
+            : props.disabled || props.variant === "neutral"
               ? "bg-foreground/12"
               : "bg-primary",
         )}
@@ -334,7 +334,7 @@ export function ComposerActionButton(props: {
             tintColorClassName={
               props.variant === "danger"
                 ? "accent-danger-foreground"
-                : props.disabled
+                : props.disabled || props.variant === "neutral"
                   ? "accent-foreground"
                   : "accent-primary-foreground"
             }

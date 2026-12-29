@@ -340,6 +340,28 @@ listening. A screen reader MUST NOT read the changes out over the call.
 - **WHEN** the user interrupts a Codex Live reply that never gets its last words, holds the call and resumes it
 - **THEN** the call shows that it speaks only once something plays again
 
+### Requirement: nothing moves with the turns of a call
+
+A thread with a call on this client MUST have one place in the thread list from the start of the call to its
+end: the top of the active threads or of its project folder, its place in Pinned, or its place in its group.
+The composer MUST NOT offer suggested prompts during a call. The capsule MUST have room of its own above
+the composer, so it covers neither the end of the chat nor its buttons.
+
+#### Scenario: a call's request starts and ends a turn
+
+- **WHEN** the Working section is on and a spoken request starts a turn, which then ends
+- **THEN** the thread's row, the composer and End stay where they are
+
+### Requirement: Stop during a call
+
+While a call is on, the button that stops the agent's turn MUST look unlike End call, and there MUST be
+room for a thumb between the two. Outside a call it keeps its usual look.
+
+#### Scenario: a turn starts under the user's thumb
+
+- **WHEN** a turn starts during a call and Stop takes the place of Send
+- **THEN** Stop is neutral, and End is the only red button
+
 ### Requirement: server-owned sessions
 
 The server MUST allow at most one call per thread across both engines. For Codex Live it MUST

@@ -18,6 +18,8 @@ The call keeps spoken answers short. When there is more, it says so, and the thr
 
 You can ask the thread’s agent to change its model, provider, reasoning effort or speed during a call. For example, say “Switch the text agent to low reasoning.” The agent can confirm the selection and when it takes effect. The call stays connected.
 
+During a call, its thread stays at the top of your active threads, also while its agent works. A pinned thread stays where you pinned it, and a thread in a group stays with its group. Suggested prompts are back once the call ends.
+
 ## Switch threads during a Codex Live call
 
 One call can take you through all your work. Say “Switch to the Markets RS thread” and the call goes on there, in any project of the same environment. T3 Code opens that thread with its Stage, and what you ask for next runs there.

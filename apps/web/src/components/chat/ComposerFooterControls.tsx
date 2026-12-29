@@ -220,6 +220,7 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
   isSendHeld?: boolean;
   sendDisabledReason: string | null;
   sendsToCall: boolean;
+  isOnCall: boolean;
   isEnvironmentUnavailable: boolean;
   hasSendableContent: boolean;
   canResume: boolean;
@@ -253,6 +254,7 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
         isSendHeld={props.isSendHeld ?? false}
         sendDisabledReason={props.sendDisabledReason}
         sendsToCall={props.sendsToCall}
+        isOnCall={props.isOnCall}
         isEnvironmentUnavailable={props.isEnvironmentUnavailable}
         isPreparingWorktree={props.isPreparingWorktree}
         hasSendableContent={props.hasSendableContent}

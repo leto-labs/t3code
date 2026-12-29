@@ -31,6 +31,7 @@ import { canMarkThreadUnread } from "./threadSelection.ts";
 import { threadLimitRecoveryOwnsSnooze } from "./threadExecution.ts";
 import { threadHandoffClosesComposer } from "./peerLinks.ts";
 import {
+  calledThreadsFirst,
   createMemoizedSectionThreadSorters,
   createMemoizedSettledThreadSorter,
   deriveThreadListShelves,
@@ -1280,6 +1281,7 @@ export function buildThreadListItems(input: {
   readonly settledShelfExpanded?: boolean;
   readonly selectedThreadKey?: string | null;
   readonly queuedThreadKeys?: ReadonlySet<string>;
+  readonly calledThreadKeys?: ReadonlySet<string> | undefined;
   /** Whether the shelf may list a settled row yet; older settled rows load in pages. */
   readonly isListedSettled?: (thread: EnvironmentThreadShell) => boolean;
   /** Settled threads in scope that are not local (older settled threads not loaded). */
@@ -1313,6 +1315,7 @@ export function buildThreadListItems(input: {
     scopedProjectKeys,
     delegatedUnderParent: input.delegatedUnderParent,
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
+    calledThreadKeys: input.calledThreadKeys,
     workingShelfEnabled,
     sortActiveBySend: projectFolders !== null,
     isWorking: input.isWorking,
@@ -1382,8 +1385,12 @@ export function buildThreadListItems(input: {
   const orderedActive =
     projectFolders !== null || workingShelfEnabled
       ? partition.activeThreads
-      : adjacentGroupMembers(
-          applyPendingThreadOrder(partition.activeThreads, "active", pending),
+      : calledThreadsFirst(
+          adjacentGroupMembers(
+            applyPendingThreadOrder(partition.activeThreads, "active", pending),
+            true,
+          ),
+          input.calledThreadKeys,
           true,
         );
   const selectedThreadKey = input.selectedThreadKey ?? null;

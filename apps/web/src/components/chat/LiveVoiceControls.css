@@ -1,3 +1,8 @@
 [data-live-voice-dock] {
   margin-bottom: env(safe-area-inset-bottom);
 }
+
+/* A call lasts, so its capsule gets a row of its own and never covers the end of the chat. */
+[data-chat-composer-stack]:has(> [data-live-voice-row]) {
+  padding-top: 2.5rem;
+}

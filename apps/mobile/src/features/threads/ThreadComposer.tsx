@@ -158,6 +158,8 @@ import { ComposerLiveVoiceButton } from "../live-voice/ComposerLiveVoiceButton";
 import {
   liveVoiceBlocksDictation,
   supportsLiveVoice,
+  useCalledThreadKeys,
+  useLiveVoiceBlocksDictation,
   useMobileLiveVoiceHandoffConfig,
 } from "../live-voice/liveVoice";
 import { attachVoiceRecording } from "../voice-input/rawAudio";
@@ -665,8 +667,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     isExpanded ||
     stripAttachments.some((attachment) => voiceMessageDuration(attachment) !== null) ||
     queuedEditAttachments.some((attachment) => voiceMessageDuration(attachment) !== null);
+  // One that came and went with every turn of a call would move the composer each time.
+  const isOnCall = useLiveVoiceBlocksDictation();
+  const isThreadOnCall = useCalledThreadKeys().has(composerOwnerKey);
   const offeredPromptSuggestion =
-    draftMessage.length === 0 ? (props.promptSuggestion ?? null) : null;
+    draftMessage.length === 0 && !isOnCall ? (props.promptSuggestion ?? null) : null;
   const editorPlaceholder = offeredPromptSuggestion ?? props.placeholder;
   const editorPlaceholderHint = offeredPromptSuggestion === null ? undefined : gt`Space to use`;
   const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
@@ -1402,7 +1407,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     size={usesLargeControls ? "large" : "regular"}
                     accessibilityLabel={gt`Stop agent`}
                     icon="stop.fill"
-                    variant="danger"
+                    // On a call, only what ends the call is red.
+                    variant={isThreadOnCall ? "neutral" : "danger"}
                     disabled={!props.canOperateThread}
                     onPress={props.onStopThread}
                   />

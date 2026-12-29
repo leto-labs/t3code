@@ -44,6 +44,35 @@ describe("partitionThreadList", () => {
   });
 });
 
+describe("partitionThreadList with a call", () => {
+  it("lists the thread in one place while its turns start and end", () => {
+    const threads = [shell("other", null), shell("called", null), shell("working", null)];
+    const list = (working: ReadonlyArray<string>, change: Partial<EnvironmentThreadShell> = {}) => {
+      const { activeThreads, pinnedThreads, settledThreads, workingThreads } = partitionThreadList({
+        threads: threads.map((thread) =>
+          thread.id === "called" ? { ...thread, ...change } : thread,
+        ),
+        now: "2026-04-10T12:00:00.000Z",
+        workingShelfEnabled: true,
+        isWorking: (thread) => working.includes(thread.id),
+        // Whatever finished last returns to the top.
+        inboxReturnAt: (thread) => (thread.id === "other" ? 2 : 1),
+        calledThreadKeys: new Set(["env-a:called"]),
+      });
+      return [pinnedThreads, activeThreads, workingThreads, settledThreads].map((section) =>
+        section.map(({ id }) => id),
+      );
+    };
+    const inPlace = [[], ["called", "other"], ["working"], []];
+    expect(list(["working"])).toEqual(inPlace);
+    expect(list(["working", "called"])).toEqual(inPlace);
+    // The first request of a call takes its thread out of Settled.
+    expect(list(["working"], { settledOverride: "settled" })).toEqual(inPlace);
+    const pinned = { pinnedAt: "2026-04-10T00:00:00.000Z" };
+    expect(list(["working", "called"], pinned)).toEqual([["called"], ["other"], ["working"], []]);
+  });
+});
+
 describe("filterVisibleThreadListThreads", () => {
   it("leaves out delegated tasks that are not pinned, without being told their keys", () => {
     const delegatedFrom = {

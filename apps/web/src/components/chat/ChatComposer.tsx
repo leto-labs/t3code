@@ -2609,11 +2609,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [voicePillFloats]);
   const voicePill = voicePillFloats ? (
     <div
-      data-chat-composer-voice-pill="true"
+      {...(dictationLevelFloats
+        ? { "data-chat-composer-voice-pill": "true" }
+        : { "data-live-voice-row": "true" })}
       className={cn(
-        "pointer-events-none absolute inset-x-0 bottom-full z-20 flex flex-wrap justify-center gap-2",
+        "pointer-events-none absolute inset-x-0 z-20 flex flex-wrap justify-center gap-2",
         // Both sit centered above the composer, so the pill moves above the button.
-        props.scrollToEndShown && !composerSuggestionsVisible ? "mb-12" : "mb-2",
+        dictationLevelFloats
+          ? cn("bottom-full", props.scrollToEndShown ? "mb-12" : "mb-2")
+          : cn("top-0", composerSuggestionsVisible && "invisible"),
       )}
     >
       {dictationLevelFloats ? (
@@ -3429,8 +3433,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
+  // One that came and went with every turn of a call would move the composer each time.
   const offeredPromptSuggestion =
     phase !== "running" &&
+    liveVoiceCall === null &&
     !isSendBusy &&
     !freshSessionArmed &&
     !voiceInputActive &&
@@ -5187,7 +5193,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const liveVoiceControl =
     liveVoiceCall !== null && liveVoiceTarget !== null ? (
       props.liveVoiceOverlayHost ? null : (
-        <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
+        // A thumb on Stop or Send, which follow, must not reach End.
+        <div className="me-3 flex items-center gap-2">
+          <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
+        </div>
       )
     ) : liveVoiceAvailability !== "unavailable" ? (
       <LiveVoiceStartButton
@@ -5294,7 +5303,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {...threadContextDropTargetProps()}
     >
       {workspaceVoicePill}
-      {voicePill === null || composerSuggestionsVisible ? null : voicePillHost ? (
+      {voicePill === null ||
+      (dictationLevelFloats && composerSuggestionsVisible) ? null : voicePillHost ? (
         createPortal(voicePill, voicePillHost)
       ) : (
         // Zero height, so the composer and its banners keep their place under the floating pill.
@@ -5399,6 +5409,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   key={`${environmentId}:${activeThreadId ?? "new"}`}
                   canOperateThread={canOperateThread}
                   canInterrupt={canInterrupt}
+                  isOnCall={liveVoiceCall !== null}
                   stopShortcutLabel={stopShortcutLabel}
                   runId={activeThread?.runtime?.activeRunId ?? null}
                   hasSendableContent={hasMessageToSend}
@@ -5742,6 +5753,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     isSendHeld={composerSendHeld}
                     sendDisabledReason={primaryActionSendDisabledReason}
                     sendsToCall={sendsToCall}
+                    isOnCall={liveVoiceCall !== null}
                     isEnvironmentUnavailable={primaryActionEnvironmentUnavailable}
                     isPreparingWorktree={isPreparingWorktree}
                     hasSendableContent={hasMessageToSend || voiceInputActive}

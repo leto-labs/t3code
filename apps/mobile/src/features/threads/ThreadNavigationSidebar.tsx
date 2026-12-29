@@ -71,6 +71,7 @@ import {
   useThreadList,
   useThreadListSnoozePresets,
 } from "./useThreadList";
+import { useCalledThreadKeys } from "../live-voice/liveVoice";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
@@ -218,6 +219,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const launchingThreads = useLaunchingThreads(threads);
   const activeNewTask = useActiveNewTask();
   const queuedThreadKeys = useQueuedThreadKeys();
+  const calledThreadKeys = useCalledThreadKeys();
   const selectDetail = useSelectWorkspaceDetail();
   const { confirmDeletePendingTask } = usePendingTaskListActions((params) =>
     selectDetail({ name: "Thread", params }),
@@ -410,6 +412,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     queuedThreadKeys,
+    calledThreadKeys,
     settledLimit: settledVisibleCount,
     now,
     pendingOrder,
