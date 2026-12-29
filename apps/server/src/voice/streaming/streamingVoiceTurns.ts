@@ -700,6 +700,10 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     }
   };
 
+  const openRequests = threads
+    .getThreadRecords(threadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
+    .pipe(Effect.map(({ runtimeRequests }) => runtimeRequests));
+
   /** Says once that a run waits for the user. */
   const askUser = Effect.fn("StreamingVoice.askUser")(function* (
     { id, kind, status }: OrchestrationV2RuntimeRequest,
@@ -716,15 +720,15 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     // One of them speaks for all that come while it is said.
     for (const [reply, other] of notices)
       if (other === notice && !Deferred.isDoneUnsafe(reply.outcome)) return;
+    // It can have been answered since, also on another device.
+    if (!(yield* openRequests).some((request) => request.id === id)) return;
     endReplies(track);
     yield* tell(notice);
   });
 
   /** Asks for what a run has been waiting for since before this call followed it. */
   const askEarlier = Effect.fn("StreamingVoice.askEarlier")(function* (runId: RunId) {
-    const { runtimeRequests } = yield* threads.getThreadRecords(threadId, ["runtimeRequests"], {
-      runtimeRequestStatuses: ["pending"],
-    });
+    const runtimeRequests = yield* openRequests;
     if (runtimeRequests.length === 0) return;
     const { nodes } = yield* threads.getThreadRecords(threadId, ["nodes"], {
       nodeIds: runtimeRequests.map(({ nodeId }) => nodeId),
@@ -965,6 +969,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     owed,
     resume,
     leave,
+    hasAsked: (messageId: MessageId | undefined) => messageId !== undefined && turns.has(messageId),
     /** The call is back, and answers are said as they are written again. */
     comeBack: settings.forget,
     catchUp: Effect.suspend(() => inOrder(catchUp())),

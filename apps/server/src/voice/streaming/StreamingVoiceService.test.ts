@@ -165,6 +165,8 @@ const makeSpeech = Effect.gen(function* () {
     picked: undefined as Effect.Effect<unknown> | undefined,
     /** Runs before the engine reads its settings. */
     readSettings: Effect.void as Effect.Effect<unknown>,
+    /** Runs after the engine has read which approvals and questions are open. */
+    readOpen: Effect.void as Effect.Effect<unknown>,
     /** Runs before a request reaches the thread. */
     send: Effect.void as Effect.Effect<unknown>,
   };
@@ -521,7 +523,12 @@ const makeHarnessWith = Effect.fnUntraced(function* (
               const wait = beforeReadPrompts;
               beforeReadPrompts = Effect.void;
               return wait;
-            }).pipe(Effect.andThen(threads.getThreadRecords(id, fields, query))),
+            }).pipe(
+              Effect.andThen(threads.getThreadRecords(id, fields, query)),
+              Effect.tap(() =>
+                query?.runtimeRequestStatuses === undefined ? Effect.void : speech.script.readOpen,
+              ),
+            ),
           getThreadEventSequence: (id) =>
             threads.getThreadEventSequence(id).pipe(
               Effect.tap(() => {
@@ -604,11 +611,8 @@ const makeHarnessWith = Effect.fnUntraced(function* (
       updatedAt: at,
     },
   });
-  for (const [id, title] of [
-    [threadId, "Voice call"],
-    [otherThreadId, "Markets RS"],
-  ] as const)
-    yield* orchestrator.dispatch({
+  const createThread = (id: ThreadId, title: string) =>
+    orchestrator.dispatch({
       type: "thread.create",
       commandId: CommandId.make(`create:${id}`),
       threadId: id,
@@ -622,6 +626,8 @@ const makeHarnessWith = Effect.fnUntraced(function* (
       createdBy: "user",
       creationSource: "web",
     });
+  yield* createThread(threadId, "Voice call");
+  yield* createThread(otherThreadId, "Markets RS");
 
   /** Opens a call and shows what its client gets, one line per frame. */
   const open = Effect.fnUntraced(function* (
@@ -737,6 +743,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (
         );
     }),
     awaitRunEnd,
+    createThread,
     service,
     restartServer: Context.get(
       runtime,
@@ -2682,6 +2689,84 @@ it.effect("leaves a thread only once the settings picked there are written", () 
   }).pipe(Effect.scoped),
 );
 
+it.effect("applies what is picked on each thread, also once the call is back on the first", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, orchestrator } = yield* makeHarness;
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    const pick = Effect.fnUntraced(function* (
+      id: ThreadId,
+      runtimeMode: "approval-required" | "full-access",
+    ) {
+      const runConfig = { ...start.runConfig, runtimeMode };
+      yield* client.call.handle({ type: "configure", threadId: id, runConfig });
+      yield* TestClock.adjust(0);
+      return (yield* orchestrator.getThreadProjection(id)).thread.runtimeMode;
+    });
+    expect(yield* pick(threadId, "full-access")).toBe("full-access");
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* client.until("reply-audio-finished 1");
+    expect(yield* pick(otherThreadId, "full-access")).toBe("full-access");
+    yield* hears(ear, "Switch back.");
+    yield* client.until("reply-audio-finished 2");
+    expect(yield* pick(threadId, "approval-required")).toBe("approval-required");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a direct command on the thread it acted on when an agent moves the call", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, orchestrator, script, turns, voice } =
+      yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Find the thread about fees.");
+    const { input } = yield* Queue.take(turns);
+    yield* enableRouting;
+    const release = yield* Deferred.make<void>();
+    yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+    script.readSettings = Deferred.await(release);
+    yield* hears(ear, "Hide the sidebar.");
+    yield* client.until("transcript-final Hide the sidebar.");
+    yield* TestClock.adjust(0);
+    yield* voice.switchThread({ threadId, runId: input.runId, toThreadId: otherThreadId });
+    yield* Deferred.succeed(release, undefined);
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("sidebar_hide", false));
+    yield* client.until("audio The sidebar is hidden.");
+    const { messages } = yield* orchestrator.getThreadProjection(otherThreadId);
+    expect(messages.map(({ text }) => text)).toEqual([
+      "Hide the sidebar.",
+      "The sidebar is hidden.",
+    ]);
+    expect(yield* saidOn(orchestrator, threadId)).toHaveLength(1);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("goes on talking when another agent moves the call in the middle of a sentence", () =>
+  Effect.gen(function* () {
+    const { createThread, hearing, hears, open, turns, voice } = yield* makeHarness;
+    const thirdThreadId = ThreadId.make("thread-further-on");
+    yield* createThread(thirdThreadId, "Docs");
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Find the thread about fees.");
+    const first = yield* Queue.take(turns);
+    const caller = { threadId, runId: first.input.runId };
+    yield* voice.switchThread({ ...caller, toThreadId: otherThreadId });
+    yield* hears(ear, "Find the docs.");
+    const second = yield* Queue.take(turns);
+    yield* first.write("a", "Here we are. This ta");
+    yield* client.until("audio Here we are.");
+    yield* voice.switchThread({
+      threadId: otherThreadId,
+      runId: second.input.runId,
+      toThreadId: thirdThreadId,
+    });
+    expect(yield* client.until(`switched ${thirdThreadId}`)).toContain("reply-interrupted 1");
+    yield* second.write("a", "These are the docs.", { done: true });
+    yield* client.until("audio These are the docs.");
+  }).pipe(Effect.scoped),
+);
+
 it.effect("repeats no answer that was heard to its end, however short it was", () =>
   Effect.gen(function* () {
     const { awaitRunEnd, hearing, hears, open, turns } = yield* makeHarness;
@@ -2789,6 +2874,42 @@ it.effect("tells a client that comes back what a thread has been waiting for sin
     yield* hears(yield* Queue.take(hearing), "What changed?");
     yield* (yield* Queue.take(turns)).write("a", "Two fees.", { done: true });
     expect(yield* again.until("audio Two fees.")).not.toContain(notice);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("says nothing of an approval that was answered while it was looked up", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, orchestrator, script, turns } = yield* makeHarness;
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Run the tests.");
+    const turn = yield* Queue.take(turns);
+    yield* Scope.close(client.scope, Exit.void);
+    yield* turn.emit(yield* approvalOf(turn));
+    const requests = orchestrator.streamStoredEventsFrom({
+      threadId,
+      eventType: "runtime-request.updated",
+    });
+    yield* Stream.runHead(requests);
+    const answered = yield* Deferred.make<void>();
+    // Another device answers right after this one has read that it is open.
+    script.readOpen = Effect.suspend(() => {
+      script.readOpen = Effect.void;
+      return orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("answer-elsewhere"),
+        threadId,
+        requestId: RuntimeRequestId.make("request-1"),
+        decision: "cancel",
+      });
+    }).pipe(
+      Effect.andThen(Stream.runDrain(Stream.take(requests, 2))),
+      Effect.andThen(Deferred.succeed(answered, undefined)),
+      Effect.orDie,
+    );
+    const again = yield* open({ ...start, rejoinOf: client.call.callId }, true);
+    yield* Deferred.await(answered);
+    yield* turn.write("a", "All tests pass.", { done: true });
+    expect((yield* again.until("audio All tests pass.")).join("\n")).not.toContain("approval");
   }).pipe(Effect.scoped),
 );
 

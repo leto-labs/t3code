@@ -279,11 +279,12 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
       // Opens a connection that ended while nobody spoke, so that the answer need not wait for it.
       if (!stopped()) yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
       yield* input.awaitEarlier(position.threadId);
-      const { threadId } = position;
       const proposed = proposalFor(request);
       const canDecide = stopped()
         ? false
         : yield* Effect.raceFirst(input.canDecide, Effect.as(Deferred.await(ending), false));
+      // An agent can move the call at any time, and the answer is about the thread it is on now.
+      const { threadId } = position;
       const answer =
         canDecide || proposed !== undefined || mayMoveCall(request.text)
           ? yield* route(request, proposed, canDecide).pipe(
@@ -299,7 +300,7 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
       yield* saveRow(threadId, request.messageId, "user", request.text);
       yield* saveRow(threadId, confirmationId(request), "assistant", answer.words);
       waiting.delete(request);
-      yield* input.turns().confirm(request);
+      if (position.threadId === threadId) yield* input.turns().confirm(request);
       if (answer.more !== undefined) yield* handle(makeRest(answer.more, request));
     });
 

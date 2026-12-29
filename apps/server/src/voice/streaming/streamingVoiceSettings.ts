@@ -60,7 +60,8 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
       const written = pick;
       if (written === undefined || written.modesAfter === null) return;
       const { modesAfter: afterSequence, number, settings } = written;
-      const change = `${callId}:${number}`;
+      // A call counts its picks anew on each thread, and also when it comes back to one.
+      const change = `${callId}:${threadId}:${afterSequence}:${number}`;
       const { thread } = yield* threads.getThreadRecords(threadId, []);
       const { interactionMode, runtimeMode } = settings;
       if (

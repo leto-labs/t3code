@@ -401,6 +401,7 @@ const make = Effect.gen(function* () {
                 threadId: to.threadId,
                 message: MOVE_REFUSALS.ended,
               });
+            const movedBefore = position.movedBy?.messageId;
             // The call can end at any time, so from here on it moves in one step.
             calls.delete(from.threadId);
             calls.set(to.threadId, call);
@@ -415,7 +416,10 @@ const make = Effect.gen(function* () {
                 : undefined;
             known?.turns.comeBack();
             output.stopPresenting();
-            from.turns.leave();
+            // The agent of an earlier move can still talk, from a thread that was left before.
+            for (const other of legs.values())
+              if (other === from || (other !== next && other.turns.hasAsked(movedBefore)))
+                other.turns.leave();
             output.send({ type: "switched", threadId: to.threadId });
             return asker.type === "spoken" ? asker.accept(words, to.threadId) : undefined;
           }),
