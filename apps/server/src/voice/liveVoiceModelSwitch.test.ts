@@ -316,6 +316,35 @@ describe("spoken model selection", () => {
     });
   });
 
+  it("takes words that sound like a model for its name where nothing else fits", () => {
+    for (const phrase of ["Switch to sole ultrafast", "Switch to soul ultra fast"])
+      expect(resolve(phrase)).toMatchObject({
+        kind: "match",
+        label: "GPT-6.2-Sol",
+        applied: ["ultrafast"],
+      });
+    expect(resolve("Let's go with sole", true)).toMatchObject({
+      kind: "match",
+      selection: { model: "gpt-6.2-sol" },
+    });
+    expect(resolve("Switch to cloud opus 5.6")).toMatchObject({
+      kind: "match",
+      selection: { model: "claude-opus-5-6" },
+    });
+    const soul = [
+      ...catalog,
+      ...instance("another-catalog", "cursor", [model("soul", "Soul", "Soul")], false),
+    ];
+    expect(resolve("Switch to Soul", false, soul)).toMatchObject({ label: "Soul" });
+    for (const phrase of [
+      "Switch to cloud",
+      "Switch to the cloud environment",
+      "Use cloud storage for this",
+      "Switch to the sole owner check",
+    ])
+      expect(resolve(phrase)).toBeUndefined();
+  });
+
   it("only disambiguates regular versions from the same provider when no version was named", () => {
     expect(resolve("Switch to Sol Ultra Fast")).toMatchObject({
       label: "GPT-6.2-Sol",

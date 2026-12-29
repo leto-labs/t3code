@@ -244,10 +244,10 @@ function nameIn(text: string, names: ReadonlyArray<string>) {
   return undefined;
 }
 
-export function matchSpokenModel(
+function matchModelName(
   request: string,
   candidates: ReadonlyArray<ModelCandidate>,
-  mode: "exact" | "partial" | "classified" = "partial",
+  mode: "exact" | "partial" | "classified",
 ) {
   if (!/\p{L}/u.test(request)) return { kind: "none" as const };
   const matches = candidates.flatMap((candidate) => {
@@ -364,6 +364,22 @@ export function matchSpokenModel(
     applied,
     unsupported,
   };
+}
+
+/** Ordinary words that speech recognition writes for a model's name. */
+const asModelName = (text: string) =>
+  text
+    .replace(/\b(?:sole|soul)\b/giu, "Sol")
+    .replace(/\b(?:cloud|clawed)\b(?=\s+\p{L})/giu, "Claude");
+
+/** Takes such words for a name only where nothing else fits. */
+export function matchSpokenModel(
+  request: string,
+  candidates: ReadonlyArray<ModelCandidate>,
+  mode: "exact" | "partial" | "classified" = "partial",
+) {
+  const match = matchModelName(request, candidates, mode);
+  return match.kind === "none" ? matchModelName(asModelName(request), candidates, mode) : match;
 }
 
 type ModelMatch = Extract<ReturnType<typeof matchSpokenModel>, { selection: ModelSelection }>;
