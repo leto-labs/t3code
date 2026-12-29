@@ -147,6 +147,8 @@ export interface RightPanelTabsProps {
   inlineSize?: PreviewPanelInlineSize;
   layoutControls?: ReactNode;
   renderPanes?: ((primary: ReactNode) => ReactNode) | undefined;
+  /** Below all panes, which are that much shorter. */
+  footer?: ReactNode;
   stageFocused?: boolean;
   stageAction?: ReactNode;
   /** Set on each pane of a Stage: only the top right one is under the window's controls. */
@@ -2053,6 +2055,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       }
     >
       {props.renderPanes ? props.renderPanes(contents) : contents}
+      {props.footer}
     </PreviewPanelShell>
   );
 }

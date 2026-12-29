@@ -102,7 +102,6 @@ import { useClientSettings, updateClientSettings } from "../hooks/useSettings";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { formatShortTimestamp } from "../timestampFormat";
 import { DiffFilePathCopyButton } from "./DiffFilePathCopyButton";
-import { CALL_OVERLAY_ROOM } from "./chat/callOverlayRoom";
 import { DiffPanelLoadingState, DiffPanelShell, type DiffPanelMode } from "./DiffPanelShell";
 import { useDiffWorkerPool, useDiffWorkerPoolReady } from "./DiffWorkerPoolProvider";
 import { DiffStatLabel } from "./chat/DiffStatLabel";
@@ -110,7 +109,6 @@ import { AnnotatableCodeView, type AnnotatableCodeViewHandle } from "./diffs/Ann
 import { DiffFileTree } from "./diffs/DiffFileTree";
 import { FileExplorerPane } from "./files/FileExplorerPane";
 import { diffFileTreeEntries } from "./diffs/diffFileTree.logic";
-import { StageCodeFontPx } from "./diffs/stageCodeMetrics";
 import { getDiffHeaderClickAction, getDiffHeaderTitle } from "./diffs/diffHeaderClick";
 import { Button, InlineButton } from "./ui/button";
 import { ToggleGroup, Toggle } from "./ui/toggle-group";
@@ -1401,12 +1399,11 @@ export default function DiffPanel({
     onStageScopeChange?.(selected?.kind === "turn" ? selected.turnId : undefined);
   };
 
-  const besideStage = useContext(StageCodeFontPx) !== undefined;
   const showTurnRepositoryPicker = !stageFileDiff && repositorySections.length > 0;
   // Two pickers, or the Stage's zoom, leave no room for these in a phone-width panel, where a split
   // view cannot fit anyway.
   const narrowHeaderHidden =
-    showTurnRepositoryPicker || besideStage ? "@max-[30rem]/diff-header:hidden" : undefined;
+    showTurnRepositoryPicker || zoom ? "@max-[30rem]/diff-header:hidden" : undefined;
   const headerRow = (
     <>
       <div className="@container/diff-refs flex min-w-0 flex-1 items-center gap-3 [-webkit-app-region:no-drag]">
@@ -2159,7 +2156,7 @@ export default function DiffPanel({
                     viewerRef={attachCodeView}
                     onScroll={codeViewScroll.onScroll}
                     codeViewKey={codeViewMountKey}
-                    className={cn("h-full min-h-0 overflow-auto", CALL_OVERLAY_ROOM)}
+                    className="h-full min-h-0 overflow-auto"
                     files={codeViewFiles}
                     pendingFiles={pendingFiles}
                     renderCodeViewFooter={renderLoadingBoundary}

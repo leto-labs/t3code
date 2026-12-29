@@ -540,7 +540,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
-  /** Where a call's controls float while something else hides the chat. */
+  /** Holds a call's controls while the panel hides the chat. */
   liveVoiceOverlayHost?: HTMLElement | null | undefined;
   /** Null unless that is the Stage. */
   liveVoiceStageScale: number | null;
@@ -5186,37 +5186,37 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? createPortal(
           <div
             data-live-voice-dock
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex flex-col items-center gap-1.5 py-1"
-            style={{ ["--stage-scale" as string]: props.liveVoiceStageScale ?? 1 }}
+            className="@container relative z-40 border-t bg-background"
+            // Without a call there is nothing for a room to read.
+            style={{ ["--stage-scale" as string]: onCall ? (props.liveVoiceStageScale ?? 1) : 1 }}
           >
-            {onCall ? (
-              <LiveVoiceCaptions
-                key={liveVoiceKey(liveVoiceTarget.environmentId, liveVoiceTarget.threadId)}
-                target={liveVoiceTarget}
-              />
-            ) : null}
-            <div
-              className={cn(
-                "pointer-events-auto flex items-center gap-1 rounded-full border bg-background p-1 shadow-lg",
-                LIVE_VOICE_TOUCH_GAP,
-              )}
-            >
+            <div className="flex h-11 items-center justify-center gap-4 px-3">
               {onCall ? (
-                <>
-                  <LiveVoicePill
+                <div className="pointer-events-none absolute inset-x-3 bottom-full flex justify-center pb-1.5 @xl:static @xl:w-lg @xl:min-w-0 @xl:justify-start @xl:p-0">
+                  <LiveVoiceCaptions
+                    key={liveVoiceKey(liveVoiceTarget.environmentId, liveVoiceTarget.threadId)}
                     target={liveVoiceTarget}
-                    call={liveVoiceCall}
-                    account={
-                      providerInstanceEntries.find(
-                        ({ instanceId }) => instanceId === liveVoiceCall.providerInstanceId,
-                      )?.displayName ?? null
-                    }
                   />
-                  <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
-                </>
-              ) : (
-                startCallButton
-              )}
+                </div>
+              ) : null}
+              <div className={cn("flex shrink-0 items-center gap-1", LIVE_VOICE_TOUCH_GAP)}>
+                {onCall ? (
+                  <>
+                    <LiveVoicePill
+                      target={liveVoiceTarget}
+                      call={liveVoiceCall}
+                      account={
+                        providerInstanceEntries.find(
+                          ({ instanceId }) => instanceId === liveVoiceCall.providerInstanceId,
+                        )?.displayName ?? null
+                      }
+                    />
+                    <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
+                  </>
+                ) : (
+                  startCallButton
+                )}
+              </div>
             </div>
           </div>,
           props.liveVoiceOverlayHost,

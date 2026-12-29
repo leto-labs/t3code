@@ -44,6 +44,7 @@ import type {
 } from "@t3tools/contracts/liveVoice";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ReviewDiffPreviewSource } from "@t3tools/contracts/review";
 import type { StreamingVoiceCommand, StreamingVoiceEvent } from "@t3tools/contracts/streamingVoice";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -1642,19 +1643,10 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
     const panel = document.querySelector(
       '[data-preview-panel-maximized="true"] [data-right-panel-surface-content]',
     )!;
-    const { bottom, left, right } = panel.getBoundingClientRect();
-    const dock = pill.element().closest("[data-live-voice-dock]")!;
-    // What scrolls in the panes leaves room for them by this.
-    const maximized = panel.closest('[data-preview-panel-maximized="true"]')!;
-    expect(maximized.matches(":has(~ [data-live-voice-dock])")).toBe(true);
-    const controls = dock.firstElementChild!.getBoundingClientRect();
-    // The controls float over the panes, which keep the whole height and stay in reach beside them.
-    expect(bottom).toBeCloseTo(dock.parentElement!.getBoundingClientRect().bottom, 0);
-    expect(controls.bottom).toBeLessThanOrEqual(bottom);
-    expect((controls.left + controls.right) / 2).toBeCloseTo((left + right) / 2, 0);
-    const beside = [controls.left - 8, controls.right + 8];
-    for (const x of beside)
-      expect(panel.contains(document.elementFromPoint(x, controls.top + 4))).toBe(true);
+    // The panes end where the controls begin.
+    const strip = pill.element().closest("[data-live-voice-dock]")!.getBoundingClientRect();
+    expect(strip.top).toBeCloseTo(panel.getBoundingClientRect().bottom, 0);
+    expect(strip.bottom).toBeCloseTo(window.innerHeight, 0);
   });
   await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeEnabled();
   await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();
@@ -1697,6 +1689,53 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
   );
 });
 
+it("shows a diff's last lines above the controls of a call on a zoomed Stage", async () => {
+  const thread = threadWithHistory("thread-voice-diff", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using _styles = applyAppStyles();
+  const files = Array.from({ length: 40 }, (_, index) => `file-${index + 10}.ts`);
+  const patch = files.map(
+    (path) =>
+      `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,2 @@\n+first\n+last of ${path}\n`,
+  );
+  const source: ReviewDiffPreviewSource = {
+    id: "branch",
+    kind: "branch-range",
+    title: "Changes",
+    baseRef: "main",
+    headRef: "HEAD",
+    diff: patch.join(""),
+    diffHash: "diff",
+    truncated: false,
+  };
+  using _diff = answerRpc(WS_METHODS.reviewGetDiffPreview, () =>
+    Effect.succeed({ cwd: "/project", generatedAt: DateTime.makeUnsafe(0), sources: [source] }),
+  );
+  using server = serveStage({
+    threadId: thread.id,
+    activePane: 1,
+    panes: [{ paneIndex: 1, activeItemId: "diff", items: [{ id: "diff", kind: "diff" }] }],
+  });
+  await using _viewport = restoredViewport();
+  await page.viewport(1920, 1080);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await call.show({});
+  await expect.element(screen.getByRole("button", { name: "Show file tree" })).toBeVisible();
+  server.agent({ layout: "stage", scale: 2.25 });
+  await screen.getByRole("button", { name: "Show file tree" }).click();
+  await screen.getByRole("treeitem", { name: files.at(-1)! }).click();
+  await vi.waitFor(() => {
+    const strip = document.querySelector("[data-live-voice-dock]")!.getBoundingClientRect();
+    const last = [...document.querySelectorAll(".diff-render-surface diffs-container")]
+      .flatMap((file) => [...file.shadowRoot!.querySelectorAll('[data-line="2"]')])
+      .find((line) => line.textContent?.includes(files.at(-1)!));
+    const { bottom, height } = last!.getBoundingClientRect();
+    expect(height).toBeGreaterThan(30);
+    expect(bottom).toBeLessThanOrEqual(strip.top);
+  });
+});
+
 it("keeps the call controls and the way back to the chat in reach of a phone's Stage", async () => {
   const thread = threadWithHistory("thread-voice-phone", 1);
   using _environment = installFakeEnvironment([thread]);
@@ -1734,6 +1773,21 @@ it("keeps the call controls and the way back to the chat in reach of a phone's S
   await expect.element(page.getByRole("button", { name: "Show chat" })).not.toBeInTheDocument();
   await expect.element(sheet.getByRole("button", { name: "Start call" })).not.toBeInTheDocument();
   await vi.waitFor(() => expect(server.shownIn()).toEqual(["closed", false]));
+  // A diff that is not on the Stage has no zoom, and keeps the buttons that would make way for it.
+  act(() =>
+    useRightPanelStore.setState(({ byThreadKey }) => {
+      const key = scopedThreadKey(ref);
+      const panel = byThreadKey[key]!;
+      const diff = { id: "diff", kind: "diff" } as const;
+      return {
+        byThreadKey: {
+          ...byThreadKey,
+          [key]: { ...panel, surfaces: [...panel.surfaces, diff], activeSurfaceId: diff.id },
+        },
+      };
+    }),
+  );
+  await expect.element(sheet.getByRole("button", { name: "Split diff view" })).toBeVisible();
   act(() => useRightPanelStore.getState().activateSurface(ref, "diagram"));
   await vi.waitFor(() => expect(sheet.element().getBoundingClientRect().left).toBe(0));
   await call.show({});

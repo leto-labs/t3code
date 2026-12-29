@@ -11,9 +11,7 @@ import {
   useState,
 } from "react";
 
-import { CALL_OVERLAY_ROOM } from "~/components/chat/callOverlayRoom";
 import { StyledDiffCodeView } from "~/components/diffs/StyledDiffCodeView";
-import { cn } from "~/lib/utils";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useRenderedAppearance } from "~/hooks/useTheme";
 import { useDiffThemeName } from "~/lib/diffRendering";
@@ -333,10 +331,7 @@ export default function ReadOnlySourcePreview(props: {
           <StyledDiffCodeView<unknown>
             // Mounts after the diff worker pool is ready, which can be after this component commits.
             containerRef={setScrollContainer}
-            className={cn(
-              "file-preview-virtualizer min-h-0 flex-1 overflow-auto",
-              CALL_OVERLAY_ROOM,
-            )}
+            className="file-preview-virtualizer min-h-0 flex-1 overflow-auto"
             items={items}
             unsafeCSSExtra={READ_ONLY_SOURCE_UNSAFE_CSS}
             keepsDiffSelection={false}

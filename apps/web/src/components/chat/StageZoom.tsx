@@ -59,25 +59,18 @@ export function StageZoom({
 }
 
 /** Sizes the code of a file or diff on the Stage, for a connection that may change the Stage. */
-export function StageCodeZoom({
-  threadRef,
-  surfaceId,
-}: {
-  readonly threadRef: ScopedThreadRef;
-  readonly surfaceId: string;
-}) {
+export function useStageCodeZoom(threadRef: ScopedThreadRef, surfaceId: string | null) {
   const canEdit = useAtomValue(stageEnvironment.permissionAtom(threadRef.environmentId));
   const scale = useRightPanelStore(({ byThreadKey }) => {
     const panel = selectThreadRightPanelState(byThreadKey, threadRef);
     return isOnStage(panel, surfaceId) ? (panel.stage?.scale ?? 1) : null;
   });
-  if (!canEdit || scale === null) return null;
-  return (
+  return canEdit && scale !== null ? (
     <StageZoom
       scale={scale}
       onScale={(next) => arrangeStage(threadRef, { scale: next })}
       // In a narrow header the percentage would take the place of the path or the branch.
       className="@max-xl:[&>:nth-child(2)]:hidden"
     />
-  );
+  ) : null;
 }

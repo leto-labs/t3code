@@ -7,9 +7,9 @@ import { useState, useSyncExternalStore } from "react";
 import { liveVoiceCalls } from "../../state/liveVoice";
 
 /**
- * The last two lines of what is being said, over a view that covers the chat. Lines move up as they
- * fill, so no word moves sideways. Screen readers find them, but do not talk over the call to read
- * them out. Pass a key for the target.
+ * The last two lines of what is being said, beside the call's controls, or floating above them where
+ * that is too narrow. Lines move up as they fill, so no word moves sideways. Screen readers find them,
+ * but do not talk over the call to read them out. Pass a key for the target.
  */
 export function LiveVoiceCaptions({ target }: { readonly target: LiveVoiceTarget }) {
   const gt = useGT();
@@ -20,7 +20,7 @@ export function LiveVoiceCaptions({ target }: { readonly target: LiveVoiceTarget
     <div
       role="group"
       aria-label={gt`What is being said`}
-      className="pointer-events-none w-[min(32rem,calc(100%-1.5rem))] rounded-xl border bg-background/95 px-3 py-1.5 text-base/6 shadow-lg transition-opacity duration-200 select-none starting:opacity-0 motion-reduce:transition-none sm:text-sm/5"
+      className="pointer-events-none w-full max-w-lg rounded-xl border bg-background/95 px-3 py-1.5 text-base/6 shadow-lg transition-opacity duration-200 select-none starting:opacity-0 motion-reduce:transition-none sm:text-sm/5 @xl:border-0 @xl:p-0 @xl:shadow-none"
     >
       {/* From the bottom up, and what does not fit whole above the reply wraps out of view. */}
       <div className="flex max-h-12 flex-col-reverse flex-wrap overflow-hidden sm:max-h-10">

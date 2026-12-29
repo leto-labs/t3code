@@ -15,13 +15,15 @@ const EXTENDED = FLOW.replace("LR", "TD") + "\n D --> E[New]";
 
 const pane = ({
   scale = 1,
+  height = 320,
   onScale = () => undefined,
   ...item
 }: Pick<StageDiagramItem, "source" | "highlightNodes" | "sketch"> & {
   readonly scale?: number;
+  readonly height?: number;
   readonly onScale?: (scale: number) => void;
 }) => (
-  <div data-stage-pane="1" data-stage-item="diagram" style={{ width: 700, height: 320 }}>
+  <div data-stage-pane="1" data-stage-item="diagram" style={{ width: 700, height }}>
     <div style={{ display: "flex", height: "100%" }}>
       <StageDiagram {...item} scale={scale} onScale={onScale} onDraw={() => undefined} />
     </div>
@@ -364,30 +366,24 @@ it("moves to highlighted nodes only when they are out of view and nobody is pann
   expect(offset()).toEqual({ left: last.left, top: last.top - 40 });
 });
 
-it("moves highlighted nodes clear of what a call floats over the pane", async () => {
-  const shown = (highlightNodes: string[]) => (
-    <div style={{ position: "relative", width: 700 }}>
-      <div data-preview-panel-maximized="true">
-        {pane({ source: ROWS, scale: 1.5, highlightNodes })}
-      </div>
-      <div
-        data-live-voice-dock
-        // The controls and two lines of words.
-        style={{ position: "absolute", bottom: 0, height: 118, width: "100%" }}
-      />
-    </div>
-  );
-  await using screen = await render(shown(["A"]));
-  await expect.element(screen.getByText("A", { exact: true })).toBeVisible();
-  const dock = screen.container.querySelector("[data-live-voice-dock]")!.getBoundingClientRect();
-  for (const id of ["H", "L"]) {
-    await screen.rerender(shown([id]));
-    settle(screen.container);
-    expect(nodeBox(screen.container, id).bottom).toBeLessThanOrEqual(dock.top);
-    expect(nodeBox(screen.container, id).top).toBeGreaterThanOrEqual(
-      viewOf(screen.container).getBoundingClientRect().top,
-    );
-  }
+it("keeps a highlight in view when a call takes the end of the pane", async () => {
+  const shown = (height: number, scale: number) =>
+    pane({ source: ROWS, scale, height, highlightNodes: ["H"] });
+  await using screen = await render(shown(500, 1.5));
+  await vi.waitFor(() => expect(screen.container.querySelector("svg.pele")).not.toBeNull());
+  const expectInView = () =>
+    vi.waitFor(() => {
+      settle(screen.container);
+      const { top, bottom } = viewOf(screen.container).getBoundingClientRect();
+      const box = nodeBox(screen.container, "H");
+      expect(box.top).toBeGreaterThanOrEqual(top);
+      expect(box.bottom).toBeLessThanOrEqual(bottom);
+    });
+  await expectInView();
+  await screen.rerender(shown(380, 1.5));
+  await expectInView();
+  await screen.rerender(shown(260, 2.25));
+  await expectInView();
 });
 
 it("captures what a zoomed pane shows once it is still", async () => {

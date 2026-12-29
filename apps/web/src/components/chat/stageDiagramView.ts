@@ -1,6 +1,7 @@
 import { stageDiagramReveal } from "@t3tools/client-runtime/stage/diagram";
 import { clampStageScale } from "@t3tools/contracts/stage";
 
+import { observeResize } from "~/lib/observeResize";
 import { STAGE_DIAGRAM_ANIMATION } from "./stageScreenshot";
 
 const ZOOM_MS = 200;
@@ -32,6 +33,7 @@ export function connectStageDiagram(
   canvas: HTMLElement,
   initialScale: number,
   onZoom: (scale: number) => void,
+  highlighted: () => readonly Element[],
 ) {
   const win = view.ownerDocument.defaultView!;
   const listening = new AbortController();
@@ -43,7 +45,8 @@ export function connectStageDiagram(
   /** Each with the scale it began at. */
   let pinch: { distance: number; from: number; point: Point; held: Point } | null = null;
   let wheel: { end: number; from: number; point: Point; held: Point } | null = null;
-  let highlighted: readonly Element[] = [];
+  /** Of the pane when it last moved. A call's controls take some of it, and a full window gives some. */
+  let height = view.clientHeight;
   let pannedAt = -Infinity;
 
   const drawing = () => view.querySelector<SVGSVGElement>("svg[data-stage-diagram]");
@@ -111,16 +114,13 @@ export function connectStageDiagram(
   };
 
   /** Where to scroll to have these in view. Measured now, so before anything on them glides. */
-  const revealing = (parts: readonly Element[]) => {
+  const revealing = (parts: readonly Element[], paneHeight = view.clientHeight) => {
     const pane = view.getBoundingClientRect();
     const boxes = parts
       .map((part) => part.getBoundingClientRect())
       .filter(({ width }) => width > 0);
     if (boxes.length === 0) return null;
     const { scrollLeft, scrollTop } = view;
-    const { paddingTop, paddingBottom } = win.getComputedStyle(view);
-    /** What floats over the end of the pane, which has more room below the drawing for it. */
-    const covered = Number.parseFloat(paddingBottom) - Number.parseFloat(paddingTop);
     const x = scrollLeft - pane.left;
     const y = scrollTop - pane.top;
     return {
@@ -130,32 +130,28 @@ export function connectStageDiagram(
         x + Math.max(...boxes.map(({ right }) => right)),
       ),
       top: stageDiagramReveal(
-        {
-          pane: view.clientHeight - covered,
-          content: view.scrollHeight - covered,
-          offset: scrollTop,
-        },
+        { pane: paneHeight, content: view.scrollHeight, offset: scrollTop },
         y + Math.min(...boxes.map(({ top }) => top)),
         y + Math.max(...boxes.map(({ bottom }) => bottom)),
       ),
     };
   };
 
-  /**
-   * Zooms around the middle of the pane, and further only for what is highlighted there to stay in
-   * view.
-   */
+  /** Makes a change, and moves on only for what was highlighted in view before it to stay there. */
+  const keepingHighlight = (change: () => void) => {
+    const { scrollLeft, scrollTop } = view;
+    const resting = revealing(highlighted(), height);
+    height = view.clientHeight;
+    change();
+    if (resting?.left !== scrollLeft || resting.top !== scrollTop) return;
+    const target = revealing(highlighted());
+    if (target) view.scrollTo({ ...target, behavior: "instant" });
+  };
+  /** Zooms around the middle of the pane. */
   const zoomToShared = () => {
     if (shared === scale) return;
     const point = middle(view.getBoundingClientRect());
-    play(() => {
-      const { scrollLeft, scrollTop } = view;
-      const resting = revealing(highlighted);
-      zoomAt(shared, point, partAt(point));
-      if (resting?.left !== scrollLeft || resting.top !== scrollTop) return;
-      const target = revealing(highlighted);
-      if (target) view.scrollTo({ ...target, behavior: "instant" });
-    }, ZOOM_MS);
+    play(() => keepingHighlight(() => zoomAt(shared, point, partAt(point))), ZOOM_MS);
   };
   const toPercent = (value: number) => Math.round(value * 100) / 100;
   const endGesture = ({ from, point, held }: { from: number; point: Point; held: Point }) => {
@@ -261,6 +257,9 @@ export function connectStageDiagram(
     event.stopPropagation();
   };
 
+  const unobserve = observeResize(view, () => {
+    if (view.clientHeight !== height) keepingHighlight(() => {});
+  });
   const { signal } = listening;
   view.addEventListener("wheel", handleWheel, { signal, passive: false });
   view.addEventListener("touchstart", handleTouch, { signal, passive: false });
@@ -297,12 +296,12 @@ export function connectStageDiagram(
       wheel !== null ||
       win.performance.now() - pannedAt < PAN_END_MS,
     /** The Stage has another scale, from a button, a call, an agent or another client. */
-    zoomTo(next: number, parts: readonly Element[]) {
+    zoomTo(next: number) {
       shared = next;
-      highlighted = parts;
       if (!pinch && !wheel) zoomToShared();
     },
     dispose() {
+      unobserve();
       endWheel();
       listening.abort();
     },

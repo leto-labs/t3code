@@ -1330,7 +1330,7 @@ export default function ChatView(props: ChatViewProps) {
     if (embedded || backgroundThread || routeKind !== "server") return;
     return reportStageWindow(scopeThreadRef(environmentId, threadId), stageSheet);
   }, [embedded, backgroundThread, routeKind, environmentId, threadId, stageSheet]);
-  const [sheetVoiceHost, setSheetVoiceHost] = useState<HTMLElement | null>(null);
+  const [voiceHost, setVoiceHost] = useState<HTMLElement | null>(null);
   const stageOpen = (rightPanelState.stage?.panes.length ?? 0) > 0;
   const shouldUsePlanSidebarSheet =
     prefersPlanSidebarSheet && (stageOpen || rightPanelState.maximized !== true);
@@ -4594,13 +4594,11 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 liveVoiceOverlayHost={
-                                  embedded || !rightPanelOpen
-                                    ? null
-                                    : shouldUsePlanSidebarSheet
-                                      ? sheetVoiceHost
-                                      : rightPanelMaximized
-                                        ? workspaceLayoutElement
-                                        : null
+                                  !embedded &&
+                                  rightPanelOpen &&
+                                  (shouldUsePlanSidebarSheet || rightPanelMaximized)
+                                    ? voiceHost
+                                    : null
                                 }
                                 liveVoiceStageScale={
                                   stageInFront ? (rightPanelState.stage?.scale ?? 1) : null
@@ -5007,7 +5005,7 @@ export default function ChatView(props: ChatViewProps) {
           ref={rightPanelTabsRef}
           threadRef={activeThreadRef}
           sheet={shouldUsePlanSidebarSheet}
-          onSheetVoiceHost={setSheetVoiceHost}
+          onVoiceHost={setVoiceHost}
           stage={renderedRightPanelState?.stage}
           renderSurface={renderRightPanelSurface}
           workspaceLayoutElement={workspaceLayoutElement}

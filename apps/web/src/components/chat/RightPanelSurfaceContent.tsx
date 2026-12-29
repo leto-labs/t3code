@@ -17,7 +17,7 @@ import { arrangeStage, noteStageViewChange, stageEnvironment } from "../../state
 import { lazy, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
-import { StageCodeZoom } from "./StageZoom";
+import { useStageCodeZoom } from "./StageZoom";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
 import type { ShortcutMatchContext } from "../../keybindings";
@@ -251,7 +251,7 @@ function FilePanel(
           }
         : {})}
       compact={props.compact}
-      zoom={<StageCodeZoom threadRef={threadRef} surfaceId={surface.id} />}
+      zoom={useStageCodeZoom(threadRef, surface.id)}
       reportStageSelection={surface.kind === "file" && !attachment}
       revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
       revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
@@ -301,6 +301,7 @@ function ScaledStageDiagram({
 function SelectedSurface(props: RightPanelSurfaceContentProps) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   const gt = useGT();
+  const zoom = useStageCodeZoom(threadRef, surface?.id ?? null);
   if (surface === null) return null;
   switch (surface.kind) {
     case "preview":
@@ -366,7 +367,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
                 : undefined
             }
             mode="embedded"
-            zoom={<StageCodeZoom threadRef={threadRef} surfaceId={surface.id} />}
+            zoom={zoom}
             threadRef={props.serverThreadRef}
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceRevision}

@@ -13,7 +13,6 @@ import { useDeferredValue, useId, useLayoutEffect, useRef, useState } from "reac
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 
-import { CALL_OVERLAY_ROOM } from "./callOverlayRoom";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { connectStageDiagram } from "./stageDiagramView";
@@ -242,6 +241,7 @@ export default function StageDiagram({
         canvas,
         scale,
         zoomed,
+        () => lit.current,
       ));
       shown.draw(before?.scroll);
       const redrawn = before?.source === shownSource;
@@ -269,7 +269,7 @@ export default function StageDiagram({
   );
   // Before a new highlight, which is then looked for at the new size.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the drawing is zoomed around what is in view, which only the DOM knows
-  useLayoutEffect(() => viewer.current?.zoomTo(scale, lit.current), [scale]);
+  useLayoutEffect(() => viewer.current?.zoomTo(scale), [scale]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the SVG is Pele's, so a new highlight is applied to it rather than rendered
   useLayoutEffect(() => {
     const svg = view.current?.querySelector<SVGSVGElement>("svg.pele");
@@ -307,10 +307,7 @@ export default function StageDiagram({
         data-workspace-focus-default
         tabIndex={-1}
         aria-keyshortcuts="Space Shift+Space"
-        className={cn(
-          "@container group/diagram scrollbar-gutter-both flex min-h-0 flex-1 touch-pan-x touch-pan-y overflow-auto overscroll-contain p-6 outline-none",
-          CALL_OVERLAY_ROOM,
-        )}
+        className="@container group/diagram scrollbar-gutter-both flex min-h-0 flex-1 touch-pan-x touch-pan-y overflow-auto overscroll-contain p-6 outline-none"
       >
         <div
           data-stage-diagram-canvas

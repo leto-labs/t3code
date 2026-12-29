@@ -933,25 +933,31 @@ first UDP address that is reachable from outside. Without one they MUST wait for
 An active call that listens MUST show a waveform without a Live label. The client MUST show
 Connecting during setup or reconnection, and On hold when the call is held. An
 occupied seat in Live Voice settings MUST show an accessible green status dot.
-Web and desktop MUST keep the active call controls visible when the Stage fills the workspace, in a
-compact pill that floats at the bottom center. The pill MUST NOT take height from the panes, and
-what is beside it MUST stay clickable and scrollable.
+Web and desktop MUST keep the active call controls visible when the panel hides the chat, in a strip of
+their own below it. The panel MUST be that much shorter, so the controls never cover what is in it.
 
 #### Scenario: maximizing the Stage during a call
 
 - **WHEN** the user maximizes the Stage during an active call
 - **THEN** the call's state and the Hold and End controls remain reachable
-- **AND** the panes reach the bottom of the workspace
-- **AND** a click beside the pill reaches the code there
+- **AND** the panes end where the strip with the controls begins, so all of them can be scrolled into view
 
 ### Requirement: calls on a Stage read from afar
 
-On web and desktop, the pill and the words above it MUST grow with the scale of the Stage they float
-over, never below their normal size, and MUST fit the window. The panes MUST leave room for that size at
-their end. On a phone they keep their normal size.
+On web and desktop, a call's controls and words MUST grow with the scale of the Stage they belong to,
+never below their normal size, and MUST fit the window. On a phone they keep their normal size. The strip
+MUST keep its height while words come and go. A wide window MUST show the words in it, beside the
+controls. Where they do not fit there, and on Android, they float over the end of the Stage.
 
-While the Stage hides the chat and no call is on, Start call MUST be in the pill's place, offered and
-disabled as in the composer. A terminal or browser that is not on the Stage MUST NOT get it.
+#### Scenario: words come and go
+
+- **WHEN** a reply ends on a maximized Stage at 225 percent and its words go away
+- **THEN** nothing on the Stage moves
+
+### Requirement: starting a call from the Stage
+
+While the Stage hides the chat and no call is on, the strip MUST hold Start call at its normal size,
+offered and disabled as in the composer. A terminal or browser that is not on the Stage MUST NOT get it.
 
 #### Scenario: a call on a projector
 
@@ -961,7 +967,7 @@ disabled as in the composer. A terminal or browser that is not on the Stage MUST
 
 ### Requirement: call controls in a narrow window
 
-Where a sheet covers the chat, the pill with Hold and End MUST be shown in that sheet, whatever the
+Where a sheet covers the chat, the strip with Hold and End MUST be shown in that sheet, whatever the
 layout. In the chat, the collapsed composer MUST show Hold and End too.
 
 #### Scenario: a call on a phone
@@ -972,7 +978,7 @@ layout. In the chat, the collapsed composer MUST show Hold and End too.
 ### Requirement: words over the Stage
 
 While the Stage hides the chat, web, desktop and Android MUST show what is being said in at most two lines
-above everything on the Stage: the user's words, then the reply's, which take both lines unless the user's
+at the bottom: the user's words, then the reply's, which take both lines unless the user's
 words fit whole above them. They MUST be the latest words and MUST go away a few seconds after the last
 one. They MUST NOT take clicks, appear while the chat is in view, or be read out by a screen reader as
 they arrive.
@@ -980,14 +986,14 @@ they arrive.
 #### Scenario: a long reply over a diagram
 
 - **WHEN** the call explains a diagram that fills the workspace
-- **THEN** two lines above the controls follow its voice, with nothing left of the question
-- **AND** the diagram is free again shortly after it stops
+- **THEN** two lines follow its voice, with nothing left of the question
+- **AND** on a wide window they cover nothing, and elsewhere the diagram is free again shortly after it stops
 
 #### Scenario: a highlight at the end of a diagram or a file
 
-- **WHEN** the call highlights the last node of a zoomed diagram, or the last lines of a source file, on a
+- **WHEN** the call highlights the last node of a zoomed diagram, or the last lines of a file or diff, on a
   Stage that hides the chat
-- **THEN** they come into view above the two lines and the controls
+- **THEN** they come into view above the controls, and on a wide window above the words too
 
 #### Scenario: the text of a streaming reply is far ahead of its voice
 

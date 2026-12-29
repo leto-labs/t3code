@@ -47,7 +47,7 @@ type ChatRightPanelProps = Omit<
 > & {
   readonly threadRef: ScopedThreadRef;
   readonly sheet: boolean;
-  readonly onSheetVoiceHost: (host: HTMLElement | null) => void;
+  readonly onVoiceHost: (host: HTMLElement | null) => void;
   readonly stage?: StageSnapshot | undefined;
   readonly renderSurface: (
     surface: RightPanelTabsProps["surfaces"][number] | null,
@@ -70,7 +70,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
   const {
     threadRef,
     sheet,
-    onSheetVoiceHost,
+    onVoiceHost,
     workspaceLayoutElement,
     widthStorageKey,
     sheetAnimationDurationMs,
@@ -233,13 +233,13 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
         </>
       }
       lastStagePane={columns === 1}
+      footer={<div ref={onVoiceHost} className="shrink-0" />}
       renderPanes={(contents) => (
         <StagePaneSplit
           layoutKey={`${stage?.threadId}:${stage?.revision}:${shared.columns}:${shared.rows}`}
           columnRatios={columnRatios}
           rowRatios={rowRatios}
           codeFontPx={codeFontPx}
-          scale={stage?.scale ?? 1}
           onChange={(change) => {
             if (shareRatios) arrangeStage(threadRef, change);
             else if (stage)
@@ -316,11 +316,6 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
       onClose={onCloseSheet}
     >
       {panel}
-      {/* The controls float over the Stage. A terminal or a side chat needs its last row. */}
-      <div
-        ref={onSheetVoiceHost}
-        className={showsStage ? "contents" : "shrink-0 [&>[data-live-voice-dock]]:static"}
-      />
     </RightPanelSheet>
   );
 }
