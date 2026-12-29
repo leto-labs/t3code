@@ -2378,8 +2378,15 @@ function FilePreviewPanelContent({
         </div>
       ) : null}
       {highlight?.label ? (
-        <div className="shrink-0 truncate border-b border-primary/20 bg-primary/5 px-3 py-1.5 text-xs text-foreground">
-          {highlight.label}
+        <div className="shrink-0 border-b border-primary/20 bg-primary/5 px-3 py-1.5 text-foreground">
+          <div
+            className="line-clamp-2 leading-snug"
+            // As large as the Stage's code, and never smaller than the panel's own text.
+            style={{ fontSize: "max(var(--text-xs), var(--font-size-code, 0px))" }}
+            dir="auto"
+          >
+            {highlight.label}
+          </div>
         </div>
       ) : null}
       {relativePath && !attachment && !isHostFile && !canWriteFiles && !fileAccess.isPending ? (

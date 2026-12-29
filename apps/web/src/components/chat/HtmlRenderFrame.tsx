@@ -11,7 +11,14 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, Var } from "gt-react";
 import { Maximize2Icon } from "lucide-react";
-import { type ComponentProps, useEffect, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
@@ -63,25 +70,44 @@ export function HtmlRenderFrame(props: {
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
   /** Never shorter than its container, which scrolls a taller page. */
   readonly fill?: boolean;
+  /** As with a browser's zoom, the page is drawn at this size and laid out for the width left. */
+  readonly scale?: number;
+  /** Shown beside the full-screen button. */
+  readonly zoom?: ReactNode;
   /** The frame took another size, such as when its page grew. */
   readonly onResize?: () => void;
 }) {
   const gt = useGT();
   const { attachmentId, title } = props.htmlRender;
-  const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
-  const { onResize } = props;
+  const [boxWidth, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
+  const { onResize, scale = 1 } = props;
+  // The page's own pixels, in which it reports its height.
+  const width = boxWidth / scale;
+  const boxRef = useRef<HTMLDivElement>(null);
   const observeBox = (box: HTMLDivElement) => {
+    boxRef.current = box;
     setWidth(box.clientWidth);
     return observeResize(box, ([entry]) => {
       if (entry) setWidth(entry.contentRect.width);
       onResize?.();
     });
   };
-  const [contentHeight, setContentHeight] = useState<number>();
+  const [content, setContent] = useState<{ height: number; width: number | undefined }>();
   const [remembered] = useState(readRenderHeights);
   const knownHeight =
-    contentHeight ?? remembered.get(renderHeightKey(props.environmentId, attachmentId, width));
-  const height = htmlRenderFitHeight(props.htmlRender, width, knownHeight);
+    content?.height ?? remembered.get(renderHeightKey(props.environmentId, attachmentId, width));
+  const height = htmlRenderFitHeight(props.htmlRender, width, knownHeight) * scale;
+  const layout = `${scale}:${content?.width}`;
+  const laidOut = useRef({ layout, height });
+  // The page is drawn larger at once, and reports its height after it has reflowed.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the reader's place in the scroll container, which only the DOM knows
+  useLayoutEffect(() => {
+    const before = laidOut.current;
+    laidOut.current = { layout, height };
+    const scroller = boxRef.current?.parentElement;
+    if (!props.fill || !scroller || before.layout === layout) return;
+    scroller.scrollTo({ top: (scroller.scrollTop * height) / before.height, behavior: "instant" });
+  }, [layout, height, props.fill]);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -120,26 +146,33 @@ export function HtmlRenderFrame(props: {
     >
       {src !== null ? (
         <>
-          <HtmlRenderDocument
-            src={previewSrc(src, false)}
-            title={title}
-            threadRef={props.threadRef}
-            onAskInSideChat={props.onAskInSideChat}
-            onCite={props.onCite}
-            className="block size-full"
-            containScroll
-            awaitingHeight={knownHeight === undefined}
-            onContentHeight={(displayHeight, measured) => {
-              // Older published pages only send a height.
-              rememberRenderHeight(
-                renderHeightKey(props.environmentId, attachmentId, measured.width ?? width),
-                measured.height,
-              );
-              setContentHeight(displayHeight);
-            }}
-            onFullscreenChange={onFullscreenChange}
-          />
-          <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
+          <div className="relative size-full" style={{ zoom: scale }}>
+            <HtmlRenderDocument
+              src={previewSrc(src, false)}
+              title={title}
+              threadRef={props.threadRef}
+              onAskInSideChat={props.onAskInSideChat}
+              onCite={props.onCite}
+              className="block size-full"
+              containScroll
+              awaitingHeight={knownHeight === undefined}
+              onContentHeight={(displayHeight, measured) => {
+                // Older published pages only send a height.
+                rememberRenderHeight(
+                  renderHeightKey(props.environmentId, attachmentId, measured.width ?? width),
+                  measured.height,
+                );
+                setContent({ height: displayHeight, width: measured.width });
+              }}
+              onFullscreenChange={onFullscreenChange}
+            />
+          </div>
+          <div className="absolute end-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
+            {props.zoom ? (
+              <div className="surface-glass rounded-full border border-border/60 shadow-sm">
+                {props.zoom}
+              </div>
+            ) : null}
             <SharedTooltipTrigger
               render={
                 <Button

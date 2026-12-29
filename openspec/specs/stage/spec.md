@@ -210,9 +210,9 @@ Closing all panes MUST reset both axes.
 
 ### Requirement: Stage type size and readback
 
-Web and desktop MUST scale code and diagrams together without page zoom, defaulting to 1 and clamping
-to 0.75–2.25, and code to 40 px. The Android app MUST scale diagrams, MAY keep its own type size for
-code, and MUST preserve the shared layout.
+Web and desktop MUST scale code, HTML pages and diagrams together, defaulting to 1 and clamping
+to 0.75–2.25, and code to 40 px. The Android app MUST scale diagrams, MAY keep its own size for
+code and pages, and MUST preserve the shared layout.
 Layout calls MUST return effective fractions and scale and note ignored or clamped inputs.
 Reads MUST also include measured chat share and estimated characters per pane in viewport
 order when available, excluding the file tree and gutter.
@@ -233,10 +233,24 @@ order when available, excluding the file tree and gutter.
 - **WHEN** the agent doubles the code font while a folded file, or one past 64 MB, is open
 - **THEN** its lines, line numbers and fold rows grow together, and the line at the top stays there
 
+### Requirement: zooming an HTML page
+
+On web and desktop, a page on the Stage MUST be drawn at the Stage's scale and laid out for the width
+that is left, as with a browser's zoom. Its end MUST stay within reach, and a new scale MUST keep the
+reader's place. Its zoom controls MUST be beside its full-screen button and show when that does. A page in
+the chat MUST NOT follow the scale.
+
+#### Scenario: a page for the back row
+
+- **WHEN** the user says "zoom in" while a page with a table and two cards is in view
+- **THEN** its text, table and cards are larger, and what no longer fits side by side wraps
+- **AND** the pane scrolls to the last line of the page
+
 ### Requirement: zooming code
 
 On web and desktop, a file or diff on the Stage whose text follows the scale MUST have the same zoom
-controls as a diagram, outside its code. A file that is not on the Stage, and a connection that may not
+controls as a diagram, outside its code. The label of a highlight MUST be as large as the code, but
+never smaller than the header's text, and MAY take two lines. A file that is not on the Stage, and a connection that may not
 change the Stage, MUST NOT get them.
 
 #### Scenario: sizing code without a call or an agent

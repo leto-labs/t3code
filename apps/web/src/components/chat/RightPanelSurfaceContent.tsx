@@ -17,7 +17,7 @@ import { arrangeStage, noteStageViewChange, stageEnvironment } from "../../state
 import { lazy, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
-import { useStageCodeZoom } from "./StageZoom";
+import { useStageScale, useStageZoom } from "./StageZoom";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
 import type { ShortcutMatchContext } from "../../keybindings";
@@ -251,7 +251,7 @@ function FilePanel(
           }
         : {})}
       compact={props.compact}
-      zoom={useStageCodeZoom(threadRef, surface.id)}
+      zoom={useStageZoom(threadRef, surface.id)}
       reportStageSelection={surface.kind === "file" && !attachment}
       revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
       revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
@@ -301,7 +301,8 @@ function ScaledStageDiagram({
 function SelectedSurface(props: RightPanelSurfaceContentProps) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   const gt = useGT();
-  const zoom = useStageCodeZoom(threadRef, surface?.id ?? null);
+  const zoom = useStageZoom(threadRef, surface?.id ?? null);
+  const scale = useStageScale(threadRef, surface?.id ?? null) ?? 1;
   if (surface === null) return null;
   switch (surface.kind) {
     case "preview":
@@ -331,6 +332,8 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
         <div className="min-h-0 flex-1 overflow-auto">
           <HtmlRenderFrame
             fill
+            scale={scale}
+            zoom={zoom}
             onResize={() => noteStageViewChange(threadRef)}
             key={surface.artifactId}
             threadRef={threadRef}

@@ -1735,8 +1735,8 @@ default. Codex Live waits 1,500 ms and Streaming 600 ms before the agent gets th
 The server MUST offer Decisions only actions that would change what the user sees on their screen, and no
 two that would end in the same, because Decisions divides its confidence between those. A Stage out of
 view MUST NOT be offered to be hidden or closed. Giving the chat and the Stage half the width each and
-moving a background tab into a new Stage pane MUST be separate actions. Zooming needs a file or a diagram in
-view, and scrolling a client's word on which lines are.
+moving a background tab into a new Stage pane MUST be separate actions. Zooming needs a file, page or diagram
+in view, and scrolling a client's word on which lines are.
 
 #### Scenario: the user wants to switch back on a hidden Stage
 

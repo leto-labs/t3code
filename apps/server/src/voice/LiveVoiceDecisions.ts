@@ -381,8 +381,13 @@ const viewportChoices = (
 
   const larger = stepStageScale(scale, "in");
   const smaller = stepStageScale(scale, "out");
-  const zooms = file !== undefined ? screen.scalesCode : inView && focused?.kind === "diagram";
-  const [size, sized] = file ? ["the code text", "The text"] : ["the diagram", "The diagram"];
+  const page = inView && focused?.kind === "html";
+  const zooms = file || page ? screen.scalesCode : inView && focused?.kind === "diagram";
+  const [size, sized] = file
+    ? ["the code text", "The text"]
+    : page
+      ? ["the page", "The page"]
+      : ["the diagram", "The diagram"];
   const zoomTo = (next: number) => stage.setLayout(threadId, { scale: next, ...seen });
   const zooming: ReadonlyArray<StageChoice | false> = [
     zooms &&

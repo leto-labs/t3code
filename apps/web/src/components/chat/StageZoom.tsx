@@ -58,13 +58,17 @@ export function StageZoom({
   );
 }
 
-/** Sizes the code of a file or diff on the Stage, for a connection that may change the Stage. */
-export function useStageCodeZoom(threadRef: ScopedThreadRef, surfaceId: string | null) {
-  const canEdit = useAtomValue(stageEnvironment.permissionAtom(threadRef.environmentId));
-  const scale = useRightPanelStore(({ byThreadKey }) => {
+/** The scale of the Stage for what is on it, and null for what is not. */
+export const useStageScale = (threadRef: ScopedThreadRef, surfaceId: string | null) =>
+  useRightPanelStore(({ byThreadKey }) => {
     const panel = selectThreadRightPanelState(byThreadKey, threadRef);
     return isOnStage(panel, surfaceId) ? (panel.stage?.scale ?? 1) : null;
   });
+
+/** Sizes a file, diff or page on the Stage, for a connection that may change the Stage. */
+export function useStageZoom(threadRef: ScopedThreadRef, surfaceId: string | null) {
+  const canEdit = useAtomValue(stageEnvironment.permissionAtom(threadRef.environmentId));
+  const scale = useStageScale(threadRef, surfaceId);
   return canEdit && scale !== null ? (
     <StageZoom
       scale={scale}

@@ -353,7 +353,7 @@ export const StageWindow = Schema.Struct({
    * A phone can close it for itself alone. "none" with room for both.
    */
   sheet: Schema.Literals(["none", "open", "closed"]),
-  /** Whether `scale` also sizes the code of a file. It always sizes diagrams. */
+  /** Whether `scale` also sizes the code of a file and an HTML page. It always sizes diagrams. */
   scalesCode: Schema.Boolean,
 });
 export type StageWindow = typeof StageWindow.Type;

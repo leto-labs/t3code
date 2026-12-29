@@ -16,13 +16,22 @@ import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { render } from "../../../test/render";
 
 import { HtmlRenderDialog } from "../chat/HtmlRenderDialog";
+import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
 import { BrowserDocumentFrame, HtmlRenderDocument } from "./BrowserDocumentFrame";
 import { PreviewPositionKey } from "./previewPosition";
 
+const stagePage = vi.hoisted(() => ({ url: "" }));
 const links = vi.hoisted(() => ({
   openLink: vi.fn(async () => undefined),
   openChangeRequestLink: vi.fn(() => false),
   openIssueLink: vi.fn(() => true),
+}));
+vi.mock(import("~/assets/longLivedAssetUrls"), () => ({
+  useLongLivedAssetUrl: () => ({
+    _tag: "Success",
+    url: stagePage.url,
+    expiresAt: Date.now() + 60 * 60_000,
+  }),
 }));
 vi.mock("~/browser/useOpenLink", () => ({ useOpenLink: () => links.openLink }));
 vi.mock("~/lib/openPullRequestLink", () => ({
@@ -191,6 +200,35 @@ describe("HtmlRenderDocument", () => {
     window.postMessage(sizeChanged(999), "*");
     await delivered;
     expect(onContentHeight).toHaveBeenCalledTimes(2);
+  });
+
+  it("lays a zoomed page out for the width left and scrolls to its end, from the same place", async () => {
+    const page = injectHtmlRenderBootstrap(
+      "<!doctype html><html><style>html{height:800px}@media(max-width:500px){html{height:1000px}}</style><body></body></html>",
+    );
+    // Not a blob, whose URL takes no parameters.
+    stagePage.url = `data:text/html,${encodeURIComponent(page)}`;
+    const pane = (scale: number) => (
+      <div data-testid="pane" style={{ width: 900, height: 600, overflow: "auto" }}>
+        <HtmlRenderFrame
+          fill
+          scale={scale}
+          environmentId={EnvironmentId.make("environment")}
+          threadRef={undefined}
+          htmlRender={{ attachmentId: "page", title: "Zoomed", height: 600 }}
+        />
+      </div>
+    );
+    await using screen = await render(pane(1));
+    const scroller = screen.getByTestId("pane").element();
+    await vi.waitFor(() => expect(scroller.scrollHeight).toBe(800));
+    scroller.scrollTop = 80;
+    await screen.rerender(pane(2.25));
+    // 900 px are 400 of the page's own, where it is 1000 high.
+    await vi.waitFor(() => expect(scroller.scrollHeight).toBe(2250));
+    expect(scroller.scrollTop).toBeCloseTo(225, -1);
+    const frame = screen.getByTitle("Zoomed").element();
+    expect(frame.getBoundingClientRect().height).toBe(2250);
   });
 
   it("opens a clicked issue link beside the thread, as chat Markdown does", async () => {

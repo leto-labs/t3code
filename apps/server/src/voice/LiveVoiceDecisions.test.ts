@@ -21,6 +21,7 @@ import {
   readDecisionsBody,
   type SpokenMeaning,
 } from "../../testkit/DecisionsFixture.ts";
+import * as HtmlRenderOwners from "../htmlRender/HtmlRenderOwners.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "../speech/CloudSpeech.ts";
@@ -52,7 +53,7 @@ const makeHarness = Effect.fnUntraced(function* (options: {
   const context = yield* Layer.build(
     LiveVoiceDecisions.layer.pipe(
       Layer.provide(CloudSpeech.layer),
-      Layer.provideMerge(StageService.layer),
+      Layer.provideMerge(Layer.merge(StageService.layer, HtmlRenderOwners.layer)),
       Layer.provideMerge(makePersistenceLayers().layerAll),
       Layer.provide(
         ServerSettings.layerTest(
@@ -103,6 +104,7 @@ const makeHarness = Effect.fnUntraced(function* (options: {
         ),
       ],
     });
+    yield* (yield* HtmlRenderOwners.HtmlRenderOwners).record(threadId, "page");
     const decisions = yield* LiveVoiceDecisions.LiveVoiceDecisions;
     return {
       stage: yield* StageService.StageService,
@@ -375,20 +377,30 @@ it.effect("zooms and scrolls the focused file from what the user's screen shows"
     expect((yield* act("zoom_in"))?.scale).toBe(1.25);
     expect((yield* act("zoom_out"))?.scale).toBe(1);
     expect(yield* act("zoom_reset")).toBeNull();
-    for (const kind of ["file", "diagram"] as const) {
+    for (const kind of ["file", "diagram", "html"] as const) {
       if (kind === "diagram")
         yield* stage.show(threadId, { kind, source: "flowchart LR\n A --> B" });
+      if (kind === "html") yield* stage.show(threadId, { kind, artifactId: "page" });
       yield* stage.setLayout(threadId, { scale: 2.25 });
       expect(yield* act("zoom_in")).toBeNull();
       expect((yield* act("zoom_reset"))?.scale).toBe(1);
     }
-    // The Android app draws code at a size of its own.
-    const { revision } = yield* stage.show(threadId, { kind: "file", path: "a.ts" });
-    yield* stage.syncFromClient(threadId, {
-      baseRevision: revision,
-      window: { sheet: "open", scalesCode: false },
+    yield* act("zoom_in");
+    expect(body().questions[0]!.choices!.find(({ value }) => value === "zoom_in")).toMatchObject({
+      description: "Zoom in on the page to make it bigger",
     });
-    expect(yield* act("zoom_in")).toBeNull();
+    // The Android app draws code and pages at a size of its own.
+    for (const item of [
+      { kind: "file", path: "a.ts" },
+      { kind: "html", artifactId: "page" },
+    ] as const) {
+      const { revision } = yield* stage.show(threadId, item);
+      yield* stage.syncFromClient(threadId, {
+        baseRevision: revision,
+        window: { sheet: "open", scalesCode: false },
+      });
+      expect(yield* act("zoom_in")).toBeNull();
+    }
   }).pipe(Effect.scoped),
 );
 
