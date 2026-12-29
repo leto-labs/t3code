@@ -196,6 +196,7 @@ mobile app MUST use Codex Live.
 - **WHEN** the user starts a call with Streaming selected and a speech API key configured
 - **THEN** spoken requests go to the thread's selected model
 - **AND** the call speaks the model's reply as it streams
+- **AND** with fast viewport routing on, the call can handle Stage and sidebar changes itself
 
 ### Requirement: streaming speech provider
 
@@ -207,7 +208,7 @@ Mobile MUST keep the Codex rows with either engine.
 #### Scenario: Streaming is selected in settings
 
 - **WHEN** the settings scope uses only Streaming
-- **THEN** web and desktop show Streaming speech and hide Account, Account voice, Requested model, and Fast viewport routing
+- **THEN** web and desktop show Streaming speech and Fast viewport routing and hide Account, Account voice, and Requested model
 - **AND** mobile shows Streaming speech alongside those rows and says that phone calls use Codex Live
 
 #### Scenario: a call chooses its speech provider
@@ -1265,7 +1266,8 @@ request was never sent. The check-in is then published unmarked.
 With the setting on and an OpenAI key saved for speech, the server MUST ask OpenAI's Decisions API
 whether a spoken request changes the Stage, its rows, folds, text size or scroll position, the sidebar, or
 the call's current thread, and whether the request asks for anything else. The setting MUST be off by default.
-Requests that need Decisions MUST use one call with a 1,500 ms deadline.
+Requests that need Decisions MUST use one call. Codex Live gives it 1,500 ms. Streaming waits
+up to 600 ms for a route before sending the request to the agent.
 
 #### Scenario: the setting is off
 
@@ -1297,11 +1299,11 @@ needs a file in view, and scrolling a client's word on which lines are.
 
 ### Requirement: direct spoken commands
 
-The server MUST resolve a plain request to switch to a thread it can tell apart, a request to switch back,
-and a yes or no to a thread it asked about, without Decisions, even with no API key or with Decisions off.
-A request that could be about something on the Stage MUST NOT be taken for a thread. Other Stage and
-sidebar requests go to Decisions, or to the agent when that is off. There are no spoken commands for the
-speaker, since talking over the call silences it.
+For Codex Live, the server MUST resolve a plain request to switch to a thread it can tell apart, a request
+to switch back, and a yes or no to a thread it asked about, without Decisions, even with no API key or
+with Decisions off. A request that could be about something on the Stage MUST NOT be taken for a thread.
+Streaming sends requests to move a call to the thread’s agent. For both engines, Stage and sidebar
+requests go to Decisions, or to the agent when that is off.
 
 #### Scenario: the user names a thread in passing words
 
@@ -1321,7 +1323,8 @@ speaker, since talking over the call silences it.
 ### Requirement: configuring fast viewport routing
 
 Voice settings on web, desktop, and Android MUST expose Fast viewport routing
-(gpt-6-luna) and report whether an OpenAI key is configured. Authorized users
+(gpt-6-luna) for either engine and report whether an OpenAI key is configured. Web and desktop
+settings search MUST take users to that setting when either engine is selected. Authorized users
 MUST be able to save or clear the same key used by cloud speech.
 
 #### Scenario: a speech key already exists
@@ -1331,10 +1334,11 @@ MUST be able to save or clear the same key used by cloud speech.
 
 ### Requirement: requests that only move the Stage
 
-When a request asks only for a change to what is open, or for the diff, the server MUST make it, have
-the call confirm it, and save the request as something said. It MUST NOT start a turn. When the
-request also asks for something else, the server MUST move the Stage at once and hand the whole
-request over.
+When a request asks only for a Stage or sidebar change, the server MUST make it and have the call
+confirm it. It MUST save both the request and its confirmation in the thread without starting or
+steering a turn. The first real words interrupt Streaming playback as usual, and any run already
+underway continues. When the request also asks for other work, the server MUST make the change
+at once and hand the whole request over.
 
 #### Scenario: the user maximizes the code
 
@@ -1350,15 +1354,27 @@ request over.
 
 ### Requirement: a decision never loses a request
 
-When OpenAI is unsure, refuses, fails, sends something unexpected or takes longer than 1.5
-seconds, the thread's agent MUST get the request as if nothing had been asked. The same MUST happen
+When OpenAI is unsure, refuses, fails, sends something unexpected or exceeds the engine's
+deadline, the thread's agent MUST get the request as if nothing had been asked. The same MUST happen
 when the Stage has changed since OpenAI was asked, or when an empty Stage would cover the chat. The
 request MUST also go to the agent when it may ask for more than the Stage, even if that is unlikely.
 
 #### Scenario: OpenAI does not answer in time
 
-- **WHEN** OpenAI takes longer than 1.5 seconds
-- **THEN** the thread's agent gets the request
+- **WHEN** a Codex Live decision exceeds 1,500 ms or Streaming waits 600 ms for a route
+- **THEN** the thread's agent gets the request once
+
+#### Scenario: a Streaming call ends while a decision is pending
+
+- **WHEN** a Streaming call hangs up, drops, or is replaced before a route is chosen
+- **THEN** the accepted request goes to the thread's agent without waiting for the decision
+- **AND** if dispatch takes more than five seconds, the call can close while delivery continues in order
+
+#### Scenario: a Streaming call drops while a decision is pending
+
+- **WHEN** the client rejoins a dropped Streaming call
+- **THEN** accepted requests continue ahead of new requests
+- **AND** an applied Stage change is never applied again
 
 #### Scenario: nothing is open
 
@@ -1372,11 +1388,12 @@ request MUST also go to the agent when it may ask for more than the Stage, even 
 
 ### Requirement: handoff diagnostics
 
-The server MUST log one `live_voice.handoff.routed` event at INFO per distinct spoken
-handoff. It MUST correlate the handoff, thread and dispatched turn, report whether Decisions
-was enabled, its outcome and latency, the recognized action, confidence, probability of
-needing the agent and any fallback reason, and record the actual route and elapsed times
-to decision, Stage application and agent dispatch. An unused step MUST have no duration.
+Codex Live MUST log one `live_voice.handoff.routed` event per handoff at INFO. It includes the
+handoff, thread, turn, Decisions status, action, confidence, agent probability, fallback reason
+and actual route. It times the decision, Stage application and agent dispatch when they occur.
+
+Streaming MUST log the actual route, recognized action, decision status and elapsed time when
+routing settles, without the spoken words.
 
 #### Scenario: routing times out
 
@@ -1584,12 +1601,13 @@ and the request MUST NOT be logged.
 ### Requirement: a request moves the Stage once
 
 A request MUST move the Stage at most once, also when a later call repeats its result. The call MUST
-confirm the change, and the next call MUST confirm it again under the same rules as any other
-result: when this one drops before it was said or shortly after.
+confirm the change. On rejoin, Streaming MUST repeat a confirmation whose playback has not been
+acknowledged. Codex Live MUST repeat a confirmation when the call dropped before it was spoken or
+shortly after.
 
 #### Scenario: the call drops as it confirms
 
-- **WHEN** the Stage has moved and the call drops while it is being told so, or right after
+- **WHEN** the call drops before the confirmation was heard
 - **THEN** the next call confirms the change without making it again or starting a turn
 
 #### Scenario: the call drops after the Stage moved

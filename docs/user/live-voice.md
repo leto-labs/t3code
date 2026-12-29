@@ -65,12 +65,12 @@ Ask to maximize the Stage to give the open items the workspace. On web and deskt
 
 Open **Settings → Voice → Live voice** to turn calls off or choose:
 
-- **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** on web or desktop to send spoken requests directly to the thread's selected model and hear its reply as it writes. Save an ElevenLabs or OpenAI API key in **Settings → Voice** on that environment first. Streaming calls stay on the thread where they started. The mobile app uses Codex Live for calls started on the device.
+- **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** on web or desktop to hear the thread’s selected model reply as it writes. Save an ElevenLabs or OpenAI API key in **Settings → Voice** on that environment first. Streaming calls stay on the thread where they started. The mobile app uses Codex Live for calls started on the device.
 - **Streaming speech** sets which provider transcribes you and speaks replies. **Automatic** uses the provider with a saved key and picks ElevenLabs when both keys are saved. Choose **OpenAI** or **ElevenLabs** to use that provider for the entire call. On web and desktop, use the key button on the row to add or replace its key. Provider changes apply when you start a call.
+- **Fast viewport routing (gpt-6-luna)** lets both engines handle simple Stage or sidebar changes without starting an agent turn. It sends the request and Stage context to OpenAI’s Decisions API and uses the environment’s saved OpenAI API key, even when ElevenLabs handles Streaming speech. If the route is unclear or you ask for other work too, the thread’s agent gets your request.
 
 Codex Live also has these settings:
 
 - **Account**: **Automatic** prefers a Codex Auto pool and uses the account with the most room left. To see which account it picked, point at the call's status above the composer, or on Android look at the bar at the top.
 - **Account voice**: Shows the voice you hear. Codex takes it from the ChatGPT account the call runs on, so change it in ChatGPT, then start a new call. If the accounts a call can use have different voices, the settings list each one so you can align them. A green dot marks the seat in use.
 - **Requested model**: Leave it on **Codex default** unless you want to try another one. Codex does not say which model it ends up using.
-- **Fast viewport routing (gpt-6-luna)** lets simple spoken Stage changes happen without waiting for an agent turn. It sends the request and Stage context to OpenAI’s Decisions API and uses the environment’s saved OpenAI API key. You can manage that shared key here.

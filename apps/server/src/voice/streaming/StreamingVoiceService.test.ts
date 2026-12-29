@@ -28,6 +28,7 @@ import {
   type LiveVoiceStreamingSpeechProvider,
 } from "@t3tools/contracts/speech";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -46,6 +47,8 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -70,6 +73,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as CloudSpeech from "../../speech/CloudSpeech.ts";
 import * as StageService from "../../stage/StageService.ts";
 import * as LiveVoiceDecisions from "../LiveVoiceDecisions.ts";
 import * as LiveVoice from "../LiveVoiceService.ts";
@@ -92,6 +96,13 @@ const threadId = ThreadId.make("thread-streaming-voice");
 const otherThreadId = ThreadId.make("thread-beside-it");
 const attemptId = "92df7d1b-606b-4495-8cee-01a98ed8bee5";
 const otherAttemptId = "c2469531-645e-47b6-9e83-259d65a2dde4";
+const decisionAnswer = (choice: string, needsAgent: boolean) =>
+  Response.json({
+    answers: [
+      { type: "choice", name: "viewport_action", choice, confidence: 1, probabilities: [] },
+      { type: "predicate", name: "needs_coding_agent", probability: Number(needsAgent) },
+    ],
+  });
 const selection = (instanceId: string) => ({
   instanceId: ProviderInstanceId.make(instanceId),
   model: `${instanceId}-model`,
@@ -247,6 +258,17 @@ const makeHarnessWith = Effect.fnUntraced(function* (
 ) {
   const speech = yield* makeSpeech;
   const turns = yield* Queue.unbounded<ModelTurn>();
+  const deciding = yield* Queue.unbounded<Deferred.Deferred<Response>>();
+  const decisionsHttp = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.gen(function* () {
+        const response = yield* Deferred.make<Response>();
+        yield* Queue.offer(deciding, response);
+        return HttpClientResponse.fromWeb(request, yield* Deferred.await(response));
+      }),
+    ),
+  );
   const steers = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterSteerInput>();
   /** What the engine holds of the provider sessions. */
   const held = { subscriptions: 0, sessions: 0 };
@@ -454,21 +476,20 @@ const makeHarnessWith = Effect.fnUntraced(function* (
     LiveVoice.layer.pipe(
       Layer.provideMerge(StreamingVoiceService.layer.pipe(Layer.provide(speech.layer))),
       Layer.provide(
-        Layer.succeed(LiveVoiceDecisions.LiveVoiceDecisions, {
-          decide: () =>
-            Effect.succeed({
-              decision: null,
-              details: {
-                decisionsEnabled: false,
-                decisionsStatus: "disabled",
-                decisionsLatencyMs: null,
-                selectedAction: null,
-                actionConfidence: null,
-                needsAgentProbability: null,
-                skipReason: "disabled",
-              },
-            }),
-        }),
+        LiveVoiceDecisions.layer.pipe(
+          Layer.provide(
+            CloudSpeech.layer.pipe(
+              Layer.provide(
+                Layer.succeed(SecretResolver.SecretResolver, {
+                  read: (references) => Effect.succeed(references.map(() => undefined)),
+                  invalidate: () => Effect.void,
+                  label: Effect.succeed,
+                }),
+              ),
+            ),
+          ),
+          Layer.provide(decisionsHttp),
+        ),
       ),
       Layer.provide(
         Layer.succeed(ThreadManagementService.ThreadManagementService, {
@@ -714,6 +735,11 @@ const makeHarnessWith = Effect.fnUntraced(function* (
     held,
     turns,
     steers,
+    deciding,
+    enableRouting: Context.get(runtime, ServerSettings.ServerSettingsService).updateSettings({
+      liveVoiceDecisionsEnabled: true,
+      cloudSpeechCredentials: { openai: "test-placeholder" },
+    }),
     open,
     hears,
   };
@@ -781,6 +807,255 @@ it.effect("speaks a reply before its first paragraph is stored", () =>
       ["Two files changed.", answer],
       ["The first is a.ts.", answer],
     ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("handles a viewport request without steering the ongoing run", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, orchestrator, stage, steers, turns } =
+      yield* makeHarness;
+    yield* enableRouting;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Explain the plan.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("none", true));
+    const prior = yield* Queue.take(turns);
+    yield* prior.write("a", "Here is the plan. ");
+    yield* client.until("audio Here is the plan.");
+
+    yield* hears(ear, "Okay.");
+    yield* client.until("transcript-final Okay.");
+    yield* TestClock.adjust("1 second");
+    expect(Queue.sizeUnsafe(deciding)).toBe(0);
+
+    const before = yield* stage.get(threadId);
+    yield* hears(ear, "Hide", "partial");
+    yield* client.until("transcript-partial Hide");
+    yield* client.interrupt(1);
+    yield* client.until("reply-interrupted 1");
+    yield* hears(ear, "Hide the sidebar.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("sidebar_hide", false));
+    expect(yield* client.until("reply-audio-finished 2")).toContain("audio The sidebar is hidden.");
+    expect(yield* stage.sidebarVisible(threadId)).toBe(false);
+    expect((yield* stage.get(threadId)).revision).toBe(before.revision + 1);
+
+    yield* prior.write("a", "Here is the plan. Keep the tests.", { done: true });
+    yield* prior.end("completed");
+    const { runs, messages } = yield* orchestrator.getThreadProjection(threadId);
+    expect(runs.map(({ id }) => id)).toEqual([prior.input.runId]);
+    expect(Queue.sizeUnsafe(steers)).toBe(0);
+    const voice = messages.filter(({ runId }) => runId === null);
+    expect(voice.map(({ id, role }) => [id, role])).toEqual([
+      [client.rows.find(([text]) => text === "Hide the sidebar.")?.[1], "user"],
+      [client.rows.find(([text]) => text === "The sidebar is hidden.")?.[1], "assistant"],
+    ]);
+    expect(voice.map(({ text }) => text)).toEqual(["Hide the sidebar.", "The sidebar is hidden."]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("applies a mixed request once and sends later requests in order", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, orchestrator, stage, steers, turns } =
+      yield* makeHarness;
+    yield* enableRouting;
+    const before = yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Maximize the Stage and explain the plan.");
+    const first = yield* Queue.take(deciding);
+    yield* hears(ear, "Mention the risks too.");
+    yield* client.until("transcript-final Mention the risks too.");
+    yield* TestClock.adjust(0);
+    expect(Queue.sizeUnsafe(deciding)).toBe(0);
+
+    yield* Deferred.succeed(first, decisionAnswer("layout_stage", true));
+    const run = yield* Queue.take(turns);
+    expect(run.input.message.text).toContain("Maximize the Stage and explain the plan.");
+    const shown = yield* stage.get(threadId);
+    expect(shown.revision).toBe(before.revision + 1);
+    expect(shown.layout).toBe("stage");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("none", true));
+    const steer = yield* Queue.take(steers);
+    expect(steer.message.text).toContain("Mention the risks too.");
+    expect(steer.runId).toBe(run.input.runId);
+    const { messages } = yield* orchestrator.getThreadProjection(threadId);
+    expect(messages.map(({ id }) => id)).toEqual(client.rows.map(([, id]) => id));
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["timeout", "error"] as const)("sends exactly once on routing %s", (status) =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, orchestrator, stage, turns } =
+      yield* makeHarness;
+    yield* enableRouting;
+    const before = yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Maximize the Stage.");
+    const upstream = yield* Queue.take(deciding);
+    if (status === "timeout") yield* TestClock.adjust("600 millis");
+    else yield* Deferred.succeed(upstream, new Response(null, { status: 500 }));
+    const first = yield* Queue.take(turns);
+    expect(first.input.message.text).toContain("Maximize the Stage.");
+    expect((yield* stage.get(threadId)).revision).toBe(before.revision);
+    yield* client.call.handle({ type: "stop" });
+    const { messages, runs } = yield* orchestrator.getThreadProjection(threadId);
+    expect(messages.map(({ id }) => id)).toEqual([first.input.message.messageId]);
+    expect(runs.map(({ id }) => id)).toEqual([first.input.runId]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("still hands off a mixed request if playback is interrupted while it routes", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, orchestrator, stage, steers, turns } =
+      yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Explain the plan.");
+    const prior = yield* Queue.take(turns);
+    yield* prior.write("a", "Here is the plan. ");
+    yield* client.until("audio Here is the plan.");
+
+    yield* enableRouting;
+    yield* hears(ear, "Hide the sidebar and mention the risks.");
+    const pending = yield* Queue.take(deciding);
+    yield* client.interrupt(1);
+    yield* client.until("reply-interrupted 1");
+
+    yield* Deferred.succeed(pending, decisionAnswer("sidebar_hide", true));
+    const steer = yield* Queue.take(steers);
+    expect(steer.runId).toBe(prior.input.runId);
+    expect(steer.message.text).toContain("Hide the sidebar and mention the risks.");
+    expect(yield* stage.sidebarVisible(threadId)).toBe(false);
+    yield* client.call.handle({ type: "stop" });
+    const { messages } = yield* orchestrator.getThreadProjection(threadId);
+    expect(messages.filter(({ role }) => role === "user").map(({ id }) => id)).toEqual([
+      prior.input.message.messageId,
+      steer.message.messageId,
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("sends a pending viewport request as work when the user ends the call", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, orchestrator, stage, turns } =
+      yield* makeHarness;
+    yield* enableRouting;
+    const before = yield* stage.get(threadId);
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Hide the sidebar.");
+    const pending = yield* Queue.take(deciding);
+    yield* client.call.handle({ type: "stop" });
+    yield* Deferred.succeed(pending, decisionAnswer("sidebar_hide", false));
+    const turn = yield* Queue.take(turns);
+    expect(turn.input.message.text).toContain("Hide the sidebar.");
+    expect((yield* stage.get(threadId)).revision).toBe(before.revision);
+    expect((yield* orchestrator.getThreadProjection(threadId)).runs).toHaveLength(1);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("hands off a pending decision on takeover and keeps sending after five seconds", () =>
+  Effect.gen(function* () {
+    const {
+      deciding,
+      enableRouting,
+      hearing,
+      hears,
+      open,
+      orchestrator,
+      script,
+      stage,
+      steers,
+      turns,
+    } = yield* makeHarness;
+    yield* enableRouting;
+    const before = yield* stage.get(threadId);
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Hide the sidebar.");
+    const pending = yield* Queue.take(deciding);
+    const sending = yield* Deferred.make<void>();
+    const releaseSend = yield* Deferred.make<void>();
+    script.send = Deferred.succeed(sending, undefined).pipe(
+      Effect.andThen(Deferred.await(releaseSend)),
+    );
+    const takingOver = yield* open({ ...start, attemptId: otherAttemptId }).pipe(Effect.forkScoped);
+    yield* Deferred.await(sending);
+    yield* client.until("closed");
+    yield* Deferred.succeed(pending, decisionAnswer("sidebar_hide", false));
+    yield* TestClock.adjust("5 seconds");
+    const replacement = yield* Fiber.join(takingOver);
+    yield* replacement.until("ready");
+
+    yield* hears(yield* Queue.take(hearing), "Explain the plan.");
+    yield* replacement.until("transcript-final Explain the plan.");
+    yield* TestClock.adjust(0);
+    expect(Queue.sizeUnsafe(deciding)).toBe(0);
+    script.send = Effect.void;
+    yield* Deferred.succeed(releaseSend, undefined);
+    const first = yield* Queue.take(turns);
+    expect(first.input.message.text).toContain("Hide the sidebar.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("none", true));
+    const second = yield* Queue.take(steers);
+    expect(second.message.text).toContain("Explain the plan.");
+    expect((yield* stage.get(threadId)).revision).toBe(before.revision);
+    const { messages } = yield* orchestrator.getThreadProjection(threadId);
+    expect(messages.map(({ id }) => id)).toEqual([
+      first.input.message.messageId,
+      second.message.messageId,
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("sends a pending decision when a connection drops", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, orchestrator, stage, turns } =
+      yield* makeHarness;
+    yield* enableRouting;
+    const before = yield* stage.get(threadId);
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Hide the sidebar.");
+    const pending = yield* Queue.take(deciding);
+    yield* Scope.close(client.scope, Exit.void);
+    yield* Deferred.succeed(pending, decisionAnswer("sidebar_hide", false));
+    const sent = yield* Queue.take(turns);
+    expect(sent.input.message.text).toContain("Hide the sidebar.");
+    const again = yield* open({ ...start, rejoinOf: client.call.callId });
+    yield* again.until("ready");
+    expect((yield* stage.get(threadId)).revision).toBe(before.revision);
+    expect((yield* orchestrator.getThreadProjection(threadId)).runs).toHaveLength(1);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("replays an unheard confirmation on rejoin and retires it after playback", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, orchestrator, stage, turns } =
+      yield* makeHarness;
+    yield* enableRouting;
+    const before = yield* stage.get(threadId);
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Hide the sidebar.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("sidebar_hide", false));
+    yield* client.until("reply-audio-finished 1");
+    yield* Scope.close(client.scope, Exit.void);
+
+    const rejoined = yield* open({ ...start, rejoinOf: client.call.callId });
+    yield* Queue.take(hearing);
+    expect(yield* rejoined.until("reply-audio-finished 1")).toContain(
+      "audio The sidebar is hidden.",
+    );
+    yield* rejoined.played(1);
+    yield* Scope.close(rejoined.scope, Exit.void);
+
+    const again = yield* open({ ...start, rejoinOf: rejoined.call.callId });
+    yield* hears(yield* Queue.take(hearing), "Explain the plan.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("none", true));
+    const turn = yield* Queue.take(turns);
+    yield* turn.write("a", "Here is the plan.", { done: true });
+    const frames = yield* again.until("audio Here is the plan.");
+    expect(frames).not.toContain("audio The sidebar is hidden.");
+    expect((yield* stage.get(threadId)).revision).toBe(before.revision + 1);
+    const { messages, runs } = yield* orchestrator.getThreadProjection(threadId);
+    expect(runs.map(({ id }) => id)).toEqual([turn.input.runId]);
+    expect(messages.filter(({ runId }) => runId === null)).toHaveLength(2);
   }).pipe(Effect.scoped),
 );
 
@@ -1180,47 +1455,53 @@ it.effect("follows the thread to the provider that the user switched to", () =>
   }).pipe(Effect.scoped),
 );
 
-it.effect("stops a presentation when the user talks between two segments", () =>
-  Effect.gen(function* () {
-    const { hearing, hears, open, turns } = yield* makeHarness;
-    const client = yield* open();
-    const ear = yield* Queue.take(hearing);
-    const said: Array<string> = [];
-    const gap = yield* Deferred.make<void>();
-    const resume = yield* Deferred.make<void>();
-    const presenting = yield* client.call
-      .present(
-        Effect.fnUntraced(function* (say) {
-          said.push(yield* say("Look at the diagram."));
-          yield* Deferred.succeed(gap, undefined);
-          yield* Deferred.await(resume);
-          said.push(yield* say("Now the code."));
-        }),
-      )
-      .pipe(Effect.forkScoped);
-    yield* client.until("reply-audio-finished 1");
-    expect(said).toEqual([]);
-    yield* hears(ear, "Mm-hmm.");
-    yield* client.until("transcript-final Mm-hmm.");
-    yield* client.played(1);
-    yield* Deferred.await(gap);
-    expect(said).toEqual(["played"]);
+it.effect.each([false, true])(
+  "stops a presentation at the first real word before the request is final (routing %s)",
+  (fast) =>
+    Effect.gen(function* () {
+      const { deciding, enableRouting, hearing, hears, open, turns } = yield* makeHarness;
+      if (fast) yield* enableRouting;
+      const client = yield* open();
+      const ear = yield* Queue.take(hearing);
+      const said: Array<string> = [];
+      const gap = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const presenting = yield* client.call
+        .present(
+          Effect.fnUntraced(function* (say) {
+            said.push(yield* say("Look at the diagram."));
+            yield* Deferred.succeed(gap, undefined);
+            yield* Deferred.await(resume);
+            said.push(yield* say("Now the code."));
+          }),
+        )
+        .pipe(Effect.forkScoped);
+      yield* client.until("reply-audio-finished 1");
+      expect(said).toEqual([]);
+      yield* hears(ear, "Mm-hmm.");
+      yield* client.until("transcript-final Mm-hmm.");
+      yield* client.played(1);
+      yield* Deferred.await(gap);
+      expect(said).toEqual(["played"]);
 
-    yield* hears(ear, "wait, what is that", "partial");
-    expect(yield* Fiber.join(presenting)).toBe("stopped");
-    yield* client.until("transcript-partial wait, what is that");
-    yield* hears(ear, "Wait, what is that box?");
-    const turn = yield* Queue.take(turns);
-    // The hum was no request.
-    expect(turn.input.message.text).toContain("Wait, what is that box?");
-    yield* turn.write("a", "It is the server.", { done: true });
-    expect(yield* client.until("audio It is the server.")).toEqual([
-      "transcript-final Wait, what is that box?",
-      "reply-started 2",
-      "reply-text 2 It is the server.",
-      "audio It is the server.",
-    ]);
-  }).pipe(Effect.scoped),
+      yield* hears(ear, "wait, what is that", "partial");
+      expect(yield* Fiber.join(presenting)).toBe("stopped");
+      yield* client.until("transcript-partial wait, what is that");
+      yield* TestClock.adjust("20 seconds");
+      expect(Queue.sizeUnsafe(deciding)).toBe(0);
+      yield* hears(ear, "Wait, what is that box?");
+      if (fast) yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("none", true));
+      const turn = yield* Queue.take(turns);
+      // The hum was no request.
+      expect(turn.input.message.text).toContain("Wait, what is that box?");
+      yield* turn.write("a", "It is the server.", { done: true });
+      expect(yield* client.until("audio It is the server.")).toEqual([
+        "transcript-final Wait, what is that box?",
+        "reply-started 2",
+        "reply-text 2 It is the server.",
+        "audio It is the server.",
+      ]);
+    }).pipe(Effect.scoped),
 );
 
 it.effect(

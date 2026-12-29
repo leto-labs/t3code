@@ -25,6 +25,16 @@ type RoutingAction =
       readonly target: { readonly toThreadId: ThreadId } | { readonly query: string } | null;
     };
 
+const skippedThreadSwitch: LiveVoiceDecisions.DecisionDetails = {
+  decisionsEnabled: false,
+  decisionsStatus: "skipped",
+  decisionsLatencyMs: null,
+  selectedAction: "switch_thread",
+  actionConfidence: null,
+  needsAgentProbability: null,
+  skipReason: "thread_switch_unavailable",
+};
+
 export const makeLiveVoiceRouter = Effect.gen(function* () {
   const stage = yield* StageService.StageService;
   const decisions = yield* LiveVoiceDecisions.LiveVoiceDecisions;
@@ -49,11 +59,12 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
     readonly threadId: ThreadId;
     readonly request: string;
     readonly threadSwitch?: ThreadSwitch;
+    readonly timeoutMs?: number;
   }): Effect.fn.Return<{
     readonly action: RoutingAction;
     readonly details: LiveVoiceDecisions.DecisionDetails;
   }> {
-    const { threadId, request, threadSwitch } = input;
+    const { threadId, request, threadSwitch, timeoutMs } = input;
     const pending = threadSwitch?.pendingThreadId;
     const command = normalizeLiveVoiceCommand(request);
     const accept =
@@ -97,7 +108,30 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
       };
     }
 
-    const { decision, details } = yield* decisions.decide(threadId, request);
+    if (threadSwitch === undefined && asksForPreviousThread(request))
+      return { action: { kind: "agent" }, details: skippedThreadSwitch };
+
+    const decide = decisions.decide(threadId, request);
+    const { decision, details } = yield* timeoutMs === undefined
+      ? decide
+      : decide.pipe(
+          Effect.timeoutOrElse({
+            duration: timeoutMs,
+            orElse: () =>
+              Effect.succeed({
+                decision: null,
+                details: {
+                  decisionsEnabled: true,
+                  decisionsStatus: "timeout" as const,
+                  decisionsLatencyMs: timeoutMs,
+                  selectedAction: null,
+                  actionConfidence: null,
+                  needsAgentProbability: null,
+                  skipReason: "timeout",
+                },
+              }),
+          }),
+        );
     switch (decision?.kind) {
       case "stage":
         return {

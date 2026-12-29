@@ -1583,6 +1583,7 @@ export function VoiceSettingsPanel() {
           cleanupEnabled && settingsScope ? undefined : "speech-post-processing",
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
         "live-voice-engine": liveVoice.enabled ? undefined : "live-voice-enabled",
+        "live-voice-viewport-routing": liveVoice.enabled ? undefined : "live-voice-enabled",
         "live-voice-streaming-speech": liveVoice.showStreaming
           ? undefined
           : liveVoice.enabled
@@ -1595,9 +1596,6 @@ export function VoiceSettingsPanel() {
                 : "live-voice-enabled",
               "live-voice-account": liveVoice.enabled ? "live-voice-engine" : "live-voice-enabled",
               "live-voice-model": liveVoice.enabled ? "live-voice-engine" : "live-voice-enabled",
-              "live-voice-viewport-routing": liveVoice.enabled
-                ? "live-voice-engine"
-                : "live-voice-enabled",
             }
           : {}),
       }}

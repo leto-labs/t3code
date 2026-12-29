@@ -561,9 +561,9 @@ export function LiveVoiceSettingsSection() {
           <AccountRow />
           <AccountVoiceRow />
           <RequestedModelRow />
-          <ViewportRoutingRow />
         </>
       ) : null}
+      {enabled ? <ViewportRoutingRow /> : null}
     </SettingsSection>
   );
 }

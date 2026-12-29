@@ -44,6 +44,7 @@ export interface ReplyOwner {
   presented?: boolean;
   readonly onSilenced?: (reason?: PresentationStop) => void;
   readonly onStarted?: (at: number) => void;
+  readonly onPlayed?: (messageId: MessageId) => void;
 }
 
 interface Reply {
@@ -479,6 +480,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
         const reply = playing.get(replyId);
         if (reply === undefined || replies.includes(reply)) return;
         if (reply.answer !== undefined) reply.answer.presented = true;
+        if (reply.messageId !== undefined) reply.owner.onPlayed?.(reply.messageId);
         // The user's words came as it ended, too late for the client to interrupt it.
         if (interruptExpected !== undefined && playing.size === 1)
           silence(presentation, "barge_in");

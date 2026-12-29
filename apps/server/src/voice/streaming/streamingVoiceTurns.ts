@@ -1,6 +1,6 @@
 import {
   CommandId,
-  type MessageId,
+  MessageId,
   type ProjectId,
   type RunId,
   type ThreadId,
@@ -21,7 +21,9 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import { extendsPrefix } from "../../orchestration-v2/assistantStreaming.ts";
@@ -29,6 +31,7 @@ import type * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { cancelledBeforeStart } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
+import { makeLiveVoiceRouter } from "../liveVoiceRouter.ts";
 import { makeSpokenTextFilter, type SpokenTextFilter } from "./spokenText.ts";
 import { makeSessionFollower } from "./streamingVoiceSessions.ts";
 import { makeStreamingVoiceSettings } from "./streamingVoiceSettings.ts";
@@ -52,6 +55,7 @@ const CONTINUATION_WAIT_MS = 30 * 60 * 1_000;
 
 /** More than anyone leaves unanswered by talking on. */
 const MAX_WAITING_REQUESTS = 100;
+const ROUTING_TIMEOUT_MS = 600;
 
 /** OpenAI's Computer Use plugin has agents send this as a message of its own. It is a signal. */
 const BROWSER_COMPLETE = "::browser-complete{";
@@ -74,6 +78,11 @@ export interface StreamingVoiceTurn extends SpokenRequest, ReplyOwner {
   firstTextAt?: number;
   firstSentenceAt?: number;
   firstAudioAt?: number;
+  readonly routing: {
+    readonly enabled: boolean;
+    /** Undefined before routing, null for the agent, or the direct confirmation to replay. */
+    confirmation?: string | null;
+  };
   delivery?: ThreadManagementService.ThreadManagementSendResult["delivery"];
   /** Why it ended. Its last reply can still be playing. */
   end?: string | undefined;
@@ -137,6 +146,8 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   /** The call this one goes on with, if the server lost all it knew of it in a restart. */
   readonly forgottenCallId: string | undefined;
   readonly output: StreamingVoiceOutput;
+  readonly requestScope: Scope.Scope;
+  readonly previousRequests: Effect.Effect<void>;
   readonly presentationNote: Effect.Effect<string | undefined>;
   /** Called once more requests wait than this call will ever get answered. */
   readonly onOverload: () => void;
@@ -144,6 +155,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   const { callId, output, projectId, threadId } = input;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const handoffContext = yield* LiveVoiceHandoffContext.LiveVoiceHandoffContext;
+  const routeRequest = yield* makeLiveVoiceRouter;
   const scope = yield* Effect.scope;
   const turns = new Map<MessageId, StreamingVoiceTurn>();
   const tracks = new Map<RunId, RunTrack>();
@@ -151,7 +163,9 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   const openReplies = new Map<ReplyWriter, StreamingVoiceTurn>();
   /** Everything that happens to a turn, one at a time. */
   const jobs = yield* Queue.unbounded<Effect.Effect<void>>();
-  const asks = yield* Queue.unbounded<SpokenRequest>();
+  const asks = yield* Queue.unbounded<Effect.Effect<void>, Cause.Done>();
+  const ending = yield* Deferred.make<"stopped">();
+  const stopped = () => Deferred.isDoneUnsafe(ending);
   const closed = yield* Deferred.make<undefined>();
   let requested = 0;
   let userNotice: ReplyWriter | undefined;
@@ -198,7 +212,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     if (isOver(turn)) Queue.offerUnsafe(jobs, logTurn(turn));
   };
 
-  const addTurn = (request: SpokenRequest, earlier?: StreamingVoiceTurn) => {
+  const addTurn = (request: SpokenRequest, earlier?: StreamingVoiceTurn, shouldRoute = false) => {
     const { messageId, number, speechEndedAt, text } = request;
     const added: StreamingVoiceTurn = {
       messageId,
@@ -206,12 +220,14 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
       speechEndedAt,
       text,
       heard: new Set(earlier?.heard),
+      routing: earlier?.routing ?? { enabled: shouldRoute },
       presented: earlier?.presented === true,
       silenced: false,
       onSilenced: () => {
         added.end = "interrupted";
         settle(added);
       },
+      onPlayed: (messageId) => added.heard.add(messageId),
       onStarted: (at) => {
         added.firstAudioAt ??= at;
       },
@@ -289,7 +305,8 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
         Effect.sync(() => {
           const owner = openReplies.get(reply);
           openReplies.delete(reply);
-          if (outcome === "played") owner?.heard.add(messageId);
+          if (outcome === "played" && owner?.routing.confirmation == null)
+            owner?.heard.add(messageId);
           if (owner !== undefined) settle(owner);
         }),
       ),
@@ -643,16 +660,95 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     turn.delivery = delivery;
   });
 
-  const ask = Effect.fn("StreamingVoice.ask")(function* (request: SpokenRequest) {
-    const known = turns.get(request.messageId);
-    if (known === undefined && (yield* output.isMidSpeech)) return;
-    const turn = known ?? addTurn(request);
+  const confirmationId = (turn: StreamingVoiceTurn) =>
+    MessageId.make(`${turn.messageId}:confirmation`);
+
+  const saveTranscript = (messageId: MessageId, role: "user" | "assistant", text: string) =>
+    threads
+      .dispatch({
+        type: "voice.transcript.append",
+        commandId: CommandId.make(`${messageId}:transcript`),
+        threadId,
+        messageId,
+        role,
+        text,
+      })
+      .pipe(
+        Effect.asVoid,
+        Effect.catchCause(warn("Streaming voice could not save a transcript row.")),
+      );
+
+  const sayConfirmation = Effect.fn("StreamingVoice.sayConfirmation")(function* (
+    turn: StreamingVoiceTurn,
+    confirmation: string,
+  ) {
+    if (stopped()) return;
+    const now = yield* Clock.currentTimeMillis;
+    turn.firstTextAt ??= now;
+    turn.firstSentenceAt ??= now;
+    const messageId = confirmationId(turn);
+    turn.heard.delete(messageId);
+    const reply = yield* speakFor(turn, messageId);
+    reply.write(confirmation);
+    reply.end();
+    settle(turn, "direct");
+  });
+
+  const route = Effect.fn("StreamingVoice.route")(function* (turn: StreamingVoiceTurn) {
+    const started = yield* Clock.currentTimeMillis;
+    const routed = stopped()
+      ? "stopped"
+      : yield* Effect.raceFirst(
+          routeRequest({ threadId, request: turn.text, timeoutMs: ROUTING_TIMEOUT_MS }),
+          Deferred.await(ending),
+        );
+    const elapsedMs = (yield* Clock.currentTimeMillis) - started;
+
+    const action = routed === "stopped" ? undefined : routed.action;
+    const stage = !stopped() && action?.kind === "stage" ? action : undefined;
+    const applied = stage
+      ? yield* stage.apply.pipe(
+          Effect.result,
+          Effect.catchDefect(() => Effect.undefined),
+        )
+      : undefined;
+    const moved = applied?._tag === "Success";
+    turn.routing.confirmation = moved && stage ? stage.confirmation : null;
+    if (turn.routing.confirmation !== null) {
+      yield* saveTranscript(turn.messageId, "user", turn.text);
+      yield* saveTranscript(confirmationId(turn), "assistant", turn.routing.confirmation);
+    }
+    const status =
+      stage !== undefined && !moved
+        ? applied?._tag === "Failure" && applied.failure._tag === "StageChangedError"
+          ? "stale_revision"
+          : "stage_error"
+        : routed === "stopped" || (stopped() && stage === undefined)
+          ? "stopped"
+          : routed.details.decisionsStatus;
+    yield* Effect.logInfo("streaming_voice.handoff.routed", {
+      callId,
+      turn: turn.number,
+      route: !moved ? "agent_only" : turn.routing.confirmation === null ? "both" : "stage_only",
+      action: routed === "stopped" ? null : routed.details.selectedAction,
+      status,
+      elapsedMs,
+    });
+  });
+
+  const ask = Effect.fn("StreamingVoice.ask")(function* (turn: StreamingVoiceTurn) {
+    const fast = turn.routing.enabled;
     // Opens a connection that ended while nobody spoke, so that the answer need not wait for it.
-    yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
-    yield* send(turn).pipe(
-      Effect.catchCauseIf(
-        (cause) => !Cause.hasInterruptsOnly(cause),
+    if (!stopped()) yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
+    if (fast && turn.routing.confirmation === undefined) yield* route(turn);
+    if (stopped() && !fast) return;
+    const { confirmation } = turn.routing;
+    if (confirmation != null) return yield* sayConfirmation(turn, confirmation);
+    const sending = send(turn);
+    yield* (fast ? sending : Effect.raceFirst(sending, Deferred.await(ending))).pipe(
+      Effect.catchCause(
         Effect.fnUntraced(function* (cause) {
+          if (Cause.hasInterruptsOnly(cause)) return;
           yield* warn("Streaming voice could not send a request.")(cause);
           output.send({ type: "error", message: NOTICES.unsent });
           yield* announce(NOTICES.unsent);
@@ -667,16 +763,25 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     turn: StreamingVoiceTurn,
     maySend: boolean,
   ) {
+    if (turn.routing.confirmation != null)
+      return yield* sayConfirmation(turn, turn.routing.confirmation);
     const { messageId } = turn;
-    const run = yield* placeOf(messageId);
-    if (run === undefined) {
-      // That call ended before it could send it.
-      if (maySend) yield* Queue.offer(asks, turn);
-      else settle(turn, "not_sent");
-      return;
-    }
-    if (run.userMessageId !== messageId) yield* followPrompt(messageId, run.id);
-    yield* endRun(run);
+    yield* placeOf(messageId).pipe(
+      Effect.flatMap((run) => {
+        if (run === undefined) {
+          if (maySend && !turn.routing.enabled) return ask(turn);
+          settle(turn, "not_sent");
+          return Effect.void;
+        }
+        return inOrder(
+          Effect.gen(function* () {
+            if (run.userMessageId !== messageId) yield* followPrompt(messageId, run.id);
+            yield* endRun(run);
+          }),
+        ).pipe(Effect.asVoid);
+      }),
+      Effect.catchCause(warn("Streaming voice could not resume a request.")),
+    );
   });
 
   const followStored = (
@@ -691,7 +796,17 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
         Effect.forkIn(scope),
       );
   yield* Queue.take(jobs).pipe(Effect.flatten, Effect.forever, Effect.forkIn(scope));
-  yield* Queue.take(asks).pipe(Effect.flatMap(ask), Effect.forever, Effect.forkIn(scope));
+  const asking = yield* input.previousRequests.pipe(
+    Effect.andThen(
+      Queue.take(asks).pipe(
+        Effect.flatten,
+        Effect.forever,
+        Effect.catchIf(Cause.isDone, () => Effect.void),
+      ),
+    ),
+    Effect.forkIn(input.requestScope),
+  );
+  yield* Effect.addFinalizer(() => Effect.sync(() => Queue.endUnsafe(asks)));
   yield* followStored("provider-session.attached", (event) =>
     event.type === "provider-session.attached"
       ? followSession(event.payload.id).pipe(
@@ -719,7 +834,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   yield* Effect.forEach(providerSessions, ({ id }) => followSession(id), { discard: true });
   if (input.owed !== undefined) {
     const { maySend, turns: owed } = input.owed;
-    for (const turn of owed) yield* inOrder(resume(addTurn(turn, turn), maySend));
+    for (const turn of owed) yield* Queue.offer(asks, resume(addTurn(turn, turn), maySend));
   }
   yield* Effect.addFinalizer(() =>
     Deferred.succeed(closed, undefined).pipe(
@@ -736,15 +851,39 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
       const messageId = requestId(number);
       return { number, messageId, text: said.trim(), speechEndedAt };
     },
-    ask: (request: SpokenRequest) => {
-      // An "okay" becomes one only if it does not just mean go on.
-      if (!isLiveVoiceBackchannel(request.text)) addTurn(request);
-      Queue.offerUnsafe(asks, request);
+    ask: Effect.fnUntraced(function* (request: SpokenRequest, shouldRoute: boolean) {
+      if (stopped()) return;
+      if (isLiveVoiceBackchannel(request.text)) {
+        const midSpeech = yield* output.isMidSpeech.pipe(
+          Effect.forkIn(scope, { startImmediately: true }),
+        );
+        Queue.offerUnsafe(
+          asks,
+          Effect.gen(function* () {
+            if (stopped() || (yield* Fiber.join(midSpeech))) return;
+            yield* ask(addTurn(request));
+          }),
+        );
+      } else {
+        Queue.offerUnsafe(asks, ask(addTurn(request, undefined, shouldRoute)));
+      }
       const open = Array.from(turns.values()).filter(({ end }) => end === undefined).length;
       if (Math.max(open, Queue.sizeUnsafe(asks)) > MAX_WAITING_REQUESTS) input.onOverload();
+    }),
+    stopAccepting: () => {
+      Deferred.doneUnsafe(ending, Effect.succeed("stopped"));
+      Queue.endUnsafe(asks);
     },
+    finishRequests: Fiber.await(asking).pipe(Effect.asVoid),
     /** Requests whose answer the user has not heard whole and did not interrupt. */
-    unanswered: () => Array.from(turns.values()).filter((turn) => !turn.silenced && !isOver(turn)),
+    unanswered: () =>
+      Array.from(turns.values()).filter(
+        (turn) =>
+          !turn.silenced &&
+          (turn.routing.confirmation != null
+            ? !turn.heard.has(confirmationId(turn))
+            : !isOver(turn)),
+      ),
     ownsRequest: (messageId: MessageId) => {
       const turn = turns.get(messageId);
       return turn !== undefined && messageId === requestId(turn.number);

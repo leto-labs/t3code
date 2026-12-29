@@ -486,24 +486,14 @@ export const layerProduction = Layer.mergeAll(
   layerAgentSessionImporterProvided,
   LiveVoiceAccounts.layer,
   LiveVoiceService.layer.pipe(
+    Layer.provide(StreamingVoiceService.layer),
+    Layer.provide(LiveVoiceDecisions.layer.pipe(Layer.provide(CloudSpeech.layer))),
     Layer.provide(
       Layer.mergeAll(
         layerThreadManagementProvided,
         layerProviderSessionManagerProvided,
-        StageService.layer,
         LiveVoiceHandoffContext.layer,
-        StreamingVoiceService.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              layerThreadManagementProvided,
-              layerProviderSessionManagerProvided,
-              LiveVoiceHandoffContext.layer,
-            ),
-          ),
-        ),
-        LiveVoiceDecisions.layer.pipe(
-          Layer.provide(Layer.merge(CloudSpeech.layer, StageService.layer)),
-        ),
+        StageService.layer,
       ),
     ),
   ),

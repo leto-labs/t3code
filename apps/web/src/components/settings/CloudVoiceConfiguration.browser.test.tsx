@@ -202,6 +202,9 @@ it("updates the automatic streaming provider when Read aloud saves a key", async
         return null;
       },
       async (screen) => {
+        await expect
+          .element(screen.getByRole("switch", { name: "Fast viewport routing (gpt-6-luna)" }))
+          .toBeVisible();
         await expect.element(screen.getByText("Uses OpenAI.", { exact: true })).toBeVisible();
 
         await screen.getByRole("combobox", { name: "Read-aloud provider" }).click();

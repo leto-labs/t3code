@@ -21,6 +21,8 @@ import * as Stream from "effect/Stream";
 import type * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import type * as StageService from "../../stage/StageService.ts";
+import type * as LiveVoiceDecisions from "../LiveVoiceDecisions.ts";
 import type * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
 import type { PresentationStop } from "../liveVoicePresentation.ts";
 import type { StreamingSttEvent } from "./StreamingStt.ts";
@@ -115,6 +117,8 @@ interface ActiveCall extends StreamingVoiceCall {
   readonly scope: Scope.Closeable;
   readonly output: StreamingVoiceOutput;
   readonly unanswered: () => ReadonlyArray<StreamingVoiceTurn>;
+  readonly stopAccepting: () => void;
+  readonly finishRequests: Effect.Effect<void>;
 }
 
 const make = Effect.gen(function* () {
@@ -126,10 +130,13 @@ const make = Effect.gen(function* () {
     | ThreadManagementService.ThreadManagementService
     | ProviderSessionManager.ProviderSessionManagerV2
     | LiveVoiceHandoffContext.LiveVoiceHandoffContext
+    | LiveVoiceDecisions.LiveVoiceDecisions
+    | StageService.StageService
   >();
   const serviceScope = yield* Effect.scope;
   const locks = yield* KeyedLock.make<ThreadId>();
   const calls = new Map<ThreadId, ActiveCall>();
+  const draining = new Map<ThreadId, Effect.Effect<void>>();
   /** Where calls were, for a client that comes back for one from another thread. */
   const past = new Map<string, { readonly threadId: ThreadId; readonly at: number }>();
   /** What the last call on a thread was asked and the user has not heard the answer to. */
@@ -158,6 +165,9 @@ const make = Effect.gen(function* () {
   ) {
     if (calls.get(call.threadId) !== call) return;
     calls.delete(call.threadId);
+    call.stopAccepting();
+    const drain = call.finishRequests;
+    draining.set(call.threadId, drain);
     const at = yield* Clock.currentTimeMillis;
     past.set(call.callId, { threadId: call.threadId, at });
     // Whoever ended a call on purpose has had the answers that were ready, but not later ones.
@@ -165,6 +175,17 @@ const make = Effect.gen(function* () {
     const droppedCallIds = how.dropped ? call.callIds : new Set<string>();
     if (turns.length > 0) owed.set(call.threadId, { turns, at, droppedCallIds });
     call.output.end(how.error);
+    // Delivery can outlive the media and the ownership lock. The next call's requests
+    // wait for it in their own worker, so only the old worker can send its pending requests.
+    yield* drain.pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (draining.get(call.threadId) === drain) draining.delete(call.threadId);
+        }),
+      ),
+      Effect.forkIn(serviceScope),
+    );
+    yield* drain.pipe(Effect.timeoutOption("5 seconds"));
     yield* Scope.close(call.scope, Exit.void);
   }, Effect.uninterruptible);
 
@@ -217,6 +238,8 @@ const make = Effect.gen(function* () {
         owed: left && { turns: left.turns, maySend },
         forgottenCallId: rejoinOf === undefined || past.has(rejoinOf) ? undefined : rejoinOf,
         output,
+        requestScope: serviceScope,
+        previousRequests: draining.get(threadId) ?? Effect.void,
         presentationNote: presentation?.describe(threadId, callId) ?? Effect.undefined,
         onOverload,
       });
@@ -234,6 +257,8 @@ const make = Effect.gen(function* () {
       scope,
       output,
       unanswered: turns.unanswered,
+      stopAccepting: turns.stopAccepting,
+      finishRequests: turns.finishRequests,
       frames: output.frames,
       hear: (pcm) => Effect.sync(() => microphone.offer(pcm)),
       handle: (command) =>
@@ -246,7 +271,7 @@ const make = Effect.gen(function* () {
               output.finishPlayback(command.replyId);
               return Effect.void;
             case "stop":
-              return endCall(call, { dropped: false });
+              return locks.withLock(threadId, endCall(call, { dropped: false }));
             case "configure":
               // Settings picked for one thread could loosen the permissions of another.
               return command.threadId === threadId
@@ -279,6 +304,13 @@ const make = Effect.gen(function* () {
     });
     /** When the words of the turn last changed, since the pause that ends it is no speech. */
     let lastWords = { text: "", at: 0 };
+    const canRoute = settings.getSettings.pipe(
+      Effect.map(
+        ({ liveVoiceDecisionsEnabled, cloudSpeechCredentials }) =>
+          liveVoiceDecisionsEnabled && Boolean(cloudSpeechCredentials.openai),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
     const onEvent = Effect.fnUntraced(function* ({ text, type }: StreamingSttEvent) {
       const now = yield* Clock.currentTimeMillis;
       if (type === "partial") {
@@ -289,7 +321,7 @@ const make = Effect.gen(function* () {
       lastWords = { text: "", at: 0 };
       const request = turns.makeRequest(text, speechEndedAt);
       yield* output.hearWords(text, true, request?.messageId);
-      if (request !== undefined) turns.ask(request);
+      if (request !== undefined) yield* turns.ask(request, yield* canRoute);
     });
     yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
     yield* listen({ callId, microphone: microphone.take, onConnected, onEvent }).pipe(
