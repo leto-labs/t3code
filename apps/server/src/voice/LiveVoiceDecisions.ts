@@ -153,10 +153,15 @@ interface StageChoice extends Choice {
 }
 
 const ROW_LAYOUTS = [
-  { rows: 1, value: "layout_one_row", label: "one row" },
-  { rows: 2, value: "layout_two_rows", label: "two rows" },
-  { rows: 3, value: "layout_three_rows", label: "three rows" },
-  { rows: 4, value: "layout_four_rows", label: "four rows" },
+  { rows: 1, value: "layout_one_row", label: "one row", how: "side by side in one row" },
+  {
+    rows: 2,
+    value: "layout_two_rows",
+    label: "two rows",
+    how: "in two rows (a grid / 2x2 layout)",
+  },
+  { rows: 3, value: "layout_three_rows", label: "three rows", how: "in three rows" },
+  { rows: 4, value: "layout_four_rows", label: "four rows", how: "in four rows" },
 ] as const;
 
 const itemName = (item: StageItem): string => {
@@ -342,7 +347,10 @@ const viewportChoices = (
       focused !== undefined &&
       tabs >= 2 && {
         value: "close_tab",
-        description: `Close only ${it} in view: remove it from the Stage, and leave the other tabs`,
+        description:
+          panes.length === 1
+            ? `Close only ${it} in view: remove it from the Stage, and leave the other tabs`
+            : `Close only the tab in view in the focused pane (${itemName(focused)}, pane ${activePane}): remove it from the Stage, not another tab or pane`,
         confirmation: `Closed ${itemName(focused)}.`,
         apply: rearrange(
           stage,
@@ -359,7 +367,11 @@ const viewportChoices = (
     focused !== undefined &&
       tabs === 1 && {
         value: "close_active_pane",
-        description: `Close ${it}: remove it from the Stage`,
+        // By name, or "Close the diff" closes whatever is focused while the diff is in another pane.
+        description:
+          panes.length === 1
+            ? `Close ${it}: remove it from the Stage`
+            : `Close only the focused pane (${itemName(focused)}, pane ${activePane}): remove it from the Stage, not another pane`,
         confirmation: `Closed ${itemName(focused)}.`,
         apply: stage.close(threadId, { paneIndex: activePane, ...seen }),
       },
@@ -429,9 +441,9 @@ const viewportChoices = (
               rows !== tracks.rows &&
               rows <= panes.length &&
               stageTracks(panes.length, rows).rows === rows,
-          ).map(({ rows, value, label }) => ({
+          ).map(({ rows, value, label, how }) => ({
             value,
-            description: `Arrange the Stage panes in ${label}`,
+            description: `Arrange the Stage panes ${how}`,
             confirmation: `They're in ${label} now.`,
             minConfidence: UNDOABLE_CONFIDENCE,
             apply: stage.setLayout(threadId, { rows, ...seen }),
@@ -477,16 +489,26 @@ const viewportChoices = (
             },
           // One screen at a time, with the last line in view as the first of the next.
           visibleLines !== undefined &&
-            scrollTo("stage_scroll_down", "Scroll the focused Stage file down", file.path, {
-              scrollToLine: visibleLines.endLine,
-              revealAlignment: "top",
-            }),
+            scrollTo(
+              "stage_scroll_down",
+              "Scroll the focused Stage file down by one page (only a simple scroll, not to a specific line or symbol)",
+              file.path,
+              {
+                scrollToLine: visibleLines.endLine,
+                revealAlignment: "top",
+              },
+            ),
           visibleLines !== undefined &&
             visibleLines.startLine > 1 &&
-            scrollTo("stage_scroll_up", "Scroll the focused Stage file up", file.path, {
-              scrollToLine: visibleLines.startLine,
-              revealAlignment: "bottom",
-            }),
+            scrollTo(
+              "stage_scroll_up",
+              "Scroll the focused Stage file up by one page (only a simple scroll, not to a specific line or symbol)",
+              file.path,
+              {
+                scrollToLine: visibleLines.startLine,
+                revealAlignment: "bottom",
+              },
+            ),
         ];
 
   const showItem = (value: string, item: StageItem, where: string) => ({
@@ -662,7 +684,7 @@ const decisionRequest = (
         name: "needs_coding_agent",
         instructions:
           // Names the actions: each question is answered without the others.
-          "Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, hiding, showing, closing, resizing, or switching open panes, opening the diff, switching the model, speed or reasoning effort, or moving to another thread, such as opening a file, config, or anything not already open, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?",
+          "Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, unfolding, hiding, showing, closing, resizing, or switching open panes, opening the diff, switching the model, speed or reasoning effort, or moving to another thread, such as opening a file, config, or anything not already open, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?",
       },
     ],
   };
