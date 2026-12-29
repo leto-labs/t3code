@@ -656,7 +656,7 @@ const decisionRequest = (
         name: "needs_coding_agent",
         instructions:
           // Names the actions: each question is answered without the others.
-          "Does the user ask for any work beyond just zooming, making the text or the diagram bigger or smaller, scrolling, hiding, showing, closing, resizing, or switching panes, opening the diff, switching the model, its speed or its reasoning effort, or moving the call to another thread, such as adding, renaming, removing, or highlighting diagram nodes, opening a file, explaining, summarizing, editing code, running commands, or answering a question?",
+          "Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, hiding, showing, closing, resizing, or switching open panes, opening the diff, switching the model, speed or reasoning effort, or moving to another thread, such as opening a file, config, or anything not already open, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?",
       },
     ],
   };
