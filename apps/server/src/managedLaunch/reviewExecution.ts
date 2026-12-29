@@ -1,7 +1,7 @@
 export const reviewVerdictInstruction =
   "Finish the review with t3_review_submit_pass or t3_review_submit_rework.";
 
-export const reviewSecretEnvironmentPatterns = [
+const reviewSecretEnvironmentPatterns = [
   "T3_BEADS_*",
   "T3_OPERATOR_*",
   "T3_FLEET_*",
