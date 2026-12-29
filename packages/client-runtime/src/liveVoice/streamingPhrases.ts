@@ -83,7 +83,8 @@ export class StreamingVoicePhrases {
             },
       );
     } else if (now.partialTranscript !== before.partialTranscript) {
-      const text = now.partialTranscript;
+      // OpenAI puts the space between two words at the start of the second one, also of the first.
+      const text = now.partialTranscript.trimStart();
       put(IN_PROGRESS, text.trim() === "" ? undefined : { id: IN_PROGRESS, role: "user", text });
     }
 

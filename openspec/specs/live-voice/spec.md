@@ -268,10 +268,10 @@ reconnect, and the call's state MUST name it.
 ### Requirement: call controls
 
 The composer MUST offer Call just before the dictation microphone in the same quiet style.
-During a call, Hold and End MUST replace dictation. The capsule above the composer MUST
-show connection state or microphone level. A held call MUST have one On hold button that
-resumes it, including on Android. Handoffs MUST appear only as the thread's own turns.
-The level MUST redraw only when a sample changes it.
+During a call, Hold and End MUST replace dictation, also in the collapsed composer of a phone. The
+capsule above the composer MUST show connection state or what the call is doing. A held call MUST have
+one On hold button that resumes it, including on Android. Handoffs MUST appear only there and as the
+thread's own turns. The level MUST redraw only when a sample changes it.
 
 #### Scenario: a call is held
 
@@ -282,8 +282,63 @@ The level MUST redraw only when a sample changes it.
 #### Scenario: a handoff runs
 
 - **WHEN** the call hands work to the thread's agent
-- **THEN** the capsule still says the call is live
+- **THEN** the capsule says Thinking, and the call is still live
 - **AND** the thread shows the turn that does the work
+
+### Requirement: what a call is doing
+
+Every client MUST show whether a live call is listening, thinking or speaking, and not only by color.
+It is speaking while a reply can be heard, which the user talking over it MUST end at once. Otherwise it is
+thinking while a request is out and the user is silent. Whenever the client cannot tell, it MUST show
+listening. A screen reader MUST NOT read the changes out over the call.
+
+#### Scenario: the user interrupts a reply with a new request
+
+- **WHEN** the call speaks, the user talks over it, and asks for something else
+- **THEN** the state goes from Speaking to listening at the voice, then to Thinking once the request is out
+
+#### Scenario: a request is out
+
+- **WHEN** a handoff runs on Codex Live, or the server took a request on a streaming call and has not
+  begun to answer it
+- **THEN** the call shows that it thinks
+
+#### Scenario: the words of a reply are ahead of its voice
+
+- **WHEN** all words of a Codex Live reply have arrived and its voice goes on
+- **THEN** the call is still speaking
+
+#### Scenario: a streaming turn works between two messages
+
+- **WHEN** a streaming reply has been heard and the agent still works on a request of the call
+- **THEN** the call shows that it thinks, until that run ends or waits for the user
+- **AND** other work of the thread does not count
+
+#### Scenario: the user types into the run of a spoken request
+
+- **WHEN** the agent has read a typed message that joined the run of a spoken request
+- **THEN** the call shows that it listens, since the answer to that is not spoken
+- **AND** it still thinks until the agent reads that message
+
+#### Scenario: a streaming reply pauses while the rest of it is written
+
+- **WHEN** what has arrived of a reply was heard and its next audio takes longer than a pause for breath
+- **THEN** the call does not show that it speaks until that audio plays
+
+#### Scenario: the browser suspends the audio of a call
+
+- **WHEN** a streaming reply is being heard and the browser suspends audio
+- **THEN** the call does not show that it speaks until the audio runs again
+
+#### Scenario: a request is answered without a run
+
+- **WHEN** the server took a request, starts no run for it and says nothing
+- **THEN** the call shows that it listens after 10 seconds
+
+#### Scenario: a call is held after an interruption
+
+- **WHEN** the user interrupts a Codex Live reply that never gets its last words, holds the call and resumes it
+- **THEN** the call shows that it speaks only once something plays again
 
 ### Requirement: server-owned sessions
 
@@ -705,7 +760,7 @@ first UDP address that is reachable from outside. Without one they MUST wait for
 
 ### Requirement: active call controls
 
-An active call MUST show a waveform without a Live label. The client MUST show
+An active call that listens MUST show a waveform without a Live label. The client MUST show
 Connecting during setup or reconnection, and On hold when the call is held. An
 occupied seat in Live Voice settings MUST show an accessible green status dot.
 Web and desktop MUST keep the active call controls visible when the Stage fills the workspace, in a
@@ -715,7 +770,7 @@ what is beside it MUST stay clickable and scrollable.
 #### Scenario: maximizing the Stage during a call
 
 - **WHEN** the user maximizes the Stage during an active call
-- **THEN** the waveform and the Hold and End controls remain reachable
+- **THEN** the call's state and the Hold and End controls remain reachable
 - **AND** the panes reach the bottom of the workspace
 - **AND** a click beside the pill reaches the code there
 
@@ -728,6 +783,29 @@ layout. In the chat, the collapsed composer MUST show Hold and End too.
 
 - **WHEN** a call is on in a phone's browser, and the Stage opens beside the chat
 - **THEN** End call can be pressed over the Stage, and in the chat once the user goes back to it
+
+### Requirement: words over the Stage
+
+While the Stage hides the chat, web, desktop and Android MUST show what is being said in at most two lines
+above everything on the Stage: the user's words, then the reply's. They MUST be the latest words and MUST
+go away a few seconds after the last one. They MUST NOT take clicks, appear while the chat is in view,
+or be read out by a screen reader as they arrive.
+
+#### Scenario: a long reply over a diagram
+
+- **WHEN** the call explains a diagram that fills the workspace
+- **THEN** two lines above the controls follow its voice
+- **AND** the diagram is free again shortly after it stops
+
+#### Scenario: the text of a streaming reply is far ahead of its voice
+
+- **WHEN** all text of a long streaming reply has arrived and its first sentence is being heard
+- **THEN** the lines show that first sentence, not the end of the reply
+
+#### Scenario: the user talks over a reply
+
+- **WHEN** the user talks over a reply whose words are shown
+- **THEN** those words go together with the change to listening, before any new words arrive
 
 ### Requirement: transcripts
 

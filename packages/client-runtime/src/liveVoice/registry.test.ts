@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import { LiveVoiceCall } from "./call.ts";
+import { createLiveVoiceCaptions } from "./captions.ts";
 import {
   createLiveVoiceRegistry,
   EMPTY_LIVE_VOICE_SERVER_STATE,
@@ -248,6 +249,88 @@ async function talk() {
     [Symbol.dispose]: () => vi.useRealTimers(),
   };
 }
+
+describe("what a Codex call is doing", () => {
+  it("follows a turn with work and an interruption, by voice and words", async () => {
+    using call = await talk();
+    const { registry, tell } = call;
+    const seen: string[] = [];
+    const follow = () => {
+      const activity = registry.getActivity(request(environmentA, threadA));
+      if (seen.at(-1) !== activity) seen.push(activity);
+    };
+    registry.subscribe(follow);
+    const handoff = (id: string, text: string, done: boolean) =>
+      tell({
+        type: "handoff",
+        threadId: threadA,
+        callId: "call-1",
+        handoffId: id,
+        kind: "handoff",
+        text,
+        done,
+      });
+    follow();
+    call.say("user", " Run the tests");
+    handoff("tests", "", false);
+    call.finish("user", "Run the tests");
+    expect(seen).toEqual(["listening", "thinking"]);
+    // A result is there a moment before the call begins to say it.
+    handoff("tests", "All of them pass.", true);
+    await call.mic(0, 500);
+    call.readPlaybackLevel.mockResolvedValue(0.2);
+    call.say("assistant", "All of them");
+    call.finish("assistant", "All of them pass.");
+    // The words are here before the voice is over.
+    await call.mic(0, 2_000);
+    expect(seen).toEqual(["listening", "thinking", "speaking"]);
+
+    await call.mic(0.4, 300);
+    expect(seen).toEqual(["listening", "thinking", "speaking", "listening"]);
+    call.say("user", "And the linter");
+    handoff("linter", "", false);
+    call.finish("user", "And the linter");
+    call.say("assistant", "Sure, running it.");
+    call.finish("assistant", "Sure, running it.");
+    call.readPlaybackLevel.mockResolvedValue(0);
+    await call.mic(0, 1_000);
+    expect(seen.slice(4)).toEqual(["thinking", "speaking", "thinking"]);
+    handoff("linter", "", true);
+    expect(seen.at(-1)).toBe("listening");
+  });
+});
+
+describe("a Codex call that was held in the middle of a reply", () => {
+  it("speaks again only once something plays, though the words never end", async () => {
+    using call = await talk();
+    const on = request(environmentA, threadA);
+    const captions = createLiveVoiceCaptions(call.registry, on);
+    using _captions = { [Symbol.dispose]: captions.subscribe(() => undefined) };
+    call.readPlaybackLevel.mockResolvedValue(0.2);
+    call.say("assistant", "The build runs in three steps");
+    expect(call.registry.getActivity(on)).toBe("speaking");
+    expect(captions.getSnapshot().reply).toBe("The build runs in three steps");
+    // The words of that reply go with its voice.
+    await call.mic(0.4, 300);
+    expect(call.registry.getActivity(on)).toBe("listening");
+    expect(captions.getSnapshot()).toEqual({ user: "", reply: "" });
+
+    call.readPlaybackLevel.mockResolvedValue(0);
+    call.registry.setHeld(on, true);
+    call.registry.setHeld(on, false);
+    expect(call.registry.getActivity(on)).toBe("listening");
+    await call.mic(0, 2_000);
+    expect(call.registry.getActivity(on)).toBe("listening");
+
+    call.readPlaybackLevel.mockResolvedValue(0.2);
+    call.say("assistant", " and then deploys");
+    await call.mic(0, 500);
+    expect(call.registry.getActivity(on)).toBe("speaking");
+    call.readPlaybackLevel.mockResolvedValue(0);
+    await call.mic(0, 1_000);
+    expect(call.registry.getActivity(on)).toBe("listening");
+  });
+});
 
 describe("barge-in", () => {
   it("silences a reply for good once the user's voice lasts, and not for a click", async () => {

@@ -12,7 +12,12 @@ import { useQuietThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "../voice-input/voiceInputMetering";
 import { CompactVoiceWaveform } from "../voice-input/ComposerDictationControl";
-import { endCall, supportsLiveVoice, useMobileLiveVoice } from "./liveVoice";
+import {
+  endCall,
+  supportsLiveVoice,
+  useMobileLiveVoice,
+  useMobileLiveVoiceActivity,
+} from "./liveVoice";
 
 function CallAction(props: {
   readonly label: string;
@@ -41,7 +46,6 @@ function CallWaveform({
   call,
   target,
 }: Pick<NonNullable<ReturnType<typeof useMobileLiveVoice>>, "call" | "target">) {
-  const gt = useGT();
   const levels = useSharedValue<readonly number[]>([]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- draws the call's microphone samples outside React
   useEffect(
@@ -51,12 +55,48 @@ function CallWaveform({
       ),
     [call, levels, target],
   );
+  return call.hasMeter ? (
+    <CompactVoiceWaveform audioLevels={levels} />
+  ) : (
+    <SymbolView name="waveform" size={18} tintColorClassName="accent-icon" type="monochrome" />
+  );
+}
+
+/** All three are equally wide, so the title beside them stays where it is. */
+function CallActivity(
+  props: Pick<NonNullable<ReturnType<typeof useMobileLiveVoice>>, "call" | "target">,
+) {
+  const gt = useGT();
+  const activity = useMobileLiveVoiceActivity(props.call);
+  const status =
+    activity === "speaking"
+      ? gt({ context: "voice call status" })`Speaking`
+      : activity === "thinking"
+        ? gt({ context: "voice call status" })`Thinking`
+        : gt({ context: "voice call status" })`Listening`;
   return (
-    <View accessible accessibilityLabel={gt`Voice call`}>
-      {call.hasMeter ? (
-        <CompactVoiceWaveform audioLevels={levels} />
+    <View
+      accessible
+      accessibilityLabel={gt`Voice call`}
+      accessibilityValue={{ text: status }}
+      className="w-10 items-center"
+    >
+      {activity === "listening" ? (
+        <CallWaveform {...props} />
+      ) : activity === "thinking" ? (
+        <SymbolView
+          name="ellipsis"
+          size={18}
+          tintColorClassName="accent-icon-muted"
+          type="monochrome"
+        />
       ) : (
-        <SymbolView name="waveform" size={18} tintColorClassName="accent-icon" type="monochrome" />
+        <SymbolView
+          name="speaker.wave.2"
+          size={18}
+          tintColorClassName="accent-primary-text"
+          type="monochrome"
+        />
       )}
     </View>
   );
@@ -98,7 +138,7 @@ function LiveVoicePill({
             <AppText className="text-sm font-t3-medium text-foreground">{gt`On hold`}</AppText>
           </Pressable>
         ) : status === null ? (
-          <CallWaveform call={call} target={target} />
+          <CallActivity call={call} target={target} />
         ) : (
           <SymbolView name="phone" size={18} tintColorClassName="accent-icon" type="monochrome" />
         )}

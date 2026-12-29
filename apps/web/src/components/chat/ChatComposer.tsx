@@ -7,7 +7,7 @@ import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import type { ComposerAttachmentInsertion } from "@t3tools/client-runtime/composer-editor/attachment-insertion";
-import type { LiveVoiceTarget } from "@t3tools/client-runtime/live-voice";
+import { liveVoiceKey, type LiveVoiceTarget } from "@t3tools/client-runtime/live-voice";
 import { liveVoiceAccountAvailability } from "@t3tools/client-runtime/live-voice-accounts";
 import { isLiveVoiceDraft } from "@t3tools/client-runtime/live-voice-draft";
 import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
@@ -85,6 +85,7 @@ import {
   LiveVoiceStartButton,
   useLiveVoiceHandoffConfig,
 } from "./LiveVoiceControls";
+import { LiveVoiceCaptions } from "./LiveVoiceCaptions";
 import {
   liveVoiceCalls,
   liveVoiceErrorMessage,
@@ -5161,8 +5162,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? createPortal(
           <div
             data-live-voice-dock
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center py-1"
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex flex-col items-center gap-1.5 py-1"
           >
+            <LiveVoiceCaptions
+              key={liveVoiceKey(liveVoiceTarget.environmentId, liveVoiceTarget.threadId)}
+              target={liveVoiceTarget}
+            />
             <div className="pointer-events-auto flex items-center gap-1 rounded-full border bg-background p-1 shadow-lg">
               <LiveVoicePill
                 target={liveVoiceTarget}

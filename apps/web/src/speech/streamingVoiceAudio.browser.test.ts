@@ -68,7 +68,7 @@ it("streams the microphone and silences the speaker at a voice, in a real graph"
   });
   const audio = createStreamingVoiceAudio(
     microphone.stream,
-    { onMicrophone, onSpeech, onReplyPlayed },
+    { onMicrophone, onSpeech, onSounding: () => {}, onReplyPlayed },
     { output },
   );
   resources.defer(() => audio.close());

@@ -2,6 +2,7 @@ import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import {
   STREAMING_VOICE_PATH,
+  STREAMING_VOICE_REPLY_SAMPLE_RATE,
   StreamingVoiceEvent,
   StreamingVoiceMicChunk,
   type StreamingVoiceCommand,
@@ -22,6 +23,8 @@ export interface StreamingVoiceAudioEvents {
   readonly onMicrophone: (pcm: Uint8Array) => void;
   /** The user's voice, detected on this device. */
   readonly onSpeech: (event: "started" | "stopped") => void;
+  /** The reply that sounds, or null. None does while its next audio is late, nor on pause. */
+  readonly onSounding: (replyId: string | null) => void;
   /** All audio of a reply has been heard. Never called for a dropped reply. */
   readonly onReplyPlayed: (replyId: string) => void;
 }
@@ -111,6 +114,14 @@ export interface StreamingVoiceSnapshot {
   readonly replyMessageId: MessageId | null;
   /** Where the call was when the reply began. */
   readonly replyThreadId: ThreadId | null;
+  /** A reply sounds. One can also be queued and silent, while the rest of it is written. */
+  readonly isSounding: boolean;
+  /** The user talks over the reply, which is silent for it. */
+  readonly isTalkedOver: boolean;
+  /** The server just took a request and has said nothing since. */
+  readonly isAsked: boolean;
+  /** The latest requests, by the message that starts a run or joins one. Not all of them need one. */
+  readonly requestIds: ReadonlyArray<MessageId>;
   readonly turnError: string | null;
   readonly error:
     | { readonly source: "server"; readonly message: string }
@@ -130,9 +141,23 @@ interface PendingReply {
   text: string;
   messageId: MessageId | null;
   audioFinished: boolean;
+  /** How long the audio is that has arrived of it. */
+  receivedMs: number;
+  /** How many of its letters `heardReply` has given. */
+  heardLength: number;
 }
 
 const SOCKET_OPEN = 1;
+const REPLY_BYTES_PER_MS = (STREAMING_VOICE_REPLY_SAMPLE_RATE * 2) / 1_000;
+/** People read a word as it begins, not once it is over. */
+const READ_AHEAD_MS = 300;
+/** Silence within one reply that is more than a pause between sentences. */
+const REPLY_PAUSE_MS = 600;
+/** By then a request has a run, unless it was answered without one. */
+const ASKED_MS = 10_000;
+const MOST_REQUESTS = 16;
+/** Nobody speaks faster, so text that has no audio yet is not taken for heard. */
+const LETTERS_PER_MS = 0.025;
 const UNCONFIRMED_MS = 1_500;
 const WORDS_LATE_MS = 3_000;
 const MAX_SPEECH_PAUSE_MS = 15_000;
@@ -145,6 +170,18 @@ const isMicrophoneChunk = Schema.is(StreamingVoiceMicChunk);
 
 // oxlint-disable-next-line effecttsgo/global-timers -- Socket and audio callbacks run outside an Effect runtime.
 const after = (delay: number, run: () => void) => setTimeout(run, delay);
+
+let words: Intl.Segmenter | undefined;
+
+/** Where the word at `index` ends, with what follows it up to a space. Not every script has any. */
+const wordEndFrom = (text: string, index: number): number => {
+  if (index >= text.length) return text.length;
+  // oxlint-disable-next-line t3code/no-hermes-unsupported-apis -- only the web has streaming calls
+  words ??= new Intl.Segmenter(undefined, { granularity: "word" });
+  const word = words.segment(text).containing(index)!;
+  const end = word.index + word.segment.length;
+  return end + /^[^\s\p{L}\p{N}]*/u.exec(text.slice(end))![0].length;
+};
 
 export function createStreamingVoiceSession(options: StreamingVoiceSessionOptions) {
   let snapshot: StreamingVoiceSnapshot = {
@@ -160,6 +197,10 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     replyText: "",
     replyMessageId: null,
     replyThreadId: null,
+    isSounding: false,
+    isTalkedOver: false,
+    isAsked: false,
+    requestIds: [],
     turnError: null,
     error: null,
     closeReason: null,
@@ -169,11 +210,15 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let audio: StreamingVoiceAudio | undefined;
   let startSent = false;
   let paused = false;
+  let soundingReplyId: string | null = null;
+  let pausedReplyId: string | null = null;
   let talking = false;
   let lastSpeechStopAt = Number.NEGATIVE_INFINITY;
   let canPauseForSpeech = false;
   let speechPause: SpeechPause | undefined;
   let interrupt: { readonly replyId: string; readonly timer: Timer } | undefined;
+  let replyPause: Timer | undefined;
+  let askedTimer: Timer | undefined;
   let connectTimer: Timer | undefined;
   let stopTimer: Timer | undefined;
   let incomingReplyId: string | null = null;
@@ -204,11 +249,31 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       update({ replyId, replyText, replyMessageId, replyThreadId, turnError });
   };
 
+  const setSounding = (replyId: string | null) => {
+    clearTimeout(replyPause);
+    replyPause = undefined;
+    soundingReplyId = replyId;
+    const isSounding = replyId !== null;
+    if (isSounding) clearTimeout(askedTimer);
+    const isAsked = snapshot.isAsked && !isSounding;
+    if (isSounding !== snapshot.isSounding || isAsked !== snapshot.isAsked)
+      update({ isSounding, isAsked });
+  };
+
   const syncPlayback = () => {
-    const shouldPause = snapshot.held || speechPause !== undefined || interrupt !== undefined;
-    if (audio === undefined || shouldPause === paused) return;
-    paused = shouldPause;
-    audio.setPaused(paused);
+    const isTalkedOver = speechPause !== undefined || interrupt !== undefined;
+    const shouldPause = snapshot.held || isTalkedOver;
+    if (audio !== undefined && shouldPause !== paused) {
+      paused = shouldPause;
+      audio.setPaused(paused);
+      if (paused) pausedReplyId = replyPause === undefined ? soundingReplyId : null;
+      else if (pausedReplyId !== null && replies.has(pausedReplyId)) {
+        // It goes on in a moment, which is no pause to tell of.
+        setSounding(pausedReplyId);
+        replyPause = after(REPLY_PAUSE_MS, () => setSounding(null));
+      }
+    }
+    if (isTalkedOver !== snapshot.isTalkedOver) update({ isTalkedOver });
   };
 
   const clearSpeechPause = () => {
@@ -255,6 +320,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     closeReason: CloseReason | null = null,
   ) => {
     const stopped = snapshot.status === "stopping";
+    clearTimeout(replyPause);
+    clearTimeout(askedTimer);
     snapshot = {
       ...snapshot,
       status: stopped ? "ended" : status,
@@ -264,6 +331,9 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       replyText: "",
       replyMessageId: null,
       replyThreadId: null,
+      isSounding: false,
+      isTalkedOver: false,
+      isAsked: false,
       error: stopped ? null : error,
       closeReason,
     };
@@ -317,6 +387,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       if (incomingReplyId === replyId) incomingReplyId = null;
     }
     audio?.drop(replyIds);
+    if (soundingReplyId !== null && replyIds.includes(soundingReplyId)) setSounding(null);
   };
 
   const interruptReply = () => {
@@ -355,11 +426,21 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       else if (final && !talking) resumeUnconfirmed();
     }
     if (snapshot.status !== "active") return;
+    const requestId = final ? event.messageId : undefined;
+    if (requestId !== undefined) {
+      clearTimeout(askedTimer);
+      askedTimer = after(ASKED_MS, () => update({ isAsked: false }));
+    }
     update({
       partialTranscript: final ? "" : event.text,
       finalTranscript: final ? event.text : snapshot.finalTranscript,
       finals: snapshot.finals + (final ? 1 : 0),
       finalMessageId: final ? (event.messageId ?? null) : snapshot.finalMessageId,
+      isAsked: snapshot.isAsked || requestId !== undefined,
+      requestIds:
+        requestId === undefined
+          ? snapshot.requestIds
+          : [...snapshot.requestIds.slice(1 - MOST_REQUESTS), requestId],
       turnError: event.text.trim() === "" ? snapshot.turnError : null,
     });
   };
@@ -385,6 +466,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
         data.byteLength > 0 &&
         data.byteLength % 2 === 0
       ) {
+        replies.get(incomingReplyId)!.receivedMs += data.byteLength / REPLY_BYTES_PER_MS;
         pauseForSpeech(true);
         audio?.play(incomingReplyId, new Uint8Array(data));
       }
@@ -415,6 +497,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
           partialTranscript: "",
           finalTranscript: "",
           finalMessageId: null,
+          isAsked: false,
+          requestIds: [],
         });
         break;
       case "transcript-partial":
@@ -430,6 +514,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
           text: "",
           messageId: null,
           audioFinished: false,
+          receivedMs: 0,
+          heardLength: 0,
         });
         showFirstReply(null);
         break;
@@ -452,7 +538,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
         interruptAcknowledged(event.replyId);
         break;
       case "error":
-        update({ turnError: event.message, partialTranscript: "" });
+        update({ turnError: event.message, partialTranscript: "", isAsked: false });
         break;
     }
   }
@@ -487,9 +573,15 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       }
       pauseForSpeech();
     },
+    onSounding: (replyId) => {
+      if (replyId !== null || soundingReplyId === null) setSounding(replyId);
+      else replyPause ??= after(REPLY_PAUSE_MS, () => setSounding(null));
+    },
     onReplyPlayed: (replyId) => {
       if (snapshot.status !== "active" || replies.get(replyId)?.audioFinished !== true) return;
       replies.delete(replyId);
+      // The next reply is silent until it sounds itself.
+      if (soundingReplyId === replyId) setSounding(null);
       if (send({ type: "playback-finished", replyId })) showFirstReply();
     },
   };
@@ -511,6 +603,20 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     snapshot.status === "active" &&
     threadId === snapshot.threadId &&
     send({ type: "configure", threadId, runConfig });
+
+  /** The reply up to about the word being heard. Its text arrives well before its voice. */
+  const heardReply = (): string => {
+    const position = audio?.position();
+    const reply = position == null ? undefined : replies.get(position.replyId);
+    if (position == null || reply === undefined || reply.receivedMs === 0) return "";
+    const { text } = reply;
+    const heardMs = position.playedMs + READ_AHEAD_MS;
+    const letters = Math.ceil(
+      Math.min(text.length * Math.min(1, heardMs / reply.receivedMs), heardMs * LETTERS_PER_MS),
+    );
+    reply.heardLength = Math.max(reply.heardLength, wordEndFrom(text, letters));
+    return text.slice(0, reply.heardLength).trim();
+  };
 
   const isConnecting = () => snapshot.status === "connecting";
 
@@ -582,6 +688,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     hold: () => setHeld(true),
     resume: () => setHeld(false),
     configure,
+    heardReply,
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener);

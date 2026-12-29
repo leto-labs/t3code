@@ -14,6 +14,7 @@ import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 import { useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Sheet } from "../../components/ui/Sheet";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -30,6 +31,7 @@ import {
   liveVoiceBlocksDictation,
   reportMobileLiveVoiceStagePaint,
   reportMobileLiveVoiceThreadShown,
+  useMobileLiveVoiceCaptions,
 } from "../live-voice/liveVoice";
 import { StageReview } from "../review/ReviewSheet";
 import { HtmlRenderWebView } from "./HtmlRenderWebView";
@@ -134,6 +136,31 @@ function StageNotice({ label }: { readonly label: string }) {
   return (
     <View className="flex-1 items-center justify-center px-4">
       <Text className="text-sm text-foreground-muted">{label}</Text>
+    </View>
+  );
+}
+
+/** The last two lines of what is being said, which the Stage would hide with the thread. */
+function StageCaptions({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const captions = useMobileLiveVoiceCaptions(threadRef);
+  const { bottom } = useSafeAreaInsets();
+  if (captions === null || (captions.user === "" && captions.reply === "")) return null;
+  return (
+    <View
+      pointerEvents="none"
+      className="absolute inset-x-3 rounded-xl border border-border bg-sheet px-3 py-1.5"
+      style={{ bottom: bottom + 12 }}
+    >
+      <View className="max-h-12 justify-end overflow-hidden">
+        {captions.user === "" ? null : (
+          <Text className="shrink-0 text-base leading-6 text-foreground-muted">
+            {captions.user}
+          </Text>
+        )}
+        {captions.reply === "" ? null : (
+          <Text className="shrink-0 text-base leading-6 text-foreground">{captions.reply}</Text>
+        )}
+      </View>
     </View>
   );
 }
@@ -321,6 +348,7 @@ export function ThreadStage({
             ) : (
               <StageReview key={item.id} threadRef={threadRef} item={item} />
             )}
+            <StageCaptions threadRef={threadRef} />
           </View>
         </Sheet>
       )}

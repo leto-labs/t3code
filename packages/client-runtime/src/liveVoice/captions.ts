@@ -1,0 +1,101 @@
+// oxlint-disable effecttsgo/global-timers -- Captions follow a call that runs outside an Effect runtime.
+import type { LiveVoiceActivity } from "./activity.ts";
+import type { LiveVoiceTarget } from "./registry.ts";
+
+/** What the user said last, then what the call says to that. Either can be empty. */
+export interface LiveVoiceCaptions {
+  readonly user: string;
+  readonly reply: string;
+}
+
+/** The latest words of a call, as its engine has them. */
+export interface LiveVoiceLatestWords {
+  /** What the user is still saying. */
+  readonly saying: string;
+  /** What the user last finished. */
+  readonly said: string;
+  /** The latest reply, up to about where its voice is. */
+  readonly reply: string;
+  /** The user talks over that reply, which nobody hears anymore. */
+  readonly isTalkedOver: boolean;
+}
+
+interface CaptionedCalls {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getActivity: (target: LiveVoiceTarget) => LiveVoiceActivity;
+  readonly getLatestWords: (target: LiveVoiceTarget) => LiveVoiceLatestWords;
+}
+
+const NO_CAPTIONS: LiveVoiceCaptions = { user: "", reply: "" };
+/** Time to finish reading, once nobody speaks. */
+const LINGER_MS = 4_000;
+/** A reply's words can all be here long before its voice, which tells nobody how far it is. */
+const VOICE_CHECK_MS = 300;
+
+/** The words of a call for a view that does not show the thread. Runs while someone subscribes. */
+export function createLiveVoiceCaptions(calls: CaptionedCalls, target: LiveVoiceTarget) {
+  const listeners = new Set<() => void>();
+  let shown = NO_CAPTIONS;
+  let said = "";
+  let wasSpeaking = false;
+  let linger: ReturnType<typeof setTimeout> | undefined;
+  let voiceChecks: ReturnType<typeof setInterval> | undefined;
+  let unsubscribe: (() => void) | undefined;
+
+  const show = (next: LiveVoiceCaptions) => {
+    if (next.user === shown.user && next.reply === shown.reply) return false;
+    shown = next;
+    for (const listener of listeners) listener();
+    return true;
+  };
+
+  const update = () => {
+    const isSpeaking = calls.getActivity(target) === "speaking";
+    const words = calls.getLatestWords(target);
+    const user = words.saying || (words.said === said ? "" : words.said);
+    said = words.said;
+    let next = words.isTalkedOver && shown.reply !== "" ? NO_CAPTIONS : shown;
+    if (isSpeaking && words.reply !== "")
+      // Words of the user that come late still belong above their answer.
+      next = { user: shown.user === "" ? "" : user || shown.user, reply: words.reply };
+    else if (!isSpeaking && user !== "") next = { user, reply: "" };
+    const changed = show(next);
+
+    if (isSpeaking) {
+      clearTimeout(linger);
+      voiceChecks ??= setInterval(update, VOICE_CHECK_MS);
+    } else {
+      clearInterval(voiceChecks);
+      voiceChecks = undefined;
+      if (changed || wasSpeaking) {
+        clearTimeout(linger);
+        linger = setTimeout(() => show(NO_CAPTIONS), LINGER_MS);
+      }
+    }
+    wasSpeaking = isSpeaking;
+  };
+
+  return {
+    getSnapshot: (): LiveVoiceCaptions => shown,
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      if (unsubscribe === undefined) {
+        // What was said before is in the thread already.
+        ({ said } = calls.getLatestWords(target));
+        unsubscribe = calls.subscribe(update);
+        update();
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size > 0) return;
+        unsubscribe?.();
+        unsubscribe = undefined;
+        clearTimeout(linger);
+        clearInterval(voiceChecks);
+        voiceChecks = undefined;
+        wasSpeaking = false;
+        shown = NO_CAPTIONS;
+      };
+    },
+  };
+}

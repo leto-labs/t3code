@@ -112,6 +112,7 @@ async function openCall({ sampleRate = 48_000, outputLatency = 0, delayMs = 0 } 
   const events = {
     onMicrophone: vi.fn<(pcm: Uint8Array) => void>(),
     onSpeech: vi.fn<(event: "started" | "stopped") => void>(),
+    onSounding: vi.fn<(replyId: string | null) => void>(),
     onReplyPlayed: vi.fn<(replyId: string) => void>(),
   };
   const onFailed = vi.fn<(error: unknown) => void>();
@@ -201,11 +202,14 @@ it("starts with 40 ms in hand, and goes on where it stopped when audio comes lat
   // The last millisecond, faded out by now, waits in the filter for what follows it.
   expect(lastSound(early) / 48).toBeCloseTo(58.7, 0);
   expect(call.audio.position()).toEqual({ replyId: "a", playedMs: 58 });
+  // The reply is still queued, but nobody hears it.
+  expect(call.onSounding.mock.calls).toEqual([["a"], [null]]);
   call.audio.play("a", ms(60, 500));
   call.audio.finish("a");
   const late = call.run(500);
   expect((lastSound(early) + lastSound(late)) / 48).toBeCloseTo(500, 0);
   expect(Math.max(steepest(early), steepest(late))).toBeLessThan(NO_CLICK);
+  expect(call.onSounding.mock.calls.slice(2)).toEqual([["a"], [null]]);
   expect(call.onReplyPlayed).toHaveBeenCalledExactlyOnceWith("a");
 });
 
@@ -229,6 +233,7 @@ it("plays replies in order and counts only what was heard", async () => {
   expect(call.audio.position()).toEqual({ replyId: "b", playedMs: 44 });
   call.run(200);
   expect(call.onReplyPlayed.mock.calls).toEqual([["a"], ["b"]]);
+  expect(call.onSounding.mock.calls).toEqual([["a"], ["b"], [null]]);
   expect(call.audio.position()).toBeNull();
 });
 
@@ -427,6 +432,17 @@ it.each([1, 2, 5])("still hears a clear voice over a reply after %i short words"
   // Without a gap that would let the noise level fall.
   call.run(250, vowel);
   expect(call.onSpeech).toHaveBeenCalledTimes(2 * words + 1);
+});
+
+it("counts no reply as sounding while the audio is suspended", async () => {
+  using call = await openCall();
+  call.audio.play("a", reply(500));
+  call.run(100);
+  expect(call.onSounding.mock.calls).toEqual([["a"]]);
+  call.context.become("suspended");
+  expect(call.onSounding).toHaveBeenLastCalledWith(null);
+  call.context.become("running");
+  expect(call.onSounding).toHaveBeenLastCalledWith("a");
 });
 
 it("ends open speech when the audio is suspended, and hears the next after it", async () => {

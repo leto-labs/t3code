@@ -1381,7 +1381,7 @@ it("shows a call's state above the composer and its controls in it", async () =>
   expect(call.setHeld).toHaveBeenLastCalledWith(call.target, true);
 
   for (const [view, status] of [
-    [{}, ""],
+    [{}, "Listening"],
     [{ state: "starting" }, "Connecting"],
     [{ reconnecting: true }, "Connecting"],
   ] as const) {

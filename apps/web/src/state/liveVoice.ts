@@ -7,10 +7,13 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   createLiveVoiceRegistry,
   liveVoiceKey,
+  messagesAtWork,
+  type LiveVoiceActivity,
   type LiveVoiceCallView,
   type LiveVoicePhrase,
   type LiveVoicePlatform,
   type LiveVoiceStartRequest,
+  type LiveVoiceTarget,
   type StreamingVoicePlatform,
 } from "@t3tools/client-runtime/live-voice";
 import { chosenLiveVoiceEngine } from "@t3tools/client-runtime/live-voice-accounts";
@@ -48,6 +51,7 @@ import {
 } from "../speech/streamingVoiceAudio";
 import { buildThreadRouteParams } from "../threadRoutes";
 import type { ChatMessage } from "../types";
+import { useThreadStructureValue } from "./entities";
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
 import { readPreparedConnection } from "./session";
@@ -274,6 +278,14 @@ export function useLiveVoiceCall(
   );
 }
 
+/** Apart from the call's view, so that only what shows it renders with each turn. */
+export function useLiveVoiceActivity(target: LiveVoiceTarget): LiveVoiceActivity {
+  const atWork = useThreadStructureValue(target, messagesAtWork);
+  return useSyncExternalStore(liveVoiceCalls.subscribe, () =>
+    liveVoiceCalls.getActivity(target, atWork),
+  );
+}
+
 // A held call keeps its microphone, ready to resume.
 export function useLiveVoiceBlocksRecording(): boolean {
   return useSyncExternalStore(
@@ -311,13 +323,16 @@ function timelineMessages(
     createdAt: at,
     updatedAt: at,
   });
-  const messages = phrases.map((phrase, index) =>
-    message(
-      phrase.messageId ?? `voice-live:${threadId}:${callId}:${phrase.role}:${index}`,
-      phrase.role,
-      phrase.text,
-      phrase.messageId === undefined || phrase.streamed === true,
-    ),
+  const messages = phrases.flatMap((phrase, index) =>
+    // Codex can begin a phrase with only a space.
+    phrase.text === ""
+      ? []
+      : message(
+          phrase.messageId ?? `voice-live:${threadId}:${callId}:${phrase.role}:${index}`,
+          phrase.role,
+          phrase.text,
+          phrase.messageId === undefined || phrase.streamed === true,
+        ),
   );
   return messages.length === 0 ? EMPTY_MESSAGES : messages;
 }

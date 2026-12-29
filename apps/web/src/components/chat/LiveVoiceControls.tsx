@@ -1,11 +1,19 @@
 import type { LiveVoiceCallView, LiveVoiceTarget } from "@t3tools/client-runtime/live-voice";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
-import { PlayIcon, PauseIcon, PhoneIcon, PhoneOffIcon } from "lucide-react";
+import {
+  EllipsisIcon,
+  MicIcon,
+  PauseIcon,
+  PhoneIcon,
+  PhoneOffIcon,
+  PlayIcon,
+  Volume2Icon,
+} from "lucide-react";
 import { useGT } from "gt-react";
 import { memo, useEffect, type ReactNode } from "react";
 
-import { liveVoiceCalls, startLiveVoiceCall } from "../../state/liveVoice";
+import { liveVoiceCalls, startLiveVoiceCall, useLiveVoiceActivity } from "../../state/liveVoice";
 import { cn } from "~/lib/utils";
 import { Button, type ButtonSize, type ButtonVariant } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -113,8 +121,48 @@ function CallLevel({ target }: { readonly target: LiveVoiceTarget }) {
       subscribe={(listener) => liveVoiceCalls.subscribeLevel(target, listener)}
       history={liveVoiceCalls.getLevels(target)}
       fadeEdges="symmetric"
-      className={cn(VOICE_LEVEL_PILL_METER, "-ms-2 w-32")}
+      className={cn(VOICE_LEVEL_PILL_METER, "min-w-0 flex-1")}
     />
+  );
+}
+
+/** One width for all three, so the capsule keeps its size through a turn. */
+function CallActivity({ target }: { readonly target: LiveVoiceTarget }) {
+  const gt = useGT();
+  const activity = useLiveVoiceActivity(target);
+  const Icon =
+    activity === "speaking" ? Volume2Icon : activity === "thinking" ? EllipsisIcon : MicIcon;
+  return (
+    <span
+      key={activity}
+      data-live-voice-activity={activity}
+      className="flex w-32 items-center justify-center gap-2 transition-opacity duration-150 starting:opacity-0 motion-reduce:transition-none"
+    >
+      <Icon
+        aria-hidden
+        className={cn(
+          "size-4 shrink-0",
+          activity === "speaking" ? "text-primary" : "text-muted-foreground",
+        )}
+      />
+      {activity === "listening" ? (
+        <>
+          <span className="sr-only">{gt({ context: "voice call status" })`Listening`}</span>
+          <CallLevel target={target} />
+        </>
+      ) : (
+        <span
+          className={cn(
+            "truncate text-sm",
+            activity === "speaking" ? "font-medium" : "text-muted-foreground",
+          )}
+        >
+          {activity === "speaking"
+            ? gt({ context: "voice call status" })`Speaking`
+            : gt({ context: "voice call status" })`Thinking`}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -186,7 +234,7 @@ export function LiveVoicePill(props: {
           </span>
         </>
       ) : (
-        <CallLevel target={target} />
+        <CallActivity target={target} />
       )}
     </VoiceLevelPill>
   );

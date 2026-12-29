@@ -8,10 +8,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import { chosenLiveVoiceEngine } from "./accounts.ts";
+import { createLiveVoiceCaptions } from "./captions.ts";
 import {
   createLiveVoiceRegistry,
   EMPTY_LIVE_VOICE_SERVER_STATE,
   liveVoiceKey,
+  messagesAtWork,
   reduceLiveVoiceEvent,
   type LiveVoicePeerEvents,
   type LiveVoiceRow,
@@ -61,6 +63,7 @@ function fakeSocket() {
       emit("close");
     },
     event: (event: StreamingVoiceEvent) => emit("message", JSON.stringify(event)),
+    binary: (bytes: number) => emit("message", new ArrayBuffer(bytes)),
     sent() {
       return this.send.mock.calls.map(([frame]) =>
         typeof frame === "string" ? JSON.parse(frame) : frame,
@@ -274,6 +277,181 @@ describe("the engine of a call", () => {
       }
     },
   );
+});
+
+describe("what a streaming call is doing", () => {
+  async function talking() {
+    const call = setup();
+    const { registry } = call;
+    const { socket, devices } = await call.connect();
+    const [{ events }] = devices.audios as [(typeof devices.audios)[number]];
+    return {
+      call,
+      registry,
+      socket,
+      events,
+      activity: (...atWork: string[]) =>
+        registry.getActivity(
+          request,
+          atWork.map((id) => MessageId.make(id)),
+        ),
+      ask: (text: string, row: string) => {
+        socket.event({ type: "transcript-partial", text });
+        socket.event({ type: "transcript-final", text, messageId: MessageId.make(row) });
+      },
+      reply: (replyId: string, text = "All of them pass.", ms = 1_000) => {
+        socket.event({ type: "reply-started", replyId });
+        socket.event({ type: "reply-text", replyId, delta: text });
+        socket.binary(ms * 48);
+      },
+      [Symbol.dispose]: () => call[Symbol.dispose](),
+    };
+  }
+
+  it("follows a turn with an interruption", async () => {
+    using talk = await talking();
+    const { ask, events, registry, reply, socket } = talk;
+    const captions = createLiveVoiceCaptions(registry, request);
+    using _captions = { [Symbol.dispose]: captions.subscribe(() => undefined) };
+    const seen: string[] = [];
+    const follow = () => {
+      const activity = registry.getActivity(request);
+      if (seen.at(-1) !== activity) seen.push(activity);
+    };
+    registry.subscribe(follow);
+    follow();
+    // Nobody can say whether an "okay" gets an answer.
+    socket.event({ type: "transcript-final", text: "Okay." });
+    expect(seen).toEqual(["listening"]);
+    ask("Run the tests", "request-1");
+    reply("reply-1");
+    events.onSounding("reply-1");
+    expect(seen).toEqual(["listening", "thinking", "speaking"]);
+    expect(captions.getSnapshot().reply).not.toBe("");
+
+    events.onSpeech("started");
+    expect(seen).toEqual(["listening", "thinking", "speaking", "listening"]);
+    expect(captions.getSnapshot()).toEqual({ user: "", reply: "" });
+    ask("And the linter", "request-2");
+    expect(seen.at(-1)).toBe("listening");
+    socket.event({ type: "reply-interrupted", replyId: "reply-1" });
+    events.onSpeech("stopped");
+    reply("reply-2");
+    events.onSounding("reply-2");
+    socket.event({ type: "reply-audio-finished", replyId: "reply-2" });
+    events.onReplyPlayed("reply-2");
+    expect(seen.slice(4)).toEqual(["thinking", "speaking", "listening"]);
+    // A turn that failed is not worked on anymore.
+    ask("Try again", "request-3");
+    socket.event({ type: "error", message: "The turn failed." });
+    expect(seen.slice(7)).toEqual(["thinking", "listening"]);
+  });
+
+  it("does not speak through a silence in the middle of a reply", async () => {
+    using talk = await talking();
+    talk.ask("Run the tests", "request-1");
+    talk.reply("reply-1");
+    talk.events.onSounding("reply-1");
+    // A pause between two sentences is none.
+    talk.events.onSounding(null);
+    await vi.advanceTimersByTimeAsync(300);
+    talk.events.onSounding("reply-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(talk.activity()).toBe("speaking");
+    talk.events.onSounding(null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(talk.activity()).toBe("listening");
+    talk.events.onSounding("reply-1");
+    expect(talk.activity()).toBe("speaking");
+  });
+
+  it("does not take a reply for heard that follows another one and is still silent", async () => {
+    using talk = await talking();
+    const { activity, events, reply, socket } = talk;
+    talk.ask("Run the tests", "request-1");
+    reply("reply-1", "Let me look.");
+    events.onSounding("reply-1");
+    socket.event({ type: "reply-audio-finished", replyId: "reply-1" });
+    events.onSounding(null);
+    events.onReplyPlayed("reply-1");
+    expect(activity("request-1")).toBe("thinking");
+    reply("reply-2");
+    expect(activity("request-1")).toBe("thinking");
+    events.onSounding("reply-2");
+    expect(activity("request-1")).toBe("speaking");
+  });
+
+  it("thinks while the thread works on its request, and not on other work", async () => {
+    using talk = await talking();
+    const { activity, ask, events, reply, socket } = talk;
+    ask("Run the tests", "request-1");
+    reply("reply-1", "Let me look.");
+    events.onSounding("reply-1");
+    socket.event({ type: "reply-audio-finished", replyId: "reply-1" });
+    events.onReplyPlayed("reply-1");
+    events.onSounding(null);
+    expect(activity("typed", "request-1")).toBe("thinking");
+    expect(activity("typed")).toBe("listening");
+    socket.event({ type: "transcript-partial", text: "By the way" });
+    expect(activity("request-1")).toBe("listening");
+    socket.event({ type: "transcript-final", text: "Okay." });
+    expect(activity("request-1")).toBe("thinking");
+    // The server can answer one itself, and then no run ever has it.
+    ask("Zoom in", "request-2");
+    expect(activity()).toBe("thinking");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(activity()).toBe("listening");
+  });
+
+  it("knows what a run answers now, unless it waits for the user", () => {
+    const steer = (messageId: string, ordinal: number, status = "completed") => ({
+      type: "user_message",
+      runId: "run",
+      inputIntent: "steer",
+      messageId,
+      ordinal,
+      status,
+    });
+    const thread = (
+      status: string,
+      { requestStatus = "resolved", steers = [] as ReturnType<typeof steer>[] } = {},
+    ) =>
+      ({
+        runs: [
+          { id: "old", status: "completed", userMessageId: "done" },
+          { id: "run", status, userMessageId: "started" },
+        ],
+        runtimeRequests: [{ status: requestStatus, kind: "command" }],
+        turnItems: [
+          { ...steer("done", 1), runId: "old" },
+          { ...steer("started", 2), inputIntent: "turn_start" },
+          ...steers,
+        ],
+      }) as unknown as Parameters<typeof messagesAtWork>[0];
+    const steered = (...steers: ReturnType<typeof steer>[]) =>
+      messagesAtWork(thread("running", { steers }));
+    expect(steered()).toEqual(["started"]);
+    // The agent has not read it yet, and goes on with what it had.
+    expect(steered(steer("typed", 3, "pending"))).toEqual(["started"]);
+    expect(steered(steer("typed", 3))).toEqual(["typed"]);
+    expect(steered(steer("spoken", 5), steer("typed", 3))).toEqual(["spoken"]);
+    expect(steered(steer("typed", 3), steer("refused", 4, "cancelled"))).toEqual(["typed"]);
+    for (const status of ["completed", "failed", "interrupted", "cancelled", "waiting"])
+      expect(messagesAtWork(thread(status))).toEqual([]);
+    expect(messagesAtWork(thread("running", { requestStatus: "pending" }))).toEqual([]);
+  });
+
+  it.each([
+    ["キーを確認してから、保存された領収書を返します。見つからない場合はカードに請求します。", 10],
+    ["The charge function looks up the key first, and returns the saved receipt.", 12],
+  ])("gives only the words of a reply that are being heard: %s", async (text, most) => {
+    using talk = await talking();
+    talk.reply("reply-1", text, 8_000);
+    const { reply } = talk.registry.getLatestWords(request);
+    expect(reply).not.toBe("");
+    expect(text.startsWith(reply)).toBe(true);
+    expect(reply.length).toBeLessThanOrEqual(most);
+  });
 });
 
 describe("starting a streaming call", () => {

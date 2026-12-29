@@ -1,9 +1,11 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import { msg } from "gt-i18n";
 
 import { translatableError } from "../errors/translatable.ts";
+import { type LiveVoiceActivity, liveVoiceActivity } from "./activity.ts";
 import type { LiveVoiceMedia, VoiceCall } from "./call.ts";
+import type { LiveVoiceLatestWords } from "./captions.ts";
 import type { LiveVoiceWords } from "./registry.ts";
 import { StreamingVoicePhrases } from "./streamingPhrases.ts";
 import {
@@ -12,6 +14,17 @@ import {
   type StreamingVoiceAudioEvents,
   type StreamingVoiceSnapshot,
 } from "./streamingSession.ts";
+
+const activityOf = (
+  call: StreamingVoiceSnapshot,
+  atWork: ReadonlyArray<MessageId> = [],
+): LiveVoiceActivity =>
+  liveVoiceActivity({
+    isHeard: call.replyId !== null && call.isSounding && !call.isTalkedOver,
+    isUserTalking: call.isTalkedOver || call.partialTranscript.trim() !== "",
+    // The thread can also work on something else, which nobody on the call waits for.
+    isAsked: call.isAsked || atWork.some((messageId) => call.requestIds.includes(messageId)),
+  });
 
 type SessionOptions = Parameters<typeof createStreamingVoiceSession>[0];
 
@@ -90,6 +103,21 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   /** Stays the same object until something is said. */
   get words(): LiveVoiceWords | undefined {
     return this.said;
+  }
+
+  activity(atWork: ReadonlyArray<MessageId>): LiveVoiceActivity {
+    const now = this.session?.getSnapshot();
+    return now === undefined ? "listening" : activityOf(now, atWork);
+  }
+
+  get latestWords(): LiveVoiceLatestWords {
+    const now = this.session?.getSnapshot();
+    return {
+      saying: now?.partialTranscript.trim() ?? "",
+      said: now?.finalTranscript.trim() ?? "",
+      reply: this.session?.heardReply() ?? "",
+      isTalkedOver: now?.isTalkedOver === true,
+    };
   }
 
   start(): Promise<string> {
@@ -178,12 +206,18 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   ): void {
     if (now.turnError !== null && now.turnError !== before.turnError)
       this.dependencies.onTurnError(now.turnError);
-    if (!this.phrases.follow(before, now) && now.threadId === before.threadId) return;
-    this.said = {
-      callId,
-      phrases: this.phrases.current,
-      unsaved: (rows) => this.phrases.unsaved(rows),
-    };
+    if (this.phrases.follow(before, now) || now.threadId !== before.threadId)
+      this.said = {
+        callId,
+        phrases: this.phrases.current,
+        unsaved: (rows) => this.phrases.unsaved(rows),
+      };
+    else if (
+      activityOf(now) === activityOf(before) &&
+      now.isTalkedOver === before.isTalkedOver &&
+      now.requestIds === before.requestIds
+    )
+      return;
     this.dependencies.onChange();
   }
 

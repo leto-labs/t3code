@@ -2,12 +2,17 @@ import { smoothReadAloudLevel } from "@t3tools/shared/read-aloud";
 import {
   createLiveVoiceRegistry,
   liveVoiceKey,
+  type LiveVoiceActivity,
   type LiveVoiceCallView,
   type LiveVoicePeerEvents,
   type LiveVoicePlatform,
   type LiveVoiceStartRequest,
   type LiveVoiceTarget,
 } from "@t3tools/client-runtime/live-voice";
+import {
+  createLiveVoiceCaptions,
+  type LiveVoiceCaptions,
+} from "@t3tools/client-runtime/live-voice-captions";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import { createLiveVoiceEnvironmentAtoms } from "@t3tools/client-runtime/state/live-voice";
 import {
@@ -20,7 +25,7 @@ import * as Updates from "expo-updates";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getMessages, msg } from "gt-react-native";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { AppState, PermissionsAndroid, Platform } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -437,6 +442,8 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
     subscribeLevel: (on: LiveVoiceTarget, listener: () => void) =>
       registry.subscribeLevel(on, listener),
     subscribe: registry.subscribe,
+    getActivity: () => registry.getActivity(target),
+    captionsFor: (on: LiveVoiceTarget) => createLiveVoiceCaptions(registry, on),
     reportStagePaint: registry.reportStagePaint,
     reportThreadShown: registry.reportThreadShown,
     configure: registry.configure,
@@ -499,6 +506,42 @@ function subscribe(listener: () => void) {
 
 export function useMobileLiveVoice() {
   return useSyncExternalStore(subscribe, () => snapshot);
+}
+
+/** Apart from the call's view, so that only what shows it renders with each turn. */
+export function useMobileLiveVoiceActivity(call: Call): LiveVoiceActivity {
+  return useSyncExternalStore(call.subscribe, call.getActivity);
+}
+
+const NO_CALLS: ReadonlySet<string> = new Set();
+
+/** The thread of the call on this phone, for the thread lists. */
+export function useCalledThreadKeys(): ReadonlySet<string> {
+  const target = useSyncExternalStore(subscribe, () => snapshot?.target);
+  return useMemo(
+    () =>
+      target === undefined
+        ? NO_CALLS
+        : new Set([liveVoiceKey(target.environmentId, target.threadId)]),
+    [target],
+  );
+}
+
+const noCaptions = { subscribe: () => () => {}, getSnapshot: () => null };
+
+/** What is being said on this thread's call, for a view that covers the thread. */
+export function useMobileLiveVoiceCaptions(target: LiveVoiceTarget): LiveVoiceCaptions | null {
+  const { environmentId, threadId } = target;
+  const call = useSyncExternalStore(subscribe, () =>
+    snapshot?.target.environmentId === environmentId && snapshot.target.threadId === threadId
+      ? snapshot.call
+      : null,
+  );
+  const captions = useMemo(
+    () => call?.captionsFor({ environmentId, threadId }) ?? noCaptions,
+    [call, environmentId, threadId],
+  );
+  return useSyncExternalStore(captions.subscribe, captions.getSnapshot);
 }
 
 export function reportMobileLiveVoiceStagePaint(target: LiveVoiceTarget, revision: number): void {

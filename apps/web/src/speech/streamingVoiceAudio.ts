@@ -94,6 +94,7 @@ export function createStreamingVoiceAudio(
   let renderedFrame = 0;
   let sentLatency = 0;
   let speaking = false;
+  let soundingReplyId: string | null = null;
   /** Counts the times the detector had to begin anew. Reports from before are void. */
   let epoch = 0;
 
@@ -121,6 +122,25 @@ export function createStreamingVoiceAudio(
     events.onSpeech(event);
   };
 
+  const soundingAt = (heard: number) =>
+    replies
+      .values()
+      .next()
+      .value?.soundings.findLast(({ from }) => from <= heard);
+
+  const tellSounding = () => {
+    if (closed) return;
+    const heard = heardUntil();
+    const current = soundingAt(heard);
+    const isSounding =
+      // A suspended context plays nothing, and its worklet cannot say so.
+      context.state === "running" && current !== undefined && (current.until ?? Infinity) > heard;
+    const replyId = isSounding ? replies.keys().next().value! : null;
+    if (replyId === soundingReplyId) return;
+    soundingReplyId = replyId;
+    events.onSounding(replyId);
+  };
+
   /**
    * Completes the replies heard by now. Microphone chunks run it for what is still on its way to
    * the speaker, which needs no timer and goes on in the background.
@@ -133,10 +153,13 @@ export function createStreamingVoiceAudio(
     }
     while (!closed) {
       const [first] = replies;
-      if (first?.[1].endedAt === undefined || first[1].endedAt > heardUntil()) return;
+      if (first?.[1].endedAt === undefined || first[1].endedAt > heardUntil()) break;
       replies.delete(first[0]);
+      // Before it is over, so that a reply right after it leaves no gap.
+      tellSounding();
       events.onReplyPlayed(first[0]);
     }
+    tellSounding();
   };
 
   const onReport = ({ data }: MessageEvent<StreamingVoiceAudioReport>) => {
@@ -170,7 +193,8 @@ export function createStreamingVoiceAudio(
   // A phone call or a change of device can also suspend it later.
   const onState = () => {
     stopWaitingForGesture();
-    if (closed || context.state === "running") return;
+    if (closed) return;
+    if (context.state === "running") return tellSounding();
     if (context.state === "closed") return fail(new Error("Voice audio closed unexpectedly."));
     // No more audio comes to end what the user was saying.
     epoch += 1;
@@ -249,11 +273,11 @@ export function createStreamingVoiceAudio(
       settle();
       const [current] = replies;
       if (current === undefined) return null;
-      const [replyId, { soundings }] = current;
+      const [replyId] = current;
       const heard = heardUntil();
-      const sounding = soundings.findLast(({ from }) => from <= heard);
-      if (sounding === undefined) return { replyId, playedMs: 0 };
-      const { from, rendered, until = Math.max(from, renderedFrame) } = sounding;
+      const latest = soundingAt(heard);
+      if (latest === undefined) return { replyId, playedMs: 0 };
+      const { from, rendered, until = Math.max(from, renderedFrame) } = latest;
       const samples = Math.round(rendered + Math.min(heard, until) - from);
       return { replyId, playedMs: Math.floor((samples * 1_000) / context.sampleRate) };
     },
@@ -264,6 +288,7 @@ export function createStreamingVoiceAudio(
         halves.delete(replyId);
       }
       post({ type: "drop", replyIds: [...replyIds] });
+      tellSounding();
     },
     close,
   };
