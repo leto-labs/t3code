@@ -887,23 +887,29 @@ it.effect("speaks a reply before its first paragraph is stored", () =>
     yield* turn.write("child", "I am a subagent. ", {
       item: { threadId: ThreadId.make("thread-child"), runId: null },
     });
-    yield* turn.write("note", "Looking at the log. ", { item: { phase: "commentary" } });
+    const note = { item: { phase: "commentary" }, done: true } as const;
+    yield* turn.write("first note", "Let me look at the log.", note);
+    yield* turn.write("next note", "Now the diff.", note);
     yield* turn.write("answer", "**Two** files changed. The fir");
     expect(yield* client.until("audio Two files changed.")).toEqual([
       "transcript-final What changed?",
       "reply-started 1",
-      "reply-text 1 Two files changed.",
+      "reply-text 1 Let me look at the log.",
+      "audio Let me look at the log.",
+      "reply-audio-finished 1",
+      "reply-started 2",
+      "reply-text 2 Two files changed.",
       "audio Two files changed.",
     ]);
     const { messages } = yield* orchestrator.getThreadProjection(threadId);
-    expect(messages.filter(({ role }) => role === "assistant")).toEqual([]);
+    expect(messages.some(({ text }) => text.includes("files changed"))).toBe(false);
 
     yield* turn.write("answer", "**Two** files changed. The first is `a.ts`.", { done: true });
     yield* turn.end("completed");
-    expect(yield* client.until("reply-audio-finished 1")).toEqual([
-      "reply-text 1 The first is a.ts.",
+    expect(yield* client.until("reply-audio-finished 2")).toEqual([
+      "reply-text 2 The first is a.ts.",
       "audio The first is a.ts.",
-      "reply-audio-finished 1",
+      "reply-audio-finished 2",
     ]);
     yield* awaitRunEnd(turn);
     const saved = (yield* orchestrator.getThreadProjection(threadId)).messages;
@@ -912,6 +918,7 @@ it.effect("speaks a reply before its first paragraph is stored", () =>
     expect(answer).toBeDefined();
     expect(client.rows).toEqual([
       ["What changed?", rowOf("What changed?")],
+      ["Let me look at the log.", rowOf("Let me look at the log.")],
       ["Two files changed.", answer],
       ["The first is a.ts.", answer],
     ]);

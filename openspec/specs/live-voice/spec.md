@@ -509,6 +509,17 @@ indicator while the call is held or being ended. Speech MUST be saved in the thr
 - **WHEN** the thread a call has left is settled or archived
 - **THEN** the call goes on
 
+### Requirement: a Streaming call tells what the agent is about to do
+
+The prompt of a spoken request MUST ask the agent to say in one short sentence what it is about to do before it
+uses tools. A Streaming call MUST speak a run's first message, also if the provider marks it as a progress
+note, and MUST NOT speak later progress notes.
+
+#### Scenario: a provider marks its first sentence as progress
+
+- **WHEN** the agent writes "Let me look at the log." and "Now the diff." as progress notes, and then its answer
+- **THEN** the call speaks the first note and the answer
+
 ### Requirement: what a move of a Streaming call takes along
 
 When a Streaming call moves, everything it says for the thread it leaves MUST stop, also a presentation. What

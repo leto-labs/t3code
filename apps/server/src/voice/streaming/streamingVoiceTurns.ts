@@ -338,8 +338,9 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   ) {
     let message = track.messages.get(item.messageId);
     if (message === undefined) {
-      // Progress notes, which a call does not read out either.
-      const isNote = item.delivery === "async" || item.phase === "commentary";
+      // The agent begins by saying what it is about to do. Later notes are for those who read along.
+      const isNote =
+        item.delivery === "async" || (item.phase === "commentary" && track.messages.size > 0);
       message = newMessage(item, isNote ? undefined : answers, {
         done: answers?.heard.has(item.messageId) === true,
         waiting: track.typed.size > 0,
