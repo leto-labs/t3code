@@ -84,7 +84,7 @@ import * as StageService from "../../stage/StageService.ts";
 import * as LiveVoiceDecisions from "../LiveVoiceDecisions.ts";
 import {
   answerDecisions,
-  readDecisionsBody,
+  readSaid,
   type SpokenMeaning,
 } from "../../../testkit/DecisionsFixture.ts";
 import { withBothThreads } from "../liveVoiceMove.ts";
@@ -297,12 +297,11 @@ const makeHarnessWith = Effect.fnUntraced(function* (
     HttpClient.HttpClient,
     HttpClient.make((request) =>
       Effect.gen(function* () {
-        const said = readDecisionsBody(request).input.split("The user said: ")[1]!;
         const response = yield* Deferred.make<Response | SpokenMeaning>();
         if (isAsked) yield* Queue.offer(deciding, response);
         const answer = isAsked
           ? yield* Deferred.await(response)
-          : (MEANINGS[JSON.parse(said) as string] ?? { work: 1 });
+          : (MEANINGS[readSaid(request)] ?? { work: 1 });
         return HttpClientResponse.fromWeb(
           request,
           answer instanceof Response ? answer : answerDecisions(request, answer),

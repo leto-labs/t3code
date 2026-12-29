@@ -74,6 +74,7 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import {
   answerDecisions,
   readDecisionsBody,
+  readSaid,
   type SpokenMeaning,
 } from "../../testkit/DecisionsFixture.ts";
 import { layerNoStreamingCalls } from "../../testkit/StreamingVoiceTestkit.ts";
@@ -707,11 +708,10 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
         Effect.andThen(
           Effect.sync(() => {
             openai.reply = (request) => {
-              const { input, questions } = readDecisionsBody(request);
+              const { questions } = readDecisionsBody(request);
               const { choices = [] } = questions.find(({ name }) => name === "thread") ?? {};
               openai.threads = choices.map(({ description }) => description);
-              const said = input.split("The user said: ")[1]!;
-              const meaning = meaningOf(JSON.parse(said) as string);
+              const meaning = meaningOf(readSaid(request));
               return Effect.succeed(answerDecisions(request, meaning));
             };
           }),
@@ -1593,6 +1593,8 @@ it.effect("moves to a thread that OpenAI picks, and back, and leaves the rest to
     const harness = yield* makeHarness;
     const { service, addThread, appended, ask, means, openai, orchestrator, sent } = harness;
     const markets = yield* addThread("Markets RS", "markets-rs");
+    yield* TestClock.adjust("1 second");
+    yield* addThread("Fix the fee table", "markets-rs");
     const { events } = yield* collect(service);
     const mixed = "Switch to Markets RS, use Inkling there and check the fees";
     yield* means((said) =>
@@ -1611,8 +1613,12 @@ it.effect("moves to a thread that OpenAI picks, and back, and leaves the rest to
       );
     });
     const there = yield* asks("there", mixed);
-    // Never the thread that the call is on.
-    assert.deepEqual(openai.threads.slice(1), ['"Markets RS" (most recent in markets-rs)']);
+    // The thread that the call is on is only one to stay on.
+    assert.deepEqual(openai.threads, [
+      'Stay on this thread: "Voice call"',
+      '"Fix the fee table" (most recent in markets-rs)',
+      '"Markets RS" (in markets-rs)',
+    ]);
     assert.deepInclude(there.find(switchedTo(markets)), { callId, fromThreadId: threadId });
     assert.deepInclude(there.at(-1), { text: "The tests pass.", threadId: markets });
     const done = "You're now on Markets RS. Now on Inkling.";
@@ -1633,8 +1639,9 @@ it.effect("moves to a thread that OpenAI picks, and back, and leaves the rest to
     assert.deepEqual(yield* harness.spokenOn(markets), ["Now on Inkling."]);
 
     const back = yield* asks("back", "Alright, switch back");
-    assert.lengthOf(openai.threads, 2);
-    assert.include(openai.threads[1], 'the thread this call was on before: "Voice call"');
+    assert.include(openai.threads, 'Stay on this thread: "Markets RS" (most recent in markets-rs)');
+    assert.include(openai.threads, '"Fix the fee table" (in markets-rs)');
+    assert.include(openai.threads.join(), 'the thread this call was on before: "Voice call"');
     assert.deepInclude(back.find(switchedTo(threadId)), { callId, fromThreadId: markets });
     const last = back.at(-1);
     assert.deepInclude(last, { text: "You're now on Voice call." });
@@ -1654,18 +1661,21 @@ it.effect("moves to a thread that OpenAI picks, and back, and leaves the rest to
   }).pipe(Effect.scoped),
 );
 
-it.effect("says it switched only once the call is there", () =>
+it.effect("says why it can't move, and sends no work that was meant for the other thread", () =>
   Effect.gen(function* () {
     const { service, addThread, appended, ask, means, sent } = yield* makeHarness;
     const markets = yield* addThread("Markets RS", "markets-rs");
-    yield* means(() => ({ thread: "Markets RS" }));
+    yield* means(() => ({ thread: "Markets RS", model: "Inkling", work: 1 }));
     yield* service.start({ ...secondAttempt, threadId: markets, offerSdp });
+    const { events } = yield* collect(service);
     yield* service.start({ ...attempt, offerSdp });
     yield* Queue.clear(appended);
     // Another device is on a call there, so this one stays.
-    yield* ask("switch", "Okay, switch to Markets RS", nativeThreadId, true);
-    assert.include((yield* Queue.take(appended)).text, "The tests pass.");
-    assert.deepEqual(promptsOf(sent), ["Okay, switch to Markets RS"]);
+    const refusal = "That thread has a call of its own. End that one first.";
+    yield* ask("switch", "Switch to Markets RS and check the fees", nativeThreadId, true);
+    assert.equal(yield* handoffResult(events), refusal);
+    assert.equal((yield* Queue.take(appended)).text, refusal);
+    assert.lengthOf(sent, 0);
   }).pipe(Effect.scoped),
 );
 

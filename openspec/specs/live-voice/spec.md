@@ -537,10 +537,16 @@ if one exists. A client MUST name its call by id.
 
 ### Requirement: only a listed thread moves a call
 
-Decisions MUST be offered the latest threads that can take a call, about 40 from all projects, by title and
-project, with the latest of each project marked. The call's own thread MUST NOT be among them. A thread MUST
-be picked with a confidence of 0.7 and a model with 0.55, since a wrong model is announced and quickly
-changed. An agent MUST name a thread by its id.
+Decisions MUST be offered the latest threads that can take a call, about 40 from all projects and always the
+latest of each project, which is marked, by title and project. The call's own thread MUST NOT be among them,
+but MUST be named, with the same mark, as the one to stay on. A thread MUST be picked with a confidence of
+0.7 and a model with 0.55. An answer below 0.25 MUST count as none, so that it costs no agent turn. An agent
+MUST name a thread by its id.
+
+#### Scenario: the user names the project the call is on
+
+- **WHEN** the user says "Move to Markets RS" on a thread of that project
+- **THEN** Decisions knows which one the call is on, and need not pick another thread of the project
 
 #### Scenario: the thread is not clear
 
@@ -590,13 +596,7 @@ other confirmation may read like one: hiding the Stage MUST be confirmed as just
 
 #### Scenario: the call cannot move
 
-- **WHEN** the user asks for a thread that is on a call of its own
-- **THEN** the call is not told that it switched
-
-#### Scenario: a Streaming call cannot move
-
-- **WHEN** the user of a Streaming call names a thread that is on a call, or archived by the time the call
-  would move
+- **WHEN** the user names a thread that is on a call of its own, or archived by the time the call would move
 - **THEN** the call says why, stays, and starts no agent turn
 
 #### Scenario: an agent moves a Streaming call

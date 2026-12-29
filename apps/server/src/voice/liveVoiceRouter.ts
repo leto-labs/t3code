@@ -19,7 +19,7 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
   const decisions = yield* LiveVoiceDecisions.LiveVoiceDecisions;
   const models = yield* makeLiveVoiceModels;
 
-  /** The latest threads that a call can move to, in all projects. */
+  /** The thread a call is on, and the latest ones that it can move to, in all projects. */
   const listThreads = Effect.fn("LiveVoiceRouter.listThreads")(
     function* (threadId: ThreadId, previousThreadId: ThreadId | undefined) {
       const [listed, known] = yield* Effect.all([
@@ -28,16 +28,22 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
       ]);
       const titles = new Map(known.map(({ projectId, title }) => [projectId, title]));
       const seen = new Set<ProjectId>();
-      const choices = listed.flatMap(({ id, projectId, title }) => {
-        if (id === threadId) return [];
+      const choices = listed.map(({ id, projectId, title }) => {
         const isLatest = !seen.has(projectId);
         seen.add(projectId);
         const project = titles.get(projectId) ?? null;
         return { threadId: id, title, project, isLatest, isPrevious: id === previousThreadId };
       });
-      return choices.filter(({ isPrevious }, index) => isPrevious || index < MAX_CHOICES);
+      return {
+        current: choices.find((choice) => choice.threadId === threadId),
+        threads: choices
+          .filter((choice) => choice.threadId !== threadId)
+          .filter(
+            ({ isLatest, isPrevious }, index) => isLatest || isPrevious || index < MAX_CHOICES,
+          ),
+      };
     },
-    Effect.orElseSucceed(() => []),
+    Effect.orElseSucceed(() => ({ current: undefined, threads: [] })),
   );
 
   return {
@@ -53,12 +59,9 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
         request: input.request,
         timeoutMs: input.timeoutMs,
         choices: Effect.all(
-          {
-            threads: listThreads(input.threadId, input.previousThreadId),
-            models: Effect.map(models.list(input.threadId), (all) => all.slice(0, MAX_CHOICES)),
-          },
+          [listThreads(input.threadId, input.previousThreadId), models.list(input.threadId)],
           { concurrency: 2 },
-        ),
+        ).pipe(Effect.map(([listed, all]) => ({ ...listed, models: all.slice(0, MAX_CHOICES) }))),
       }),
     applyModel: models.apply,
   };

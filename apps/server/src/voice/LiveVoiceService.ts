@@ -1332,20 +1332,28 @@ const make = Effect.gen(function* () {
     const switching = isHere && decision?.kind === "switch" ? decision : undefined;
     const words: Array<string> = [];
     let confirmsThreadId = threadId;
+    let isRefused = false;
     if (switching?.toThreadId !== undefined) {
       const { toThreadId } = switching;
-      const switched = yield* switchThread({ threadId, callId: call.callId, toThreadId }).pipe(
-        Effect.orElseSucceed(() => undefined),
+      const { status, thread } = yield* switchThread({
+        threadId,
+        callId: call.callId,
+        toThreadId,
+      }).pipe(
+        Effect.catch(({ message }) => Effect.succeed({ status: message, thread: undefined })),
       );
-      if (switched?.thread !== undefined) {
+      if (thread === undefined) {
+        isRefused = true;
+        words.push(status === "not-found" ? MOVE_REFUSALS.gone : status);
+      } else {
         // It moved, also when a newer request has moved it on since. That one says where it is.
-        confirmsThreadId = switched.thread.threadId;
-        if (switched.status === "switched")
+        confirmsThreadId = thread.threadId;
+        if (status === "switched")
           yield* addTiming(call, handoff, { switchedThreadId: confirmsThreadId });
         words.push(
-          switched.status === "already-there"
-            ? MOVE_WORDS.alreadyThere(switched.thread.title)
-            : MOVE_WORDS.switched(switched.thread.title),
+          status === "already-there"
+            ? MOVE_WORDS.alreadyThere(thread.title)
+            : MOVE_WORDS.switched(thread.title),
         );
       }
     }
@@ -1353,10 +1361,8 @@ const make = Effect.gen(function* () {
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
         const to = call.destination;
-        // Without the move, the agent gets all of it.
-        const isSwitched = switching?.toThreadId === undefined || words.length > 0;
         const model =
-          switching?.model !== undefined && isSwitched && to.threadId === confirmsThreadId
+          switching?.model !== undefined && !isRefused && to.threadId === confirmsThreadId
             ? yield* router.applyModel(
                 to.threadId,
                 switching.model,
@@ -1366,6 +1372,7 @@ const make = Effect.gen(function* () {
             : undefined;
         if (model !== undefined) {
           words.push(model.words);
+          isRefused = model.pick === undefined;
           if (model.pick && call.destination === to && isCurrent(call)) {
             const { commandId, selection } = model.pick;
             to.spokenModel.set(model.pick);
@@ -1388,10 +1395,8 @@ const make = Effect.gen(function* () {
               ? "stale_revision"
               : "stage_error"
             : details.skipReason;
-        const isDone = moved || words.length > 0;
-        const needsAgent =
-          !isDone ||
-          (decision?.needsAgent === true && (model === undefined || model.pick !== undefined));
+        // A switch that is refused takes the work with it, which was meant for after that.
+        const needsAgent = !isRefused && (decision?.needsAgent || !(moved || words.length > 0));
         const confirmation =
           words.length > 0
             ? words.join(" ")

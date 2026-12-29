@@ -77,13 +77,15 @@ export type LiveVoiceDecision =
     };
 
 export interface ThreadChoice extends LiveVoiceThread {
-  /** Whether the project has no other choice that is as recent. */
+  /** Whether it is the most recent one of its project. */
   readonly isLatest: boolean;
   /** Whether the call was on it before. */
   readonly isPrevious: boolean;
 }
 
 interface SwitchChoices {
+  /** The thread the call is on, which is none of `threads`. */
+  readonly current: ThreadChoice | undefined;
   readonly threads: ReadonlyArray<ThreadChoice>;
   readonly models: ReadonlyArray<ModelChoice>;
 }
@@ -538,26 +540,35 @@ const describeScreen = ({ panes }: StageSnapshot, { layout, sheet }: Screen) =>
         ? "chat and stage side by side"
         : "only the stage is in view, and the chat is hidden";
 
+const nameThread = ({ isLatest, project, title }: ThreadChoice) =>
+  `${JSON.stringify(title)}${project === null ? "" : ` (${isLatest ? "most recent " : ""}in ${project})`}`;
+
 /** Short values of our own, so that no title or id has to come back, or gets into a log. */
 const threadChoices = (threads: SwitchChoices["threads"]) =>
-  threads.map(({ isLatest, isPrevious, project, threadId, title }, index) => {
-    const name = `${JSON.stringify(title)}${project === null ? "" : ` (${isLatest ? "most recent " : ""}in ${project})`}`;
+  threads.map((thread, index) => {
+    const { isPrevious, threadId } = thread;
+    const name = nameThread(thread);
     return {
       value: isPrevious ? "previous" : `t${index + 1}`,
       description: isPrevious
-        ? `Go back to the thread this call was on before: ${name}, e.g. 'switch back', 'go back', 'previous thread'`
+        ? `Go back to the thread this call was on before: ${name}, e.g. 'switch back', 'switchback', 'go back', 'previous thread'`
         : name,
       threadId,
     };
   });
 
+/** By slug, since Decisions scores the value too: a made-up one costs up to 0.43 of confidence. */
 const modelChoices = (models: SwitchChoices["models"]) =>
-  models.map((model, index) => ({
-    value: `m${index + 1}`,
-    description: `${model.name}, from ${model.provider}`,
-    minConfidence: MIN_MODEL_CONFIDENCE,
-    model,
-  }));
+  models.map((model) => {
+    const { instanceId, isDefault, name, provider, slug } = model;
+    const isShared = models.filter((other) => other.slug === slug).length > 1;
+    return {
+      value: isShared ? `${slug}:${instanceId}` : slug,
+      description: `${name}, from ${provider}${isDefault ? " (default)" : ""}`,
+      minConfidence: MIN_MODEL_CONFIDENCE,
+      model,
+    };
+  });
 
 /** Every speed or effort that one of the models offers. */
 const optionChoices = (models: SwitchChoices["models"], kind: "speed" | "effort") =>
@@ -584,6 +595,7 @@ const decisionRequest = (
   stage: StageSnapshot,
   screen: Screen,
   offered: Readonly<Record<ChoiceName, ReadonlyArray<Choice>>>,
+  current: ThreadChoice | undefined,
   request: string,
 ) => {
   const choose = (name: ChoiceName, nothing: Choice, instructions: string) =>
@@ -605,7 +617,7 @@ const decisionRequest = (
     input: [
       `Layout: ${describeScreen(stage, screen)}.`,
       ...(stage.panes.length === 0 ? ["Nothing is open on the stage."] : describeStage(stage)),
-      `The user said: ${JSON.stringify(request)}`,
+      `The user said (from speech recognition): ${JSON.stringify(request)}`,
     ].join("\n"),
     questions: [
       ...choose(
@@ -615,13 +627,17 @@ const decisionRequest = (
       ),
       ...choose(
         "thread",
-        { value: NONE, description: "Stay on this thread" },
+        {
+          value: NONE,
+          // Not in the input, where it made the other questions worse.
+          description: `Stay on this thread${current === undefined ? "" : `: ${nameThread(current)}`}`,
+        },
         "Which thread does the user ask to move this live call to? They name it by its title or its project, as speech recognition heard it. A project alone means its most recent thread. Choose none unless they ask to switch, move or go to a thread or project, or back to one. Never about showing the chat or something on the Stage.",
       ),
       ...choose(
         "model",
         { value: UNCHANGED, description: "Keep the model" },
-        "Which AI model does the user ask to switch this thread to? They name it as speech recognition heard it. A name without a version means the newest one. Choose unchanged for a question about models, a code or data model edit, or a task like reviewing with a model.",
+        "Which AI model does the user ask to switch this thread to? They name it as speech recognition heard it, so names may have phonetic typos. A name without a version means the newest one. Choose unchanged for a question about models or for a code or data model edit.",
       ),
       ...choose(
         "speed",
@@ -668,11 +684,11 @@ const readChoice = <A extends Choice>(
   answer: typeof ChoiceAnswer.Type | undefined,
   offered: ReadonlyArray<A>,
 ) => {
-  const { choice = NONE, confidence = null } = answer ?? {};
+  const { choice = NONE, confidence = 0 } = answer ?? {};
   const named = offered.find(({ value }) => value === choice);
   const skipReason =
     named !== undefined
-      ? (confidence ?? 0) < (named.minConfidence ?? MIN_ACTION_CONFIDENCE)
+      ? confidence < (named.minConfidence ?? MIN_ACTION_CONFIDENCE)
         ? "below_threshold"
         : null
       : choice === NONE || choice === UNCHANGED
@@ -681,9 +697,12 @@ const readChoice = <A extends Choice>(
   return {
     named,
     picked: skipReason === null ? named : undefined,
-    confidence,
+    confidence: answer === undefined ? null : confidence,
     skipReason,
-    isUnclear: skipReason === "below_threshold" || skipReason === "unknown_action",
+    /** Whether the agent has to look at it. Below that, the answer is noise. */
+    isUnclear:
+      confidence >= AGENT_PROBABILITY &&
+      (skipReason === "below_threshold" || skipReason === "unknown_action"),
   };
 };
 
@@ -796,7 +815,7 @@ const make = Effect.gen(function* () {
       };
       const started = yield* Clock.currentTimeMillis;
       const response = yield* Effect.gen(function* () {
-        const { models, threads } = yield* choices;
+        const { current, models, threads } = yield* choices;
         const offered = {
           viewport_action: viewportChoices(stage, shown, screen),
           thread: threadChoices(threads),
@@ -804,7 +823,8 @@ const make = Effect.gen(function* () {
           speed: optionChoices(models, "speed"),
           effort: optionChoices(models, "effort"),
         };
-        const answers = yield* ask(threadId, decisionRequest(shown, screen, offered, request));
+        const body = decisionRequest(shown, screen, offered, current, request);
+        const answers = yield* ask(threadId, body);
         return { answers, offered };
       }).pipe(
         Effect.timeoutOrElse({

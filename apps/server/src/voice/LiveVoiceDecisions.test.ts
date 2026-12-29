@@ -31,7 +31,11 @@ const threadId = ThreadId.make("thread-decisions");
 const KEY = "sk-saved-key";
 const vaultKey = { provider: SecretProviderId.make("work"), reference: "op://Work/OpenAI/key" };
 
-const NO_SWITCH: Pick<typeof SWITCHES, "models" | "threads"> = { threads: [], models: [] };
+const NO_SWITCH: Omit<typeof SWITCHES, "current"> & { readonly current: undefined } = {
+  current: undefined,
+  threads: [],
+  models: [],
+};
 
 const makeHarness = Effect.fnUntraced(function* (options: {
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
@@ -110,7 +114,7 @@ const makeHarness = Effect.fnUntraced(function* (options: {
       means: (meaning: SpokenMeaning) => {
         upstream.reply = (request) => Effect.succeed(answerDecisions(request, meaning));
       },
-      decide: (request: string, choices: typeof NO_SWITCH = NO_SWITCH) =>
+      decide: (request: string, choices: typeof SWITCHES | typeof NO_SWITCH = NO_SWITCH) =>
         decisions
           .decide({ threadId, request, choices: Effect.succeed(choices) })
           .pipe(
@@ -160,7 +164,7 @@ it.effect("a request that only moves the Stage needs no agent", () =>
     const { model, input, questions } = body();
     expect(model).toBe("gpt-6-luna");
     expect(input).toContain("Pane 2 (focused): the diff");
-    expect(input).toContain('The user said: "Go back to a dot t s"');
+    expect(input).toContain('The user said (from speech recognition): "Go back to a dot t s"');
     expect(questions.map(({ type, name }) => [type, name])).toEqual([
       ["choice", "viewport_action"],
       ["predicate", "needs_coding_agent"],
@@ -465,6 +469,7 @@ const speed = (id: string, value: string | boolean, label: string) =>
 const codex = { instanceId: ProviderInstanceId.make("codex-auto"), provider: "Codex Auto" };
 const claude = { instanceId: ProviderInstanceId.make("claude-auto"), provider: "Claude Auto" };
 const SWITCHES = {
+  current: offered(threadId, "Fee audit", "markets-rs"),
   threads: [
     offered(fees, "Fix the fee table", "markets-rs", { isLatest: true }),
     offered(before, "Order book rewrite", "core", { isLatest: true, isPrevious: true }),
@@ -476,6 +481,7 @@ const SWITCHES = {
       ...codex,
       slug: "gpt-6.2-sol",
       name: "GPT-6.2-Sol",
+      isDefault: true,
       options: [
         effort("reasoningEffort", "low", "low"),
         effort("reasoningEffort", "xhigh", "extra high"),
@@ -487,16 +493,19 @@ const SWITCHES = {
       ...claude,
       slug: "claude-opus-5-6",
       name: "Claude Opus 5.6",
+      isDefault: false,
       options: [
         effort("effort", "low", "low"),
         speed("fastMode", false, "standard"),
         speed("fastMode", true, "fast"),
       ],
     },
+    { ...claude, slug: "sonnet", name: "Claude Sonnet", isDefault: false, options: [] },
+    { ...codex, slug: "sonnet", name: "Claude Sonnet", isDefault: false, options: [] },
   ],
 };
 
-it.effect("asks everything in one request, with names in the choices and none in the values", () =>
+it.effect("asks everything in one request", () =>
   Effect.gen(function* () {
     const { stage, decide, body, sent } = yield* makeHarness({});
     yield* stage.show(threadId, { kind: "diff" });
@@ -504,18 +513,18 @@ it.effect("asks everything in one request, with names in the choices and none in
     expect(sent).toHaveLength(1);
     const { input, questions } = body();
     expect(input).toBe(
-      'Layout: chat and stage side by side.\nPane 1: the diff\nThe user said: "Switch to Markets RS"',
+      'Layout: chat and stage side by side.\nPane 1: the diff\nThe user said (from speech recognition): "Switch to Markets RS"',
     );
     expect(questions.map(({ name, choices }) => [name, choices?.map(Object.values)])).toEqual([
       ["viewport_action", expect.anything()],
       [
         "thread",
         [
-          ["none", "Stay on this thread"],
+          ["none", 'Stay on this thread: "Fee audit" (in markets-rs)'],
           ["t1", '"Fix the fee table" (most recent in markets-rs)'],
           [
             "previous",
-            `Go back to the thread this call was on before: "Order book rewrite" (most recent in core), e.g. 'switch back', 'go back', 'previous thread'`,
+            `Go back to the thread this call was on before: "Order book rewrite" (most recent in core), e.g. 'switch back', 'switchback', 'go back', 'previous thread'`,
           ],
           ["t3", '"Compare venues" (in markets-rs)'],
           ["t4", '"Voice notes"'],
@@ -525,8 +534,10 @@ it.effect("asks everything in one request, with names in the choices and none in
         "model",
         [
           ["unchanged", "Keep the model"],
-          ["m1", "GPT-6.2-Sol, from Codex Auto"],
-          ["m2", "Claude Opus 5.6, from Claude Auto"],
+          ["gpt-6.2-sol", "GPT-6.2-Sol, from Codex Auto (default)"],
+          ["claude-opus-5-6", "Claude Opus 5.6, from Claude Auto"],
+          ["sonnet:claude-auto", "Claude Sonnet, from Claude Auto"],
+          ["sonnet:codex-auto", "Claude Sonnet, from Codex Auto"],
         ],
       ],
       [
@@ -555,9 +566,31 @@ const sol = { instanceId: codex.instanceId, slug: "gpt-6.2-sol" };
 it.effect.each<readonly [SpokenMeaning, object | null, string | null]>([
   [{ thread: "t1", confidence: 0.7 }, { toThreadId: fees, needsAgent: false }, "switch_thread"],
   [{ thread: "previous" }, { toThreadId: before, needsAgent: false }, "switch_thread"],
-  [{ model: "m1", confidence: 0.55 }, { model: sol, needsAgent: false }, "switch_model"],
+  [{ model: "gpt-6.2-sol", confidence: 0.55 }, { model: sol, needsAgent: false }, "switch_model"],
   [
-    { thread: "t3", model: "m1", speed: "ultrafast", effort: "extra high", work: 0.25 },
+    { model: "sonnet:codex-auto" },
+    { model: { instanceId: codex.instanceId, slug: "sonnet" }, needsAgent: false },
+    "switch_model",
+  ],
+  // What is hardly likely says nothing, and what may be meant is for the agent.
+  [
+    { thread: ["t1", 0.83], model: ["sonnet:codex-auto", 0.16] },
+    { toThreadId: fees, needsAgent: false },
+    "switch_thread",
+  ],
+  [
+    { thread: ["t1", 0.83], model: ["claude-opus-5-6", 0.46] },
+    { toThreadId: fees, needsAgent: true },
+    "switch_thread",
+  ],
+  [
+    { thread: ["t1", 0.24], model: "gpt-6.2-sol" },
+    { toThreadId: undefined, model: sol, needsAgent: false },
+    "switch_model",
+  ],
+  [{ thread: ["t1", 0.25], model: "gpt-6.2-sol" }, null, "switch_thread"],
+  [
+    { thread: "t3", model: "gpt-6.2-sol", speed: "ultrafast", effort: "extra high", work: 0.25 },
     {
       toThreadId: venues,
       model: { ...sol, speed: "ultrafast", effort: "extra high" },
@@ -573,8 +606,8 @@ it.effect.each<readonly [SpokenMeaning, object | null, string | null]>([
   ],
   [{ thread: "t1", effort: "low" }, { toThreadId: fees, needsAgent: true }, "switch_thread"],
   [{ thread: "t1", confidence: 0.69 }, null, "switch_thread"],
-  [{ model: "m1", confidence: 0.54 }, null, "switch_model"],
-  [{ thread: "t9", model: "m1" }, null, null],
+  [{ model: "gpt-6.2-sol", confidence: 0.54 }, null, "switch_model"],
+  [{ thread: "t9", model: "gpt-6.2-sol" }, null, null],
   [{ model: "gpt-secret" }, null, null],
   [{ effort: "low" }, null, "none"],
 ])("switches only to what it offered and is sure enough of (%#)", ([meaning, switched, action]) =>
