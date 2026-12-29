@@ -1395,9 +1395,9 @@ then, the presentation MUST stop, and the request MUST tell the agent where.
 ### Requirement: a highlight belongs to its presentation
 
 When a presentation ends or stops, what it has highlighted on the Stage MUST go, and what was highlighted
-there before MUST be back. Nothing else on the Stage MUST change with it. A highlight that someone else has
+there before MUST NOT come back. Nothing else on the Stage MUST change with it. A highlight that someone else has
 set since then MUST stay, also the same one. When the presentation goes on, its highlights MUST be back first,
-but not on what was opened or drawn anew since. What they take the place of MUST be back once it is over.
+but not on what was opened or drawn anew since.
 
 #### Scenario: the user interrupts a step with a highlight
 
@@ -1408,7 +1408,7 @@ but not on what was opened or drawn anew since. What they take the place of MUST
 
 - **WHEN** a presentation is paused, the agent highlights the database for an answer, and the user goes on
 - **THEN** the highlight of the step that is said again is there while it is said
-- **AND** the database is highlighted again once the presentation is over
+- **AND** nothing is highlighted once the presentation is over
 
 ### Requirement: nothing of a stopped presentation comes late
 

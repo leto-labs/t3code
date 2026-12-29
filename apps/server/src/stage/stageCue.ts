@@ -52,36 +52,29 @@ export interface StageProgress {
 /** What a presentation highlights, by item. It is there only while the presentation goes on. */
 export interface StageCueHighlights {
   isShown: boolean;
-  readonly items: Map<
-    string,
-    StageItemHistory & { readonly own: StageItemHighlight; readonly before: StageItemHighlight }
-  >;
+  readonly items: Map<string, StageItemHistory & { readonly own: StageItemHighlight }>;
 }
 
 export const noHighlights = (): StageCueHighlights => ({ isShown: true, items: new Map() });
 
-/** Finds what a change has highlighted, and what of others it took the place of. */
+/** Finds what a change has highlighted. */
 const noteHighlights = (
   { items }: StageCueHighlights,
   before: StageSnapshot,
-  historyBefore: ReadonlyMap<string, StageItemHistory>,
   after: StageSnapshot,
   history: ReadonlyMap<string, StageItemHistory>,
 ) => {
   const earlier = highlightsOf(before);
   for (const [id, own] of highlightsOf(after)) {
-    const previous = earlier.get(id) ?? {};
-    if (isSameHighlight(previous, own)) continue;
-    const known = items.get(id);
-    const isOwn =
-      known !== undefined && known.highlightedAt === historyBefore.get(id)?.highlightedAt;
-    items.set(id, { own, before: isOwn ? known.before : previous, ...history.get(id)! });
+    if (isSameHighlight(earlier.get(id) ?? {}, own)) continue;
+    items.set(id, { own, ...history.get(id)! });
   }
 };
 
 /**
- * Takes back what a presentation has highlighted, or shows it again for as long as the presentation
- * goes on, in place of what is highlighted by then. What someone else has highlighted, opened or drawn
+ * Clears what a presentation has highlighted, or shows it again for as long as the presentation goes on,
+ * in place of what is highlighted by then. What was there before doesn't come back: the talk has moved
+ * on since, and it would look like the next thing to look at. What someone else has highlighted, opened or drawn
  * anew since is theirs, also if it looks the same.
  */
 export const showCueHighlights = Effect.fn("stageCue.showCueHighlights")(function* (
@@ -94,19 +87,17 @@ export const showCueHighlights = Effect.fn("stageCue.showCueHighlights")(functio
   while (highlights.isShown !== isShown) {
     const snapshot = yield* stage.get(threadId);
     const history = yield* stage.history(threadId);
-    const open = highlightsOf(snapshot);
     for (const [id, item] of items) {
       const now = history.get(id);
       const isTheirs = isShown
         ? now?.openedAt !== item.openedAt
         : now?.highlightedAt !== item.highlightedAt;
       if (isTheirs) items.delete(id);
-      else if (isShown) items.set(id, { ...item, before: open.get(id) ?? {} });
     }
     yield* stage
       .highlight(
         threadId,
-        new Map(Array.from(items, ([id, { before, own }]) => [id, isShown ? own : before])),
+        new Map(Array.from(items, ([id, { own }]) => [id, isShown ? own : {}])),
         {
           expectedRevision: snapshot.revision,
           onCommit: (_stage, history) => {
@@ -155,13 +146,12 @@ export const applyStageStep = Effect.fn("stageCue.applyStageStep")(function* (
   while (progress.done < changes.length) {
     // Read before the user's last change, so one made in between shows up in either.
     const before = yield* stage.get(threadId);
-    const historyBefore = yield* stage.history(threadId);
     if ((yield* stage.userRevision(threadId)) > since) return "taken";
     yield* changes[progress.done]!({
       expectedRevision: before.revision,
       onCommit: (after, history) => {
         progress.done += 1;
-        noteHighlights(highlights, before, historyBefore, after, history);
+        noteHighlights(highlights, before, after, history);
       },
     }).pipe(Effect.catchTags({ StageChangedError: () => Effect.void }));
   }

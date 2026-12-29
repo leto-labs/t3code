@@ -988,7 +988,7 @@ it.effect("keeps one diagram per title and changes only what a call names", () =
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("takes back only what a presentation highlighted, and where nobody has since", () =>
+it.effect("clears only what a presentation highlighted, and where nobody has since", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
     const own = ThreadId.make("thread-stage-cues");
@@ -1014,13 +1014,13 @@ it.effect("takes back only what a presentation highlighted, and where nobody has
     const without = yield* stage.get(own);
     expect(yield* lit).toEqual(
       new Map([
-        ["diagram:Mine", { highlightNodes: ["A"] }],
+        ["diagram:Mine", {}],
         ["file:a.ts", {}],
         ["diagram:Theirs", { highlightNodes: ["B"] }],
       ]),
     );
     expect(outline(without)).toEqual(outline(shown));
-    // For the presentation, this only makes room while it goes on.
+    // This makes room for the presentation once it goes on.
     yield* stage.show(own, { kind: "diagram", title: "Mine", highlightNodes: ["B"] });
     yield* showCueHighlights(stage, own, highlights, true);
     expect(yield* lit).toEqual(
@@ -1031,7 +1031,7 @@ it.effect("takes back only what a presentation highlighted, and where nobody has
       ]),
     );
     yield* showCueHighlights(stage, own, highlights, false);
-    expect((yield* lit).get("diagram:Mine")).toEqual({ highlightNodes: ["B"] });
+    expect((yield* lit).get("diagram:Mine")).toEqual({});
   }).pipe(Effect.provide(layer)),
 );
 
