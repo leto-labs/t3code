@@ -363,6 +363,31 @@ describe("workspace area focus", () => {
     );
   });
 
+  it("marks the focus it moves for the keyboard, and not after a touch", () => {
+    using fixture = setup();
+    const { element, button } = fixture.area("conversation", 1);
+    const timeline = conversationScroller(100);
+    element.append(timeline);
+    button.remove();
+    const isMarked = () => {
+      timeline.blur();
+      fixture.controller.focus("conversation");
+      expect(document.activeElement).toBe(timeline);
+      return timeline.hasAttribute("data-workspace-keyboard-focus");
+    };
+    const tab = () =>
+      timeline.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+
+    tab();
+    expect(isMarked()).toBe(true);
+    timeline.dispatchEvent(
+      new PointerEvent("pointerdown", { pointerType: "touch", bubbles: true }),
+    );
+    expect(isMarked()).toBe(false);
+    tab();
+    expect(isMarked()).toBe(true);
+  });
+
   it("waits for a requested area to mount", async () => {
     using fixture = setup();
     fixture.area("composer", 2);

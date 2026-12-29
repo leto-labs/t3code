@@ -1,6 +1,7 @@
 import { smoothReadAloudLevel } from "@t3tools/shared/read-aloud";
 import {
   createLiveVoiceRegistry,
+  followLiveVoiceActivity,
   liveVoiceKey,
   type LiveVoiceActivity,
   type LiveVoiceCallView,
@@ -510,7 +511,8 @@ export function useMobileLiveVoice() {
 
 /** Apart from the call's view, so that only what shows it renders with each turn. */
 export function useMobileLiveVoiceActivity(call: Call): LiveVoiceActivity {
-  return useSyncExternalStore(call.subscribe, call.getActivity);
+  const activity = useMemo(() => followLiveVoiceActivity(call, call.getTarget()), [call]);
+  return useSyncExternalStore(activity.subscribe, activity.getSnapshot);
 }
 
 const NO_CALLS: ReadonlySet<string> = new Set();

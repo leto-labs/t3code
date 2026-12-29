@@ -32,7 +32,7 @@ import {
 import type { StreamingVoiceSnapshot } from "./streamingSession.ts";
 import { LiveVoiceClientTelemetry, PLAYBACK_LEVEL } from "./telemetry.ts";
 
-export { type LiveVoiceActivity, messagesAtWork } from "./activity.ts";
+export { followLiveVoiceActivity, type LiveVoiceActivity, messagesAtWork } from "./activity.ts";
 
 interface LiveVoiceHandoff {
   readonly kind: "handoff" | "checkin";

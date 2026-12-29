@@ -11,6 +11,7 @@ import { chosenLiveVoiceEngine } from "./accounts.ts";
 import { createLiveVoiceCaptions } from "./captions.ts";
 import {
   createLiveVoiceRegistry,
+  followLiveVoiceActivity,
   EMPTY_LIVE_VOICE_SERVER_STATE,
   liveVoiceKey,
   messagesAtWork,
@@ -379,6 +380,28 @@ describe("what a streaming call is doing", () => {
     expect(activity("request-1")).toBe("thinking");
     events.onSounding("reply-2");
     expect(activity("request-1")).toBe("speaking");
+  });
+
+  it("does not show a reply that the user cuts off at once", async () => {
+    using talk = await talking();
+    const { events } = talk;
+    const shown: string[] = [];
+    const followed = followLiveVoiceActivity(talk.registry, request);
+    using _followed = {
+      [Symbol.dispose]: followed.subscribe(() => shown.push(followed.getSnapshot())),
+    };
+    talk.ask("Run the tests", "request-1");
+    talk.reply("reply-1");
+    events.onSounding("reply-1");
+    await vi.advanceTimersByTimeAsync(150);
+    events.onSpeech("started");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(shown).toEqual(["thinking", "listening"]);
+    events.onSpeech("stopped");
+    await vi.advanceTimersByTimeAsync(1_600);
+    events.onSounding("reply-1");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(shown).toEqual(["thinking", "listening", "speaking"]);
   });
 
   it("thinks while the thread works on its request, and not on other work", async () => {

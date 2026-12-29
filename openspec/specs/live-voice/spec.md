@@ -297,6 +297,11 @@ listening. A screen reader MUST NOT read the changes out over the call.
 - **WHEN** the call speaks, the user talks over it, and asks for something else
 - **THEN** the state goes from Speaking to listening at the voice, then to Thinking once the request is out
 
+#### Scenario: the user cuts a reply off at once
+
+- **WHEN** the user talks over a reply within a fifth of a second of its first sound
+- **THEN** the call never shows Speaking for it
+
 #### Scenario: a request is out
 
 - **WHEN** a handoff runs on Codex Live, or the server took a request on a streaming call and has not
@@ -814,14 +819,15 @@ layout. In the chat, the collapsed composer MUST show Hold and End too.
 ### Requirement: words over the Stage
 
 While the Stage hides the chat, web, desktop and Android MUST show what is being said in at most two lines
-above everything on the Stage: the user's words, then the reply's. They MUST be the latest words and MUST
-go away a few seconds after the last one. They MUST NOT take clicks, appear while the chat is in view,
-or be read out by a screen reader as they arrive.
+above everything on the Stage: the user's words, then the reply's, which take both lines unless the user's
+words fit whole above them. They MUST be the latest words and MUST go away a few seconds after the last
+one. They MUST NOT take clicks, appear while the chat is in view, or be read out by a screen reader as
+they arrive.
 
 #### Scenario: a long reply over a diagram
 
 - **WHEN** the call explains a diagram that fills the workspace
-- **THEN** two lines above the controls follow its voice
+- **THEN** two lines above the controls follow its voice, with nothing left of the question
 - **AND** the diagram is free again shortly after it stops
 
 #### Scenario: a highlight at the end of a diagram or a file

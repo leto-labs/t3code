@@ -105,6 +105,10 @@ function revealInScrollers(target: HTMLElement) {
   }
 }
 
+const isEditable = (target: EventTarget | null) =>
+  isHTMLElementOfAnyWindow(target) &&
+  (target.isContentEditable || target.matches("input, textarea"));
+
 /** Keeps area focus local, like VS Code's layout service focusPart/visible-neighbour actions. */
 export function createWorkspaceFocusController(doc: Document) {
   const lastFocused = new Map<string, HTMLElement>();
@@ -121,8 +125,11 @@ export function createWorkspaceFocusController(doc: Document) {
   const standsInFor = (element: HTMLElement, area: HTMLElement) =>
     element === area ||
     (element.tabIndex < 0 && element.hasAttribute("data-workspace-focus-default"));
+  // Browsers also call focus that code moves visible when nothing had it, as after a tap.
+  const touchScreen = (doc.defaultView ?? window).matchMedia("(pointer: coarse)");
+  let isTouched = touchScreen.matches;
   const markKeyboardArea = (target: HTMLElement) => {
-    if (!target.matches(":focus-visible")) return;
+    if (isTouched || !target.matches(":focus-visible")) return;
     keyboardArea = target;
     target.setAttribute("data-workspace-keyboard-focus", "");
   };
@@ -469,12 +476,20 @@ export function createWorkspaceFocusController(doc: Document) {
     // The key or click may move focus itself, and recovery must not get ahead of it.
     if (recovery) requestAnimationFrame(recovery);
   };
-  const onPointerDown = () => {
+  const onPointerDown = (event: PointerEvent) => {
+    isTouched = event.pointerType === "touch" || touchScreen.matches;
     unmarkKeyboardArea();
     onUserInput();
   };
+  const onKeyDown = (event: KeyboardEvent) => {
+    // The keyboard on a touch screen types, and nobody finds their way around with it.
+    const moves =
+      event.ctrlKey || event.metaKey || event.altKey || /^(Tab|Escape|F\d+)$/.test(event.key);
+    if (moves || !isEditable(event.target)) isTouched = false;
+    onUserInput();
+  };
   doc.addEventListener("pointerdown", onPointerDown, true);
-  doc.addEventListener("keydown", onUserInput, true);
+  doc.addEventListener("keydown", onKeyDown, true);
 
   return {
     move: (direction: 1 | -1, fromArea?: string, closingPalette = false) => {
@@ -490,7 +505,7 @@ export function createWorkspaceFocusController(doc: Document) {
       doc.removeEventListener("focusin", remember);
       doc.removeEventListener("focusout", recover);
       doc.removeEventListener("pointerdown", onPointerDown, true);
-      doc.removeEventListener("keydown", onUserInput, true);
+      doc.removeEventListener("keydown", onKeyDown, true);
     },
   };
 }

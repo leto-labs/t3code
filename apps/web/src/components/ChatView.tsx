@@ -5031,7 +5031,12 @@ export default function ChatView(props: ChatViewProps) {
                     shortcutLabel={rightPanelMaximizeShortcutLabel}
                   />
                 )}
-                {panelToggleControls}
+                {stageInFront ? (
+                  // Chat does what the panel's toggle would.
+                  <PanelLayoutControls {...panelToggleControlProps} showRightPanelControl={false} />
+                ) : (
+                  panelToggleControls
+                )}
               </div>
             ) : null
           }

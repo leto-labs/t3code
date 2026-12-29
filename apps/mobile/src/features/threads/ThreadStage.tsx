@@ -145,6 +145,8 @@ function StageNotice({ label }: { readonly label: string }) {
 function StageCaptions({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const captions = useMobileLiveVoiceCaptions(threadRef);
   const { bottom } = useSafeAreaInsets();
+  const [userLines, setUserLines] = useState(1);
+  const [replyLines, setReplyLines] = useState(1);
   if (captions === null || (captions.user === "" && captions.reply === "")) return null;
   return (
     <View
@@ -153,13 +155,22 @@ function StageCaptions({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
       style={{ bottom: bottom + 12 }}
     >
       <View className="max-h-12 justify-end overflow-hidden">
-        {captions.user === "" ? null : (
-          <Text className="shrink-0 text-base leading-6 text-foreground-muted">
+        {/* Above a reply, the user's words stay only where both fit whole. */}
+        {captions.user === "" || (captions.reply !== "" && userLines + replyLines > 2) ? null : (
+          <Text
+            className="shrink-0 text-base leading-6 text-foreground-muted"
+            onTextLayout={({ nativeEvent }) => setUserLines(nativeEvent.lines.length)}
+          >
             {captions.user}
           </Text>
         )}
         {captions.reply === "" ? null : (
-          <Text className="shrink-0 text-base leading-6 text-foreground">{captions.reply}</Text>
+          <Text
+            className="shrink-0 text-base leading-6 text-foreground"
+            onTextLayout={({ nativeEvent }) => setReplyLines(nativeEvent.lines.length)}
+          >
+            {captions.reply}
+          </Text>
         )}
       </View>
     </View>

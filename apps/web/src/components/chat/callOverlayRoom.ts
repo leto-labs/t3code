@@ -4,4 +4,4 @@
  * under them.
  */
 export const CALL_OVERLAY_ROOM =
-  "in-[[data-slot=sheet-popup]:has([data-live-voice-dock])]:pb-[calc(8rem+env(safe-area-inset-bottom))] in-[[data-preview-panel-maximized=true]:has(~[data-live-voice-dock])]:pb-[calc(8rem+env(safe-area-inset-bottom))]";
+  "in-[[data-slot=sheet-popup]:has([data-live-voice-dock])]:pb-[calc(8.5rem+env(safe-area-inset-bottom))] in-[[data-preview-panel-maximized=true]:has(~[data-live-voice-dock])]:pb-[calc(8.5rem+env(safe-area-inset-bottom))]";

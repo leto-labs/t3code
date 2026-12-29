@@ -1652,6 +1652,29 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
       ENVIRONMENT_ID,
     ),
   );
+  // The user's words stay above a reply only where both fit whole.
+  const say = async (user: string, reply: string) => {
+    words.mockReturnValue({ saying: user, said: "", reply: "", isTalkedOver: false });
+    activity.mockReturnValue("listening");
+    await call.show({});
+    words.mockReturnValue({ saying: "", said: user, reply, isTalkedOver: false });
+    activity.mockReturnValue("speaking");
+    await call.show({});
+    const captions = screen.getByRole("group", { name: "What is being said" }).element();
+    const { bottom, left, right, top } = captions.getBoundingClientRect();
+    return [...captions.querySelectorAll("p")].map((line) => {
+      const box = line.getBoundingClientRect();
+      const isIn = box.left >= left && box.right <= right && box.bottom > top && box.top < bottom;
+      return isIn ? Math.min(box.height, bottom - top) : 0;
+    });
+  };
+  using words = vi.spyOn(liveVoiceCalls, "getLatestWords");
+  using activity = vi.spyOn(liveVoiceCalls, "getActivity");
+  expect(await say("How?", "By its key.")).toEqual([20, 20]);
+  const long = "Which of these steps would charge the same card twice? ".repeat(3);
+  expect((await say(long, "None."))[0]).toBe(0);
+  expect((await say("How?", long))[0]).toBe(0);
+
   await screen.getByRole("button", { name: "Show chat" }).click();
   await vi.waitFor(() =>
     expect(sync).toHaveBeenLastCalledWith(

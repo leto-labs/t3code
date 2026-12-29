@@ -22,14 +22,18 @@ export function LiveVoiceCaptions({ target }: { readonly target: LiveVoiceTarget
       aria-label={gt`What is being said`}
       className="pointer-events-none w-[min(32rem,calc(100%-1.5rem))] rounded-xl border bg-background/95 px-3 py-1.5 text-base/6 shadow-lg transition-opacity duration-200 select-none starting:opacity-0 motion-reduce:transition-none sm:text-sm/5"
     >
-      <div className="flex max-h-12 flex-col justify-end overflow-hidden sm:max-h-10">
+      {/* From the bottom up, and what does not fit whole above the reply wraps out of view. */}
+      <div className="flex max-h-12 flex-col-reverse flex-wrap overflow-hidden sm:max-h-10">
         {user === "" ? null : (
-          <p dir={textDirection(user)} className="shrink-0 wrap-break-word text-muted-foreground">
+          <p
+            dir={textDirection(user)}
+            className="order-1 w-full shrink-0 wrap-break-word text-muted-foreground"
+          >
             {user}
           </p>
         )}
         {reply === "" ? null : (
-          <p dir={textDirection(reply)} className="shrink-0 wrap-break-word text-foreground">
+          <p dir={textDirection(reply)} className="w-full shrink-0 wrap-break-word text-foreground">
             {reply}
           </p>
         )}

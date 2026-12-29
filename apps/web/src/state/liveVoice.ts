@@ -6,6 +6,7 @@ import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orches
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   createLiveVoiceRegistry,
+  followLiveVoiceActivity,
   liveVoiceKey,
   messagesAtWork,
   type LiveVoiceActivity,
@@ -279,11 +280,14 @@ export function useLiveVoiceCall(
 }
 
 /** Apart from the call's view, so that only what shows it renders with each turn. */
-export function useLiveVoiceActivity(target: LiveVoiceTarget): LiveVoiceActivity {
+export function useLiveVoiceActivity({
+  environmentId,
+  threadId,
+}: LiveVoiceTarget): LiveVoiceActivity {
+  const target = { environmentId, threadId };
   const atWork = useThreadStructureValue(target, messagesAtWork);
-  return useSyncExternalStore(liveVoiceCalls.subscribe, () =>
-    liveVoiceCalls.getActivity(target, atWork),
-  );
+  const activity = followLiveVoiceActivity(liveVoiceCalls, target, atWork);
+  return useSyncExternalStore(activity.subscribe, activity.getSnapshot);
 }
 
 // A held call keeps its microphone, ready to resume.

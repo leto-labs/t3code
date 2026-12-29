@@ -134,9 +134,8 @@ function CallActivity({ target }: { readonly target: LiveVoiceTarget }) {
     activity === "speaking" ? Volume2Icon : activity === "thinking" ? EllipsisIcon : MicIcon;
   return (
     <span
-      key={activity}
       data-live-voice-activity={activity}
-      className="flex w-32 items-center justify-center gap-2 transition-opacity duration-150 starting:opacity-0 motion-reduce:transition-none"
+      className="flex w-32 items-center justify-center gap-2"
     >
       <Icon
         aria-hidden
@@ -154,7 +153,7 @@ function CallActivity({ target }: { readonly target: LiveVoiceTarget }) {
         <span
           className={cn(
             "truncate text-sm",
-            activity === "speaking" ? "font-medium" : "text-muted-foreground",
+            activity === "speaking" ? "font-medium" : "text-foreground/80",
           )}
         >
           {activity === "speaking"

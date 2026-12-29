@@ -1,5 +1,6 @@
 [data-live-voice-dock] {
-  margin-bottom: env(safe-area-inset-bottom);
+  /* Phones without an inset also take swipes from their lowest edge. */
+  margin-bottom: max(env(safe-area-inset-bottom), 0.5rem);
 }
 
 /* A call lasts, so its capsule gets a row of its own and never covers the end of the chat. */
