@@ -133,7 +133,6 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
     afterHistoryRead: undefined as Effect.Effect<void> | undefined,
     /** Runs once, after a settings command reads the thread's position. */
     afterSequenceRead: undefined as Effect.Effect<void> | undefined,
-    /** Runs once, before a handoff checks the turn's modes. */
     /** Refuses a mode update through the same error channel as the orchestrator. */
     refuseMode: false,
     /** Runs once, before a typed message is given to the call. */
@@ -206,7 +205,14 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
   const adapters = keys.map((key) => {
     const adapter = StubAdapter.make({
       key,
-      config: { driver: key === "claude" ? "claudeAgent" : "codex" },
+      config:
+        key === "claude"
+          ? {
+              driver: "claudeAgent",
+              // As in the real one, a live session keeps its permissions.
+              capabilities: { sessions: { supportsRuntimeModeSwitchInSession: false } },
+            }
+          : { driver: "codex" },
       calls,
       turns: new Map(),
     });
@@ -3313,6 +3319,57 @@ it.effect("uses the thread's newer modes when configure waited for a handoff to 
         interactionMode: "plan",
       });
   }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "tells why stricter permissions must wait for the turn, and sends nothing until then",
+  () =>
+    Effect.gen(function* () {
+      const { service, ask, awaitTurnEnd, holdTurns, orchestrator, sent, spokenOn, steers } =
+        yield* makeHarness;
+      const { events } = yield* collect(service);
+      yield* service.start({
+        ...attempt,
+        offerSdp,
+        handoffConfig: handoffConfig("claude", "full-access"),
+      });
+      const release = yield* holdTurns;
+      yield* ask("first", "Run the tests");
+      yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
+      yield* orchestrator
+        .streamStoredEventsFrom({ threadId, eventType: "provider-turn.updated" })
+        .pipe(
+          Stream.takeUntil(
+            ({ event }) =>
+              event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.runDrain,
+        );
+      yield* service.configure({
+        threadId,
+        handoffConfig: handoffConfig("claude", "approval-required"),
+      });
+      for (const [handoffId, request] of [
+        ["second", "Clean up the files"],
+        ["third", "Clean up, please"],
+      ] as const) {
+        yield* ask(handoffId, request);
+        assert.equal(
+          yield* handoffResult(events),
+          "The agent is still working with the old permissions. Stop it, or ask again when it's done.",
+        );
+        assert.include(yield* spokenOn(threadId), request);
+      }
+      assert.lengthOf(sent, 1);
+      assert.lengthOf(steers, 0);
+      yield* release;
+      yield* handoffResult(events);
+      yield* awaitTurnEnd;
+      yield* ask("fourth", "Now clean up the files");
+      yield* handoffResult(events);
+      assert.lengthOf(sent, 2);
+      assert.equal(sent[1]?.runtimePolicy.runtimeMode, "approval-required");
+    }).pipe(Effect.scoped),
 );
 
 it.effect("fails a handoff if it cannot apply the picked modes", () =>

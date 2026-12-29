@@ -38,6 +38,8 @@ Name a thread by its title or its project. If several fit, the call stays where 
 
 Each thread keeps its own model and permissions. What you picked for one thread doesn't apply to the next.
 
+Some agents, such as Claude, can't change permissions while they work. If you pick stricter ones during a turn, the call tells you so when you next ask for something, and doesn't send it. Stop the turn or wait for it to end, then ask again.
+
 Work you started before the switch goes on in its own thread. When it finishes, the call tells you the result and which thread it is from.
 
 On a Streaming call, you can ask for both at once, such as “Switch to Markets RS and check the fees.” The second half goes to the thread you switch to.

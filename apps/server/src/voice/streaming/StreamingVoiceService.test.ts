@@ -312,8 +312,16 @@ const makeHarnessWith = Effect.fnUntraced(function* (
       key,
       config: {
         driver: key === "claude" ? "claudeAgent" : "codex",
-        // Claude takes a message sent during a turn only after it here.
-        ...(key === "claude" ? { capabilities: { turns: { supportsActiveSteering: false } } } : {}),
+        // Claude takes a message sent during a turn only after it here. As in the real one, a
+        // live session keeps its permissions.
+        ...(key === "claude"
+          ? {
+              capabilities: {
+                sessions: { supportsRuntimeModeSwitchInSession: false },
+                turns: { supportsActiveSteering: false },
+              },
+            }
+          : {}),
       },
       calls,
       turns: new Map(),
@@ -2165,6 +2173,87 @@ it.effect("gives a request its own turn when the running one has other permissio
     expect(yield* Queue.size(steers)).toBe(0);
     yield* second.write("a", "May I?", { done: true });
     yield* client.until("audio May I?");
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "tells why stricter permissions must wait for the turn, and sends nothing until then",
+  () =>
+    Effect.gen(function* () {
+      const { awaitRunEnd, hearing, hears, open, orchestrator, turns } = yield* makeHarness;
+      const runConfig = {
+        ...start.runConfig,
+        modelSelection: selection("claude"),
+        runtimeMode: "full-access",
+      } as const;
+      const client = yield* open({ ...start, runConfig });
+      const ear = yield* Queue.take(hearing);
+      yield* hears(ear, "Read the plan.");
+      const first = yield* Queue.take(turns);
+      expect(first.input.runtimePolicy.runtimeMode).toBe("full-access");
+      yield* client.call.handle({
+        type: "configure",
+        threadId,
+        runConfig: { ...runConfig, runtimeMode: "approval-required" },
+      });
+      const notice =
+        "The agent is still working with the old permissions. Stop it, or ask again when it's done.";
+      for (const [reply, request] of ["Clean up the files.", "Clean up, please."].entries()) {
+        yield* hears(ear, request);
+        const heard = yield* client.until(`reply-audio-finished ${reply + 1}`);
+        expect(heard.filter((line) => /^(error|audio) /.test(line))).toEqual([
+          `error ${notice}`,
+          `audio ${notice}`,
+        ]);
+        yield* client.played(reply + 1);
+      }
+      const { messages, runs } = yield* orchestrator.getThreadProjection(threadId);
+      expect(runs).toHaveLength(1);
+      expect(messages.filter(({ runId }) => runId === null).map(({ text }) => text)).toEqual([
+        "Clean up the files.",
+        "Clean up, please.",
+      ]);
+      yield* first.end("completed");
+      yield* awaitRunEnd(first);
+      yield* hears(ear, "Now clean up the files.");
+      const second = yield* Queue.take(turns);
+      expect(second.input.message.text).toContain("Now clean up the files.");
+      expect(second.input.runtimePolicy.runtimeMode).toBe("approval-required");
+    }).pipe(Effect.scoped),
+);
+
+it.effect("lets looser permissions wait for the turn without holding up a request", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, orchestrator, turns } = yield* makeHarness;
+    const runConfig = { ...start.runConfig, modelSelection: selection("claude") };
+    const client = yield* open({ ...start, runConfig });
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Read the plan.");
+    const first = yield* Queue.take(turns);
+    yield* client.call.handle({
+      type: "configure",
+      threadId,
+      runConfig: { ...runConfig, runtimeMode: "full-access" },
+    });
+    const loosened = yield* orchestrator
+      .streamStoredEventsFrom({ threadId, eventType: "thread.runtime-mode-updated" })
+      .pipe(Stream.runHead, Effect.forkScoped);
+    yield* hears(ear, "And the risks.");
+    yield* orchestrator.streamStoredEventsFrom({ threadId, eventType: "run.created" }).pipe(
+      Stream.takeUntil(
+        ({ event }) => event.type === "run.created" && event.payload.status === "queued",
+      ),
+      Stream.runDrain,
+    );
+    yield* first.end("completed");
+    const second = yield* Queue.take(turns);
+    expect(second.input.message.text).toContain("And the risks.");
+    yield* second.end("completed");
+    yield* awaitRunEnd(second);
+    // Nobody has to say or change anything for it.
+    expect(Option.getOrThrow(yield* Fiber.join(loosened)).event.payload).toMatchObject({
+      runtimeMode: "full-access",
+    });
   }).pipe(Effect.scoped),
 );
 

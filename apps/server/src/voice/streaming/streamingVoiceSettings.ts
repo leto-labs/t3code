@@ -2,22 +2,21 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import {
-  liveVoiceSettingsCommandId,
+  applyVoiceModes,
   selectionChangedSince,
   makeSpokenModelPick,
   type SpokenModelPick,
 } from "../liveVoiceSelection.ts";
 
 interface SettingsPick {
-  readonly number: number;
   readonly settings: LiveVoiceHandoffConfig;
   /** The last thread event seen before the model pick, or null once the thread supersedes it. */
   modelAfter: number | null;
@@ -43,6 +42,7 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
   }) {
     const { callId, isHere, threadId, warn } = input;
     const threads = yield* ThreadManagementService.ThreadManagementService;
+    const random = yield* SecureRandom.SecureRandom;
     const scope = yield* Effect.scope;
     /** Held while a request is sent, so that settings change before or after it. */
     const settling = yield* Semaphore.make(1);
@@ -50,7 +50,6 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
     const writing = yield* Semaphore.make(1);
     let picked = 0;
     const makePick = (settings: LiveVoiceHandoffConfig, afterSequence: number): SettingsPick => ({
-      number: picked,
       settings,
       modelAfter: afterSequence,
       modesAfter: afterSequence,
@@ -62,32 +61,16 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
       // The call can come back meanwhile, which clears `pick`.
       const written = pick;
       if (written === undefined || written.modesAfter === null) return;
-      const { modesAfter: afterSequence, number, settings } = written;
-      // A call counts its picks anew on each thread, and also when it comes back to one.
-      const change = `${callId}:${threadId}:${afterSequence}:${number}`;
-      const { thread } = yield* threads.getThreadRecords(threadId, []);
-      const { interactionMode, runtimeMode } = settings;
-      if (
-        thread.runtimeMode !== runtimeMode &&
-        (isHere() || isRuntimeModeAbove(thread.runtimeMode, runtimeMode))
-      )
-        yield* threads.dispatch({
-          type: "thread.runtime-mode.set",
-          commandId: liveVoiceSettingsCommandId(change, "runtime-mode"),
-          threadId,
-          runtimeMode,
-          unlessChangedSince: afterSequence,
-        });
-      if (thread.interactionMode !== interactionMode && (isHere() || interactionMode === "plan"))
-        yield* threads.dispatch({
-          type: "thread.interaction-mode.set",
-          commandId: liveVoiceSettingsCommandId(change, "interaction-mode"),
-          threadId,
-          interactionMode,
-          unlessChangedSince: afterSequence,
-        });
-      // Until then, every request tries again and fails rather than run with other permissions.
-      written.modesAfter = null;
+      const isDone = yield* applyVoiceModes(
+        threads,
+        threadId,
+        written.settings,
+        written.modesAfter,
+        `${callId}:${yield* random.uuidV4()}`,
+        isHere,
+      );
+      // Until then, every request tries again.
+      if (isDone) written.modesAfter = null;
     }, writing.withPermit);
 
     /** The model picked for the call, until the user picks another one in the thread. */
@@ -118,6 +101,12 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
       betweenWrites: writing.withPermit,
       selectModel: (selection: SpokenModelPick) => spokenModel.set(selection),
       clearSpokenModel: spokenModel.clear,
+      /** Tries again what a running turn held up. */
+      retryModes: applyModes().pipe(
+        settling.withPermit,
+        Effect.catchCause(warn("Streaming voice could not apply its run settings.")),
+        Effect.forkIn(scope),
+      ),
       /** Takes newer settings for all requests not sent yet. Does not wait for one being sent. */
       configure: Effect.fn("StreamingVoice.configure")(
         function* (settings: LiveVoiceHandoffConfig) {

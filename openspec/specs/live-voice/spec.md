@@ -1096,6 +1096,19 @@ If applying a mode fails, the handoff MUST report the failure and send no work t
 - **WHEN** the user picks a stricter mode in the thread just before the call's looser pick is applied
 - **THEN** the stricter mode stays and the handoff runs with it
 
+### Requirement: modes that have to wait for a turn
+
+When a thread can't take a call's stricter permission mode yet, because a turn or background work holds
+its session, a request MUST NOT be sent. The call MUST say and show the reason once per request, and the
+request MUST stay in the thread. A looser mode MUST NOT hold up a request, which runs with the thread's
+own mode. The next request after that work ends MUST try the mode again without a new pick.
+
+#### Scenario: stricter permissions are picked while the agent works
+
+- **WHEN** the user picks stricter permissions during a turn that can't take them, and then asks for work
+- **THEN** the call says that the agent still works with the old permissions, and nothing is sent
+- **AND** once the turn has ended, the user's next request runs with the stricter permissions
+
 ### Requirement: joining a running turn
 
 A message with automatic delivery, spoken, typed or from an agent, MUST join a running turn only if that

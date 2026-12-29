@@ -201,6 +201,7 @@ const make = Effect.gen(function* () {
     | ProjectStore.ProjectStoreV2
     | ProviderRegistry.ProviderRegistry
     | ServerSettings.ServerSettingsService
+    | SecureRandom.SecureRandom
   >();
   const serviceScope = yield* Effect.scope;
   const locks = yield* KeyedLock.make<ThreadId>();

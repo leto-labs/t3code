@@ -943,7 +943,14 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
       : Effect.void,
   );
   yield* followStored("run.updated", (event) =>
-    event.type === "run.updated" ? inOrder(endRun(event.payload)) : Effect.void,
+    event.type === "run.updated"
+      ? Effect.andThen(
+          inOrder(endRun(event.payload)),
+          ThreadManagementService.isTerminalRunStatus(event.payload.status)
+            ? settings.retryModes
+            : Effect.void,
+        )
+      : Effect.void,
   );
   // Also what the user types into a turn, which this call has to stop reading out.
   yield* followStored("turn-item.updated", (event) =>
@@ -969,20 +976,22 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   );
 
   return {
-    /** Asks the thread's agent. */
+    /** Asks the thread's agent, or says why that failed. Returns whether it was sent. */
     send: (request: SpokenRequest) => {
       const turn = addTurn(request);
       return send(turn).pipe(
+        Effect.as(true),
         Effect.catchCause(
           Effect.fnUntraced(function* (cause) {
-            if (Cause.hasInterruptsOnly(cause)) return;
+            if (Cause.hasInterruptsOnly(cause)) return false;
             yield* warn("Streaming voice could not send a request.")(cause);
             const error = Cause.squash(cause);
-            if (isLiveVoiceRpcError(error)) {
+            if (isLiveVoiceRpcError(error) && isHere()) {
               output.send({ type: "error", message: error.message });
               yield* announce(error.message);
             } else yield* tell("unsent");
             settle(turn, "not_sent");
+            return false;
           }),
         ),
       );

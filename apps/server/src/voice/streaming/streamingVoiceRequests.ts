@@ -305,7 +305,15 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
             // An agent can move the call at any time.
             if (position.threadId !== threadId) return Effect.succeed(false);
             waiting.delete(request);
-            return Effect.as(input.turns().send(request), true);
+            return input
+              .turns()
+              .send(request)
+              .pipe(
+                Effect.flatMap((isSent) =>
+                  isSent ? Effect.void : saveRow(threadId, request.messageId, "user", request.text),
+                ),
+                Effect.as(true),
+              );
           }),
         );
         if (isSent) return;

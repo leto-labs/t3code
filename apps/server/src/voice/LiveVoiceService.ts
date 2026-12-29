@@ -51,7 +51,6 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { StageSnapshot } from "@t3tools/contracts/stage";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
 import { readAutoPools, resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
@@ -112,7 +111,7 @@ import {
   type SpeechSlice,
 } from "./liveVoiceContext.ts";
 import {
-  liveVoiceSettingsCommandId,
+  applyVoiceModes,
   selectionChangedSince,
   makeSpokenModelPick,
 } from "./liveVoiceSelection.ts";
@@ -1465,34 +1464,11 @@ const make = Effect.gen(function* () {
     const config = destination.handoffConfig;
     if (config === undefined || config.modesAfter === null) return;
     const { threadId } = destination;
-    const { modesAfter: afterSequence, runtimeMode, interactionMode } = config;
-    const change = `${call.callId}:${yield* random.uuidV4()}`;
-    const { thread } = yield* threads.getThreadRecords(threadId, []);
+    const attemptId = `${call.callId}:${yield* random.uuidV4()}`;
     if (
-      thread.runtimeMode !== runtimeMode &&
-      (ownsSettings() || isRuntimeModeAbove(thread.runtimeMode, runtimeMode))
-    ) {
-      yield* threads.dispatch({
-        type: "thread.runtime-mode.set",
-        commandId: liveVoiceSettingsCommandId(change, "runtime-mode"),
-        threadId,
-        runtimeMode,
-        unlessChangedSince: afterSequence,
-      });
-    }
-    if (
-      thread.interactionMode !== interactionMode &&
-      (ownsSettings() || interactionMode === "plan")
-    ) {
-      yield* threads.dispatch({
-        type: "thread.interaction-mode.set",
-        commandId: liveVoiceSettingsCommandId(change, "interaction-mode"),
-        threadId,
-        interactionMode,
-        unlessChangedSince: afterSequence,
-      });
-    }
-    config.modesAfter = null;
+      yield* applyVoiceModes(threads, threadId, config, config.modesAfter, attemptId, ownsSettings)
+    )
+      config.modesAfter = null;
   });
 
   const dispatchHandoff = Effect.fn("LiveVoiceService.dispatchHandoff")(function* (
@@ -1727,16 +1703,27 @@ const make = Effect.gen(function* () {
     }).pipe(
       Effect.andThen(
         runHandoff(call, binding, handoff).pipe(
-          Effect.catchCause((cause) =>
-            call.giving.withPermits(1)(
-              returnResult(
-                call,
-                binding,
-                handoff,
-                `T3 could not complete that request. ${causeMessage(cause) ?? ""}`,
-                "error",
-              ),
-            ),
+          Effect.catchCause(
+            Effect.fnUntraced(function* (cause) {
+              const error = Cause.squash(cause);
+              const refusal = isLiveVoiceRpcError(error) ? error.message : undefined;
+              const { destination, messageId, request } = handoff;
+              if (refusal !== undefined)
+                yield* saveRow(destination.threadId, call, {
+                  messageId,
+                  role: "user",
+                  text: request,
+                });
+              yield* call.giving.withPermits(1)(
+                returnResult(
+                  call,
+                  binding,
+                  handoff,
+                  refusal ?? `T3 could not complete that request. ${causeMessage(cause) ?? ""}`,
+                  "error",
+                ),
+              );
+            }),
           ),
           Effect.forkIn(call.scope),
         ),
