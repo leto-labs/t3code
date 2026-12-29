@@ -250,6 +250,12 @@ export function LiveVoicePill(props: {
   );
 }
 
+/**
+ * For a finger a button reaches 44 px, whatever its size. Nearer to each other, End would get taps
+ * that were meant for Hold.
+ */
+export const LIVE_VOICE_TOUCH_GAP = "pointer-coarse:gap-3 pointer-coarse:sm:gap-4";
+
 /** Hold and End, where dictation has its Stop. */
 export function LiveVoiceCallControls(props: {
   readonly target: LiveVoiceTarget;

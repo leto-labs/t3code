@@ -211,7 +211,8 @@ function StageDiagramZoom({
     <div
       role="group"
       aria-label={gt`Diagram zoom`}
-      className="flex shrink-0 items-center justify-end px-1 pt-1 pointer-fine:@md:absolute pointer-fine:@md:top-1 pointer-fine:@md:right-3 pointer-fine:@md:z-10 pointer-fine:@md:rounded-md pointer-fine:@md:bg-background/80 pointer-fine:@md:p-0"
+      // For a finger each button reaches 44 px, which the gaps keep apart.
+      className="flex shrink-0 items-center justify-end px-1 pt-1 pointer-coarse:gap-2.5 pointer-coarse:px-2.5 pointer-coarse:pt-2.5 pointer-fine:@md:absolute pointer-fine:@md:top-1 pointer-fine:@md:right-3 pointer-fine:@md:z-10 pointer-fine:@md:rounded-md pointer-fine:@md:bg-background/80 pointer-fine:@md:p-0"
     >
       <Button
         variant="ghost-muted"
@@ -346,6 +347,8 @@ export default function StageDiagram({
       <div
         ref={view}
         data-stage-diagram-view
+        // Before the zoom buttons, which Space would press for everyone on the Stage.
+        data-workspace-focus-default
         tabIndex={-1}
         aria-keyshortcuts="Space Shift+Space"
         className={cn(

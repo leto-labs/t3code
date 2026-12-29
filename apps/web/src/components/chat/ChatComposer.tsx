@@ -80,6 +80,7 @@ import type {
   IndirectUploadRoute,
 } from "@t3tools/client-runtime/connection";
 import {
+  LIVE_VOICE_TOUCH_GAP,
   LiveVoiceCallControls,
   LiveVoicePill,
   LiveVoiceStartButton,
@@ -5174,7 +5175,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               key={liveVoiceKey(liveVoiceTarget.environmentId, liveVoiceTarget.threadId)}
               target={liveVoiceTarget}
             />
-            <div className="pointer-events-auto flex items-center gap-1 rounded-full border bg-background p-1 shadow-lg">
+            <div
+              className={cn(
+                "pointer-events-auto flex items-center gap-1 rounded-full border bg-background p-1 shadow-lg",
+                LIVE_VOICE_TOUCH_GAP,
+              )}
+            >
               <LiveVoicePill
                 target={liveVoiceTarget}
                 call={liveVoiceCall}
@@ -5194,7 +5200,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     liveVoiceCall !== null && liveVoiceTarget !== null ? (
       props.liveVoiceOverlayHost ? null : (
         // A thumb on Stop or Send, which follow, must not reach End.
-        <div className="me-3 flex items-center gap-2">
+        <div className={cn("me-3 flex items-center gap-2", LIVE_VOICE_TOUCH_GAP)}>
           <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
         </div>
       )

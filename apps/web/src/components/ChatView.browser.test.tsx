@@ -75,6 +75,7 @@ import {
   readComposerDraftPrompt,
   useComposerDraftStore,
 } from "~/composerDraftStore";
+import { startWorkspaceFocusIn } from "~/lib/workspaceFocus";
 import { buildMessageContext } from "~/lib/composerContextRecords";
 import {
   forgetVoiceRecording,
@@ -1454,6 +1455,133 @@ it("keeps Stop apart from End call on a phone", async () => {
       expect(redness(stop)).toBeLessThan(20);
     });
   }
+});
+
+/** A thread's Stage beside the chat, with a diagram that is taller than any window. */
+function diagramStage(threadId: ThreadId) {
+  const source = `flowchart TD\n${"ABCDEFGHIJKLMNOPQRST".split("").join(" --> ")}`;
+  const stage: StageSnapshot = {
+    threadId,
+    revision: 3,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    layout: "split",
+    activePane: 1,
+    panes: [
+      {
+        paneIndex: 1,
+        activeItemId: "diagram:Flow",
+        items: [{ id: "diagram:Flow", kind: "diagram", title: "Flow", source }],
+      },
+    ],
+    selection: null,
+  };
+  const maximized = Promise.withResolvers<StageSnapshot>();
+  const stack = new DisposableStack();
+  stack.use(
+    answerRpc(WS_METHODS.subscribeStage, () =>
+      Stream.concat(
+        Stream.succeed(stage),
+        Stream.fromEffect(Effect.promise(() => maximized.promise)),
+      ),
+    ),
+  );
+  stack.use(
+    answerRpc(WS_METHODS.stageSync, (input: StageSyncInput) =>
+      Effect.succeed({
+        ...stage,
+        layout: input.layout ?? stage.layout,
+        revision: (input.baseRevision ?? 0) + 1,
+      }),
+    ),
+  );
+  return {
+    /** An agent or a call has it fill the window. */
+    maximize: () => maximized.resolve({ ...stage, layout: "stage", revision: 4 }),
+    [Symbol.dispose]: () => stack.dispose(),
+  };
+}
+
+it("gives a finger room on a call, and no keyboard on the way back to the chat", async () => {
+  const touch = async (enabled: boolean) => {
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: 1 });
+  };
+  await touch(true);
+  await using _touch = { [Symbol.asyncDispose]: () => touch(false) };
+  const thread = threadWithHistory("thread-voice-touch", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using _styles = applyAppStyles();
+  using _focus = { [Symbol.dispose]: startWorkspaceFocusIn(document) };
+  using _stage = diagramStage(thread.id);
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(412, 915);
+  await using _screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await call.show({});
+  const visible = (name: string) =>
+    [...document.querySelectorAll<HTMLElement>(`button[aria-label="${name}"]`)].find((button) =>
+      button.checkVisibility(),
+    )!;
+  /** How wide and high what reacts to a finger is, through the middle of the button. */
+  const reach = (name: string) => {
+    const button = visible(name);
+    const { height, left, top, width } = button.getBoundingClientRect();
+    const [x, y] = [left + width / 2, top + height / 2];
+    const count = (at: (offset: number) => Element | null) =>
+      Array.from({ length: 81 }, (_, index) => index - 40).filter((offset) =>
+        button.contains(at(offset)),
+      ).length;
+    return [
+      count((offset) => document.elementFromPoint(x + offset, y)),
+      count((offset) => document.elementFromPoint(x, y + offset)),
+    ];
+  };
+  const expectRoom = (...names: string[]) =>
+    vi.waitFor(() => {
+      for (const side of names.flatMap(reach)) expect(side).toBeGreaterThanOrEqual(43);
+    });
+  const zoomIn = page.getByRole("button", { name: "Zoom in" });
+  const showChat = page.getByRole("button", { name: "Show chat" });
+  await expect.element(zoomIn).toBeVisible();
+  await expectRoom("Hold call", "End call", "Zoom out", "Zoom in");
+  await userEvent.click(showChat);
+  await expectRoom("Hold call", "End call");
+
+  // From here the message box has the focus when the Stage opens.
+  await userEvent.click(page.getByRole("button", { name: "Expand composer" }));
+  await expectRoom("Hold call", "End call");
+  await userEvent.click(page.getByRole("button", { name: "Toggle right panel" }));
+  await expect.element(zoomIn).toBeVisible();
+  await userEvent.click(showChat);
+  await vi.waitFor(() =>
+    expect(document.activeElement?.closest('[data-workspace-area="conversation"]')).not.toBeNull(),
+  );
+});
+
+it("gives a Stage that fills the window to the diagram, not to its zoom buttons", async () => {
+  const thread = threadWithHistory("thread-stage-focus", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using _styles = applyAppStyles();
+  using _focus = { [Symbol.dispose]: startWorkspaceFocusIn(document) };
+  using stage = diagramStage(thread.id);
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1400, 900);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByRole("button", { name: "Zoom in" })).toBeVisible();
+  await userEvent.click(screen.getByTestId("composer-editor"));
+  stage.maximize();
+  const diagram = document.querySelector<HTMLElement>("[data-stage-diagram-view]")!;
+  await vi.waitFor(() => expect(document.activeElement).toBe(diagram));
+  expect(diagram.scrollTop).toBe(0);
+  await userEvent.keyboard(" ");
+  await vi.waitFor(() => expect(diagram.scrollTop).toBeGreaterThan(100));
+  await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+  await expect.element(page.getByRole("button", { name: "Zoom in" })).toHaveFocus();
 });
 
 it("keeps live call controls in reach while the Stage fills the workspace", async () => {

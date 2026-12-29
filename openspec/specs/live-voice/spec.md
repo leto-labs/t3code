@@ -362,6 +362,11 @@ room for a thumb between the two. Outside a call it keeps its usual look.
 - **WHEN** a turn starts during a call and Stop takes the place of Send
 - **THEN** Stop is neutral, and End is the only red button
 
+#### Scenario: a finger lands beside Hold
+
+- **WHEN** the user of a touch screen taps the edge of Hold, or just beside it
+- **THEN** the call is held, and End takes no tap within 22 px of the middle of Hold
+
 ### Requirement: server-owned sessions
 
 The server MUST allow at most one call per thread across both engines. For Codex Live it MUST

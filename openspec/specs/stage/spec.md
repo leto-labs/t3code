@@ -603,6 +603,7 @@ visible and tabs from other panes MUST remain accessible.
 
 - **WHEN** a Stage in the split layout is open on a phone and the user presses Chat
 - **THEN** the chat is shown, and nothing on the Stage is closed
+- **AND** on a touch screen the keyboard stays closed, also when the message box had the focus before
 
 #### Scenario: four columns
 
