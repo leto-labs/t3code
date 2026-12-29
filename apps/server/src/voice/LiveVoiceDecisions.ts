@@ -382,8 +382,9 @@ const viewportChoices = (
   const larger = stepStageScale(scale, "in");
   const smaller = stepStageScale(scale, "out");
   const page = inView && focused?.kind === "html";
-  const zooms = file || page ? screen.scalesCode : inView && focused?.kind === "diagram";
-  const [size, sized] = file
+  const code = file !== undefined || (inView && focused?.kind === "diff");
+  const zooms = code || page ? screen.scalesCode : inView && focused?.kind === "diagram";
+  const [size, sized] = code
     ? ["the code text", "The text"]
     : page
       ? ["the page", "The page"]

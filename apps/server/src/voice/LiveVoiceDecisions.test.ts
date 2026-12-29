@@ -178,6 +178,8 @@ it.effect("a request that only moves the Stage needs no agent", () =>
       "layout_chat",
       "close_active_pane",
       "close_all_panes",
+      "zoom_in",
+      "zoom_out",
       "sidebar_show",
       "sidebar_hide",
       "layout_two_rows",
