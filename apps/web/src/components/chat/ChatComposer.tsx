@@ -540,7 +540,10 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  /** Where a call's controls float while something else hides the chat. */
   liveVoiceOverlayHost?: HTMLElement | null | undefined;
+  /** Null unless that is the Stage. */
+  liveVoiceStageScale: number | null;
   /** Runs on each edit of the message, but not of an answer to a question. */
   onPromptEdit: () => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
@@ -5164,47 +5167,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           : voiceInputActive || speechInput.busyElsewhere
             ? gt`Finish the recording before starting a call`
             : null;
-  const workspaceVoicePill =
-    props.liveVoiceOverlayHost && liveVoiceCall && liveVoiceTarget
-      ? createPortal(
-          <div
-            data-live-voice-dock
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex flex-col items-center gap-1.5 py-1"
-          >
-            <LiveVoiceCaptions
-              key={liveVoiceKey(liveVoiceTarget.environmentId, liveVoiceTarget.threadId)}
-              target={liveVoiceTarget}
-            />
-            <div
-              className={cn(
-                "pointer-events-auto flex items-center gap-1 rounded-full border bg-background p-1 shadow-lg",
-                LIVE_VOICE_TOUCH_GAP,
-              )}
-            >
-              <LiveVoicePill
-                target={liveVoiceTarget}
-                call={liveVoiceCall}
-                account={
-                  providerInstanceEntries.find(
-                    ({ instanceId }) => instanceId === liveVoiceCall.providerInstanceId,
-                  )?.displayName ?? null
-                }
-              />
-              <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
-            </div>
-          </div>,
-          props.liveVoiceOverlayHost,
-        )
-      : null;
-  const liveVoiceControl =
-    liveVoiceCall !== null && liveVoiceTarget !== null ? (
-      props.liveVoiceOverlayHost ? null : (
-        // A thumb on Stop or Send, which follow, must not reach End.
-        <div className={cn("me-3 flex items-center gap-2", LIVE_VOICE_TOUCH_GAP)}>
-          <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
-        </div>
-      )
-    ) : liveVoiceAvailability !== "unavailable" ? (
+  const startCallButton =
+    liveVoiceAvailability !== "unavailable" ? (
       <LiveVoiceStartButton
         environmentId={environmentId}
         threadId={liveVoiceThreadId}
@@ -5215,6 +5179,57 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onEnsureThread={isServerThread ? undefined : onEnsureLiveVoiceThread}
       />
     ) : null;
+  const onCall = liveVoiceCall !== null && liveVoiceTarget !== null;
+  const workspaceVoicePill =
+    props.liveVoiceOverlayHost &&
+    (onCall || (startCallButton && props.liveVoiceStageScale !== null))
+      ? createPortal(
+          <div
+            data-live-voice-dock
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex flex-col items-center gap-1.5 py-1"
+            style={{ ["--stage-scale" as string]: props.liveVoiceStageScale ?? 1 }}
+          >
+            {onCall ? (
+              <LiveVoiceCaptions
+                key={liveVoiceKey(liveVoiceTarget.environmentId, liveVoiceTarget.threadId)}
+                target={liveVoiceTarget}
+              />
+            ) : null}
+            <div
+              className={cn(
+                "pointer-events-auto flex items-center gap-1 rounded-full border bg-background p-1 shadow-lg",
+                LIVE_VOICE_TOUCH_GAP,
+              )}
+            >
+              {onCall ? (
+                <>
+                  <LiveVoicePill
+                    target={liveVoiceTarget}
+                    call={liveVoiceCall}
+                    account={
+                      providerInstanceEntries.find(
+                        ({ instanceId }) => instanceId === liveVoiceCall.providerInstanceId,
+                      )?.displayName ?? null
+                    }
+                  />
+                  <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
+                </>
+              ) : (
+                startCallButton
+              )}
+            </div>
+          </div>,
+          props.liveVoiceOverlayHost,
+        )
+      : null;
+  const liveVoiceControl = !onCall ? (
+    startCallButton
+  ) : props.liveVoiceOverlayHost ? null : (
+    // A thumb on Stop or Send, which follow, must not reach End.
+    <div className={cn("me-3 flex items-center gap-2", LIVE_VOICE_TOUCH_GAP)}>
+      <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
+    </div>
+  );
   const composerAttachButton =
     showComposerAttachAction && !speechInput.freezesEditor ? (
       <ComposerAttachButton

@@ -233,6 +233,17 @@ order when available, excluding the file tree and gutter.
 - **WHEN** the agent doubles the code font while a folded file, or one past 64 MB, is open
 - **THEN** its lines, line numbers and fold rows grow together, and the line at the top stays there
 
+### Requirement: zooming code
+
+On web and desktop, a file or diff on the Stage whose text follows the scale MUST have the same zoom
+controls as a diagram, outside its code. A file that is not on the Stage, and a connection that may not
+change the Stage, MUST NOT get them.
+
+#### Scenario: sizing code without a call or an agent
+
+- **WHEN** the user presses the zoom control in the header of a file or diff on the Stage
+- **THEN** the shared scale takes its next step, as with the control of a diagram
+
 ### Requirement: a Stage starts with one row
 
 Panes MUST start in one row until someone chooses more or the panes require another row. Once everything on the Stage is closed, by the agent

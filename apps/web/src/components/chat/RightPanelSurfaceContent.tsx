@@ -17,6 +17,7 @@ import { arrangeStage, noteStageViewChange, stageEnvironment } from "../../state
 import { lazy, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
+import { StageCodeZoom } from "./StageZoom";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
 import type { ShortcutMatchContext } from "../../keybindings";
@@ -250,6 +251,7 @@ function FilePanel(
           }
         : {})}
       compact={props.compact}
+      zoom={<StageCodeZoom threadRef={threadRef} surfaceId={surface.id} />}
       reportStageSelection={surface.kind === "file" && !attachment}
       revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
       revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
@@ -364,6 +366,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
                 : undefined
             }
             mode="embedded"
+            zoom={<StageCodeZoom threadRef={threadRef} surfaceId={surface.id} />}
             threadRef={props.serverThreadRef}
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceRevision}

@@ -16,7 +16,7 @@ font line-height letter-spacing white-space text-align text-anchor text-overflow
 word-break overflow-wrap direction tab-size vertical-align list-style flex flex-direction flex-wrap
 align-items align-self justify-content gap grid-template-columns grid-template-rows grid-column grid-row
 transform transform-origin translate z-index fill fill-opacity stroke stroke-width stroke-dasharray
-object-fit`.split(/\s+/);
+object-fit order zoom`.split(/\s+/);
 
 export function xmlCaptureText(text: string) {
   return text.replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "");

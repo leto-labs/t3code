@@ -5,21 +5,20 @@ import {
   STAGE_DIAGRAM_FOOTER,
   STAGE_DIAGRAM_PARTS,
 } from "@t3tools/client-runtime/stage/diagram";
-import { STAGE_SCALE, stepStageScale, type StageDiagramItem } from "@t3tools/contracts/stage";
+import type { StageDiagramItem } from "@t3tools/contracts/stage";
 import { useGT } from "gt-react";
-import { MinusIcon, PlusIcon } from "lucide-react";
 import type { DiagramType } from "pele/lazy";
 import { useDeferredValue, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 
-import { Button } from "../ui/button";
 import { CALL_OVERLAY_ROOM } from "./callOverlayRoom";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { connectStageDiagram } from "./stageDiagramView";
 import { STAGE_DIAGRAM_ANIMATION } from "./stageScreenshot";
+import { StageZoom } from "./StageZoom";
 
 const SVG = "http://www.w3.org/2000/svg";
 const PARTS = STAGE_DIAGRAM_PARTS.map((part) => `.${part}`).join(",");
@@ -197,54 +196,6 @@ function decorateStageDiagram(
   return highlighted;
 }
 
-/** In the corner of a pane with room for it, and otherwise above the diagram, which it would cover. */
-function StageDiagramZoom({
-  scale,
-  onScale,
-}: {
-  readonly scale: number;
-  readonly onScale: (scale: number) => void;
-}) {
-  const gt = useGT();
-  const percent = Math.round(scale * 100);
-  return (
-    <div
-      role="group"
-      aria-label={gt`Diagram zoom`}
-      // For a finger each button reaches 44 px, which the gaps keep apart.
-      className="flex shrink-0 items-center justify-end px-1 pt-1 pointer-coarse:gap-2.5 pointer-coarse:px-2.5 pointer-coarse:pt-2.5 pointer-fine:@md:absolute pointer-fine:@md:top-1 pointer-fine:@md:right-3 pointer-fine:@md:z-10 pointer-fine:@md:rounded-md pointer-fine:@md:bg-background/80 pointer-fine:@md:p-0"
-    >
-      <Button
-        variant="ghost-muted"
-        size="icon-xs"
-        aria-label={gt`Zoom out`}
-        disabled={scale <= STAGE_SCALE.min}
-        onClick={() => onScale(stepStageScale(scale, "out"))}
-      >
-        <MinusIcon />
-      </Button>
-      <Button
-        variant="ghost-muted"
-        size="xs"
-        aria-label={gt`Reset zoom (${{ percent }}%)`}
-        disabled={scale === 1}
-        onClick={() => onScale(1)}
-      >
-        <span className="w-9 text-center tabular-nums">{percent}%</span>
-      </Button>
-      <Button
-        variant="ghost-muted"
-        size="icon-xs"
-        aria-label={gt`Zoom in`}
-        disabled={scale >= STAGE_SCALE.max}
-        onClick={() => onScale(stepStageScale(scale, "in"))}
-      >
-        <PlusIcon />
-      </Button>
-    </div>
-  );
-}
-
 /** A Mermaid diagram that fills a Stage pane. Another highlight changes the drawing in place. */
 export default function StageDiagram({
   source,
@@ -343,7 +294,12 @@ export default function StageDiagram({
   );
   return (
     <div className="@container relative flex min-h-0 flex-1 flex-col">
-      <StageDiagramZoom scale={scale} onScale={onScale} />
+      <StageZoom
+        scale={scale}
+        onScale={onScale}
+        // In the corner of a pane with room for it, and otherwise above the diagram, which it would cover.
+        className="justify-end px-1 pt-1 pointer-coarse:px-2.5 pointer-coarse:pt-2.5 pointer-fine:@md:absolute pointer-fine:@md:top-1 pointer-fine:@md:right-3 pointer-fine:@md:z-10 pointer-fine:@md:rounded-md pointer-fine:@md:bg-background/80 pointer-fine:@md:p-0"
+      />
       <div
         ref={view}
         data-stage-diagram-view

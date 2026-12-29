@@ -239,6 +239,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
           columnRatios={columnRatios}
           rowRatios={rowRatios}
           codeFontPx={codeFontPx}
+          scale={stage?.scale ?? 1}
           onChange={(change) => {
             if (shareRatios) arrangeStage(threadRef, change);
             else if (stage)

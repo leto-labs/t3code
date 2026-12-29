@@ -1116,6 +1116,7 @@ it.each([
           columnRatios={[1]}
           rowRatios={[1]}
           codeFontPx={13 * scale}
+          scale={scale}
           onChange={vi.fn()}
           attachRow={() => undefined}
           onPaneResize={vi.fn()}

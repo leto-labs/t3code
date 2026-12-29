@@ -1121,6 +1121,8 @@ it.each(["reveal then scale", "scale then reveal"])("Stage keeps line 700 (%s)",
   await _app.getByRole("button", { name: "Show file explorer" }).click();
   await vi.waitFor(() => expect(server.viewports.at(-1)?.panes[0]?.fileTreeVisible).toBe(true));
   expect(server.viewports.at(-1)?.panes[0]?.codeWidthPx).toBeLessThan(scaled.codeWidthPx! - 100);
+  await _app.getByRole("button", { name: "Zoom out" }).click();
+  await vi.waitFor(() => expect(server.current().scale).toBe(1.8));
 });
 
 it("sizes the chat beside a Stage by its share, and hides and shows it with one button", async () => {
@@ -1606,6 +1608,7 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
       },
     ],
     selection: null,
+    scale: 2.25,
   };
   using _stage = answerRpc(WS_METHODS.subscribeStage, () => Stream.succeed(stage));
   const sync = vi.fn((input: StageSyncInput) =>
@@ -1622,8 +1625,16 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
   };
   await page.viewport(1400, 900);
   await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
-  await call.show({});
+  using start = vi.spyOn(liveVoiceCalls, "start").mockResolvedValue(undefined);
   await screen.getByRole("button", { name: "Hide chat", exact: true }).click();
+  const dock = await vi.waitFor(() => {
+    const floating = document.querySelector<HTMLElement>("[data-live-voice-dock]");
+    expect(floating).not.toBeNull();
+    return page.elementLocator(floating!);
+  });
+  await dock.getByRole("button", { name: "Start call" }).click();
+  expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(call.target));
+  await call.show({});
   const pill = screen.getByRole("group", { name: "Voice call" });
   await expect.element(pill).toBeVisible();
   expect(pill.element().closest("[data-chat-column]")).toBeNull();
@@ -1671,7 +1682,8 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
   };
   using words = vi.spyOn(liveVoiceCalls, "getLatestWords");
   using activity = vi.spyOn(liveVoiceCalls, "getActivity");
-  expect(await say("How?", "By its key.")).toEqual([20, 20]);
+  // Both lines whole, at the size of what is on the Stage.
+  expect(await say("How?", "By its key.")).toEqual([45, 45]);
   const long = "Which of these steps would charge the same card twice? ".repeat(3);
   expect((await say(long, "None."))[0]).toBe(0);
   expect((await say("How?", long))[0]).toBe(0);
@@ -1720,6 +1732,7 @@ it("keeps the call controls and the way back to the chat in reach of a phone's S
   act(() => useRightPanelStore.getState().open(ref, "files"));
   await vi.waitFor(() => expect(sheet.element().getBoundingClientRect().left).toBeGreaterThan(0));
   await expect.element(page.getByRole("button", { name: "Show chat" })).not.toBeInTheDocument();
+  await expect.element(sheet.getByRole("button", { name: "Start call" })).not.toBeInTheDocument();
   await vi.waitFor(() => expect(server.shownIn()).toEqual(["closed", false]));
   act(() => useRightPanelStore.getState().activateSurface(ref, "diagram"));
   await vi.waitFor(() => expect(sheet.element().getBoundingClientRect().left).toBe(0));

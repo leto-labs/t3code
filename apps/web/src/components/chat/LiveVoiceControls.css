@@ -1,4 +1,13 @@
+/* Over a Stage that is read from afar, the controls and the room kept for them grow with it. */
+@media (width >= 40rem) and (height >= 40rem) {
+  [data-live-voice-dock],
+  [data-stage-pane-split] {
+    --call-zoom: max(1, var(--stage-scale, 1));
+  }
+}
+
 [data-live-voice-dock] {
+  zoom: var(--call-zoom, 1);
   /* Phones without an inset also take swipes from their lowest edge. */
   margin-bottom: max(env(safe-area-inset-bottom), 0.5rem);
 }

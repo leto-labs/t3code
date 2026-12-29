@@ -47,7 +47,9 @@ export function VoiceLevelLine(props: {
     const draw = () => {
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
-      const scale = view.devicePixelRatio || 1;
+      // Over a zoomed Stage it is larger on screen than its CSS size.
+      const zoom = canvas.getBoundingClientRect().width / width || 1;
+      const scale = (view.devicePixelRatio || 1) * zoom;
       if (
         canvas.width !== Math.round(width * scale) ||
         canvas.height !== Math.round(height * scale)

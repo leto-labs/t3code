@@ -237,6 +237,8 @@ interface FilePreviewPanelProps extends Pick<
   reportStageSelection?: boolean;
   /** Starts with the file tree closed, and keeps the header short: it shares the row with others. */
   compact?: boolean;
+  /** Sizes the text of a file on the Stage. */
+  zoom?: ReactNode;
   /** Starts with the file tree closed. */
   treeCollapsed?: boolean;
   revealRequestId: number;
@@ -1728,6 +1730,7 @@ function FilePreviewPanelContent({
   reveal,
   reportStageSelection = false,
   compact = false,
+  zoom,
   treeCollapsed = false,
   revealRequestId,
   onSettleReveal,
@@ -2230,7 +2233,7 @@ function FilePreviewPanelContent({
     <div ref={observePane} className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       {showsHeader ? (
         <div
-          className={cn(FILE_SURFACE_SUBHEADER_CLASS, "group/file-header")}
+          className={cn(FILE_SURFACE_SUBHEADER_CLASS, "group/file-header @container")}
           data-surface-subheader
         >
           <ScrollArea
@@ -2255,6 +2258,7 @@ function FilePreviewPanelContent({
             </div>
           </ScrollArea>
           <div className={secondaryActionsClass}>
+            {showsRawText || renderTable ? zoom : null}
             {absolutePath &&
             (environmentId === primaryEnvironmentId ||
               environmentId === hostEnvironmentId ||

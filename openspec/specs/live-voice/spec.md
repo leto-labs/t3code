@@ -944,6 +944,21 @@ what is beside it MUST stay clickable and scrollable.
 - **AND** the panes reach the bottom of the workspace
 - **AND** a click beside the pill reaches the code there
 
+### Requirement: calls on a Stage read from afar
+
+On web and desktop, the pill and the words above it MUST grow with the scale of the Stage they float
+over, never below their normal size, and MUST fit the window. The panes MUST leave room for that size at
+their end. On a phone they keep their normal size.
+
+While the Stage hides the chat and no call is on, Start call MUST be in the pill's place, offered and
+disabled as in the composer. A terminal or browser that is not on the Stage MUST NOT get it.
+
+#### Scenario: a call on a projector
+
+- **WHEN** a maximized Stage at 225 percent has no call, and the user presses Start call on it
+- **THEN** the call starts without the chat coming back, and its controls take the button's place
+- **AND** the controls and the words are at 225 percent too
+
 ### Requirement: call controls in a narrow window
 
 Where a sheet covers the chat, the pill with Hold and End MUST be shown in that sheet, whatever the

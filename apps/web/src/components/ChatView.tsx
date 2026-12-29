@@ -4602,6 +4602,9 @@ export default function ChatView(props: ChatViewProps) {
                                         ? workspaceLayoutElement
                                         : null
                                 }
+                                liveVoiceStageScale={
+                                  stageInFront ? (rightPanelState.stage?.scale ?? 1) : null
+                                }
                                 onPromptEdit={prepareWorktreeOnEdit}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
