@@ -123,7 +123,7 @@ const SWITCH_THREAD = {
 const SWITCH_MODEL = {
   value: "switch_model",
   description:
-    "The user directs T3 to change this thread to another model, optionally naming reasoning level or speed. Never a question about models, a request to edit something that mentions a model, or a switch to another thread.",
+    "Switch this thread to a different AI model, reasoning effort, or speed (such as Opus, Sonnet, Sol, Astra, Codex, Gemini, or Inkling). Never a question about models, a code/data model edit, a task like reviewing with a model, or moving to another thread.",
   minConfidence: 0.7,
 } as const;
 
