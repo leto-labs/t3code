@@ -112,8 +112,6 @@ export class StreamingVoiceService extends Context.Service<
 >()("t3/voice/streaming/StreamingVoiceService") {}
 
 interface ActiveCall extends StreamingVoiceCall {
-  /** Its id, and those of the dropped calls that it goes on with. */
-  readonly callIds: ReadonlySet<string>;
   readonly scope: Scope.Closeable;
   readonly output: StreamingVoiceOutput;
   readonly unanswered: () => ReadonlyArray<StreamingVoiceTurn>;
@@ -145,8 +143,6 @@ const make = Effect.gen(function* () {
     {
       readonly turns: ReadonlyArray<StreamingVoiceTurn>;
       readonly at: number;
-      /** The calls whose client may still send what was not sent, once it comes back for one. */
-      readonly droppedCallIds: ReadonlySet<string>;
     }
   >();
 
@@ -165,15 +161,15 @@ const make = Effect.gen(function* () {
   ) {
     if (calls.get(call.threadId) !== call) return;
     calls.delete(call.threadId);
+    // Whoever ended a call on purpose has had the answers that were ready, but not later ones.
+    const turns = call.unanswered().filter(({ end }) => how.dropped || end === undefined);
+    // This can run the worker at once, and a turn it could not send is over by then.
     call.stopAccepting();
     const drain = call.finishRequests;
     draining.set(call.threadId, drain);
     const at = yield* Clock.currentTimeMillis;
     past.set(call.callId, { threadId: call.threadId, at });
-    // Whoever ended a call on purpose has had the answers that were ready, but not later ones.
-    const turns = call.unanswered().filter(({ end }) => how.dropped || end === undefined);
-    const droppedCallIds = how.dropped ? call.callIds : new Set<string>();
-    if (turns.length > 0) owed.set(call.threadId, { turns, at, droppedCallIds });
+    if (turns.length > 0) owed.set(call.threadId, { turns, at });
     call.output.end(how.error);
     // Delivery can outlive the media and the ownership lock. The next call's requests
     // wait for it in their own worker, so only the old worker can send its pending requests.
@@ -198,7 +194,6 @@ const make = Effect.gen(function* () {
   ) {
     const { rejoinOf } = start;
     const left = owed.get(threadId);
-    const maySend = rejoinOf !== undefined && left?.droppedCallIds.has(rejoinOf) === true;
     const afterSequence = yield* threads
       .getThreadEventSequence(threadId)
       .pipe(Effect.mapError(readError(threadId)));
@@ -235,7 +230,7 @@ const make = Effect.gen(function* () {
         pickedAfter,
         // They were picked for the thread it named, and another one keeps its own.
         runConfig: threadId === start.threadId ? start.runConfig : undefined,
-        owed: left && { turns: left.turns, maySend },
+        owed: left?.turns,
         forgottenCallId: rejoinOf === undefined || past.has(rejoinOf) ? undefined : rejoinOf,
         output,
         requestScope: serviceScope,
@@ -252,7 +247,6 @@ const make = Effect.gen(function* () {
     );
     const call: ActiveCall = {
       callId,
-      callIds: new Set([callId, ...(maySend ? left.droppedCallIds : [])]),
       threadId,
       scope,
       output,

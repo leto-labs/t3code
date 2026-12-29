@@ -606,6 +606,8 @@ const makeHarnessWith = Effect.fnUntraced(function* (
   /** Opens a call and shows what its client gets, one line per frame. */
   const open = Effect.fnUntraced(function* (
     command: Extract<StreamingVoiceCommand, { type: "start" }> = start,
+    /** Has the client play each reply to its end as soon as it is there. */
+    plays = false,
   ) {
     const scope = yield* Effect.acquireRelease(Scope.make(), (scope) =>
       Scope.close(scope, Exit.void),
@@ -621,6 +623,11 @@ const makeHarnessWith = Effect.fnUntraced(function* (
           if (frame.type === "reply-text") rows.push([frame.delta.trim(), frame.messageId]);
           if (frame.type === "transcript-final") rows.push([frame.text, frame.messageId]);
         }),
+      ),
+      Stream.tap((frame) =>
+        plays && !(frame instanceof Uint8Array) && frame.type === "reply-audio-finished"
+          ? call.handle({ type: "playback-finished", replyId: frame.replyId })
+          : Effect.void,
       ),
       Stream.runForEach((frame) =>
         Queue.offer(
@@ -974,6 +981,8 @@ it.effect("hands off a pending decision on takeover and keeps sending after five
     const pending = yield* Queue.take(deciding);
     const sending = yield* Deferred.make<void>();
     const releaseSend = yield* Deferred.make<void>();
+    // A failure above leaves nothing waiting for it.
+    yield* Effect.addFinalizer(() => Deferred.succeed(releaseSend, undefined));
     script.send = Deferred.succeed(sending, undefined).pipe(
       Effect.andThen(Deferred.await(releaseSend)),
     );
@@ -1209,10 +1218,11 @@ it.effect("runs what a dropped call left over only with the permissions picked s
     script.send = Queue.offer(sending, undefined);
     yield* hears(ear, "Then clean up.");
     yield* Queue.take(sending);
-    script.send = Queue.offer(sending, undefined).pipe(Effect.andThen(Effect.never));
+    const release = yield* Deferred.make<void>();
+    script.send = Queue.offer(sending, undefined).pipe(Effect.andThen(Deferred.await(release)));
     yield* hears(ear, "And push it.");
     yield* Queue.take(sending);
-    yield* Scope.close(client.scope, Exit.void);
+    yield* Scope.close(client.scope, Exit.void).pipe(Effect.forkScoped({ startImmediately: true }));
 
     script.send = Effect.void;
     yield* open({
@@ -1220,6 +1230,7 @@ it.effect("runs what a dropped call left over only with the permissions picked s
       runConfig: { ...runConfig, runtimeMode: "approval-required" },
       rejoinOf: client.call.callId,
     });
+    yield* Deferred.succeed(release, undefined);
     yield* first.end("completed");
     for (const text of ["Then clean up.", "And push it."]) {
       const { end, input } = yield* Queue.take(turns);
@@ -1874,25 +1885,95 @@ it.effect.each(["codex_live", "streaming"] as const)(
 );
 
 it.effect.each([
-  "the user hung up",
-  "another client took over",
-  "another client came next",
-] as const)("never sends what was not sent when %s", (how) =>
+  { how: "the user hangs up", fast: false },
+  { how: "the user hangs up", fast: true },
+  { how: "another client takes over", fast: false },
+  { how: "the connection drops", fast: false },
+])("sends what was said when $how, ahead of the next call (routing $fast)", ({ fast, how }) =>
   Effect.gen(function* () {
-    const { hearing, hears, open, script, turns } = yield* makeHarness;
+    const { deciding, enableRouting, hearing, hears, open, script, steers, turns } =
+      yield* makeHarness;
+    if (fast) yield* enableRouting;
     const client = yield* open();
     const sending = yield* Deferred.make<void>();
-    script.send = Deferred.succeed(sending, undefined).pipe(Effect.andThen(Effect.never));
+    const release = yield* Deferred.make<void>();
+    yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+    script.send = Deferred.succeed(sending, undefined).pipe(
+      Effect.andThen(Deferred.await(release)),
+    );
     yield* hears(yield* Queue.take(hearing), "Clean up the files.");
+    if (fast) yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("none", true));
     yield* Deferred.await(sending);
-    if (how === "the user hung up") yield* client.call.handle({ type: "stop" });
-    if (how === "another client came next") yield* Scope.close(client.scope, Exit.void);
-    script.send = Effect.void;
-    yield* open({ ...start, attemptId: otherAttemptId });
+    const inBackground = Effect.forkScoped({ startImmediately: true });
+    if (how === "the user hangs up") yield* client.call.handle({ type: "stop" }).pipe(inBackground);
+    if (how === "the connection drops")
+      yield* Scope.close(client.scope, Exit.void).pipe(inBackground);
+    const opening = yield* open({ ...start, attemptId: otherAttemptId }).pipe(inBackground);
+    if (how !== "the connection drops") yield* client.until("closed");
+    // Another call can start however long this takes.
+    yield* TestClock.adjust("5 seconds");
+    const next = yield* Fiber.join(opening);
     yield* hears(yield* Queue.take(hearing), "What time is it?");
-    const { input } = yield* Queue.take(turns);
-    expect(input.message.text).toContain("What time is it?");
-    expect(input.message.text).not.toContain("Clean up the files.");
+    yield* next.until("transcript-final What time is it?");
+    if (fast)
+      yield* Queue.take(deciding).pipe(
+        Effect.flatMap((response) => Deferred.succeed(response, decisionAnswer("none", true))),
+        Effect.forkScoped,
+      );
+    yield* Deferred.succeed(release, undefined);
+    const first = yield* Queue.take(turns);
+    expect(first.input.message.text).toContain("Clean up the files.");
+    yield* first.end("completed");
+    const second = yield* Effect.raceFirst(
+      Queue.take(steers),
+      Effect.map(Queue.take(turns), ({ input }) => input),
+    );
+    expect(second.message.text).toContain("What time is it?");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("tells the next call, once, of what the last one could not send", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, script, turns } = yield* makeHarness;
+    yield* enableRouting;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Hide the sidebar.");
+    yield* Queue.take(deciding);
+    // It fails before the call is over.
+    script.send = Effect.die("refused");
+    yield* client.call.handle({ type: "stop" });
+    const unsent = "audio Sorry, that did not reach the thread. Please say it again.";
+    script.send = Effect.void;
+    const next = yield* open({ ...start, attemptId: otherAttemptId }, true);
+    yield* next.until(unsent);
+    yield* next.until("reply-audio-finished 1");
+    yield* next.call.handle({ type: "stop" });
+    const last = yield* open();
+    yield* Queue.take(hearing);
+    yield* hears(yield* Queue.take(hearing), "Explain the plan.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("none", true));
+    yield* (yield* Queue.take(turns)).write("a", "Here it is.", { done: true });
+    expect(yield* last.until("audio Here it is.")).not.toContain(unsent);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("sends no okay that was said over a reply when the call ends with it", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, orchestrator, turns } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Explain the plan.");
+    const turn = yield* Queue.take(turns);
+    yield* turn.write("a", "Here is the plan. ");
+    yield* client.until("audio Here is the plan.");
+    yield* hears(ear, "Okay.");
+    yield* client.until("transcript-final Okay.");
+    // Long enough to wait for the end of the reply, and not for longer than an answer to it would.
+    yield* TestClock.adjust("500 millis");
+    yield* client.call.handle({ type: "stop" });
+    const { messages } = yield* orchestrator.getThreadProjection(threadId);
+    expect(messages.filter(({ role }) => role === "user")).toHaveLength(1);
   }).pipe(Effect.scoped),
 );
 
@@ -2958,6 +3039,8 @@ it.effect.each(["events", "requests"] as const)(
           text: what === "events" ? "[cough]" : "And then?",
         })),
       );
+      // The call closes although a request is still being sent.
+      yield* TestClock.adjust("5 seconds");
       yield* Deferred.await(ear.closed);
       const last = yield* Stream.runLast(call.frames);
       expect(Option.getOrThrow(last)).toMatchObject({ type: "closed", error: expect.any(String) });

@@ -1522,12 +1522,6 @@ request MUST also go to the agent when it may ask for more than the Stage, even 
 
 - **WHEN** a Streaming call hangs up, drops, or is replaced before a route is chosen
 - **THEN** the accepted request goes to the thread's agent without waiting for the decision
-- **AND** if dispatch takes more than five seconds, the call can close while delivery continues in order
-
-#### Scenario: a Streaming call drops while a decision is pending
-
-- **WHEN** the client rejoins a dropped Streaming call
-- **THEN** accepted requests continue ahead of new requests
 - **AND** an applied Stage change is never applied again
 
 #### Scenario: nothing is open
@@ -1539,6 +1533,25 @@ request MUST also go to the agent when it may ask for more than the Stage, even 
 
 - **WHEN** the agent opens a file while OpenAI decides on "close that"
 - **THEN** nothing closes and the thread's agent gets the request
+
+### Requirement: the end of a Streaming call loses no request
+
+A sentence the user has finished MUST be sent to the thread's agent when a Streaming call hangs up, drops
+or is replaced, whether Fast viewport routing is on or off. It MUST arrive ahead of what the next call
+sends. The call MAY close after five seconds while delivery continues. When a request could not be sent,
+the next call on the thread MUST say so once. An "okay" said over a reply that the call's end cuts off
+MUST NOT become a request.
+
+#### Scenario: the user hangs up while a request is on its way
+
+- **WHEN** the user says "Clean up the files" and hangs up before the thread has it
+- **THEN** the thread's agent gets it
+- **AND** what the user says on the next call comes after it
+
+#### Scenario: the thread cannot take the last request
+
+- **WHEN** sending fails after the call has ended
+- **THEN** the next call asks the user to say it again, and the one after that says nothing of it
 
 ### Requirement: handoff diagnostics
 

@@ -89,13 +89,6 @@ export interface StreamingVoiceTurn extends SpokenRequest, ReplyOwner {
   logged?: true;
 }
 
-/** What the last call on a thread left for the next one. */
-export interface OwedTurns {
-  readonly turns: ReadonlyArray<StreamingVoiceTurn>;
-  /** Whether that call was cut off and this one goes on with it, so that it may still send. */
-  readonly maySend: boolean;
-}
-
 /** One message of an agent, as far as it was given to speech. */
 interface SpokenMessage {
   item: AssistantItem;
@@ -142,7 +135,8 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   readonly afterSequence: number;
   readonly pickedAfter: number;
   readonly runConfig: LiveVoiceHandoffConfig | undefined;
-  readonly owed: OwedTurns | undefined;
+  /** What the last call on the thread left. */
+  readonly owed: ReadonlyArray<StreamingVoiceTurn> | undefined;
   /** The call this one goes on with, if the server lost all it knew of it in a restart. */
   readonly forgottenCallId: string | undefined;
   readonly output: StreamingVoiceOutput;
@@ -737,15 +731,12 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   });
 
   const ask = Effect.fn("StreamingVoice.ask")(function* (turn: StreamingVoiceTurn) {
-    const fast = turn.routing.enabled;
     // Opens a connection that ended while nobody spoke, so that the answer need not wait for it.
     if (!stopped()) yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
-    if (fast && turn.routing.confirmation === undefined) yield* route(turn);
-    if (stopped() && !fast) return;
+    if (turn.routing.enabled && turn.routing.confirmation === undefined) yield* route(turn);
     const { confirmation } = turn.routing;
     if (confirmation != null) return yield* sayConfirmation(turn, confirmation);
-    const sending = send(turn);
-    yield* (fast ? sending : Effect.raceFirst(sending, Deferred.await(ending))).pipe(
+    yield* send(turn).pipe(
       Effect.catchCause(
         Effect.fnUntraced(function* (cause) {
           if (Cause.hasInterruptsOnly(cause)) return;
@@ -759,19 +750,16 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   });
 
   /** Goes on with a request of an earlier call, wherever its run is by now. */
-  const resume = Effect.fn("StreamingVoice.resume")(function* (
-    turn: StreamingVoiceTurn,
-    maySend: boolean,
-  ) {
+  const resume = Effect.fn("StreamingVoice.resume")(function* (turn: StreamingVoiceTurn) {
     if (turn.routing.confirmation != null)
       return yield* sayConfirmation(turn, turn.routing.confirmation);
     const { messageId } = turn;
     yield* placeOf(messageId).pipe(
       Effect.flatMap((run) => {
         if (run === undefined) {
-          if (maySend && !turn.routing.enabled) return ask(turn);
+          // That call could not send it, and could not say so anymore.
           settle(turn, "not_sent");
-          return Effect.void;
+          return Effect.asVoid(announce(NOTICES.unsent));
         }
         return inOrder(
           Effect.gen(function* () {
@@ -833,8 +821,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   const { providerSessions } = yield* threads.getThreadRecords(threadId, ["providerSessions"]);
   yield* Effect.forEach(providerSessions, ({ id }) => followSession(id), { discard: true });
   if (input.owed !== undefined) {
-    const { maySend, turns: owed } = input.owed;
-    for (const turn of owed) yield* Queue.offer(asks, resume(addTurn(turn, turn), maySend));
+    for (const turn of input.owed) yield* Queue.offer(asks, resume(addTurn(turn, turn)));
   }
   yield* Effect.addFinalizer(() =>
     Deferred.succeed(closed, undefined).pipe(
@@ -860,7 +847,8 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
         Queue.offerUnsafe(
           asks,
           Effect.gen(function* () {
-            if (stopped() || (yield* Fiber.join(midSpeech))) return;
+            // The end of a call also ends the speech that it was said over.
+            if (stopped() || (yield* Fiber.join(midSpeech)) || stopped()) return;
             yield* ask(addTurn(request));
           }),
         );
