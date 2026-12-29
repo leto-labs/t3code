@@ -527,8 +527,9 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
           final ? { type: "transcript-final", text, ...row } : { type: "transcript-partial", text },
         );
         if (isBackchannel) return Effect.void;
+        // Partial words count too, since they can be acted on before they are final.
+        if (presentation !== undefined) talkedOver = presented;
         const asked = final ? presentation : undefined;
-        if (asked !== undefined) talkedOver = presented;
         onInterruption();
         if (playing.size === 0) {
           // Between two segments the client has no reply to interrupt.

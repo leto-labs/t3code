@@ -256,6 +256,13 @@ it.effect("keeps the first sound and streams partial text before committing on a
       "input_audio_buffer.append",
       "input_audio_buffer.commit",
     ]);
+    expect(yield* Queue.take(heard)).toEqual({ type: "paused", text: "Hello" });
+    socket.receive({
+      type: "conversation.item.input_audio_transcription.delta",
+      item_id: "one",
+      delta: ".",
+    });
+    expect(yield* Queue.take(heard)).toEqual({ type: "paused", text: "Hello." });
 
     yield* connection.send(speech());
     expect((yield* Queue.take(socket.sent)).type).toBe("input_audio_buffer.append");
@@ -509,7 +516,7 @@ it.effect("releases later transcripts when an earlier committed turn never compl
         transcript: "Next.",
       },
     );
-    expect(yield* Queue.take(heard)).toEqual({ type: "partial", text: "Stalled" });
+    expect(yield* Queue.take(heard)).toEqual({ type: "paused", text: "Stalled" });
     // Text that still arrives restarts the wait.
     yield* TestClock.adjust("9 seconds");
     socket.receive({
@@ -517,7 +524,7 @@ it.effect("releases later transcripts when an earlier committed turn never compl
       item_id: "stalled",
       delta: " on",
     });
-    expect(yield* Queue.take(heard)).toEqual({ type: "partial", text: "Stalled on" });
+    expect(yield* Queue.take(heard)).toEqual({ type: "paused", text: "Stalled on" });
     yield* TestClock.adjust("9 seconds");
     expect(yield* Queue.size(heard)).toBe(0);
     yield* TestClock.adjust("1 second");
@@ -573,6 +580,7 @@ it.effect.each([
       ]);
       yield* connection.send(quiet(20));
       expect((yield* Queue.takeAll(socket.sent)).at(-1)?.type).toBe("input_audio_buffer.commit");
+      expect(yield* Queue.take(heard)).toEqual({ type: "paused", text: "Old" });
       if (expected.type === "committed") {
         socket.receive({
           type: "conversation.item.input_audio_transcription.completed",

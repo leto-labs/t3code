@@ -67,14 +67,17 @@ export interface VoiceSwitch {
   readonly needsAgent: boolean;
 }
 
-export type LiveVoiceDecision =
-  | VoiceSwitch
-  | {
-      readonly kind: "stage";
-      readonly apply: Effect.Effect<number | undefined, StageService.StageError>;
-      readonly confirmation: string;
-      readonly needsAgent: boolean;
-    };
+export interface StageDecision {
+  readonly kind: "stage";
+  /** Which change it is. It can hold the path of a file, so it is not for logs. */
+  readonly action: string;
+  readonly isUndoable: boolean;
+  readonly apply: Effect.Effect<number | undefined, StageService.StageError>;
+  readonly confirmation: string;
+  readonly needsAgent: boolean;
+}
+
+export type LiveVoiceDecision = VoiceSwitch | StageDecision;
 
 export interface ThreadChoice extends LiveVoiceThread {
   /** Whether it is the most recent one of its project. */
@@ -100,7 +103,7 @@ export interface DecisionDetails {
   readonly skipReason: string | null;
 }
 
-interface DecisionResult {
+export interface DecisionResult {
   readonly details: DecisionDetails;
   readonly decision: LiveVoiceDecision | null;
 }
@@ -589,6 +592,10 @@ const optionChoices = (models: SwitchChoices["models"], kind: "speed" | "effort"
 const NONE = "none";
 const UNCHANGED = "unchanged";
 
+/** Whether a request asks for nothing, which is also what asking for something already so comes to. */
+export const asksNothing = ({ needsAgentProbability, selectedAction }: DecisionDetails): boolean =>
+  selectedAction === NONE && (needsAgentProbability ?? 1) < AGENT_PROBABILITY;
+
 type ChoiceName = "viewport_action" | "thread" | "model" | "speed" | "effort";
 
 const decisionRequest = (
@@ -868,6 +875,8 @@ const make = Effect.gen(function* () {
         : action.picked
           ? {
               kind: "stage",
+              action: action.picked.value,
+              isUndoable: action.picked.minConfidence === UNDOABLE_CONFIDENCE,
               confirmation: action.picked.confirmation,
               needsAgent,
               apply: Effect.map(action.picked.apply, (applied) =>

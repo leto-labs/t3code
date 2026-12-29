@@ -526,9 +526,12 @@ const make = Effect.gen(function* () {
     let lastWords = { text: "", at: 0 };
     const onEvent = Effect.fnUntraced(function* ({ text, type }: StreamingSttEvent) {
       const now = yield* Clock.currentTimeMillis;
-      if (type === "partial") {
-        if (text !== lastWords.text) lastWords = { text, at: now };
-        return yield* output.hearWords(text, false);
+      if (type !== "committed") {
+        const isNew = text !== lastWords.text;
+        if (isNew) lastWords = { text, at: now };
+        // The client has the words already when there is only a pause after them.
+        if (isNew || type === "partial") yield* output.hearWords(text, false);
+        return yield* requests.foresee(type === "paused" ? text : "");
       }
       const speechEndedAt = lastWords.text === "" ? now : lastWords.at;
       lastWords = { text: "", at: 0 };

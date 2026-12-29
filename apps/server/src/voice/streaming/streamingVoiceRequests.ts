@@ -10,12 +10,20 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FiberHandle from "effect/FiberHandle";
 import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import type { LiveVoiceDecision, VoiceSwitch } from "../LiveVoiceDecisions.ts";
+import {
+  asksNothing,
+  type DecisionResult,
+  type LiveVoiceDecision,
+  type StageDecision,
+  type VoiceSwitch,
+} from "../LiveVoiceDecisions.ts";
 import type { SpokenModel } from "../liveVoiceModels.ts";
 import { MOVE_REFUSALS, MOVE_WORDS } from "../liveVoiceMove.ts";
 import { makeLiveVoiceRouter, switchedNote } from "../liveVoiceRouter.ts";
@@ -55,6 +63,30 @@ interface Route {
   readonly threadId: ThreadId;
   readonly log: (route: string, status: string) => Effect.Effect<void>;
 }
+
+/** What the user has said, before its final text. */
+interface ComingRequest {
+  readonly text: string;
+  readonly threadId: ThreadId;
+  /** What the fast model makes of it, asked ahead. */
+  routed?: Fiber.Fiber<DecisionResult, unknown>;
+  /** The change that was made already, on these words or on fewer of them. */
+  applied: StageDecision | undefined;
+}
+
+/** What is to be done about a request once `applied` is. */
+const decisionAfter = (
+  applied: StageDecision | undefined,
+  routed: DecisionResult | undefined,
+): LiveVoiceDecision | null => {
+  const decision = routed?.decision ?? null;
+  if (routed === undefined || applied === undefined) return decision;
+  const isAgain = decision?.kind === "stage" && decision.action === applied.action;
+  if (!isAgain && !asksNothing(routed.details)) return decision;
+  return { ...(isAgain ? decision : applied), apply: Effect.undefined };
+};
+
+const hasWords = (said: string) => /[\p{L}\p{N}]/u.test(said.replace(/\[[^\]]*\]?/gu, ""));
 
 /** What a request still asks for once this part of it is done. */
 const leftOf = (decision: VoiceSwitch, done: "toThreadId" | "model"): VoiceSwitch | undefined => {
@@ -96,6 +128,11 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
     const made = new Set<MessageId>();
     /** What no thread and no answer of the call itself has taken yet. */
     const waiting = new Set<SpokenRequest>();
+    /** How much of `asks` is not done. */
+    let unhandled = 0;
+    let coming: ComingRequest | undefined;
+    /** The question about it. There is never a second one. */
+    const asking = yield* FiberHandle.make<DecisionResult, unknown>();
 
     const makeRequest = (text: string, speechEndedAt: number, note?: string): SpokenRequest => {
       const number = made.size + 1;
@@ -295,23 +332,38 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
       if (rest !== undefined && left !== undefined) yield* act(rest, left, route);
     });
 
-    const handle = Effect.fn("StreamingVoice.handleRequest")(function* (request: SpokenRequest) {
+    const route = (request: string) =>
+      Effect.suspend(() => router.route({ ...position, request, timeoutMs: ROUTING_TIMEOUT_MS }));
+    const untilEnding = <A>(work: Effect.Effect<A>) =>
+      Effect.suspend(() =>
+        stopped()
+          ? Effect.undefined
+          : Effect.raceFirst(work, Effect.as(Deferred.await(ending), undefined)),
+      );
+
+    /** The answer that was asked for ahead, unless the words have changed or there is none. */
+    const answerAhead = Effect.fnUntraced(function* (early: ComingRequest, text: string) {
+      // This waits for a change that is just being made.
+      if (early.text !== text || early.routed === undefined)
+        return yield* Effect.as(FiberHandle.clear(asking), undefined);
+      const routed = yield* Fiber.await(early.routed);
+      return Exit.isSuccess(routed) && routed.value.details.decisionsStatus === "ok"
+        ? routed.value
+        : undefined;
+    });
+
+    const handle = Effect.fn("StreamingVoice.handleRequest")(function* (
+      request: SpokenRequest,
+      ahead?: ComingRequest,
+    ) {
       // Opens a connection that ended while nobody spoke, so that the answer need not wait for it.
       if (!stopped()) yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
       yield* input.awaitEarlier(position.threadId);
-      const { previousThreadId, threadId } = position;
+      const { threadId } = position;
       const started = yield* Clock.currentTimeMillis;
-      const routed = stopped()
-        ? undefined
-        : yield* Effect.raceFirst(
-            router.route({
-              threadId,
-              previousThreadId,
-              request: request.text,
-              timeoutMs: ROUTING_TIMEOUT_MS,
-            }),
-            Effect.as(Deferred.await(ending), undefined),
-          );
+      const early = ahead?.threadId === threadId ? ahead : undefined;
+      const answered = early && (yield* untilEnding(answerAhead(early, request.text)));
+      const routed = answered ?? (yield* untilEnding(route(request.text)));
       const log = Effect.fnUntraced(function* (route: string, status: string) {
         yield* Effect.logInfo("streaming_voice.handoff.routed", {
           callId,
@@ -319,10 +371,12 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
           route,
           action: routed?.details.selectedAction ?? null,
           status,
+          usedEarlyAnswer: answered !== undefined,
+          appliedEarly: early?.applied !== undefined,
           elapsedMs: (yield* Clock.currentTimeMillis) - started,
         });
       });
-      const decision = routed?.decision ?? null;
+      const decision = decisionAfter(early?.applied, routed);
       // Nothing was asked while Decisions is off.
       if (decision === null && routed?.details.decisionsLatencyMs !== null)
         yield* log("agent_only", routed?.details.decisionsStatus ?? "stopped");
@@ -330,6 +384,7 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
     });
 
     const enqueue = (work: Effect.Effect<void>) => {
+      unhandled += 1;
       Queue.offerUnsafe(
         asks,
         work.pipe(
@@ -340,11 +395,12 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
               error: Cause.hasInterruptsOnly(cause) ? "Interrupted" : "Defect",
             }),
           ),
+          Effect.ensuring(Effect.sync(() => (unhandled -= 1))),
         ),
       );
     };
 
-    const asking = yield* Queue.take(asks).pipe(
+    const handling = yield* Queue.take(asks).pipe(
       Effect.flatten,
       Effect.forever,
       Effect.catchIf(Cause.isDone, () => Effect.void),
@@ -354,12 +410,46 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
 
     return {
       /**
+       * Takes the words of a turn whose final text is on its way, or "" without one. Asks the fast
+       * model at once, and makes a change that can be undone, unless something said earlier is still
+       * to be done. Untraced: called for every update of the words.
+       */
+      foresee: Effect.fnUntraced(function* (said: string) {
+        const text = said.trim();
+        if (coming?.text === text) return;
+        const last = coming;
+        coming = undefined;
+        if (last !== undefined) yield* FiberHandle.clear(asking);
+        if (unhandled > 0 || stopped() || !hasWords(text) || isLiveVoiceBackchannel(text)) return;
+        const { threadId } = position;
+        const applied = last?.threadId === threadId ? last.applied : undefined;
+        const next: ComingRequest = (coming = { text, threadId, applied });
+        next.routed = yield* FiberHandle.run(
+          asking,
+          Effect.gen(function* () {
+            yield* input.awaitEarlier(threadId);
+            const routed = yield* route(text);
+            const { decision } = routed;
+            const isCurrent = coming === next && position.threadId === threadId && !stopped();
+            if (!isCurrent || applied !== undefined || decision?.kind !== "stage") return routed;
+            if (decision.isUndoable && !decision.needsAgent)
+              yield* decision.apply.pipe(
+                Effect.map(() => (next.applied = decision)),
+                Effect.uninterruptible,
+              );
+            return routed;
+          }),
+        );
+      }),
+      /**
        * Takes a finished sentence, before anyone hears that it is finished. Nothing in here waits, so
        * that no end of the call can come in between. Returns the id of its row, unless it is only a
        * sound, such as "[cough]".
        */
       hear: Effect.fnUntraced(function* (said: string, speechEndedAt: number) {
-        if (!/[\p{L}\p{N}]/u.test(said.replace(/\[[^\]]*\]?/gu, ""))) return undefined;
+        const ahead = coming;
+        coming = undefined;
+        if (!hasWords(said)) return undefined;
         const request = makeRequest(said.trim(), speechEndedAt);
         if (isLiveVoiceBackchannel(request.text)) {
           const { threadId } = position;
@@ -379,7 +469,7 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
           );
         } else {
           waiting.add(request);
-          enqueue(handle(request));
+          enqueue(handle(request, ahead));
         }
         if (
           Math.max(waiting.size + input.turns().openCount(), Queue.sizeUnsafe(asks)) >
@@ -404,7 +494,7 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
         Queue.endUnsafe(asks);
       },
       /** Done once everything that was said has been sent. */
-      finished: Effect.asVoid(Fiber.await(asking)),
+      finished: Effect.asVoid(Fiber.await(handling)),
     };
   },
 );

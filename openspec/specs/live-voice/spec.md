@@ -1689,10 +1689,10 @@ request was never sent. The check-in is then published unmarked.
 
 ### Requirement: asking OpenAI about Stage and call actions is opt-in
 
-With the setting on and an OpenAI key saved for speech, the server MUST ask OpenAI's Decisions API once per
-spoken request which change it asks for to the Stage, the sidebar, the call's thread, or the thread's model,
-speed or effort, and whether it asks for more. No rule or word list MAY decide what a user means. The setting
-MUST be off by default. Codex Live waits 1,500 ms and Streaming 600 ms before the agent gets the request.
+With the setting on and an OpenAI key saved for speech, the server MUST ask OpenAI's Decisions API which change
+a spoken request wants to the Stage, the sidebar, the call's thread, or the thread's model, speed or effort,
+and whether it asks for more. No rule or word list MAY decide what a user means. The setting MUST be off by
+default. Codex Live waits 1,500 ms and Streaming 600 ms before the agent gets the request.
 
 #### Scenario: the setting is off
 
@@ -1796,6 +1796,37 @@ at once and hand the whole request over.
 - **THEN** the diff closes at once
 - **AND** the thread's agent gets the whole request
 
+### Requirement: a Streaming call decides before the text is final
+
+Once the speech provider reports a pause, the server MUST ask Decisions about the words so far, and again
+when they change, one question at a time. It MUST NOT do so for mere sounds, or while an earlier request of
+the call is not dealt with. The request MUST use that answer if the final text and the call's thread are
+still the same, and MUST be asked about as usual otherwise.
+
+#### Scenario: a last word comes late
+
+- **WHEN** the words change after Decisions was asked and before the final text
+- **THEN** that answer is dropped and Decisions is asked about the new words
+
+### Requirement: a Stage change before the text is final
+
+A Stage or sidebar change that the user can undo, with no work for the agent, MUST be made on that early
+answer at once. Closing, switches and work for the agent MUST wait for the final text, and so MUST the
+confirmation and the rows in the thread. When the final text is another one, a change that was made MUST NOT
+be made again or taken back.
+
+#### Scenario: the user zooms in
+
+- **WHEN** the user says "zoom in" and pauses, and Decisions answers before the final text
+- **THEN** the zoom changes at once
+- **AND** the call confirms it once, when the final text is there
+
+#### Scenario: the final text says more
+
+- **WHEN** the zoom has changed on "zoom in" and the final text is "zoom in and explain it"
+- **THEN** the zoom does not change again
+- **AND** the thread's agent gets the whole request
+
 ### Requirement: a decision never loses a request
 
 When OpenAI is unsure, refuses, fails, sends something unexpected or exceeds the engine's
@@ -1849,8 +1880,8 @@ Codex Live MUST log one `live_voice.handoff.routed` event per handoff at INFO. I
 handoff, thread, turn, Decisions status, action, confidence, agent probability, fallback reason
 and actual route. It times the decision, Stage application and agent dispatch when they occur.
 
-Streaming MUST log the actual route, recognized action, decision status and elapsed time when
-routing settles, without the spoken words.
+Streaming MUST log the actual route, recognized action, decision status, elapsed time, and whether an early
+answer was used and a change made early, when routing settles, without the spoken words.
 
 #### Scenario: routing times out
 

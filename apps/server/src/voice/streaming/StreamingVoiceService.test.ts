@@ -961,6 +961,165 @@ it.effect("handles a viewport request without steering the ongoing run", () =>
   }).pipe(Effect.scoped),
 );
 
+it.effect("changes the Stage before the text is final, and confirms it once", () => {
+  const routed: Array<Record<string, unknown>> = [];
+  const logger = Logger.make(({ message }) => {
+    const [name, fields] = Array.isArray(message) ? message : [message];
+    if (name === "streaming_voice.handoff.routed") routed.push(fields);
+  });
+  return Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, orchestrator, stage } =
+      yield* makeHarness;
+    yield* enableRouting;
+    const before = yield* stage.get(threadId);
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Hide the", "partial");
+    yield* hears(ear, "Hide the", "paused");
+    const outdated = yield* Queue.take(deciding);
+    yield* hears(ear, "Hide the sidebar.", "paused");
+    const question = yield* Queue.take(deciding);
+    yield* Deferred.succeed(outdated, decisionAnswer("open_diff", false));
+    yield* Deferred.succeed(question, decisionAnswer("sidebar_hide", false));
+    yield* TestClock.adjust(0);
+    expect(yield* stage.sidebarVisible(threadId)).toBe(false);
+    expect((yield* orchestrator.getThreadProjection(threadId)).messages).toEqual([]);
+
+    yield* hears(ear, "Hide the sidebar.");
+    expect(yield* client.until("reply-audio-finished 1")).toEqual([
+      "ready",
+      "transcript-partial Hide the",
+      "transcript-partial Hide the sidebar.",
+      "transcript-final Hide the sidebar.",
+      "reply-started 1",
+      "reply-text 1 The sidebar is hidden.",
+      "audio The sidebar is hidden.",
+      "reply-audio-finished 1",
+    ]);
+    expect(Queue.sizeUnsafe(deciding)).toBe(0);
+    expect((yield* stage.get(threadId)).revision).toBe(before.revision + 1);
+    const { messages, runs } = yield* orchestrator.getThreadProjection(threadId);
+    expect(messages.map(({ text }) => text)).toEqual([
+      "Hide the sidebar.",
+      "The sidebar is hidden.",
+    ]);
+    expect(runs).toEqual([]);
+    expect(routed).toMatchObject([
+      { route: "stage_only", status: "ok", usedEarlyAnswer: true, appliedEarly: true },
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(Logger.layer([logger])));
+});
+
+it.effect("repeats no early change when the final text is another one", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, stage, turns } = yield* makeHarness;
+    yield* enableRouting;
+    yield* stage.show(threadId, { kind: "diagram", source: "graph LR; A-->B", title: "Plan" });
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    const say = Effect.fnUntraced(function* (
+      early: string,
+      action: string,
+      final: string,
+      again: SpokenMeaning,
+    ) {
+      yield* hears(ear, early, "paused");
+      yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer(action, false));
+      yield* TestClock.adjust(0);
+      const { revision } = yield* stage.get(threadId);
+      yield* hears(ear, final);
+      yield* Deferred.succeed(yield* Queue.take(deciding), again);
+      return revision;
+    });
+    const zoomed = yield* say(
+      "Zoom in",
+      "stage_scale_up",
+      "Zoom in on it.",
+      decisionAnswer("stage_scale_up", false),
+    );
+    yield* client.until("audio The diagram is larger.");
+    expect((yield* stage.get(threadId)).revision).toBe(zoomed);
+    // Hiding it is no longer offered by then.
+    const hidden = yield* say(
+      "Hide the sidebar",
+      "sidebar_hide",
+      "Hide the sidebar, please.",
+      decisionAnswer("none", false),
+    );
+    yield* client.until("audio The sidebar is hidden.");
+    expect(hidden).toBe(zoomed + 1);
+    const mixed = yield* say(
+      "Zoom in",
+      "stage_scale_up",
+      "Zoom in and explain it.",
+      decisionAnswer("stage_scale_up", true),
+    );
+    expect((yield* Queue.take(turns)).input.message.text).toContain("Zoom in and explain it.");
+    expect((yield* stage.get(threadId)).revision).toBe(mixed);
+    expect(mixed).toBe(hidden + 1);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps what cannot be undone, and work for the agent, for the final text", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, stage, turns } = yield* makeHarness;
+    yield* enableRouting;
+    const shown = yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    const pause = Effect.fnUntraced(function* (text: string, meaning: SpokenMeaning) {
+      yield* hears(ear, text, "paused");
+      yield* Deferred.succeed(yield* Queue.take(deciding), meaning);
+      yield* TestClock.adjust(0);
+      expect((yield* stage.get(threadId)).panes).toEqual(shown.panes);
+      expect((yield* stage.get(threadId)).revision).toBe(shown.revision);
+      expect(client.call.threadId).toBe(threadId);
+      expect(Queue.sizeUnsafe(turns)).toBe(0);
+    });
+    yield* pause("Close this.", decisionAnswer("close_active_pane", false));
+    yield* pause("Maximize it and explain it.", decisionAnswer("layout_stage", true));
+    yield* hears(ear, "Maximize it and explain it.");
+    expect((yield* Queue.take(turns)).input.message.text).toContain("Maximize it and explain it.");
+    const { revision } = yield* stage.get(threadId);
+    expect(revision).toBe(shown.revision + 1);
+    yield* hears(ear, "Switch to Markets RS.", "paused");
+    yield* Deferred.succeed(yield* Queue.take(deciding), { thread: "Markets RS" });
+    yield* TestClock.adjust(0);
+    expect(client.call.threadId).toBe(threadId);
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* client.until(`switched ${otherThreadId}`);
+    expect(Queue.sizeUnsafe(deciding)).toBe(0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("asks nothing early behind an earlier request, and asks again when that failed", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, stage, turns } = yield* makeHarness;
+    yield* enableRouting;
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Mhm.", "paused");
+    yield* hears(ear, "Explain the plan.");
+    const first = yield* Queue.take(deciding);
+    yield* hears(ear, "Hide the sidebar.", "paused");
+    yield* client.until("transcript-partial Hide the sidebar.");
+    yield* TestClock.adjust(0);
+    expect(Queue.sizeUnsafe(deciding)).toBe(0);
+    yield* Deferred.succeed(first, decisionAnswer("none", true));
+    yield* Queue.take(turns);
+    yield* hears(ear, "Hide the sidebar.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("sidebar_hide", false));
+    yield* client.until("reply-audio-finished 1");
+
+    yield* hears(ear, "Show the sidebar.", "paused");
+    yield* Deferred.succeed(yield* Queue.take(deciding), new Response(null, { status: 500 }));
+    yield* hears(ear, "Show the sidebar.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("sidebar_show", false));
+    yield* client.until("audio The sidebar is open.");
+    expect(yield* stage.sidebarVisible(threadId)).toBe(true);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("applies a mixed request once and sends later requests in order", () =>
   Effect.gen(function* () {
     const { deciding, enableRouting, hearing, hears, open, orchestrator, stage, steers, turns } =

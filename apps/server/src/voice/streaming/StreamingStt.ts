@@ -7,6 +7,11 @@ import type { StreamingSpeechError } from "./StreamingSpeechError.ts";
 export type StreamingSttEvent =
   /** The turn's words so far, which may still change. Replaces the previous partial. */
   | { readonly type: "partial"; readonly text: string }
+  /**
+   * The same once the user has paused, while the end of the turn is still to come. Its last words can
+   * still be on their way. Not every provider tells of it.
+   */
+  | { readonly type: "paused"; readonly text: string }
   /** The turn ended with a pause, and these are its words. Never blank. */
   | { readonly type: "committed"; readonly text: string };
 

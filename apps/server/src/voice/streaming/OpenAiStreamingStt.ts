@@ -98,7 +98,7 @@ function makeResampler() {
 interface Turn {
   readonly id: string;
   text: string;
-  shown?: string;
+  shown?: StreamingSttEvent;
   final?: string;
   activeAt: number;
 }
@@ -164,11 +164,14 @@ const make = Effect.gen(function* () {
           ? early.values().next().value
           : undefined;
 
-      const publishPartial = Effect.fnUntraced(function* (turn: Turn | undefined) {
-        if (turn?.text.trim() && turn.text !== turn.shown) {
-          turn.shown = turn.text;
-          yield* socket.offer({ type: "partial", text: turn.text });
-        }
+      const publishWords = Effect.fnUntraced(function* (
+        type: "partial" | "paused",
+        turn: Turn | undefined,
+      ) {
+        if (!turn?.text.trim()) return;
+        if (turn.text === turn.shown?.text && type === turn.shown.type) return;
+        const event = (turn.shown = { type, text: turn.text });
+        yield* socket.offer(event);
       });
 
       // The public stream has a single partial slot. Only its first turn can fill or clear it.
@@ -176,7 +179,7 @@ const make = Effect.gen(function* () {
         while (commits[0]) {
           const { turn, acknowledged, dropped } = commits[0];
           if (!dropped && (!acknowledged || turn?.final === undefined)) {
-            if (turn?.final === undefined) yield* publishPartial(turn);
+            if (turn?.final === undefined) yield* publishWords("paused", turn);
             return;
           }
           if (!dropped && turn?.final?.trim()) {
@@ -188,7 +191,7 @@ const make = Effect.gen(function* () {
           commits.shift();
         }
         const live = liveTurn();
-        if (live?.final === undefined) yield* publishPartial(live);
+        if (live?.final === undefined) yield* publishWords("partial", live);
         if (!listening) {
           for (const turn of early.values()) retire(turn);
         }
@@ -242,6 +245,7 @@ const make = Effect.gen(function* () {
             dropped: false,
           };
           commits.push(commit);
+          yield* drain;
           yield* watch(commit).pipe(Effect.forkIn(owner));
           return commit.eventId;
         }),
