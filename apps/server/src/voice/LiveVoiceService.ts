@@ -113,7 +113,7 @@ import {
   modeChangedSince,
   selectionChangedSince,
 } from "./liveVoiceSelection.ts";
-import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
+import type * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
 import * as LiveVoiceHandoffContext from "./LiveVoiceHandoffContext.ts";
 import {
   awaitSpoken,
@@ -128,7 +128,8 @@ import {
   type PresentationStep,
   type PresentationStop,
 } from "./liveVoicePresentation.ts";
-import { asksForNamedThread, asksForPreviousThread, matchThread } from "./liveVoiceThreadMatch.ts";
+import { makeLiveVoiceRouter } from "./liveVoiceRouter.ts";
+import { asksForPreviousThread, matchThread } from "./liveVoiceThreadMatch.ts";
 import {
   LiveVoiceSpeechCadence,
   logLiveVoiceClientCrash,
@@ -481,7 +482,7 @@ const make = Effect.gen(function* () {
   const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const runtimePolicies = yield* RuntimePolicy.RuntimePolicyV2;
-  const decisions = yield* LiveVoiceDecisions.LiveVoiceDecisions;
+  const routeRequest = yield* makeLiveVoiceRouter;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const stage = yield* StageService.StageService;
   const handoffContext = yield* LiveVoiceHandoffContext.LiveVoiceHandoffContext;
@@ -1225,30 +1226,6 @@ const make = Effect.gen(function* () {
     }
   });
 
-  /**
-   * The thread a request plainly asks to go on with, without asking a model: the one it names, or
-   * the one before. A model that is asked takes "switch back" for the layout just as well, so it is
-   * not asked either when the one before is "gone".
-   */
-  const threadAskedFor = Effect.fn("LiveVoiceService.threadAskedFor")(function* (
-    call: Call,
-    { destination, request }: Handoff,
-  ) {
-    if (call.destination !== destination) return undefined;
-    const { threadId } = destination;
-    const goesBack = asksForPreviousThread(request);
-    if (!goesBack) {
-      const { panes } = yield* stage.get(threadId);
-      const open = panes.flatMap(({ items }) => items).map(LiveVoiceDecisions.itemName);
-      if (!asksForNamedThread(request, open)) return undefined;
-    }
-    const found = yield* findThread({ query: request, threadId }, call).pipe(
-      Effect.orElseSucceed(() => undefined),
-    );
-    if (found?.type === "match") return { threadId: found.thread.threadId };
-    return goesBack ? ("gone" as const) : undefined;
-  });
-
   const routeHandoff = Effect.fn("LiveVoiceService.routeHandoff")(function* (
     call: Call,
     handoff: Handoff,
@@ -1263,62 +1240,32 @@ const make = Effect.gen(function* () {
         ? call.pendingSwitch
         : undefined;
     delete call.pendingSwitch;
-    const command = normalizeLiveVoiceCommand(request);
-    const accept =
-      pending !== undefined &&
-      /^(?:(?:yes|yeah|yep|yup)(?:,? (?:switch|that one|go ahead))?|sure|correct|that['’]s right|ok|okay|confirm|do it|go ahead)(?:,? please)?$/u.test(
-        command,
-      );
-    const decline =
-      pending !== undefined &&
-      /^(?:nope|nah|no(?:,? (?:thanks|thank you))?|(?:no,? )?(?:not that one|cancel|never mind|stay here|don[’']t (?:switch|move)))(?:,? please)?$/u.test(
-        command,
-      );
-    const plain = accept
-      ? { threadId: pending.thread.threadId }
-      : decline
-        ? undefined
-        : yield* threadAskedFor(call, handoff);
-    const asked = plain === "gone" ? undefined : plain?.threadId;
-    const { decision, details } =
-      plain !== undefined || decline
-        ? {
-            decision: null,
-            details: {
-              decisionsEnabled: false,
-              decisionsStatus: "skipped" as const,
-              decisionsLatencyMs: null,
-              selectedAction: "switch_thread",
-              actionConfidence: null,
-              needsAgentProbability: null,
-              skipReason:
-                accept || decline
-                  ? "confirmation"
-                  : plain === "gone"
-                    ? "no_previous_thread"
-                    : "thread_match",
-            },
-          }
-        : yield* decisions.decide(threadId, request);
+    const { action, details } = yield* routeRequest({
+      threadId,
+      request,
+      threadSwitch: {
+        pendingThreadId: pending?.thread.threadId,
+        isCurrent: () => call.destination === handoff.destination,
+        find: (query) =>
+          findThread({ query, threadId }, call).pipe(
+            Effect.map((found) => (found.type === "match" ? found.thread.threadId : undefined)),
+            Effect.orElseSucceed(() => undefined),
+          ),
+      },
+    });
     const decisionsEndedAt = yield* Clock.currentTimeMillis;
     const handoffToDecisionsMs =
       details.decisionsLatencyMs === null ? null : decisionsEndedAt - receivedAt;
     let response: string | null = null;
     let directAction: "thread" | undefined;
     let confirmsThreadId: ThreadId | undefined;
-    if (
-      call.destination === handoff.destination &&
-      (decline ||
-        asked !== undefined ||
-        (decision?.kind === "switch_thread" && !decision.needsAgent))
-    ) {
-      const switched = decline
-        ? undefined
-        : yield* switchThread({
-            threadId,
-            callId: call.callId,
-            ...(asked === undefined ? { query: request } : { toThreadId: asked }),
-          }).pipe(Effect.orElseSucceed(() => undefined));
+    if (action.kind === "thread" && call.destination === handoff.destination) {
+      const switched =
+        action.target === null
+          ? undefined
+          : yield* switchThread({ threadId, callId: call.callId, ...action.target }).pipe(
+              Effect.orElseSucceed(() => undefined),
+            );
       if (switched?.status === "unsure") {
         const [candidate] = switched.candidates ?? [];
         if (candidate !== undefined && call.destination === handoff.destination) {
@@ -1338,7 +1285,7 @@ const make = Effect.gen(function* () {
           switched.status === "already-there"
             ? `You're already on ${switched.thread.title}.`
             : `You're now on ${switched.thread.title}.`;
-      } else if (decline) {
+      } else if (action.target === null) {
         response = "Staying on this thread.";
       }
       if (response !== null) directAction = "thread";
@@ -1346,14 +1293,13 @@ const make = Effect.gen(function* () {
     // Finish recording the move before a dropped call can pass this request to a new call.
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
-        const applied =
-          decision?.kind === "stage" ? yield* Effect.result(decision.apply) : undefined;
+        const applied = action.kind === "stage" ? yield* Effect.result(action.apply) : undefined;
         const moved = applied?._tag === "Success";
         const stageEndedAt = yield* Clock.currentTimeMillis;
         telemetry.route(
           handoff.telemetryId,
           details.decisionsLatencyMs === null ? undefined : decisionsEndedAt - decisionsStartedAt,
-          decision?.kind === "stage" ? stageEndedAt - decisionsEndedAt : undefined,
+          action.kind === "stage" ? stageEndedAt - decisionsEndedAt : undefined,
         );
         const skipReason =
           applied?._tag === "Failure"
@@ -1361,10 +1307,7 @@ const make = Effect.gen(function* () {
               ? "stale_revision"
               : "stage_error"
             : details.skipReason;
-        const confirmation =
-          moved && decision?.kind === "stage" && !decision.needsAgent
-            ? decision.confirmation
-            : response;
+        const confirmation = moved && action.kind === "stage" ? action.confirmation : response;
         handoff.routing = {
           details: { ...details, skipReason },
           handoffToDecisionsMs,
