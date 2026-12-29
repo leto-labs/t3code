@@ -413,6 +413,7 @@ import {
   PanelLayoutControls,
   type PanelLayoutControlsProps,
   RightPanelMaximizeControl,
+  ShowChatButton,
   ThreadPanelHeaderControl,
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
@@ -1319,10 +1320,10 @@ export default function ChatView(props: ChatViewProps) {
     if (embedded || backgroundThread || routeKind !== "server") return;
     return followRightPanelStage(scopeThreadRef(environmentId, threadId));
   }, [embedded, backgroundThread, routeKind, environmentId, threadId]);
-  const [sheetStageVoiceHost, setSheetStageVoiceHost] = useState<HTMLElement | null>(null);
+  const [sheetVoiceHost, setSheetVoiceHost] = useState<HTMLElement | null>(null);
+  const stageOpen = (rightPanelState.stage?.panes.length ?? 0) > 0;
   const shouldUsePlanSidebarSheet =
-    prefersPlanSidebarSheet &&
-    ((rightPanelState.stage?.panes.length ?? 0) > 0 || rightPanelState.maximized !== true);
+    prefersPlanSidebarSheet && (stageOpen || rightPanelState.maximized !== true);
 
   const activeRightPanelSurface = rightPanelState.isOpen
     ? (rightPanelState.surfaces.find((surface) => surface.id === rightPanelState.activeSurfaceId) ??
@@ -2971,6 +2972,7 @@ export default function ChatView(props: ChatViewProps) {
     rightPanelOpen,
     canMaximizeRightPanel,
     rightPanelMaximized,
+    stageCoversChat: shouldUsePlanSidebarSheet && stageOpen,
     supportsPullRequests,
     pullRequestsSurfaceAvailable: linkedItemsSurfaceAvailable,
     subagentsSurfaceAvailable,
@@ -4200,7 +4202,6 @@ export default function ChatView(props: ChatViewProps) {
     />
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
-  const stageOpen = (rightPanelState.stage?.panes.length ?? 0) > 0;
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
       showMaximizeControl={!shouldUsePlanSidebarSheet}
@@ -4583,11 +4584,13 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 liveVoiceOverlayHost={
-                                  rightPanelMaximized
-                                    ? shouldUsePlanSidebarSheet
-                                      ? sheetStageVoiceHost
-                                      : workspaceLayoutElement
-                                    : null
+                                  embedded || !rightPanelOpen
+                                    ? null
+                                    : shouldUsePlanSidebarSheet
+                                      ? sheetVoiceHost
+                                      : rightPanelMaximized
+                                        ? workspaceLayoutElement
+                                        : null
                                 }
                                 onPromptEdit={prepareWorktreeOnEdit}
                                 canOperateThread={canOperateThread}
@@ -4991,7 +4994,7 @@ export default function ChatView(props: ChatViewProps) {
           ref={rightPanelTabsRef}
           threadRef={activeThreadRef}
           sheet={shouldUsePlanSidebarSheet}
-          onSheetVoiceHost={setSheetStageVoiceHost}
+          onSheetVoiceHost={setSheetVoiceHost}
           stage={renderedRightPanelState?.stage}
           renderSurface={renderRightPanelSurface}
           workspaceLayoutElement={workspaceLayoutElement}
@@ -5008,12 +5011,16 @@ export default function ChatView(props: ChatViewProps) {
           layoutControls={
             rightPanelOpen ? (
               <div className="mr-px flex items-center gap-1">
-                <RightPanelMaximizeControl
-                  maximized={rightPanelMaximized}
-                  stageOpen={stageOpen}
-                  onToggle={toggleRightPanelMaximizedStable}
-                  shortcutLabel={rightPanelMaximizeShortcutLabel}
-                />
+                {stageOpen ? (
+                  <ShowChatButton onClick={closePreviewPanelStable} />
+                ) : (
+                  <RightPanelMaximizeControl
+                    maximized={rightPanelMaximized}
+                    stageOpen={false}
+                    onToggle={toggleRightPanelMaximizedStable}
+                    shortcutLabel={rightPanelMaximizeShortcutLabel}
+                  />
+                )}
                 {panelToggleControls}
               </div>
             ) : null

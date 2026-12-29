@@ -66,6 +66,8 @@ interface RightPanelActionsInput {
   readonly rightPanelOpen: boolean;
   readonly canMaximizeRightPanel: boolean;
   readonly rightPanelMaximized: boolean;
+  /** In a sheet the Stage is always as wide as the window, so there is only it or the chat. */
+  readonly stageCoversChat: boolean;
   readonly supportsPullRequests: boolean;
   readonly pullRequestsSurfaceAvailable: boolean;
   readonly subagentsSurfaceAvailable: boolean;
@@ -106,6 +108,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     rightPanelOpen,
     canMaximizeRightPanel,
     rightPanelMaximized,
+    stageCoversChat,
     supportsPullRequests,
     pullRequestsSurfaceAvailable,
     subagentsSurfaceAvailable,
@@ -304,6 +307,10 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       requestWorkspaceFocus({ area: "panel" }, view.document);
       useRightPanelStore.getState().requestMaximize(activeThreadRef);
       toggleRightPanel();
+      return;
+    }
+    if (stageCoversChat) {
+      closePreviewPanel();
       return;
     }
     if (!canMaximizeRightPanel) return;

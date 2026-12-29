@@ -1482,6 +1482,39 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
   );
 });
 
+it("keeps the call controls and the way back to the chat in reach of a phone's Stage", async () => {
+  const thread = threadWithHistory("thread-voice-phone", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using end = vi.spyOn(liveVoiceCalls, "stop").mockResolvedValue(undefined);
+  using _styles = applyAppStyles();
+  using server = serveStage({
+    threadId: thread.id,
+    activePane: 1,
+    panes: [
+      {
+        paneIndex: 1,
+        activeItemId: "diagram",
+        items: [{ id: "diagram", kind: "diagram", source: "flowchart TD\n A[Read] --> B[Check]" }],
+      },
+    ],
+  });
+  await using _viewport = restoredViewport();
+  await page.viewport(412, 915);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await call.show({});
+  await expect.element(page.getByText("Check", { exact: true })).toBeVisible();
+  const sheet = page.getByRole("dialog", { name: "Workspace panel" });
+  await vi.waitFor(() => expect(sheet.element().getBoundingClientRect().left).toBe(0));
+  await page.getByRole("button", { name: "End call" }).click();
+  expect(end).toHaveBeenCalledExactlyOnceWith(call.target);
+  expect(server.current().layout).toBe("split");
+  await page.getByRole("button", { name: "Show chat" }).click();
+  await expect.element(sheet).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(server.current().layout).toBe("chat"));
+  await expect.element(page.getByRole("button", { name: "End call" })).toBeVisible();
+});
+
 it("says when the thread a call has moved to is on screen, once", async () => {
   const thread = threadWithHistory("thread-voice-shown", 1);
   using _environment = installFakeEnvironment([thread]);

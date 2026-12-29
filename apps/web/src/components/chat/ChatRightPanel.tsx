@@ -305,15 +305,21 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     </RightPanelTabs>
   );
   if (!sheet) return panel;
+  const staged = stage?.panes.flatMap(({ items }) => items) ?? [];
+  const showsStage = staged.some(({ id }) => id === tabs.activeSurfaceId);
   return (
     <RightPanelSheet
       animationDurationMs={sheetAnimationDurationMs}
       open={tabs.open === true}
-      maximized={maximized}
+      fullWidth={maximized || staged.length > 0}
       onClose={onCloseSheet}
     >
       {panel}
-      {maximized ? <div ref={onSheetVoiceHost} className="contents" /> : null}
+      {/* The controls float over the Stage. A terminal or a side chat needs its last row. */}
+      <div
+        ref={onSheetVoiceHost}
+        className={showsStage ? "contents" : "shrink-0 [&>[data-live-voice-dock]]:static"}
+      />
     </RightPanelSheet>
   );
 }

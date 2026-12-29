@@ -6,7 +6,8 @@ import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "./ui/sheet";
 
 export function RightPanelSheet(props: {
   animationDurationMs: number;
-  maximized?: boolean;
+  /** Leaves no strip of what is behind it. */
+  fullWidth?: boolean;
   children: ReactNode;
   open: boolean;
   onClose: () => void;
@@ -30,7 +31,7 @@ export function RightPanelSheet(props: {
         keepMounted
         className={cn(
           "wco:mt-(--workspace-topbar-height) wco:h-[calc(100%-var(--workspace-topbar-height))] wco:max-h-[calc(100%-var(--workspace-topbar-height))]",
-          props.maximized
+          props.fullWidth
             ? "w-full max-w-full"
             : "w-[min(42vw,28rem)] min-w-80 max-w-[28rem] max-[760px]:w-[min(88vw,24rem)] max-[760px]:min-w-0",
         )}

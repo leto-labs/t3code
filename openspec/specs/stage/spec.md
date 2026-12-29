@@ -532,13 +532,19 @@ include these diagnostics when already measured.
 
 Beside the chat, web and desktop MUST show up to two columns of panes from 980 pixels, three from 1600
 and four from 2200. With the chat hidden, they MUST show up to two from 980 pixels, three from 1280
-and four from 1440. Below 980 pixels they MUST show one pane in a sheet. The focused pane MUST stay
+and four from 1440. Below 980 pixels they MUST show one pane in a sheet that covers the whole window,
+in the split layout too, with a labeled button back to the chat. The focused pane MUST stay
 visible and tabs from other panes MUST remain accessible.
 
 #### Scenario: a narrower window
 
 - **WHEN** a three-pane Stage is resized to a window narrower than 980 pixels
 - **THEN** the focused item is still visible and the other items can be selected in the sheet
+
+#### Scenario: the way back to the chat on a phone
+
+- **WHEN** a Stage in the split layout is open on a phone and the user presses Chat
+- **THEN** the chat is shown, and nothing on the Stage is closed
 
 #### Scenario: four columns
 

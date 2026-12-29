@@ -719,6 +719,16 @@ what is beside it MUST stay clickable and scrollable.
 - **AND** the panes reach the bottom of the workspace
 - **AND** a click beside the pill reaches the code there
 
+### Requirement: call controls in a narrow window
+
+Where a sheet covers the chat, the pill with Hold and End MUST be shown in that sheet, whatever the
+layout. In the chat, the collapsed composer MUST show Hold and End too.
+
+#### Scenario: a call on a phone
+
+- **WHEN** a call is on in a phone's browser, and the Stage opens beside the chat
+- **THEN** End call can be pressed over the Stage, and in the chat once the user goes back to it
+
 ### Requirement: transcripts
 
 Everything said on a call MUST appear in the thread once, whole and in one place. Partial

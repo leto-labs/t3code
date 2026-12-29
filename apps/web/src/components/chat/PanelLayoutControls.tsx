@@ -1,4 +1,5 @@
 import {
+  MessageSquareIcon,
   PanelBottomIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
@@ -7,7 +8,7 @@ import {
   Maximize2Icon,
   Minimize2Icon,
 } from "lucide-react";
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
@@ -15,6 +16,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
+import { Button } from "../ui/button";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
@@ -228,6 +230,17 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
     />
   );
 });
+
+/** The way back from a Stage that covers the chat, as it does in a narrow window. */
+export function ShowChatButton({ onClick }: { onClick: () => void }) {
+  const gt = useGT();
+  return (
+    <Button variant="secondary" size="sm" aria-label={gt`Show chat`} onClick={onClick}>
+      <MessageSquareIcon />
+      <T context="the conversation, as opposed to the Stage">Chat</T>
+    </Button>
+  );
+}
 
 /** The thread panel toggle on a header whose right side the inline right panel covers. */
 export function ThreadPanelHeaderControl(props: PanelLayoutControlsProps) {
