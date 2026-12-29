@@ -81,7 +81,8 @@ than one could be meant.
 An agent MUST be able to highlight up to 40 nodes of a diagram by their ids, and to clear them with an
 empty list. Clients MUST then accent those nodes, keep the edges that the source draws between them,
 whatever those are called, and fade everything else to 60 percent, at which labels stay readable. A new
-highlight MUST NOT redraw the diagram or move anything in it. When none of the ids is drawn, nothing MUST fade.
+highlight MUST NOT redraw the diagram or move anything in it. When none of the ids is drawn, or
+all nodes are named, nothing MUST fade or be lit.
 
 #### Scenario: one step after another
 

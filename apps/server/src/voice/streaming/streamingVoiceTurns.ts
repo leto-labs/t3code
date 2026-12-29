@@ -34,6 +34,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { describeElsewhere, nameAloud } from "../liveVoiceContext.ts";
 import { liveVoiceLimitOutcome, MODEL_RATE_LIMIT_NOTICE } from "../liveVoiceFailure.ts";
 import * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
+import type { PresentationNote } from "../liveVoicePresentation.ts";
 import type { PendingVoiceChoice } from "../liveVoiceRouter.ts";
 import { makeSpokenTextFilter, type SpokenTextFilter } from "./spokenText.ts";
 import { makeSessionFollower } from "./streamingVoiceSessions.ts";
@@ -204,7 +205,8 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   readonly forgottenCallId: string | undefined;
   readonly output: StreamingVoiceOutput;
   readonly position: CallPosition;
-  readonly presentationNote: Effect.Effect<string | undefined>;
+  /** What the agent is to know of the call with the next request. */
+  readonly callNote: Effect.Effect<PresentationNote | undefined>;
   /** Called when the call has left the thread and nothing it was asked there is open anymore. */
   readonly onIdle: () => void;
 }) {
@@ -791,10 +793,10 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
 
   const send = Effect.fn("StreamingVoice.send")(function* (turn: StreamingVoiceTurn) {
     const { messageId, text } = turn;
-    const presentation = yield* input.presentationNote;
+    const callNote = yield* input.callNote;
     yield* handoffContext.set(
       messageId,
-      presentation === undefined ? SPOKEN_NOTE : `${SPOKEN_NOTE}\n\n${presentation}`,
+      callNote === undefined ? SPOKEN_NOTE : `${SPOKEN_NOTE}\n\n${callNote.text}`,
     );
     const commandId = CommandId.make(messageId);
     const { delivery } = yield* settings.sendWith((options) =>
@@ -810,6 +812,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
         creationSource: "web",
       }),
     );
+    callNote?.onGiven();
     turn.sentAt = yield* Clock.currentTimeMillis;
     turn.delivery = delivery;
   });

@@ -2675,6 +2675,31 @@ const saidOn = Effect.fnUntraced(function* (
   );
 });
 
+/** What a thread shows as said, from the top down. */
+const chatOn = (orchestrator: Orchestrator.OrchestratorV2["Service"], id: ThreadId) =>
+  Effect.map(orchestrator.getThreadProjection(id), ({ turnItems }) =>
+    turnItems
+      .toSorted((left, right) => left.ordinal - right.ordinal)
+      .flatMap((item) =>
+        item.type === "user_message" || item.type === "assistant_message" ? [item.text] : [],
+      ),
+  );
+
+const awaitRow = (
+  orchestrator: Orchestrator.OrchestratorV2["Service"],
+  id: ThreadId,
+  text: string,
+) =>
+  orchestrator.streamStoredEventsFrom({ threadId: id, eventType: "turn-item.updated" }).pipe(
+    Stream.takeUntil(
+      ({ event }) =>
+        event.type === "turn-item.updated" &&
+        event.payload.type === "assistant_message" &&
+        event.payload.text === text,
+    ),
+    Stream.runDrain,
+  );
+
 it.effect("moves by voice, where the new thread keeps its own settings until some are picked", () =>
   Effect.gen(function* () {
     const { awaitRunEnd, hearing, hears, open, orchestrator, turns } = yield* makeHarness;
@@ -3948,7 +3973,7 @@ it.effect("cannot use an ended streaming call's request to change its replacemen
     yield* awaitRunEnd(next);
     yield* hears(ear, "Keep going.");
     const resumed = yield* Queue.take(turns);
-    expect(resumed.input.message.text).toContain("1 presentation step paused");
+    expect(resumed.input.message.text).toContain("Your presentation stopped during step 1 of 1");
     expect((yield* presentViaTool({ resume: true })).structuredContent).toMatchObject({
       status: "presenting",
       totalSteps: 1,
@@ -4088,7 +4113,8 @@ it.effect.each(["with a summary", "without a summary", "with appended cues"] as 
   "keeps the tool's three cues together when the turn ends %s",
   (ending) =>
     Effect.gen(function* () {
-      const { awaitRunEnd, hearing, hears, open, turns, presentViaTool } = yield* makeHarness;
+      const { awaitRunEnd, hearing, hears, open, orchestrator, turns, presentViaTool } =
+        yield* makeHarness;
       const client = yield* open();
       const ear = yield* Queue.take(hearing);
       yield* hears(ear, "Walk me through the changes.");
@@ -4106,6 +4132,9 @@ it.effect.each(["with a summary", "without a summary", "with appended cues"] as 
 
       // A new spoken request can be dispatched before the deck ends. Its reply waits for it.
       yield* hears(ear, "What should I check next?");
+      // It goes out once the client has had the time to interrupt.
+      yield* client.until("transcript-final What should I check next?");
+      yield* TestClock.adjust("2 seconds");
       const question = yield* Queue.take(turns);
       if (ending === "with appended cues") {
         const appended = yield* presentViaTool({
@@ -4134,6 +4163,8 @@ it.effect.each(["with a summary", "without a summary", "with appended cues"] as 
       if (ending === "with appended cues") {
         const last = yield* during(third, "Appended step.");
         yield* hears(ear, "What should I run?");
+        yield* client.until("transcript-final What should I run?");
+        yield* TestClock.adjust("2 seconds");
         const followup = yield* Queue.take(turns);
         yield* followup.write("run", "Run the checks.", { done: true });
         yield* followup.end("completed");
@@ -4143,12 +4174,163 @@ it.effect.each(["with a summary", "without a summary", "with appended cues"] as 
       } else {
         yield* during(third, "Check the logs.");
       }
+      const steps = ending === "with appended cues" ? [...cueWords, "Appended step."] : cueWords;
+      const isOfStep = (text: string) => /step|Stopped/.test(text);
+      expect((yield* chatOn(orchestrator, threadId)).filter(isOfStep)).toEqual(steps);
     }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a presentation that is interrupted and goes on, and its highlights, right", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeHarness;
+    const { awaitRunEnd, hearing, hears, open, orchestrator, presentViaTool, stage, turns } =
+      harness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    const chat = chatOn(orchestrator, threadId);
+    const flow = { kind: "diagram", title: "Flow" } as const;
+    const lit = Effect.map(stage.get(threadId), ({ panes }) => {
+      const item = panes[0]?.items[0];
+      return item?.kind === "diagram" ? item.highlightNodes : undefined;
+    });
+    const say = Effect.fnUntraced(function* (words: string) {
+      const frames = yield* client.until(`audio ${words}`);
+      const started = frames.findLast((line) => line.startsWith("reply-started "));
+      const reply = Number(started?.split(" ").at(-1));
+      yield* client.until(`reply-audio-finished ${reply}`);
+      return reply;
+    });
+    const answer = Effect.fnUntraced(function* (turn: ModelTurn, words: string) {
+      yield* turn.write("answer", words, { done: true });
+      yield* turn.end("completed");
+      yield* awaitRunEnd(turn);
+    });
+    // The agent has highlighted something itself, on a phone.
+    const window = { sheet: "closed", scalesCode: true } as const;
+    yield* stage.syncFromClient(threadId, { baseRevision: 0, window });
+    const source = "graph TD; A-->B-->C";
+    yield* stage.show(threadId, { ...flow, source, highlightNodes: ["C"] });
+
+    yield* hears(ear, "Walk me through it.");
+    const walk = yield* Queue.take(turns);
+    expect(walk.input.message.text).toContain("draw diagrams top to bottom");
+    yield* presentViaTool({
+      steps: [
+        { say: "First the gateway.", stage: { show: { ...flow, highlightNodes: ["A"] } } },
+        { say: "Then the worker.", stage: { show: { ...flow, highlightNodes: ["B"] } } },
+        { say: "That is all." },
+      ],
+    });
+    yield* answer(walk, "It is on the call.");
+    const first = yield* say("First the gateway.");
+    expect(yield* lit).toEqual(["A"]);
+
+    // The request is there before the client can say how much of the step was heard.
+    yield* hears(ear, "Wait, what does it do?");
+    yield* client.until("transcript-final Wait, what does it do?");
+    yield* client.interrupt(first);
+    const wait = yield* Queue.take(turns);
+    expect(wait.input.message.text).toContain("[Your presentation stopped during step 1 of 3,");
+    expect(yield* lit).toEqual(["C"]);
+    const before = ["Walk me through it.", "It is on the call."];
+    expect(yield* chat).toEqual([
+      ...before,
+      "First the gateway.\n\n*Stopped during step 1 of 3.*",
+      "Wait, what does it do?",
+    ]);
+    yield* answer(wait, "It takes requests.");
+    yield* client.played(yield* say("It takes requests."));
+
+    // Something else hears nothing of it, and the agent highlights another node for that.
+    yield* hears(ear, "Are the tests green?");
+    const other = yield* Queue.take(turns);
+    expect(other.input.message.text).not.toContain("Your presentation");
+    yield* stage.show(threadId, { ...flow, highlightNodes: ["A", "C"] });
+    yield* answer(other, "They are.");
+    yield* client.played(yield* say("They are."));
+
+    yield* hears(ear, "Keep going.");
+    const goOn = yield* Queue.take(turns);
+    expect((yield* presentViaTool({ resume: true })).structuredContent).toMatchObject({
+      status: "presenting",
+      totalSteps: 3,
+    });
+    yield* answer(goOn, "It goes on.");
+    const again = yield* say("First the gateway.");
+    expect(yield* lit).toEqual(["A"]);
+    expect((yield* chat)[2]).toBe("First the gateway.");
+    yield* client.played(again);
+    const second = yield* say("Then the worker.");
+    expect(yield* lit).toEqual(["B"]);
+    yield* client.played(second);
+    yield* client.played(yield* say("That is all."));
+    yield* awaitRow(orchestrator, threadId, "That is all.");
+    expect(yield* chat).toEqual([
+      ...before,
+      "First the gateway.",
+      "Wait, what does it do?",
+      "It takes requests.",
+      "Are the tests green?",
+      "They are.",
+      "Keep going.",
+      "It goes on.",
+      "Then the worker.",
+      "That is all.",
+    ]);
+    expect(yield* lit).toEqual(["A", "C"]);
+    // The client knows the row that a step has, both times.
+    const { messages } = yield* orchestrator.getThreadProjection(threadId);
+    const row = messages.find(({ text }) => text === "First the gateway.")?.id;
+    const steps = client.rows.filter(([text]) => text === "First the gateway.");
+    expect(steps.map(([, messageId]) => messageId)).toEqual([row, row]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  ["the agent moves the call", "1 second"],
+  ["the user hangs up", "1 second"],
+  ["the connection drops", "1 second"],
+  ["another one replaces it", "1 second"],
+  ["another one replaces it at once", 0],
+] as const)("keeps on its thread what was heard of a presentation when %s", ([how, heardFor]) =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, orchestrator, turns, voice } = yield* makeHarness;
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Walk me through it.");
+    const { input } = yield* Queue.take(turns);
+    const caller = { threadId, runId: input.runId };
+    yield* voice.present({ ...caller, steps: [{ say: "Step one." }, { say: "Step two." }] });
+    yield* client.until("reply-audio-finished 1");
+    yield* TestClock.adjust(heardFor);
+    const other = voice
+      .present({ ...caller, steps: [{ say: "Better so." }] })
+      .pipe(
+        Effect.andThen(client.until("reply-audio-finished 2")),
+        Effect.andThen(client.played(2)),
+      );
+    yield* {
+      "the agent moves the call": voice.switchThread({ ...caller, toThreadId: otherThreadId }),
+      "the user hangs up": client.call.handle({ type: "stop" }),
+      "the connection drops": Scope.close(client.scope, Exit.void),
+      "another one replaces it": other,
+      "another one replaces it at once": other,
+    }[how];
+    const cut = "Step one.\n\n*Stopped during step 1 of 2.*";
+    const isReplaced = how.startsWith("another");
+    yield* awaitRow(orchestrator, threadId, isReplaced ? "Better so." : cut);
+    expect(yield* chatOn(orchestrator, threadId)).toEqual([
+      "Walk me through it.",
+      ...(heardFor === 0 ? [] : [cut]),
+      ...(isReplaced ? ["Better so."] : []),
+    ]);
+    expect(yield* chatOn(orchestrator, otherThreadId)).toEqual([]);
+  }).pipe(Effect.scoped),
 );
 
 it.effect("speaks the final reply when the tool's first cue is interrupted before playback", () =>
   Effect.gen(function* () {
-    const { awaitRunEnd, hearing, hears, open, turns, presentViaTool } = yield* makeHarness;
+    const { awaitRunEnd, hearing, hears, open, orchestrator, turns, presentViaTool } =
+      yield* makeHarness;
     const client = yield* open();
     yield* hears(yield* Queue.take(hearing), "Give me the tour.");
     const turn = yield* Queue.take(turns);
@@ -4165,6 +4347,10 @@ it.effect("speaks the final reply when the tool's first cue is interrupted befor
     });
     const frames = yield* client.until("audio Here is the short version.");
     expect(frames[0]).toBe("reply-interrupted 1");
+    expect(yield* chatOn(orchestrator, threadId)).toEqual([
+      "Give me the tour.",
+      "Here is the short version.",
+    ]);
   }).pipe(Effect.scoped),
 );
 

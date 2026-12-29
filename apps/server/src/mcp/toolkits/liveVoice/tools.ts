@@ -68,7 +68,7 @@ const RefreshContextTool = Tool.make("t3_live_voice_refresh_context", {
 const PresentTool = Tool.make("t3_live_voice_present", {
   ...shared,
   description:
-    "Explain several visual beats on the user's live voice call: each step changes the Stage, then `say` is spoken aloud, and the next waits until that was heard. Returns while the call speaks, so keep your final reply short. The user can interrupt. `resume: true`, without steps, plays what is left. Without a call, the steps wait for one.",
+    "Explain several visual beats on the user's live voice call: each step changes the Stage, then `say` is spoken aloud, and the next waits until that was heard. Returns while the call speaks, so end your turn without a summary. The user can interrupt. `resume: true`, without steps, plays what is left. Without a call, the steps wait for one.",
   parameters: Schema.Struct({
     steps: LiveVoicePresentInput.fields.steps.pipe(
       Schema.annotateEncoded({

@@ -1097,13 +1097,24 @@ If applying a mode fails, the handoff MUST report the failure and send no work t
 The coding agent MUST be told that its final reply will be spoken. It MUST be asked for one to four
 short, conversational sentences unless the user asks for detail, to summarize file references and
 tables naturally, to give a short summary of delegated work, and to apply requested Stage changes
-before it replies. It MUST be asked to explain one visual beat with its reply and several with a
-presentation, and to prefer highlighting nodes of an open diagram over drawing another.
+before it replies.
 
 #### Scenario: a spoken request reaches a coding agent
 
 - **WHEN** a handoff starts or steers a turn
 - **THEN** the agent receives the spoken request and instructions for a concise spoken reply
+
+### Requirement: what the agent is told of the Stage
+
+With each spoken request, the agent MUST be asked to explain one visual beat with its reply and several with a
+presentation. It MUST be asked to prefer highlighting nodes of an open diagram over drawing another, and to
+move or clear a highlight when it talks about something else. While the Stage covers the tall, narrow screen
+of the call's client, it MUST be asked to draw diagrams top to bottom.
+
+#### Scenario: a request from a phone
+
+- **WHEN** the user asks for a diagram on a phone that is held upright
+- **THEN** the agent is asked to draw it top to bottom, and not on a wide window
 
 ### Requirement: presentations
 
@@ -1168,10 +1179,73 @@ interruption they are sure of and, on Codex Live, of a hold and its end.
 - **WHEN** the provider reports "Hold on, what is that?" without its parts
 - **THEN** the presentation stops, but not when it reports the request that began it that late
 
+### Requirement: the thread keeps what was heard of a presentation
+
+On both engines, each step that the user has begun to hear MUST have one row with its words in the thread the
+presentation is about, in the order heard. It MUST stay after an interruption, a reload and a move of the
+call. A step that is said again MUST keep its row. On Codex Live, the row MUST hold what the call really said.
+A step that nobody heard MUST NOT get a row.
+
+#### Scenario: the user interrupts the first step and goes on later
+
+- **WHEN** the user interrupts the first of three steps with a question
+- **THEN** the thread shows the step's words with "Stopped during step 1 of 3", then the question
+- **WHEN** the user then says "Keep going" and hears all of it
+- **THEN** the thread shows each step once, and nothing about a stop
+
+#### Scenario: a step is replaced before it is heard
+
+- **WHEN** another presentation replaces one whose first step has not begun to sound
+- **THEN** the thread has no row of that step
+
+#### Scenario: the agent moves the call during a step
+
+- **WHEN** the call moves to another thread in the middle of a step
+- **THEN** the thread it leaves shows the step and where it stopped, and the other thread shows neither
+
+### Requirement: the thread tells where a presentation stopped
+
+When a presentation stops before its end, the row of the last step heard MUST say how far it got. It MUST NOT
+say so anymore once the presentation goes on.
+
+#### Scenario: the user hangs up between two steps
+
+- **WHEN** the user hangs up after the second of five steps was said, and before the third is heard
+- **THEN** the second step's row says "Stopped after step 2 of 5"
+
+### Requirement: whether a Streaming step was heard
+
+The client's report of what it played MUST decide whether a step was heard. Without one, as after a hang-up,
+a step MUST count as heard once the client has had it for half a second with nothing to play before it. A
+request said over a presentation MUST wait for that report before it goes to the thread, at most two seconds.
+
+#### Scenario: the user already talks when a step begins
+
+- **WHEN** a step reaches the client while the user talks, and the client reports that none of it was played
+- **THEN** the thread has no row of it, and the presentation stopped after the step before
+
+### Requirement: a highlight belongs to its presentation
+
+When a presentation ends or stops, what it has highlighted on the Stage MUST go, and what was highlighted
+there before MUST be back. Nothing else on the Stage MUST change with it. A highlight that someone else has
+set since then MUST stay. When the presentation goes on, its highlights MUST be back first, and what they
+take the place of MUST be back once it is over.
+
+#### Scenario: the user interrupts a step with a highlight
+
+- **WHEN** the user interrupts a step that highlights the gateway of a diagram, and later says "Keep going"
+- **THEN** the diagram stays open without the highlight, and has it again once the presentation goes on
+
+#### Scenario: the agent highlights something for an answer
+
+- **WHEN** a presentation is paused, the agent highlights the database for an answer, and the user goes on
+- **THEN** the highlight of the step that is said again is there while it is said
+- **AND** the database is highlighted again once the presentation is over
+
 ### Requirement: nothing of a stopped presentation comes late
 
 A change of the Stage that has not been made when a presentation stops MUST NOT be made, and none MUST be
-made over what the user has arranged since. Of several presentations asked for at once, the last MUST be the
+made over what the user has arranged since. Taking back its highlights is not such a change. Of several presentations asked for at once, the last MUST be the
 one that is played. None MUST begin over what the user said or arranged since the agent asked for it, however
 long it takes to find its call.
 
@@ -1183,10 +1257,9 @@ long it takes to find its call.
 ### Requirement: resuming a presentation
 
 The call MUST keep the steps that were not said to their end until it moves, ends or begins another
-presentation, and the next spoken request MUST tell the agent how many there are. The agent MUST be able to
-resume them as they are, without giving them again. The step that was cut off MUST be said from its
-beginning, and none before it. What it has already changed on the Stage MUST NOT be repeated, not even to
-bring back what it showed.
+presentation. The agent MUST be able to resume them as they are, without giving them again. The step that was
+cut off MUST be said from its beginning, and none before it. What it has already changed on the Stage MUST NOT
+be repeated, not even to bring back what it showed, apart from its highlights.
 
 #### Scenario: the user says keep going
 
@@ -1202,6 +1275,16 @@ bring back what it showed.
 
 - **WHEN** a step that closes the first pane is cut off and resumed
 - **THEN** the pane that is first by then stays open
+
+### Requirement: telling the agent of a stopped presentation
+
+The next spoken request after a presentation stopped MUST tell the agent where that was, and that it is not to
+be brought up. Later requests MUST NOT repeat it unless the presentation goes on and stops again.
+
+#### Scenario: the user asks for something else first
+
+- **WHEN** the user interrupts a presentation with one request, and then asks for something unrelated
+- **THEN** the first request tells the agent where the presentation stopped, and the second does not
 
 ### Requirement: a presentation without a call
 
@@ -1220,6 +1303,17 @@ A spoken request on the thread MUST tell the agent that it waits. It MUST NOT pl
 
 - **WHEN** another call has started on the thread since
 - **THEN** that call goes on undisturbed, with its own presentation and Stage
+
+### Requirement: no summary of a presentation that still runs
+
+A request to present MUST tell the agent that the presentation has only begun and can stop at any step, and
+that the thread keeps what is heard. It MUST ask the agent to end its turn without a summary, or with one
+sentence that is true however far the presentation gets.
+
+#### Scenario: the user stops the first step
+
+- **WHEN** an agent presents three steps and ends its turn, and the user then interrupts the first one
+- **THEN** the agent has not been asked for any sentence about the other two
 
 ### Requirement: a presented answer is said once
 

@@ -49,11 +49,13 @@ import {
   describeStage,
   EMPTY_STAGE,
   findItem,
+  highlightItems,
   mergeMarks,
   mergeRanges,
   showItem,
   syncState,
   type StageArrangement,
+  type StageItemHighlight,
   type StagePaneTarget,
   type StageState,
 } from "./stageState.ts";
@@ -327,6 +329,12 @@ export class StageService extends Context.Service<
     ) => Mutation;
     /** Closing the last pane goes back to the chat. */
     readonly close: (threadId: ThreadId, input: StageCloseInput) => Mutation;
+    /** Changes the highlights of open items, by their ids, and nothing else that is in view. */
+    readonly highlight: (
+      threadId: ThreadId,
+      highlights: ReadonlyMap<string, StageItemHighlight>,
+      options?: ChangeOptions,
+    ) => Mutation;
     /** Takes an arrangement only on the current revision, and a selection on any. */
     readonly syncFromClient: (
       threadId: ThreadId,
@@ -890,6 +898,16 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const highlight: StageService["Service"]["highlight"] = Effect.fn("StageService.highlight")(
+    function* (threadId, highlights, options) {
+      yield* openThread(threadId);
+      return yield* commit(threadId, (stage) => Result.succeed(highlightItems(stage, highlights)), {
+        ...options,
+        skipUnchanged: true,
+      });
+    },
+  );
+
   /** Clients name items too, but only the server's ids can match the ones agents open. */
   const checkedPane = Effect.fnUntraced(function* (
     threadId: ThreadId,
@@ -1097,6 +1115,7 @@ const make = Effect.gen(function* () {
     show,
     setLayout,
     close,
+    highlight,
     syncFromClient,
     userChanges,
     userRevision,

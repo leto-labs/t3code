@@ -128,7 +128,16 @@ function DrawnDiagram({ item, scale }: StageDiagramProps) {
   const width = fitted * scale;
   const height = diagram.status === "ready" ? (width * diagram.height) / diagram.width : 0;
   const drawnSvg = diagram.status === "ready" ? diagram.svg : null;
-  const highlight = item.highlightNodes?.join("\n") ?? "";
+  const accent = theme["--color-warning-foreground"];
+  const focusedSvg =
+    diagram.status === "ready"
+      ? focusMermaidSvg(diagram.svg, diagram.edges(), item.highlightNodes, {
+          stroke: accent,
+          fill: themeColorWithAlpha(accent, 0.18),
+        })
+      : null;
+  // Ids that light nothing up are no place to go to either.
+  const highlight = focusedSvg === drawnSvg ? "" : (item.highlightNodes?.join("\n") ?? "");
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the native views for a new size or highlight
   useLayoutEffect(() => {
@@ -198,14 +207,8 @@ function DrawnDiagram({ item, scale }: StageDiagramProps) {
       </ScrollView>
     );
   }
-  const accent = theme["--color-warning-foreground"];
   const svg = mermaidSvgForNative(
-    item.highlightNodes
-      ? focusMermaidSvg(diagram.svg, diagram.edges(), item.highlightNodes, {
-          stroke: accent,
-          fill: themeColorWithAlpha(accent, 0.18),
-        })
-      : diagram.svg,
+    focusedSvg ?? diagram.svg,
     diagramColors({
       background: theme["--color-sheet"],
       foreground: theme["--color-foreground"],

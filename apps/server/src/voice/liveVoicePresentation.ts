@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceCue, StageCueStep } from "@t3tools/contracts/liveVoice";
 import { endsSentence, isLiveVoiceHum } from "@t3tools/shared/liveVoiceText";
 import * as Clock from "effect/Clock";
@@ -7,9 +7,16 @@ import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import type * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-import { applyStageStep, type StageProgress } from "../stage/stageCue.ts";
+import {
+  applyStageStep,
+  noHighlights,
+  showCueHighlights,
+  type StageCueHighlights,
+  type StageProgress,
+} from "../stage/stageCue.ts";
 import type { StageService } from "../stage/StageService.ts";
 import { contentStemsOf, stemsOf } from "./liveVoiceReadback.ts";
 
@@ -36,15 +43,26 @@ interface StepRecord {
   outcome: "completed" | "stage_failed" | "speech_failed" | "interrupted";
 }
 
+/** Where the thread keeps what the user heard of a step: one row, however often the step is said. */
+export interface StepRow {
+  readonly messageId: MessageId;
+  /** Empty until the user has begun to hear it. */
+  words: string;
+  /** What the thread has of it. */
+  saved: string;
+}
+
 /** A step, and whether the call took its words, for the request that asked for it. */
 export interface PresentationStep extends LiveVoiceCue {
+  readonly row: StepRow;
   readonly accepted?: Deferred.Deferred<boolean> | undefined;
 }
 
-/** Steps, and how far the first of them already is on the Stage. */
+/** Steps, how far the first of them already is on the Stage, and what they have highlighted there. */
 export interface PreparedSteps {
   steps: ReadonlyArray<PresentationStep>;
   progress: StageProgress;
+  readonly highlights: StageCueHighlights;
 }
 
 /**
@@ -53,6 +71,10 @@ export interface PreparedSteps {
  */
 export interface PresentationDeck extends PreparedSteps {
   readonly presentationId: string;
+  /** The thread it is about, which keeps its rows also once the call has left. */
+  readonly threadId: ThreadId;
+  /** Held while its rows are saved, so that the last to do so has the latest of them. */
+  readonly saving: Semaphore.Semaphore;
   next: number;
   playing: boolean;
   /** The Stage's revision when it last began to play. Arranging it after that stops the deck. */
@@ -60,6 +82,8 @@ export interface PresentationDeck extends PreparedSteps {
   /** The `accepted` of every step since it last began to play. None stays open once it stops. */
   owners: Set<Deferred.Deferred<boolean>>;
   stoppedBy?: PresentationStop | undefined;
+  /** Whether the agent knows where it stopped. */
+  isTold?: boolean;
   fiber?: Fiber.Fiber<void>;
   /** The step going on now. */
   current?: { readonly cueId: string; readonly record: StepRecord };
@@ -67,6 +91,37 @@ export interface PresentationDeck extends PreparedSteps {
 
 export const stepsLeft = (deck: PresentationDeck | undefined): ReadonlyArray<PresentationStep> =>
   deck?.steps.slice(deck.next) ?? [];
+
+/** Where a presentation is that goes on no more, by the last step the user began to hear. */
+const stoppedAt = ({ next, playing, steps }: PresentationDeck) => {
+  if (playing || next >= steps.length) return undefined;
+  const last = steps.findLastIndex(({ row }) => row.words !== "");
+  const at = `step ${Math.max(last, 0) + 1} of ${steps.length}`;
+  return { last, text: last === -1 ? `before ${at}` : `${last < next ? "after" : "during"} ${at}` };
+};
+
+/** Saves what the thread lacks of what was heard, with how far it got below the last of it. */
+export const saveSteps = (
+  deck: PresentationDeck,
+  save: (row: StepRow, text: string) => Effect.Effect<void>,
+): Effect.Effect<void> =>
+  deck.saving.withPermits(1)(
+    Effect.suspend(() => {
+      const stopped = stoppedAt(deck);
+      return Effect.forEach(
+        deck.steps,
+        ({ row }, index) => {
+          if (row.words === "") return Effect.void;
+          const text =
+            index === stopped?.last ? `${row.words}\n\n*Stopped ${stopped.text}.*` : row.words;
+          if (text === row.saved) return Effect.void;
+          row.saved = text;
+          return save(row, text);
+        },
+        { discard: true },
+      );
+    }),
+  );
 
 /** What a voice has to be able to do to present. Nothing else here knows which one it is. */
 interface PresentationVoice {
@@ -79,8 +134,10 @@ interface PresentationVoice {
     progress: StageProgress,
     cueId: string,
   ) => Effect.Effect<"applied" | "failed" | "taken">;
-  /** Resolves once the voice has said it, and not when it was told to. */
+  /** Resolves once the voice has said it, and not when it was told to. Fills the step's row. */
   readonly speakAndWait: (step: PresentationStep) => Effect.Effect<SpeechEnd>;
+  /** Has the thread and the Stage show how far it is: after each step, and once it goes on no more. */
+  readonly showProgress: Effect.Effect<void>;
   readonly log: (record: StepRecord) => Effect.Effect<void>;
 }
 
@@ -130,8 +187,11 @@ const playDeck = Effect.fn("liveVoicePresentation.playDeck")(function* (
     }).pipe(
       Effect.ensuring(
         Effect.suspend(() => {
-          if (record.outcome === "interrupted") record.waitReason = deck.stoppedBy ?? "call_ended";
-          return voice.log(record);
+          if (record.outcome === "interrupted") {
+            deck.playing = false;
+            record.waitReason = deck.stoppedBy ?? "call_ended";
+          }
+          return Effect.andThen(voice.showProgress, voice.log(record));
         }),
       ),
     );
@@ -144,16 +204,42 @@ export const playDeckOnStage = Effect.fn("liveVoicePresentation.playDeckOnStage"
   threadId: ThreadId,
   callId: string,
   deck: PresentationDeck,
-  voice: Omit<PresentationVoice, "applyStageStep">,
+  {
+    saveRow,
+    ...voice
+  }: Omit<PresentationVoice, "applyStageStep" | "showProgress"> & {
+    /** Saves a step's row, with this as its text. */
+    readonly saveRow: (row: StepRow, text: string) => Effect.Effect<void>;
+  },
   onStageChange?: (cueId: string, startedAtMs: number, revision: number) => Effect.Effect<void>,
 ) {
+  const highlight = (isShown: boolean) =>
+    showCueHighlights(stage, threadId, deck.highlights, isShown).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("A presentation could not change its highlights.", {
+          callId,
+          reason: error._tag,
+        }),
+      ),
+    );
+  const showProgress = Effect.suspend(() =>
+    deck.playing && deck.next < deck.steps.length ? Effect.void : highlight(false),
+  ).pipe(Effect.andThen(saveSteps(deck, saveRow)));
   const play = playDeck(deck, {
     ...voice,
+    showProgress,
     applyStageStep: Effect.fnUntraced(
       function* (step, progress, cueId) {
         const startedAtMs = yield* Clock.currentTimeMillis;
         const before = yield* stage.get(threadId);
-        const applied = yield* applyStageStep(stage, threadId, step, progress, deck.stageSince);
+        const applied = yield* applyStageStep(
+          stage,
+          threadId,
+          step,
+          progress,
+          deck.highlights,
+          deck.stageSince,
+        );
         const after = yield* stage.get(threadId);
         if (applied === "applied" && after.revision > before.revision && onStageChange)
           yield* onStageChange(cueId, startedAtMs, after.revision);
@@ -176,7 +262,16 @@ export const playDeckOnStage = Effect.fn("liveVoicePresentation.playDeckOnStage"
       }),
     ),
   );
-  yield* Effect.raceFirst(play, stageTaken);
+  // What an interruption took away is back for the step that goes on.
+  const goOn = highlight(true).pipe(Effect.andThen(saveSteps(deck, saveRow)), Effect.andThen(play));
+  yield* Effect.raceFirst(goOn, stageTaken).pipe(
+    Effect.ensuring(
+      Effect.suspend(() => {
+        deck.playing = false;
+        return showProgress;
+      }),
+    ),
+  );
 });
 
 /** Words of the call as they arrive, and the end of each of its replies. */
@@ -292,6 +387,56 @@ const listenFor = (say: string) => {
 };
 
 /**
+ * Keeps what a Codex call says of one step, in the step's own row. The call's transcript has a row
+ * for each reply instead, and a step that is said again after an interruption would be there twice.
+ */
+export class StepSpeech {
+  readonly deck: PresentationDeck;
+  readonly row: StepRow;
+  private readonly say: string;
+  /** What an earlier try said, until this one has got further. */
+  private readonly before: string;
+  private readonly replies = new Map<MessageId, string>();
+  /** The words so far of a reply that goes on. */
+  private open = "";
+
+  constructor(deck: PresentationDeck, { row, say }: PresentationStep) {
+    this.deck = deck;
+    this.row = row;
+    this.say = say;
+    this.before = row.words;
+  }
+
+  /** Words of a reply that began while the step was to be said. */
+  hear(text: string): void {
+    this.open += text;
+  }
+
+  /** The end of such a reply, and its row, if it has one. Returns whether that is about the step. */
+  finish(reply: { readonly messageId: MessageId; readonly text: string } | null): boolean {
+    this.open = "";
+    const isAbout =
+      reply !== null && (this.replies.has(reply.messageId) || this.isAbout(reply.text));
+    if (isAbout) this.replies.set(reply.messageId, reply.text);
+    this.keep();
+    return isAbout;
+  }
+
+  /** Puts what was said so far in the row. */
+  keep(): void {
+    const said = [...this.replies.values(), this.isAbout(this.open) ? this.open : ""]
+      .map((text) => text.trim())
+      .filter((text) => text !== "")
+      .join(" ");
+    this.row.words = said.length < this.before.length ? this.before : said;
+  }
+
+  private isAbout(text: string): boolean {
+    return text.trim() !== "" && listenFor(this.say).partOf(text) !== "";
+  }
+}
+
+/**
  * Waits until the call has said `say`, by what it reports of its own speech. Codex ends a reply at
  * every "okay" of the user and then goes on with it, and can say something else first: neither is
  * the end. `replying` tells that it was in the middle of another reply when it was asked.
@@ -350,7 +495,12 @@ interface WaitingSteps extends PreparedSteps {
 }
 
 /** A new one each time, since playing the steps that join it changes its progress. */
-export const noSteps = (): WaitingSteps => ({ steps: [], progress: { done: 0 }, askedAt: 0 });
+export const noSteps = (): WaitingSteps => ({
+  steps: [],
+  progress: { done: 0 },
+  highlights: noHighlights(),
+  askedAt: 0,
+});
 
 /** Presentations made while no call could play them: one for each thread, the latest of them. */
 export class WaitingPresentations {
@@ -371,20 +521,48 @@ export class WaitingPresentations {
     return deck;
   }
 
-  put(threadId: ThreadId, { askedAt, progress, steps }: WaitingSteps, now: number): void {
+  put(threadId: ThreadId, steps: WaitingSteps, now: number): void {
     this.decks.delete(threadId);
-    this.decks.set(threadId, { steps, progress, askedAt, at: now });
+    this.decks.set(threadId, { ...steps, at: now });
     if (this.decks.size > MAX_WAITING_THREADS) this.decks.delete(this.decks.keys().next().value!);
   }
 }
 
 const RESUME = "t3_live_voice_present({ resume: true })";
-const count = (steps: number) => `${steps} presentation step${steps === 1 ? "" : "s"}`;
 
-/** Tells an agent, in front of a spoken request, which steps it can still have played. */
-export const describeStepsLeft = (paused: number, waiting: number): string | undefined =>
-  paused > 0
-    ? `[${count(paused)} paused; you can resume with ${RESUME} or continue normally.]`
-    : waiting > 0
-      ? `[${count(waiting)} prepared for this thread; play with ${RESUME} once the user wants to hear it.]`
-      : undefined;
+/** What the agent that asked for a presentation gets back while the call says it. */
+export const PRESENTING_NOTE =
+  "The call has only begun these steps, and the user can stop it at any of them. The chat keeps each step they hear, so end your turn now without a summary. If you must write something, use one short sentence that is true even if they stop at step 1. Their next spoken request tells you where they stopped, if they did.";
+
+/** Something for an agent to know with a spoken request. */
+export interface PresentationNote {
+  readonly text: string;
+  /** Called once a request has taken it to the agent. */
+  readonly onGiven: () => void;
+}
+
+/**
+ * Tells an agent which steps it can still have played. Where a presentation stopped is told once: the
+ * agent then knows, and repeating it has the agent bring it up in answers to something else.
+ */
+export const describeStepsLeft = (
+  deck: PresentationDeck | undefined,
+  waiting: number,
+): PresentationNote | undefined => {
+  const stopped = deck && stoppedAt(deck);
+  if (deck !== undefined && stopped !== undefined)
+    return deck.isTold === true
+      ? undefined
+      : {
+          text: `[Your presentation stopped ${stopped.text}, and the user heard nothing after that. Do not bring it up. If they ask to go on, use ${RESUME}.]`,
+          onGiven: () => {
+            deck.isTold = true;
+          },
+        };
+  return waiting === 0
+    ? undefined
+    : {
+        text: `[${waiting} presentation step${waiting === 1 ? "" : "s"} prepared for this thread; play with ${RESUME} once the user wants to hear it.]`,
+        onGiven: () => undefined,
+      };
+};

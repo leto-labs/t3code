@@ -106,6 +106,7 @@ import {
   STARTUP_READ_LIMIT,
   startupContext,
   takesVoiceContext,
+  TALL_SCREEN_NOTE,
   type LiveVoiceContextMessage,
   type LiveVoiceThreadSnapshot,
   type SpeechSlice,
@@ -124,13 +125,18 @@ import {
   describeStepsLeft,
   noSteps,
   playDeckOnStage,
+  PRESENTING_NOTE,
+  saveSteps,
   stepsLeft,
+  StepSpeech,
   WaitingPresentations,
   type HeardReply,
   type PreparedSteps,
   type PresentationDeck,
+  type PresentationNote,
   type PresentationStep,
   type PresentationStop,
+  type StepRow,
 } from "./liveVoicePresentation.ts";
 import { makeLiveVoiceRouter, type PendingVoiceChoice } from "./liveVoiceRouter.ts";
 import { liveVoiceLimitOutcome, MODEL_RATE_LIMIT_NOTICE } from "./liveVoiceFailure.ts";
@@ -317,6 +323,10 @@ interface Call {
   hearing: Queue.Queue<HeardReply> | undefined;
   /** Whether it is in the middle of a reply. */
   replying: boolean;
+  /** The step it is to say now, the one its latest reply began in, and those its replies were about. */
+  step: StepSpeech | undefined;
+  replyStep: StepSpeech | undefined;
+  readonly stepReplies: Map<MessageId, StepSpeech>;
   /** Held while a presentation is replaced, extended or resumed, so the last to ask wins. */
   readonly presenting: Semaphore.Semaphore;
   /**
@@ -407,6 +417,8 @@ const UNHEARD_RESULT_MS = 60_000;
 const SHARE_SETTLE_WAIT = "30 seconds";
 /** How long the user's words can take to arrive after the request that Codex made of them. */
 const LATE_REQUEST_MS = 20_000;
+/** Wider than a phone that is held upright. */
+const PHONE_MAX_WIDTH = 600;
 /** More than one request carries, since what is said on one thread can matter on the next. */
 const KEPT_SPOKEN_ROWS = 24;
 
@@ -600,6 +612,24 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  /** What an agent is to know of the call with a request that was made on it. */
+  const describeCall = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    deck: PresentationDeck | undefined,
+  ): Effect.fn.Return<PresentationNote | undefined> {
+    const now = yield* Clock.currentTimeMillis;
+    const { sheet, viewport } = yield* stage.shown(threadId);
+    const left = describeStepsLeft(deck, waitingPresentations.get(threadId, now).steps.length);
+    // A narrow window hides the chat as well. Until it is measured, a phone is likelier.
+    const isPhone = sheet && (viewport?.viewportWidth ?? 0) <= PHONE_MAX_WIDTH;
+    const texts = [left?.text, isPhone ? TALL_SCREEN_NOTE : undefined].filter(
+      (text) => text !== undefined,
+    );
+    return texts.length === 0
+      ? undefined
+      : { text: texts.join("\n\n"), onGiven: () => left?.onGiven() };
+  });
+
   /** Stops a presentation where it is. What is left of it can be resumed. */
   const stopPresenting = (call: Call, stoppedBy: PresentationStop) =>
     Effect.suspend(() => {
@@ -670,7 +700,13 @@ const make = Effect.gen(function* () {
   };
 
   /** Saves something said, or more of it, in its one place in the thread. */
-  const saveRow = (threadId: ThreadId, call: Call, { messageId, role, text }: LiveVoiceRow) =>
+  const saveRow = (
+    threadId: ThreadId,
+    call: Call,
+    { messageId, role, text }: LiveVoiceRow,
+    /** What the thread shows, if that is more than what was said. */
+    shown = text,
+  ) =>
     Effect.suspend(() => {
       call.saves += 1;
       noteSpoken(call, { messageId, role, text });
@@ -680,7 +716,7 @@ const make = Effect.gen(function* () {
         threadId,
         messageId,
         role,
-        text,
+        text: shown,
       });
     }).pipe(
       Effect.uninterruptible,
@@ -692,6 +728,33 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
+
+  const saveStepRow =
+    (threadId: ThreadId, call: Call) =>
+    ({ messageId, words }: StepRow, shown: string) =>
+      saveRow(threadId, call, { messageId, role: "assistant", text: words }, shown);
+
+  /** The step that a reply of the call was about, now that the reply has ended with this row. */
+  const stepOf = (call: Call, row: LiveVoiceRow | null): StepSpeech | undefined => {
+    const step = (row && call.stepReplies.get(row.messageId)) ?? call.replyStep;
+    if (step?.finish(row) !== true || row === null) return undefined;
+    call.stepReplies.set(row.messageId, step);
+    return step;
+  };
+
+  /** Saves a row of the transcript, what is said of a step in the step's own. Returns what it saved. */
+  const saveSpeech = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    call: Call,
+    row: LiveVoiceRow,
+    step: StepSpeech | undefined,
+  ) {
+    if (step === undefined) yield* saveRow(threadId, call, row);
+    else yield* saveSteps(step.deck, saveStepRow(step.deck.threadId, call));
+    return step === undefined
+      ? row
+      : { ...row, messageId: step.row.messageId, text: step.row.words };
+  });
 
   /**
    * The Codex accounts to call with, best first, which need not include the thread's own provider:
@@ -924,7 +987,9 @@ const make = Effect.gen(function* () {
       movedTo.set(call.callId, { threadId, from: call.previousThreadId, at: now });
     // Codex reports no end for a turn the call cut off, but it was said.
     const rows = transcript.end(now);
-    yield* Effect.forEach(rows, (row) => saveRow(threadId, call, row));
+    yield* Effect.forEach(rows, (row) =>
+      saveSpeech(threadId, call, row, row.role === "assistant" ? stepOf(call, row) : undefined),
+    );
     yield* publishStatus(call, "closed", end);
     yield* Effect.logInfo("live_voice.call.speech", {
       callId: call.callId,
@@ -1466,15 +1531,9 @@ const make = Effect.gen(function* () {
           return { modelSelection: spoken?.modelSelection ?? selected, spoken };
         }),
       );
-      const now = yield* Clock.currentTimeMillis;
-      const left =
-        call.destination === destination
-          ? describeStepsLeft(
-              stepsLeft(call.deck).length,
-              waitingPresentations.get(threadId, now).steps.length,
-            )
-          : undefined;
-      const notes = [left, handoff.speech.note].filter((note) => note !== undefined);
+      const callNote =
+        call.destination === destination ? yield* describeCall(threadId, call.deck) : undefined;
+      const notes = [callNote?.text, handoff.speech.note].filter((note) => note !== undefined);
       if (notes.length > 0) yield* handoffContext.set(messageId, notes.join("\n\n"));
       handoff.dispatchedAt ??= yield* Clock.currentTimeMillis;
       if (modelSelection !== undefined) handoff.requestedSelection ??= modelSelection;
@@ -1493,7 +1552,7 @@ const make = Effect.gen(function* () {
           modes.interactionMode !== thread.interactionMode
         );
       });
-      return yield* threads.sendToThread({
+      const delivered = yield* threads.sendToThread({
         projectId: destination.projectId,
         commandId: CommandId.make(commandId),
         threadId,
@@ -1506,6 +1565,8 @@ const make = Effect.gen(function* () {
         createdBy: "user",
         creationSource: "web",
       });
+      callNote?.onGiven();
+      return delivered;
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => destination.sending.delete(sent)).pipe(
@@ -1776,7 +1837,11 @@ const make = Effect.gen(function* () {
             const heard = { type: "transcript", threadId, callId: call.callId, role } as const;
             const row = done ? transcript.finish(role, text, at) : transcript.hear(role, text, at);
             const said = done ? Effect.void : publish({ ...heard, text, done: false });
+            let step: StepSpeech | undefined;
             if (role === "assistant") {
+              if (!call.replying) call.replyStep = call.step;
+              if (done) step = stepOf(call, row);
+              else call.replyStep?.hear(text);
               call.replying = !done && (call.replying || !isLiveVoiceHum(text));
               if (call.hearing !== undefined) Queue.offerUnsafe(call.hearing, { text, done });
             }
@@ -1790,9 +1855,9 @@ const make = Effect.gen(function* () {
                 Effect.andThen(done ? publish({ ...heard, text: "", done: true }) : said),
               );
             return followed.pipe(
-              Effect.andThen(saveRow(threadId, call, row)),
-              Effect.andThen(
-                publish({ ...heard, text: row.text, done: true, messageId: row.messageId }),
+              Effect.andThen(saveSpeech(threadId, call, row, step)),
+              Effect.flatMap(({ messageId, text }) =>
+                publish({ ...heard, text, done: true, messageId }),
               ),
               Effect.andThen(said),
             );
@@ -2411,6 +2476,9 @@ const make = Effect.gen(function* () {
             deck: undefined,
             hearing: undefined,
             replying: false,
+            step: undefined,
+            replyStep: undefined,
+            stepReplies: new Map(),
             presenting: yield* Semaphore.make(1),
             stoppedAt: 0,
             presentedAt: 0,
@@ -2660,6 +2728,12 @@ const make = Effect.gen(function* () {
       yield* Scope.close(from.followers, Exit.void);
       const { rows, next } = from.transcript.leave(at);
       from.spokenModel.clear();
+      const said = rows.map(
+        (row) => [row, row.role === "assistant" ? stepOf(call, row) : undefined] as const,
+      );
+      // What the call says from here on belongs to the other thread.
+      call.replyStep = undefined;
+      call.stepReplies.clear();
       // No handoff settings yet: the thread's own apply until a client shows its composer.
       call.destination = {
         threadId,
@@ -2689,7 +2763,9 @@ const make = Effect.gen(function* () {
         fromThreadId: from.threadId,
       });
       yield* followThread(call, binding, afterSequence);
-      yield* Effect.forEach(rows, (row) => saveRow(from.threadId, call, row), { discard: true });
+      yield* Effect.forEach(said, ([row, step]) => saveSpeech(from.threadId, call, row, step), {
+        discard: true,
+      });
     }).pipe(Effect.uninterruptible);
     yield* withBothThreads(locks, [from.threadId, threadId], move);
     return true;
@@ -2908,9 +2984,12 @@ const make = Effect.gen(function* () {
           call.deck === deck &&
           call.destination.threadId === threadId,
         newCueId: random.uuidV4(),
+        saveRow: saveStepRow(threadId, call),
         speakAndWait: Effect.fnUntraced(
-          function* ({ accepted, say }) {
+          function* (step) {
+            const { accepted, say } = step;
             const { replying } = call;
+            call.step = new StepSpeech(deck, step);
             // Heard from here on, since the voice can begin before Codex confirms the text.
             const hearing = (call.hearing = yield* Queue.unbounded<HeardReply>());
             const { outcome } = yield* speak(call, binding, say);
@@ -2924,6 +3003,8 @@ const make = Effect.gen(function* () {
           Effect.ensuring(
             Effect.sync(() => {
               call.hearing = undefined;
+              call.step?.keep();
+              call.step = undefined;
             }),
           ),
         ),
@@ -2979,7 +3060,7 @@ const make = Effect.gen(function* () {
       );
     return length + added.length === 0
       ? Effect.fail(voiceError(threadId, "There is no presentation to resume."))
-      : Effect.succeed({ steps: [...before.steps, ...added], progress: before.progress });
+      : Effect.succeed({ ...before, steps: [...before.steps, ...added] });
   };
 
   /**
@@ -3051,17 +3132,21 @@ const make = Effect.gen(function* () {
                 owners: new Set([accepted]),
                 stageSince,
                 stoppedBy: undefined,
+                isTold: false,
               }),
             ),
           );
         const kept = goesOn ? waitingPresentations.get(threadId, now) : noSteps();
         return joinSteps(request, kept).pipe(
-          Effect.map(({ progress, steps }) => {
+          Effect.map(({ highlights, progress, steps }) => {
             waitingPresentations.take(threadId, now);
             return begin({
               steps: resume ? steps.map((step) => ({ ...step, accepted })) : steps,
               progress,
+              highlights,
               presentationId,
+              threadId,
+              saving: Semaphore.makeUnsafe(1),
               next: 0,
               playing,
               owners: new Set([accepted]),
@@ -3086,7 +3171,7 @@ const make = Effect.gen(function* () {
     const goesOn = resume || mode === "append";
     if (!goesOn && before.askedAt > askedAt) return yield* outdated(threadId);
     const waiting = goesOn ? before : noSteps();
-    const { progress, steps } = yield* joinSteps(request, waiting);
+    const { highlights, progress, steps } = yield* joinSteps(request, waiting);
     const [first] = steps;
     let appliedFirstStage = false;
     // Another call on the thread can be showing something else.
@@ -3101,6 +3186,7 @@ const make = Effect.gen(function* () {
         threadId,
         first.stage,
         progress,
+        highlights,
         stageSince,
       ).pipe(
         Effect.catch((error) =>
@@ -3115,7 +3201,7 @@ const make = Effect.gen(function* () {
     if (!resume)
       waitingPresentations.put(
         threadId,
-        { steps, progress, askedAt: Math.max(before.askedAt, askedAt) },
+        { steps, progress, highlights, askedAt: Math.max(before.askedAt, askedAt) },
         now,
       );
     return {
@@ -3140,11 +3226,11 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const before =
       goesOn && previous !== undefined && remaining.length > 0
-        ? { steps: remaining, progress: previous.progress }
+        ? { ...previous, steps: remaining }
         : goesOn
           ? waitingPresentations.get(threadId, now)
           : noSteps();
-    const { steps, progress } = yield* joinSteps(request, before);
+    const { highlights, progress, steps } = yield* joinSteps(request, before);
     const extendsDeck =
       previous !== undefined && goesOn && remaining.length > 0 && (previous.playing || !resume);
     const answer = runId === null ? undefined : yield* call.answerFor(runId);
@@ -3157,7 +3243,7 @@ const make = Effect.gen(function* () {
       status: playing ? "presenting" : "paused",
       totalSteps: steps.length,
       note: playing
-        ? "The call is saying these steps aloud now. Keep your final reply short and avoid repeating them."
+        ? PRESENTING_NOTE
         : "The presentation is paused, so these steps are not being said. Reply as usual.",
     });
     state.presentedAt = Math.max(state.presentedAt, askedAt);
@@ -3171,15 +3257,20 @@ const make = Effect.gen(function* () {
       if (previous.playing) previous.stoppedBy = "replaced";
       yield* Fiber.interrupt(previous.fiber);
     }
+    // They count too, so that the chat tells where it is in the whole of it.
+    const said = goesOn && remaining.length > 0 ? previous!.steps.slice(0, previous!.next) : [];
     waitingPresentations.take(threadId, now);
     const presentationId = yield* random.uuidV4();
     const userRevision = yield* stage.userRevision(threadId);
     const playing = userRevision <= stageSince && state.stoppedAt < askedAt;
     const deck: PresentationDeck = {
       presentationId,
-      steps: spoken,
+      threadId,
+      saving: Semaphore.makeUnsafe(1),
+      steps: [...said, ...spoken],
       progress,
-      next: 0,
+      highlights,
+      next: said.length,
       playing,
       stageSince,
       owners: new Set(),
@@ -3193,9 +3284,32 @@ const make = Effect.gen(function* () {
             mayGoOn: () => deck.playing,
             newCueId: random.uuidV4(),
             speakAndWait: (step) =>
-              say(step.say, streamingAnswers.get(step)).pipe(
-                Effect.map((end) => (end === "played" ? "reply_done" : "no_speech")),
+              say(step.say, {
+                answer: streamingAnswers.get(step),
+                messageId: step.row.messageId,
+                onHeard: () => {
+                  step.row.words = step.say;
+                },
+              }).pipe(Effect.map((end) => (end === "played" ? "reply_done" : "no_speech"))),
+            saveRow: Effect.fnUntraced(
+              function* ({ messageId }, text) {
+                const commandId = CommandId.make(`${messageId}:save:${yield* random.uuidV4()}`);
+                yield* threads.dispatch({
+                  type: "voice.transcript.append",
+                  commandId,
+                  threadId,
+                  messageId,
+                  role: "assistant",
+                  text,
+                });
+              },
+              // Causes can quote what was said.
+              Effect.catchCause(() =>
+                Effect.logWarning("Streaming voice could not save a transcript row.", {
+                  callId: call.callId,
+                }),
               ),
+            ),
             log: (record) =>
               Effect.logInfo("live_voice.presentation.step", {
                 callId: call.callId,
@@ -3231,9 +3345,11 @@ const make = Effect.gen(function* () {
       const askedAt = (ticks += 1);
       const { revision: stageSince } = yield* stage.get(threadId);
       const accepted = yield* Deferred.make<boolean>();
-      const added = (steps ?? []).map((cue): PresentationStep => ({
+      const rowsId = yield* random.uuidV4();
+      const added = (steps ?? []).map((cue, index): PresentationStep => ({
         ...cue,
         say: boundSpeech(cue.say, "", ""),
+        row: { messageId: liveVoiceMessageId(rowsId, index + 1), words: "", saved: "" },
         accepted,
       }));
       const request = { threadId, added, mode, resume, accepted, askedAt, stageSince };
@@ -3277,7 +3393,7 @@ const make = Effect.gen(function* () {
       return {
         status: "presenting",
         totalSteps,
-        note: "The call is saying these steps aloud now. Do not repeat them: end with a one-sentence summary for the chat, which is not read aloud.",
+        note: PRESENTING_NOTE,
       };
     },
   );
@@ -3314,13 +3430,9 @@ const make = Effect.gen(function* () {
       switchThread: (call, target, asker) =>
         switchStreaming(call, { threadId: call.threadId, ...target }, asker),
       describe: Effect.fnUntraced(function* (threadId, callId) {
-        const now = yield* Clock.currentTimeMillis;
         const call = Option.getOrUndefined(yield* streaming.find(threadId));
         if (call?.callId !== callId) return undefined;
-        return describeStepsLeft(
-          stepsLeft(streamingPresentations.get(call)?.deck).length,
-          waitingPresentations.get(threadId, now).steps.length,
-        );
+        return yield* describeCall(threadId, streamingPresentations.get(call)?.deck);
       }),
       onInterruption: (call) => {
         streamingPresentation(call).stoppedAt = ticks += 1;

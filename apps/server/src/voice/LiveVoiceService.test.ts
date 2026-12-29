@@ -4883,6 +4883,26 @@ const makePresentation = Effect.fnUntraced(function* (withCall = true) {
       });
       yield* takeUntil(events, (event) => event.type === "transcript" && event.text === text);
     }),
+    /** What the thread shows as said, from the top down. */
+    chat: Effect.map(harness.orchestrator.getThreadProjection(thread), ({ turnItems }) =>
+      turnItems
+        .toSorted((left, right) => left.ordinal - right.ordinal)
+        .flatMap((item) =>
+          item.type === "user_message" || item.type === "assistant_message" ? [item.text] : [],
+        ),
+    ),
+    /** What the presentation highlights now, wherever that is. */
+    lit: Effect.map(stage.get(thread), ({ panes }) =>
+      panes
+        .flatMap(({ items }) => items)
+        .flatMap((item) =>
+          item.kind === "diagram"
+            ? (item.highlightNodes ?? [])
+            : item.kind === "file" && item.highlight
+              ? [`L${item.highlight.startLine}`]
+              : [],
+        ),
+    ),
     shown: Effect.map(stage.get(thread), ({ activePane, layout, panes }) => ({
       layout,
       activePane,
@@ -4977,12 +4997,14 @@ it.effect.each([
 ] as const)("a presentation stops at once (%s) when %s", ([reason, how]) =>
   Effect.gen(function* () {
     const harness = yield* makePresentation();
-    const { appended, callId, emit, present, service, speak, stage, steps, thread, told } = harness;
+    const { appended, callId, chat, emit, lit, present, service, speak, stage, steps } = harness;
+    const { thread, told } = harness;
     yield* present({ steps: walkthrough });
     yield* told;
     yield* speak("assistant", walkthrough[0]!.say);
     yield* told;
     yield* Queue.take(steps);
+    assert.deepEqual(yield* lit, ["B"]);
     const report = (listening: "held" | "interrupted" | "live") =>
       service.reportTiming({ attemptId, listening });
     const other = { say: "Something else entirely." };
@@ -5018,6 +5040,9 @@ it.effect.each([
       outcome: "interrupted",
       waitReason: reason,
     });
+    const heard = walkthrough[0]!.say;
+    assert.include(yield* chat, `${heard}\n\n*Stopped after step 1 of 3.*`);
+    assert.deepEqual(yield* lit, []);
     const { revision } = yield* stage.get(thread);
     if (reason === "call_ended" || reason === "thread_switched") {
       // It was for that call on that thread.
@@ -5047,9 +5072,77 @@ it.effect.each([
     for (const [index, { say }] of walkthrough.entries()) {
       if (index === 0) continue;
       assert.equal(yield* told, say);
+      assert.include(yield* lit, "B");
       yield* speak("assistant", say);
       assert.deepInclude(yield* Queue.take(steps), { stepIndex: index, outcome: "completed" });
     }
+    assert.deepEqual(yield* lit, []);
+    const said = walkthrough.map(({ say }) => say);
+    const isOfStep = (text: string) => /gateway|secret|function|Stopped/.test(text);
+    assert.deepEqual((yield* chat).filter(isOfStep), said);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a step that was cut off in one row, also when it is said again", () =>
+  Effect.gen(function* () {
+    const { askAgent, begins, chat, emit, events, holdTurns, present, sent, speak, steps, told } =
+      yield* makePresentation();
+    const [first, second] = walkthrough.map(({ say }) => say);
+    yield* present({ steps: walkthrough.slice(0, 2) });
+    yield* told;
+    // An "okay" ends the reply, and Codex goes on with it.
+    yield* speak("assistant", "Requests enter the gateway");
+    yield* speak("user", "Okay.");
+    yield* begins(" and fan out to");
+    yield* begins(" th");
+    const cut = "Requests enter the gateway and fan out to th\n\n*Stopped during step 1 of 2.*";
+    const release = yield* holdTurns;
+    const runId = yield* askAgent("why", "Why do they fan out?");
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 0, outcome: "interrupted" });
+    assert.deepEqual(yield* chat, [cut, "Okay.", "Why do they fan out?"]);
+    const note = "[Your presentation stopped during step 1 of 2,";
+    assert.include(sent.at(-1)!.message.text, note);
+    // Its end comes after the request, and the answer has words of the step too.
+    const cutOff = { type: "transcript", threadId: nativeThreadId, role: "assistant" } as const;
+    yield* emit({ ...cutOff, text: " and fan out to th", done: true });
+    const answer = "Three workers share the requests of the gateway.";
+    yield* speak("assistant", answer);
+    yield* takeUntil(
+      events,
+      (event) => event.type === "transcript" && event.done && event.text === answer,
+    );
+    assert.deepEqual(yield* chat, [cut, "Okay.", "Why do they fan out?", answer]);
+
+    yield* present({ resume: true, runId });
+    yield* told;
+    yield* speak("assistant", first!);
+    yield* told;
+    yield* speak("assistant", second!);
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 0, outcome: "completed" });
+    assert.deepInclude(yield* Queue.take(steps), { stepIndex: 1, outcome: "completed" });
+    assert.deepEqual(yield* chat, [first, "Okay.", "Why do they fan out?", answer, second]);
+    yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("leaves a step on its thread when the call moves in the middle of it", () =>
+  Effect.gen(function* () {
+    const { begins, callId, chat, conversation, emit, events, present, service, thread, told } =
+      yield* makePresentation();
+    yield* present({ steps: walkthrough });
+    yield* told;
+    yield* begins("Requests enter the gateway");
+    yield* service.switchThread({ threadId: thread, callId, toThreadId: threadId });
+    const cut = "Requests enter the gateway\n\n*Stopped during step 1 of 3.*";
+    assert.deepEqual(yield* chat, [cut]);
+    // Codex goes on with it for a moment, which is said on the other thread.
+    yield* begins(" and fan out to three workers.");
+    const { say } = walkthrough[0]!;
+    const spoken = { type: "transcript", threadId: nativeThreadId, role: "assistant" } as const;
+    yield* emit({ ...spoken, text: say, done: true });
+    yield* takeUntil(events, (event) => event.type === "transcript" && event.done);
+    assert.deepEqual(yield* chat, [cut]);
+    assert.deepEqual(yield* conversation, [["assistant", "and fan out to three workers.", false]]);
   }).pipe(Effect.scoped),
 );
 
@@ -5064,7 +5157,7 @@ it.effect("tells the agent of the presentation the user interrupted, whose turn 
     const runId = yield* askAgent("go-on", "Keep going");
     assert.match(
       sent.at(-1)!.message.text,
-      /^\[2 presentation steps paused; you can resume with t3_live_voice_present\(\{ resume: true \}\) or continue normally\.\]\n/,
+      /^\[Your presentation stopped after step 1 of 3, .* t3_live_voice_present\(\{ resume: true \}\)\.\]\n/,
     );
     // Its own turn adds a step. That alone does not talk over the user.
     const more = { say: "That is all there is to it." };

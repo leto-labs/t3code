@@ -1,4 +1,5 @@
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import { isLiveVoiceMessageId } from "@t3tools/contracts/liveVoice";
 import { isLiveVoiceBackchannel } from "@t3tools/shared/liveVoiceText";
 
 import type { LiveVoicePhrase, LiveVoiceRow } from "./registry.ts";
@@ -132,18 +133,23 @@ export class StreamingVoicePhrases {
     let laterIsSaved = false;
     for (const { growing, id, messageId, role, streamed, text } of [...this.phrases].reverse()) {
       if (!streamed || this.settled.has(id)) continue;
-      if (messageId !== undefined) {
-        if (!rows.some(({ item }) => item.messageId === messageId)) continue;
+      if (messageId !== undefined && rows.some(({ item }) => item.messageId === messageId)) {
         this.settled.add(id);
         laterIsSaved = true;
         continue;
       }
-      // Rows arrive in order, so this phrase gets none anymore, such as a spoken notice.
+      // The thread's agent writes the other rows with a name, at its own pace.
+      const isStep =
+        messageId !== undefined && role === "assistant" && isLiveVoiceMessageId(messageId);
+      if (messageId !== undefined && !isStep) continue;
+      // Rows arrive in order, so this phrase gets none anymore, such as a spoken notice, or a step of
+      // a presentation that was cut off before anyone heard it.
       if (laterIsSaved) this.overtaken.add(id);
       if (this.overtaken.has(id) && !growing) {
         this.settled.add(id);
         continue;
       }
+      if (isStep) continue;
       latest ??= latestRows(rows);
       const letters = lettersOf(text).slice(0, role === "user" ? undefined : KNOWN_LETTERS);
       const holds = ({ item }: LiveVoiceRow) => lettersOf(item.text ?? "").includes(letters);

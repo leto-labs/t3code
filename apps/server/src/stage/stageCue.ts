@@ -4,6 +4,7 @@ import type { StageSnapshot } from "@t3tools/contracts/stage";
 import * as Effect from "effect/Effect";
 
 import type * as StageService from "./StageService.ts";
+import { highlightsOf, isSameHighlight, type StageItemHighlight } from "./stageState.ts";
 
 /** What an agent asked to show, or what its request lacks. */
 export function stageShowInput({
@@ -43,6 +44,67 @@ export interface StageProgress {
   done: number;
 }
 
+/** What a presentation highlights, by item. It is there only while the presentation goes on. */
+export interface StageCueHighlights {
+  isShown: boolean;
+  readonly items: Map<
+    string,
+    { readonly own: StageItemHighlight; readonly before: StageItemHighlight }
+  >;
+}
+
+export const noHighlights = (): StageCueHighlights => ({ isShown: true, items: new Map() });
+
+/** Finds what a change has highlighted, and what of others it took the place of. */
+const noteHighlights = (
+  { items }: StageCueHighlights,
+  before: StageSnapshot,
+  after: StageSnapshot,
+) => {
+  const earlier = highlightsOf(before);
+  for (const [id, own] of highlightsOf(after)) {
+    const previous = earlier.get(id) ?? {};
+    if (isSameHighlight(previous, own)) continue;
+    const known = items.get(id);
+    const isOwn = known !== undefined && isSameHighlight(known.own, previous);
+    items.set(id, { own, before: isOwn ? known.before : previous });
+  }
+};
+
+/**
+ * Takes back what a presentation has highlighted, but not what someone else has highlighted since. Or
+ * shows it again, for as long as the presentation goes on, in place of what is highlighted by then.
+ */
+export const showCueHighlights = Effect.fn("stageCue.showCueHighlights")(function* (
+  stage: StageService.StageService["Service"],
+  threadId: ThreadId,
+  highlights: StageCueHighlights,
+  isShown: boolean,
+): Effect.fn.Return<void, StageService.StageError> {
+  const { items } = highlights;
+  while (highlights.isShown !== isShown) {
+    const snapshot = yield* stage.get(threadId);
+    const open = highlightsOf(snapshot);
+    for (const [id, { own }] of items) {
+      const now = open.get(id);
+      if (now === undefined || !(isShown || isSameHighlight(now, own))) items.delete(id);
+      else if (isShown) items.set(id, { own, before: now });
+    }
+    yield* stage
+      .highlight(
+        threadId,
+        new Map(Array.from(items, ([id, { before, own }]) => [id, isShown ? own : before])),
+        {
+          expectedRevision: snapshot.revision,
+          onCommit: () => {
+            highlights.isShown = isShown;
+          },
+        },
+      )
+      .pipe(Effect.catchTags({ StageChangedError: () => Effect.void }));
+  }
+});
+
 /**
  * Makes the changes of a step that `progress` lacks, unless the user arranges the Stage after
  * `since`: then it is theirs. Reading files for a change can take time, so each is made only on the
@@ -54,6 +116,7 @@ export const applyStageStep = Effect.fn("stageCue.applyStageStep")(function* (
   threadId: ThreadId,
   { close, focus, layout, show }: StageCueStep,
   progress: StageProgress,
+  highlights: StageCueHighlights,
   since: number,
 ): Effect.fn.Return<"applied" | "taken", StageService.StageError> {
   type Guard = Pick<StageService.StageShowInput, "expectedRevision" | "onCommit">;
@@ -77,12 +140,13 @@ export const applyStageStep = Effect.fn("stageCue.applyStageStep")(function* (
 
   while (progress.done < changes.length) {
     // Read before the user's last change, so one made in between shows up in either.
-    const { revision } = yield* stage.get(threadId);
+    const before = yield* stage.get(threadId);
     if ((yield* stage.userRevision(threadId)) > since) return "taken";
     yield* changes[progress.done]!({
-      expectedRevision: revision,
-      onCommit: () => {
+      expectedRevision: before.revision,
+      onCommit: (after) => {
         progress.done += 1;
+        noteHighlights(highlights, before, after);
       },
     }).pipe(Effect.catchTags({ StageChangedError: () => Effect.void }));
   }

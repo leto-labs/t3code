@@ -73,7 +73,11 @@ While a call is on hold, and after it ends, everything you send goes to the agen
 
 Ask the call to show a file, highlight a range, or open a diff. On web and desktop, a wide Stage can show up to 16 panes in up to four rows. On narrow windows and on Android, the Stage covers the chat, and its tabs switch between items in a single pane. In a browser, press **Chat** to go back to the chat. The call controls stay at the bottom. On Android, tap **Stage** to open existing items. Closing the sheet keeps the Stage open on your other devices. On web and desktop, select lines in a file before asking a question about them.
 
-Ask the call to walk you through something, such as a design, a change or a document. The agent can then present it step by step, and each diagram, file or diff appears as the call talks about it. Interrupt at any time with a question, then say “keep going” to continue from the step you interrupted. An agent can also prepare a presentation before you call. Start a call on its thread and ask to hear it.
+Ask the call to walk you through something, such as a design, a change or a document. The agent can then present it step by step, and each diagram, file or diff appears as the call talks about it. Interrupt at any time with a question, then say “keep going” to continue from the step you interrupted.
+
+The chat keeps the steps you heard, each once. If you stopped a presentation, the last of them says how far it got, such as “Stopped during step 2 of 5”, until you continue. What the presentation highlighted goes away when it stops, and comes back when you continue.
+
+An agent can also prepare a presentation before you call. Start a call on its thread and ask to hear it.
 
 Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls float in a small pill at the bottom of the workspace. While the Stage hides the chat, the last two lines of what you and the call say appear above that pill, and on Android at the bottom of the Stage. They go away a few seconds after the last word. Press **Show chat** to return to the split view. Say it in your own words, such as “hide the sidebar”, “half and half”, “zoom in” or “scroll down”. “Hide this diagram” puts the Stage out of view and keeps it open, and on a phone “show the chat” does the same. “Close this” closes what you are looking at. With **Fast viewport routing** on, these changes don't wait for the agent.
 

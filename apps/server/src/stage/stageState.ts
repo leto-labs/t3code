@@ -6,6 +6,8 @@ import {
   stageViewportPending,
   STAGE_MAX_PANE_ITEMS,
   STAGE_MAX_PANES,
+  StageDiagramItem,
+  StageFileItem,
   type StageItem,
   type StageLayout,
   type StageLineRange,
@@ -17,6 +19,7 @@ import {
   type StageSyncInput,
   type StageViewport,
 } from "@t3tools/contracts/stage";
+import * as Schema from "effect/Schema";
 
 export type StageState = Pick<
   StageSnapshot,
@@ -260,6 +263,65 @@ export const arrange = (state: StageState, change: StageArrangement): StageState
     focused,
   );
 };
+
+const StageItemHighlight = Schema.Struct({
+  highlight: StageFileItem.fields.highlight,
+  highlights: StageFileItem.fields.highlights,
+  dimOthers: StageFileItem.fields.dimOthers,
+  highlightNodes: StageDiagramItem.fields.highlightNodes,
+});
+/** All that leads the eye somewhere within an item. Empty when nothing does. */
+export type StageItemHighlight = typeof StageItemHighlight.Type;
+export const isSameHighlight = Schema.toEquivalence(StageItemHighlight);
+
+/** The highlight of each open item, by its id. */
+export const highlightsOf = ({
+  panes,
+}: Pick<StageState, "panes">): ReadonlyMap<string, StageItemHighlight> =>
+  new Map(
+    panes.flatMap(({ items }) =>
+      items.map((item) => {
+        const { highlight, highlights, dimOthers } = item.kind === "file" ? item : {};
+        const { highlightNodes } = item.kind === "diagram" ? item : {};
+        return [
+          item.id,
+          {
+            ...(highlight === undefined ? {} : { highlight }),
+            ...(highlights === undefined ? {} : { highlights }),
+            ...(dimOthers === undefined ? {} : { dimOthers }),
+            ...(highlightNodes === undefined ? {} : { highlightNodes }),
+          },
+        ] as const;
+      }),
+    ),
+  );
+
+const highlightItem = (item: StageItem, to: StageItemHighlight): StageItem => {
+  if (item.kind === "file") {
+    const { highlight: _highlight, highlights: _highlights, dimOthers: _dimOthers, ...rest } = item;
+    return { ...rest, ...to };
+  }
+  if (item.kind === "diagram") {
+    const { highlightNodes: _highlightNodes, ...rest } = item;
+    return { ...rest, ...to };
+  }
+  return item;
+};
+
+/** Gives open items other highlights where they are. Nothing opens, moves or takes the focus. */
+export const highlightItems = (
+  state: StageState,
+  highlights: ReadonlyMap<string, StageItemHighlight>,
+): StageState => ({
+  ...state,
+  panes: state.panes.map((pane) => ({
+    ...pane,
+    items: pane.items.map((item) => {
+      const to = highlights.get(item.id);
+      return to === undefined ? item : highlightItem(item, to);
+    }),
+  })),
+});
 
 /** What is beside the Stage outlives what was open on it. */
 export const closeAll = ({

@@ -8,7 +8,7 @@ import {
 } from "./diagram.ts";
 
 const edge = (id: string, from: string, to: string, labeled = false) => ({ id, from, to, labeled });
-const nodes = ["A_B", "C", "A", "B_C"].map((id) => ({ part: "pele-node", id }) as const);
+const nodes = ["A_B", "C", "A", "B_C", "D"].map((id) => ({ part: "pele-node", id }) as const);
 const drawn = { part: "pele-edge", id: "L_A_B_C_0" } as const;
 
 it("tells edges that share an id apart by the order they are drawn in", () => {
@@ -24,6 +24,9 @@ it("tells edges that share an id apart by the order they are drawn in", () => {
   // An edge the model does not have joins nothing that is known.
   expect(stageDiagramFocus([drawn, ...nodes], [], ["A", "B_C"])?.[0]).toBe(false);
   expect(stageDiagramFocus([drawn, ...nodes], edges, ["gone"])).toBeNull();
+  // All of them together point at nothing.
+  const all = nodes.map(({ id }) => id);
+  expect(stageDiagramFocus([drawn, ...nodes], edges, all)).toBeNull();
 });
 
 it("reads the edges of a model it does not know as none", () => {

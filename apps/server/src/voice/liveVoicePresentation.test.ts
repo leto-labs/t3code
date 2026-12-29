@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { liveVoiceMessageId } from "@t3tools/contracts/liveVoice";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -7,7 +8,12 @@ import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
 import { boundSpeech } from "./liveVoiceContext.ts";
-import { awaitSpoken, WaitingPresentations, type HeardReply } from "./liveVoicePresentation.ts";
+import {
+  awaitSpoken,
+  noSteps,
+  WaitingPresentations,
+  type HeardReply,
+} from "./liveVoicePresentation.ts";
 
 const say = "Requests enter the gateway and fan out to three workers.";
 
@@ -104,8 +110,9 @@ it("keeps the presentations without a call that were looked at last, and none fo
   const waiting = new WaitingPresentations();
   const thread = (index: number) => ThreadId.make(`thread-${index}`);
   const steps = (index: number, now: number) => waiting.get(thread(index), now).steps.length;
+  const row = { messageId: liveVoiceMessageId("steps", 1), words: "", saved: "" };
   const put = (index: number) =>
-    waiting.put(thread(index), { steps: [{ say }], progress: { done: 0 }, askedAt: index }, index);
+    waiting.put(thread(index), { ...noSteps(), steps: [{ say, row }], askedAt: index }, index);
   for (let index = 0; index < 16; index += 1) put(index);
   assert.equal(steps(0, 20), 1);
   put(16);

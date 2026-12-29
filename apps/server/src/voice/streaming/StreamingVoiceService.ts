@@ -34,7 +34,7 @@ import type * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import type * as LiveVoiceDecisions from "../LiveVoiceDecisions.ts";
 import type * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
 import { MOVE_REFUSALS, MOVE_WORDS, withBothThreads } from "../liveVoiceMove.ts";
-import type { PresentationStop } from "../liveVoicePresentation.ts";
+import type { PresentationNote, PresentationStop } from "../liveVoicePresentation.ts";
 import type { StreamingSttEvent } from "./StreamingStt.ts";
 import * as StreamingSpeech from "./streamingSpeechLayer.ts";
 import { listen, makeMicrophone } from "./streamingVoiceInput.ts";
@@ -103,7 +103,10 @@ interface CallHooks {
     target: MoveTarget,
     asker: MoveAsker,
   ) => Effect.Effect<LiveVoiceSwitchThreadResult, LiveVoiceRpcError>;
-  readonly describe: (threadId: ThreadId, callId: string) => Effect.Effect<string | undefined>;
+  readonly describe: (
+    threadId: ThreadId,
+    callId: string,
+  ) => Effect.Effect<PresentationNote | undefined>;
   readonly onInterruption: (call: StreamingVoiceCall) => void;
 }
 
@@ -341,7 +344,7 @@ const make = Effect.gen(function* () {
         forgottenCallId: rejoinOf === undefined || past.has(rejoinOf) ? undefined : rejoinOf,
         output,
         position,
-        presentationNote: hooks.describe(legThreadId, callId),
+        callNote: hooks.describe(legThreadId, callId),
         onIdle: () => {
           Queue.offerUnsafe(idleLegs, legThreadId);
         },
@@ -373,7 +376,8 @@ const make = Effect.gen(function* () {
       turns: () => leg.turns,
       requestScope: serviceScope,
       sending,
-      awaitEarlier: (threadId) => awaitEarlier(threadId, callId),
+      awaitEarlier: (threadId) =>
+        Effect.andThen(output.awaitPresentation, awaitEarlier(threadId, callId)),
       canDecide: settings.getSettings.pipe(
         Effect.map(
           ({ liveVoiceDecisionsEnabled, cloudSpeechCredentials }) =>

@@ -123,7 +123,7 @@ export function stageDiagramEdges(parsed: { readonly type: string }): readonly S
 /**
  * Whether each part of a drawing stays lit, for parts in the order they are drawn: the nodes and
  * subgraphs named, and edges from one of them to another. Null when none of them is drawn, so a stale
- * or misspelled id never fades it all.
+ * or misspelled id never fades it all, and when every node is named, which points at nothing.
  */
 export function stageDiagramFocus(
   parts: readonly StageDiagramPart[],
@@ -136,7 +136,8 @@ export function stageDiagramFocus(
       (part === "pele-node" || part === "pele-cluster") && named.has(id) ? [id] : [],
     ),
   );
-  if (lit.size === 0) return null;
+  if (lit.size === 0 || parts.every(({ part, id }) => part !== "pele-node" || lit.has(id)))
+    return null;
   const joinsLit = ({ from, to }: StageDiagramEdge) => lit.has(from) && lit.has(to);
   /** The edges drawn as one kind of part under one id, and how many of them have been passed. */
   const sharing = new Map<string, { edges: StageDiagramEdge[]; drawn: number; passed: number }>();

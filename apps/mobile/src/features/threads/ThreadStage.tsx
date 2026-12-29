@@ -60,9 +60,14 @@ function StageFile({
           input: { cwd, relativePath: item.path },
         }),
   );
+  const { highlight, reveal } = item;
+  const start = `${item.path}:${reveal?.line ?? highlight?.startLine ?? 0}:${reveal?.requestId ?? 0}`;
+  const [shown, setShown] = useState({ path: item.path, start });
+  // A file whose highlight goes away has nowhere else to start, and stays where the user reads it.
+  if (start !== shown.start && (reveal || highlight || shown.path !== item.path))
+    setShown({ path: item.path, start });
   if (!file.data)
     return <StageNotice label={file.isPending ? gt`Loading file…` : gt`File unavailable`} />;
-  const { highlight, reveal } = item;
   const { marks, line, missing } = loadedStageFile(item, {
     lines: prepareSourceFileDocument(file.data.contents).lines,
     truncated: file.data.truncated,
@@ -88,7 +93,7 @@ function StageFile({
         </Text>
       ) : null}
       <SourceFileSurface
-        key={`${item.path}:${line ?? 0}:${reveal?.requestId ?? 0}`}
+        key={shown.start}
         foldedRanges={item.foldedRanges}
         onExpandFold={onExpandFold}
         path={item.path}

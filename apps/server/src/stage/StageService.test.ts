@@ -9,6 +9,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import type { StageCueShow } from "@t3tools/contracts/liveVoice";
 import {
   StageDiffItem,
   StageHighlight,
@@ -41,7 +42,9 @@ import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
 import * as HtmlRenderOwners from "../htmlRender/HtmlRenderOwners.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { applyStageStep, noHighlights, showCueHighlights } from "./stageCue.ts";
 import * as StageService from "./StageService.ts";
+import { highlightsOf } from "./stageState.ts";
 
 const threadId = ThreadId.make("thread-stage");
 const otherThreadId = ThreadId.make("thread-stage-in-project");
@@ -982,6 +985,53 @@ it.effect("keeps one diagram per title and changes only what a call names", () =
       panes: panes.slice(0, 1),
     });
     expect(closed.panes[0]?.items).toEqual(panes[0]?.items);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("takes back only what a presentation highlighted, and where nobody has since", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const own = ThreadId.make("thread-stage-cues");
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [threadCreatedEvent("stage-cues", makeThread(own, now, { projectId }))],
+    });
+    const highlights = noHighlights();
+    const cue = (show: StageCueShow) =>
+      applyStageStep(stage, own, { show }, { done: 0 }, highlights, 0);
+    const lit = Effect.map(stage.get(own), highlightsOf);
+    const source = "graph TD; A-->B";
+    const lines = { startLine: 3, endLine: 5 };
+    yield* stage.show(own, { kind: "diagram", title: "Mine", source, highlightNodes: ["A"] });
+    yield* cue({ kind: "diagram", title: "Mine", highlightNodes: ["B"] });
+    yield* cue({ kind: "diagram", title: "Mine", highlightNodes: ["A", "B"] });
+    yield* cue({ ...file("a.ts"), ...lines, dimOthers: true, pane: "new" });
+    yield* cue({ kind: "diagram", title: "Theirs", source, highlightNodes: ["A"] });
+    const shown = yield* stage.get(own);
+
+    // The agent answers a question about this one.
+    yield* stage.show(own, { kind: "diagram", title: "Theirs", highlightNodes: ["B"] });
+    yield* showCueHighlights(stage, own, highlights, false);
+    const without = yield* stage.get(own);
+    expect(yield* lit).toEqual(
+      new Map([
+        ["diagram:Mine", { highlightNodes: ["A"] }],
+        ["file:a.ts", {}],
+        ["diagram:Theirs", { highlightNodes: ["B"] }],
+      ]),
+    );
+    expect(outline(without)).toEqual(outline(shown));
+    // For the presentation, this only makes room while it goes on.
+    yield* stage.show(own, { kind: "diagram", title: "Mine", highlightNodes: ["B"] });
+    yield* showCueHighlights(stage, own, highlights, true);
+    expect(yield* lit).toEqual(
+      new Map([
+        ["diagram:Mine", { highlightNodes: ["A", "B"] }],
+        ["file:a.ts", { highlight: lines, dimOthers: true }],
+        ["diagram:Theirs", { highlightNodes: ["B"] }],
+      ]),
+    );
+    yield* showCueHighlights(stage, own, highlights, false);
+    expect((yield* lit).get("diagram:Mine")).toEqual({ highlightNodes: ["B"] });
   }).pipe(Effect.provide(layer)),
 );
 

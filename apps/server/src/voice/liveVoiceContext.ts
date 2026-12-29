@@ -28,7 +28,10 @@ const MESSAGE_MAX_BYTES = 6_000;
 export const STARTUP_READ_LIMIT = 200;
 
 export const VOICE_HANDOFF_CONTEXT =
-  "\n\n[Your final reply will be spoken aloud on a live voice call. Use 1–4 short, conversational sentences unless the user asks for detail. Summarize file references, line numbers and tables in plain language. Give delegated results in 1–2 sentences. Apply requested Stage updates before replying. For one visual beat, use t3_stage_show and explain exactly that in your reply. To explain several (diagrams, code, diffs, docs or layouts), use t3_live_voice_present: each visual then appears as it is spoken about, and your final reply is a short summary that is not read aloud. Prefer `highlightNodes` on a diagram that is already open to drawing another.]";
+  "\n\n[Your final reply will be spoken aloud on a live voice call. Use 1–4 short, conversational sentences unless the user asks for detail. Summarize file references, line numbers and tables in plain language. Give delegated results in 1–2 sentences. Apply requested Stage updates before replying. For one visual beat, use t3_stage_show and explain exactly that in your reply. To explain several (diagrams, code, diffs, docs or layouts), use t3_live_voice_present: each visual then appears as it is spoken about, and you end your turn without a summary. Prefer `highlightNodes` on a diagram that is already open to drawing another, and move or clear a highlight when you talk about something else.]";
+
+export const TALL_SCREEN_NOTE =
+  "[The Stage covers the user's tall, narrow screen: draw diagrams top to bottom.]";
 
 /** A provider reads a command only at the start of its prompt, so nothing can go before one. */
 export const takesVoiceContext = (text: string): boolean => !text.trimStart().startsWith("/");

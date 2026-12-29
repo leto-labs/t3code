@@ -1,5 +1,5 @@
 import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
+import { liveVoiceMessageId, type LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { StreamingVoiceEvent } from "@t3tools/contracts/streamingVoice";
 import * as Option from "effect/Option";
@@ -1019,6 +1019,30 @@ describe("during a streaming call", () => {
     expect(shown(call, request, again)).toEqual([notice, "user: And"]);
     devices.audios[0]!.events.onReplyPlayed("notice");
     expect(shown(call, request, again)).toEqual(["user: And"]);
+  });
+
+  it("shows a step of a presentation once, and none that was cut off unheard", async () => {
+    using call = setup();
+    const { devices, socket } = await call.connect();
+    const step = (index: number) => ({
+      type: "assistant_message",
+      text: `Step ${index}.\n\n*Stopped during step ${index} of 2.*`,
+      messageId: liveVoiceMessageId("steps", index),
+    });
+    say(socket, "one", "Step 1.", step(1).messageId);
+    devices.audios[0]!.events.onReplyPlayed("one");
+    say(socket, "two", "Step 2.", step(2).messageId);
+    expect(shown(call, request)).toEqual(["assistant: Step 1.", "assistant: Step 2."]);
+    // The user already talked as it began, and the thread has what they said.
+    const messageId = MessageId.make("wait");
+    socket.event({ type: "transcript-final", text: "Wait.", messageId });
+    socket.event({ type: "reply-interrupted", replyId: "two" });
+    const wait = { type: "user_message", text: "Wait.", messageId };
+    expect(shown(call, request, step(1))).toEqual(["assistant: Step 2.", "user: Wait."]);
+    expect(shown(call, request, step(1), wait)).toEqual([]);
+    // What is said again has its row further up.
+    say(socket, "three", "Step 1.", step(1).messageId);
+    expect(shown(call, request, step(1), wait)).toEqual([]);
   });
 
   it("keeps only the last few phrases whose rows do not come", async () => {
