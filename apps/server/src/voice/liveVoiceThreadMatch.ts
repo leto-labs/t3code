@@ -1,4 +1,5 @@
 import { normalizeSearchText } from "@t3tools/shared/searchRanking";
+import { normalizeSpokenDigits } from "./liveVoiceSpokenNumbers.ts";
 
 export interface NamedThread {
   readonly title: string;
@@ -28,7 +29,7 @@ const LEAD_IN =
   /^(?:(?:al+ ?right|okay|ok|let['’]?s|let us|hey|actually|please|so|now|well|um+|uh+|yeah|yes|and|then|just|(?:can|could|would|will) (?:you|we)|go ahead and)[\s,.!?;:—-]+)+/iu;
 const CALLER = "(?: (?:(?:the|this) call|me|us))?";
 const SWITCH_PREFIX = new RegExp(
-  `^(?:(?:switch|move|take|bring|return)${CALLER}|go|get)(?: back)?(?: over)? to\\s+`,
+  `^(?:(?:switch|move|take|bring|return)${CALLER}|go|get)(?: back)?(?: over)? (?:to|two)\\s+`,
   "iu",
 );
 /** Asks for a thread by the word itself, so nothing else can be meant. */
@@ -96,7 +97,9 @@ const STAGE_WORDS = new Set(
 export function asksForNamedThread(text: string, openOnStage: ReadonlyArray<string>): boolean {
   const request = withoutLeadIn(text);
   if (!SWITCH_PREFIX.test(request) || !SAYS_THREAD.test(request)) return false;
-  const words = wordsOf(request.replace(SWITCH_PREFIX, "")).filter((word) => !FILLER.has(word));
+  const words = wordsOf(request.replace(SWITCH_PREFIX, ""))
+    .filter((word) => !FILLER.has(word))
+    .map(normalizeSpokenDigits);
   if (words.every((word) => STAGE_WORDS.has(word) || /^\d+$/u.test(word))) return false;
   return (
     /\b(?:thread|project|conversation|session)\b/iu.test(request) ||
@@ -114,8 +117,7 @@ const wordsOf = (text: string): ReadonlyArray<string> =>
     .filter((word) => word !== "");
 
 /** A thread can be named with nothing but such words, like "The project". */
-const namingWords = (text: string): ReadonlyArray<string> => {
-  const words = wordsOf(text);
+const namingWords = (words: ReadonlyArray<string>): ReadonlyArray<string> => {
   const naming = words.filter((word) => !FILLER.has(word));
   return naming.length > 0 ? naming : words;
 };
@@ -173,23 +175,46 @@ export function matchThread<Thread extends NamedThread>(
     readonly isProject: boolean;
   }
   const request = withoutLeadIn(query);
+  const titles = threads.map((thread) => ({
+    thread,
+    names: [
+      wordsOf(thread.title).map(normalizeSpokenDigits),
+      wordsOf(thread.project ?? "").map(normalizeSpokenDigits),
+    ] as const,
+  }));
+  // Keep "Demo one" numeric even if the only numbered demo is "Demo 2".
+  const beforeNumber = (word: string | undefined) =>
+    word !== undefined &&
+    !FILLER.has(word) &&
+    titles.some(({ names }) =>
+      names.some((name) =>
+        name.some((part, index) => part === word && /^\d+$/u.test(name[index + 1] ?? "")),
+      ),
+    );
   // A name can begin with such words itself, like "Now playing".
   const heard = namingWords(
-    SWITCH_PREFIX.test(request) ? request.replace(SWITCH_PREFIX, "") : query,
+    wordsOf(SWITCH_PREFIX.test(request) ? request.replace(SWITCH_PREFIX, "") : query).map(
+      (word, index, words) =>
+        word === "one" && !beforeNumber(words[index - 1]) ? word : normalizeSpokenDigits(word),
+    ),
   );
   if (heard.length === 0) return { type: "none" };
   const whole = joined(heard);
-  const known = threads.map((thread): Known => {
-    const project = thread.project ?? "";
-    const names = [wordsOf(thread.title), wordsOf(project)];
-    return {
+  const numbers = heard.filter((word) => /^\d+$/u.test(word));
+  const known = titles
+    .map(({ thread, names }): Known => ({
       thread,
       names,
       words: names.flat(),
-      isTitle: joined(namingWords(thread.title)) === whole,
-      isProject: joined(namingWords(project)) === whole,
-    };
-  });
+      isTitle: joined(namingWords(names[0])) === whole,
+      isProject: joined(namingWords(names[1])) === whole,
+    }))
+    .filter(
+      ({ isTitle, isProject, names }) =>
+        isTitle ||
+        isProject ||
+        names.some((name) => numbers.every((number) => name.includes(number))),
+    );
   const choose = (
     found: ReadonlyArray<{ readonly thread: Thread }>,
   ): ThreadMatch<Thread> | null => {

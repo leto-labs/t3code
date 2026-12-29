@@ -74,12 +74,50 @@ it("asks for confirmation when only part of a name fits one thread", () => {
   });
 });
 
+it.each([
+  ["Switch to markets RS demo two voice tests", "Markets RS Demo 2 voice tests", "match"],
+  ["Demo two", "Markets RS Demo 2 voice tests", "match"],
+  ["Demo two", "Markets RS Demo 3 voice tests", "none"],
+  ["Demo 2", "Markets RS Demo 20 voice tests", "none"],
+  ["Demo one", "Markets RS Demo 1 voice tests", "match"],
+  ["Demo one", "Markets RS Demo 2 voice tests", "none"],
+] as const)("hears %j in a numbered title %j", (heard, title, type) => {
+  expect(matchThread(heard, [thread("markets-rs", title)], () => false).type).toBe(type);
+});
+
+const REFERENCED_THREADS = [
+  thread(null, "Live voice demo diagram"),
+  thread("markets-rs", "Markets RS Demo 2 voice tests"),
+  thread(null, "Demo 3 voice walkthroughs"),
+  thread(null, "Phase one cleanup"),
+];
+
+it.each([
+  ["Switch to the markets RS one", REFERENCED_THREADS[1]],
+  ["Switch to the Markets one", REFERENCED_THREADS[1]],
+  ["Switch to the diagram one", REFERENCED_THREADS[0]],
+  ["Go to the one about markets", REFERENCED_THREADS[1]],
+  ["Switch to the one with the walkthroughs", REFERENCED_THREADS[2]],
+  ["Switch to phase one cleanup", REFERENCED_THREADS[3]],
+  ["the phase one thread", REFERENCED_THREADS[3]],
+  ["demo two", REFERENCED_THREADS[1]],
+  ["markets RS demo two voice tests", REFERENCED_THREADS[1]],
+  ["switch two markets", REFERENCED_THREADS[1]],
+  ["switch two demo two", REFERENCED_THREADS[1]],
+] as const)("finds the thread referenced in %j", (heard, meant) => {
+  expect(matchThread(heard, REFERENCED_THREADS, () => false)).toEqual({
+    type: "match",
+    thread: meant,
+  });
+});
+
 // The two threads of a recorded call, and what its user said to move between them.
 const VERIFICATION = thread("core", "Live Voice + Stage Verification — v8");
 const MARKETS = thread("markets-rs", "Markets RS — Live Voice & Stage Demo");
 
 it.each([
   ["All right, let's switch to Markets-RS", VERIFICATION, MARKETS],
+  ["Switch two markets", VERIFICATION, MARKETS],
   ["Alright, switch back to stage verification V8", MARKETS, VERIFICATION],
   [
     "Okay, can you go ahead and move this call over to the Markets RS project?",
@@ -108,6 +146,7 @@ it.each([
   "Switch to the chat",
   "Switch to the second pane",
   "Okay, switch to the diff",
+  "Switch two the diagram",
   "Switch to a dot t s",
   "Go to the tests",
   "Take a screenshot of the Markets RS thread",

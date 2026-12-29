@@ -1,4 +1,5 @@
 import type { SpokenModelPick } from "./liveVoiceSelection.ts";
+import { normalizeSpokenDigits } from "./liveVoiceSpokenNumbers.ts";
 import { withoutLeadIn } from "./liveVoiceThreadMatch.ts";
 import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { isManagedDriverAllowed } from "@t3tools/contracts/managedPolicy";
@@ -37,16 +38,10 @@ const DEFAULT_OPTIONS =
     " ",
   );
 const optionWords = (text: string) => normalizeSearchText(text).replace(/[^\p{L}\p{N}]+/gu, "");
-const digits = "zero one two three four five six seven eight nine".split(" ");
-const digit = (word: string) => digits.indexOf(word);
-const digitWord = digits.join("|");
-const spokenVersion = new RegExp(`\\b(${digitWord}) point (${digitWord})\\b`, "gu");
-const spokenGpt = new RegExp(`\\bgpt (${digitWord})\\b`, "gu");
 const words = (text: string) =>
-  normalizeSearchText(text)
+  normalizeSpokenDigits(normalizeSearchText(text))
     .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .replace(spokenVersion, (_, major: string, minor: string) => `${digit(major)} ${digit(minor)}`)
-    .replace(spokenGpt, (_, version: string) => `gpt ${digit(version)}`)
+    .replace(/(?<=\d) point (?=\d)/gu, " ")
     .trim();
 const bareNavigation =
   /^(?:chat|composer|default|auto|dev|next|preview|main|dark mode|previous one|first option)$/iu;
@@ -170,7 +165,7 @@ function splitModelOptions(request: string, offered: ReturnType<typeof spokenOpt
     const target = name.replace(/ (?:reasoning|effort|speed|mode)$/u, "");
     const modifier = modifiers.find((word) => target.endsWith(` ${word}`));
     if (modifier === undefined) break;
-    options.unshift(modifier);
+    options.unshift(modifier === "ultra fast" ? "ultrafast" : modifier);
     name = target
       .slice(0, -(modifier.length + 1))
       .replace(/ (?:on|at|with|and|reasoning|effort|speed)$/u, "");
@@ -193,6 +188,62 @@ function modelNames({ provider, model }: ModelCandidate) {
   return instance ? [...names, ...names.map((name) => `${instance} ${name}`)] : names;
 }
 
+const preview = /\b(?:preview|experimental|alpha|beta|nightly|canary|rc\d*)\b/u;
+const versionNumber = /\b\d+(?: \d+)*\b/u;
+const compactVersion = (name: string) => (/\d/u.test(name) ? name.replaceAll(" ", "") : name);
+
+function preferredVersion<Candidate extends ModelCandidate>(matches: ReadonlyArray<Candidate>) {
+  const versions = matches.map((candidate) => {
+    const { provider, model } = candidate;
+    const name = words(model.name);
+    return {
+      candidate,
+      family: name.replace(preview, "").replace(versionNumber, "").trim().replace(/ +/gu, " "),
+      version: name.match(versionNumber)?.[0] ?? "",
+      provider: provider.instanceId,
+      subProvider: model.subProvider,
+      regular: !model.isCustom && !preview.test(`${name} ${words(model.slug)}`),
+    };
+  });
+  const [first] = versions;
+  if (
+    !first ||
+    !versions.every(
+      ({ family, version, provider, subProvider }) =>
+        version !== "" &&
+        family === first.family &&
+        provider === first.provider &&
+        subProvider === first.subProvider,
+    )
+  )
+    return undefined;
+  const regular = versions.filter(({ regular }) => regular);
+  if (new Set(regular.map(({ version }) => version)).size !== regular.length) return undefined;
+  return (
+    regular.find(({ candidate }) => candidate.model.isDefault) ??
+    regular.toSorted((left, right) =>
+      right.version.localeCompare(left.version, "en", { numeric: true }),
+    )[0]
+  )?.candidate;
+}
+
+function nameIn(text: string, names: ReadonlyArray<string>) {
+  const tokens = text.split(" ");
+  const labels = new Set(names.filter((label) => !bareNavigation.test(label)).map(compactVersion));
+  const longest = Math.max(...Array.from(labels, (label) => label.length));
+  for (let start = 0; start < tokens.length; start += 1) {
+    let name = "";
+    for (let end = start; end < tokens.length; end += 1) {
+      name = name ? `${name} ${tokens[end]}` : tokens[end]!;
+      const compact = compactVersion(name);
+      if (compact.length > longest) break;
+      if (labels.has(compact) && !/^\d+$/u.test(tokens[end + 1] ?? ""))
+        return { name, start, end, suffix: tokens.slice(end + 1).join(" ") };
+    }
+  }
+  return undefined;
+}
+
 export function matchSpokenModel(
   request: string,
   candidates: ReadonlyArray<ModelCandidate>,
@@ -206,22 +257,27 @@ export function matchSpokenModel(
       ? { name: full, options: [] }
       : splitModelOptions(request, spokenOptions(candidate.model));
     const { name, options } = parsed;
-    const names = labels.flatMap((label) => {
-      const family = label.replace(/^[\p{L}]+ \d+(?: \d+)? /u, "").replace(/(?: \d+)+$/u, "");
-      return /\p{L}/u.test(family) ? [label, family] : [label];
-    });
-    let rank = labels.includes(name) ? 300 : names.includes(name) ? 200 : 0;
+    const names = labels
+      .flatMap((label) => [
+        label,
+        label.replace(/^[\p{L}]+ \d+(?: \d+)? /u, "").replace(/(?: \d+)+$/u, ""),
+      ])
+      .filter((label) => /\p{L}/u.test(label));
+    const compact = compactVersion(name);
+    let rank = names.some((label) => compactVersion(label) === compact) ? 300 : 0;
+    let named = name;
     let pickedOptions = options;
+    let mention: ReturnType<typeof nameIn>;
     if (rank === 0 && mode === "classified") {
-      const contained = names
-        .filter((label) => !bareNavigation.test(label) && ` ${full} `.includes(` ${label} `))
-        .toSorted((left, right) => right.length - left.length)[0];
+      const contained = nameIn(full, names);
       if (contained) {
+        mention = contained;
         rank = 300;
-        const suffix = ` ${full} `.split(` ${contained} `)[1]?.trim();
-        pickedOptions = suffix
-          ? splitModelOptions(`${contained} ${suffix}`, spokenOptions(candidate.model)).options
-          : [];
+        named = contained.name;
+        pickedOptions = splitModelOptions(
+          `${contained.name} ${contained.suffix}`,
+          spokenOptions(candidate.model),
+        ).options;
       }
     }
     if (
@@ -232,9 +288,20 @@ export function matchSpokenModel(
       names.some((label) => ` ${label}`.includes(` ${name}`))
     )
       rank = 1;
-    return rank === 0 ? [] : [{ ...candidate, options: pickedOptions, rank }];
+    return rank === 0 ? [] : [{ ...candidate, options: pickedOptions, mention, named, rank }];
   });
-  const available = matches.filter(({ eligible }) => eligible);
+  const available = matches.filter(
+    ({ eligible, mention }) =>
+      eligible &&
+      (!mention ||
+        !matches.some(
+          ({ mention: longer }) =>
+            longer &&
+            longer.start <= mention.start &&
+            longer.end >= mention.end &&
+            longer.end - longer.start > mention.end - mention.start,
+        )),
+  );
   if (available.length === 0)
     return { kind: matches.length > 0 ? ("unavailable" as const) : ("none" as const) };
   const best = Math.max(...available.map(({ rank }) => rank));
@@ -249,7 +316,15 @@ export function matchSpokenModel(
           other.model.slug === candidate.model.slug,
       ),
   );
-  const [first] = preferred;
+  const generic = preferred.some(({ named }) => named === "mini");
+  const version =
+    preferred.length > 1 &&
+    best === 300 &&
+    !generic &&
+    preferred.every(({ named }) => !/\d/u.test(named))
+      ? preferredVersion(preferred)
+      : undefined;
+  const first = version ?? preferred[0];
   if (first === undefined) return { kind: "none" as const };
   const { provider, model, options } = first;
   const offered = spokenOptions(model);
@@ -280,7 +355,10 @@ export function matchSpokenModel(
     model.capabilities ? withImplicitFastModeDefault(model.capabilities, selections) : selections,
   );
   return {
-    kind: preferred.length > 1 || best === 1 ? ("unsure" as const) : ("match" as const),
+    kind:
+      (preferred.length > 1 && version === undefined) || best === 1 || generic
+        ? ("unsure" as const)
+        : ("match" as const),
     label,
     selection,
     applied,

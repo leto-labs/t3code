@@ -24,6 +24,7 @@ const sol = {
           { id: "low", label: "Low" },
           { id: "medium", label: "Medium", isDefault: true },
           { id: "high", label: "High" },
+          { id: "xhigh", label: "Extra High" },
         ],
       },
       {
@@ -46,6 +47,7 @@ const sol = {
     ],
   },
 } satisfies ServerProviderModel;
+const defaultSol = { ...sol, slug: "gpt-6.2-sol", name: "GPT-6.2-Sol", isDefault: true };
 const model = (slug: string, name: string, shortName?: string): ServerProviderModel => ({
   slug,
   name,
@@ -77,17 +79,24 @@ const instance = (
   return models.map((model) => ({ provider, model, eligible, pooled }));
 };
 const catalog = [
-  ...instance("codex-home", "codex", [sol], false),
+  ...instance("codex-home", "codex", [defaultSol, sol], false),
   ...instance(
     "codex-auto",
     "codex",
-    [sol, model("gpt-6-inkling", "GPT-6 Inkling", "Inkling")],
+    [
+      sol,
+      defaultSol,
+      model("gpt-6.3-sol", "GPT-6.3-Sol", "Sol"),
+      model("gpt-6-inkling", "GPT-6 Inkling", "Inkling"),
+      model("gpt-5.4-mini", "GPT-5.4 Mini", "Mini"),
+    ],
     true,
   ),
   ...instance(
     "claude-auto",
     "claudeAgent",
     [
+      { ...model("claude-opus-5-5", "Claude Opus 5.5"), aliases: ["opus-5.5"] },
       {
         ...model("claude-opus-5-6", "Claude Opus 5.6", "Opus"),
         capabilities: {
@@ -105,6 +114,9 @@ const catalog = [
           ],
         },
       },
+      { ...model("claude-opus-5-7-preview", "Claude Opus 5.7 Preview", "Opus"), isDefault: true },
+      { ...model("claude-opus-5-8", "Claude Opus 5.8", "Opus"), isCustom: true },
+      model("claude-sonnet-5-4", "Claude Sonnet 5.4", "Sonnet"),
       model("claude-sonnet-5-6", "Claude Sonnet 5.6", "Sonnet"),
     ],
     true,
@@ -125,13 +137,13 @@ const catalog = [
   ...instance("copilot", "copilot", [model("gh", "GitHub")], false, false),
 ];
 
-const resolve = (phrase: string, classified = false) => {
+const resolve = (phrase: string, classified = false, choices = catalog) => {
   if (asksWhichModel(phrase)) return { kind: "ask_name" as const, selection: undefined };
   const parsed = classified ? classifiedModelRequest(phrase) : modelSwitchRequest(phrase);
   if (!parsed) return undefined;
   const target = matchSpokenModel(
     parsed.name,
-    catalog,
+    choices,
     classified ? "classified" : "partial" in parsed && parsed.partial ? "partial" : "exact",
   );
   return target.kind === "match" || target.kind === "unsure"
@@ -146,13 +158,25 @@ describe("spoken model selection", () => {
     [
       "Switch to Sol ultrafast",
       "codex-auto",
-      "gpt-6-sol",
+      "gpt-6.2-sol",
+      [{ id: "serviceTier", value: "ultrafast" }],
+    ],
+    [
+      "Switch to Sol ultra fast",
+      "codex-auto",
+      "gpt-6.2-sol",
+      [{ id: "serviceTier", value: "ultrafast" }],
+    ],
+    [
+      "Switch to Sol Ultra Fast",
+      "codex-auto",
+      "gpt-6.2-sol",
       [{ id: "serviceTier", value: "ultrafast" }],
     ],
     [
       "Switch the model, I think. Let's switch it to like Sol ultrafast",
       "codex-auto",
-      "gpt-6-sol",
+      "gpt-6.2-sol",
       [{ id: "serviceTier", value: "ultrafast" }],
     ],
     ["Upgrade to Opus", "claude-auto", "claude-opus-5-6", undefined],
@@ -164,17 +188,23 @@ describe("spoken model selection", () => {
     ],
     ["Use Claude Sonnet", "claude-auto", "claude-sonnet-5-6", undefined],
     ["Go back to Inkling", "codex-auto", "gpt-6-inkling", undefined],
-    ["Use Sol on high", "codex-auto", "gpt-6-sol", [{ id: "reasoningEffort", value: "high" }]],
+    ["Use Sol on high", "codex-auto", "gpt-6.2-sol", [{ id: "reasoningEffort", value: "high" }]],
+    [
+      "Switch to Sol, extra high",
+      "codex-auto",
+      "gpt-6.2-sol",
+      [{ id: "reasoningEffort", value: "xhigh" }],
+    ],
     [
       "Could you switch to Sol on low and fast, please?",
       "codex-auto",
-      "gpt-6-sol",
+      "gpt-6.2-sol",
       [
         { id: "reasoningEffort", value: "low" },
         { id: "serviceTier", value: "priority" },
       ],
     ],
-    ["Switch to Sol", "codex-auto", "gpt-6-sol", undefined],
+    ["Switch to Sol", "codex-auto", "gpt-6.2-sol", undefined],
   ])(
     "picks a catalog model and only the stated options (case %#)",
     (phrase, instanceId, model, options) => {
@@ -249,7 +279,10 @@ describe("spoken model selection", () => {
     ["Switch to Sonnet instead", "claude-sonnet-5-6"],
     ["Switch to Opus for now", "claude-opus-5-6"],
     ["Switch to GPT six Sol", "gpt-6-sol"],
+    ["Switch to GPT-62 Sol", "gpt-6.2-sol"],
+    ["Switch to GPT six two Sol", "gpt-6.2-sol"],
     ["Switch to Opus five point six", "claude-opus-5-6"],
+    ["Switch to Opus 56", "claude-opus-5-6"],
     ["Hey, switch to Opus", "claude-opus-5-6"],
     ["Actually, switch to Opus", "claude-opus-5-6"],
     ["Yeah, switch to Opus", "claude-opus-5-6"],
@@ -272,6 +305,7 @@ describe("spoken model selection", () => {
     "Switch this thread to Opus",
     "Hey, switch this thread to Opus instead",
     "Go with Opus",
+    "Let's go with Opus",
     "Make it Opus",
     "I'd prefer Opus",
   ])("extracts a name following a positive classification (review case %#)", (phrase) => {
@@ -280,6 +314,50 @@ describe("spoken model selection", () => {
       kind: "match",
       selection: { model: "claude-opus-5-6" },
     });
+  });
+
+  it("only disambiguates regular versions from the same provider when no version was named", () => {
+    expect(resolve("Switch to Sol Ultra Fast")).toMatchObject({
+      label: "GPT-6.2-Sol",
+      applied: ["ultrafast"],
+    });
+    const hidden = catalog.map((candidate) =>
+      candidate.model.slug === defaultSol.slug ? { ...candidate, eligible: false } : candidate,
+    );
+    expect(resolve("Switch to Sol", false, hidden)).toMatchObject({
+      kind: "match",
+      selection: { model: "gpt-6.3-sol" },
+    });
+    const unpooledSonnet = [
+      ...instance(
+        "claude-home",
+        "claudeAgent",
+        [model("sonnet-5-6", "Claude Sonnet 5.6", "Sonnet")],
+        false,
+      ),
+      ...instance(
+        "claude-work",
+        "claudeAgent",
+        [model("sonnet-5-6", "Claude Sonnet 5.6", "Sonnet")],
+        false,
+      ),
+    ];
+    expect(resolve("Switch to Sonnet", false, unpooledSonnet)).toMatchObject({ kind: "unsure" });
+    expect(resolve("Switch to mini")).toMatchObject({ kind: "unsure" });
+    const collision = [
+      ...catalog,
+      ...instance("another-catalog", "cursor", [model("gpt-62-sol", "GPT-62-Sol", "Sol")], false),
+    ];
+    expect(resolve("Switch to GPT-62 Sol", false, collision)).toMatchObject({ kind: "unsure" });
+    expect(resolve("Let's go with Opus 55", true)).toMatchObject({
+      kind: "match",
+      selection: { model: "claude-opus-5-5" },
+    });
+    expect(resolve("Let's go with GPT six two Sol", true)).toMatchObject({
+      kind: "match",
+      selection: { model: "gpt-6.2-sol" },
+    });
+    expect(resolve("Let's go with Opus 99", true)?.kind).toBe("ask_name");
   });
 
   it("preserves follow-up work and handles missing options, ambiguous matches and unavailable models", () => {
@@ -304,7 +382,7 @@ describe("spoken model selection", () => {
       kind: "match",
       unsupported: ["ultrafast"],
     });
-    expect(resolve("Switch to Sonn")).toMatchObject({ kind: "unsure", label: "Claude Sonnet 5.6" });
+    expect(resolve("Switch to Sonn")).toMatchObject({ kind: "unsure" });
     expect(resolve("Switch to Claude")).toMatchObject({ kind: "unsure" });
     expect(resolve("Use Sonn")).toBeUndefined();
     expect(resolve("Switch to Opus and refactor this")).toMatchObject({
