@@ -9103,7 +9103,7 @@
   "fdaf46b3f7deddc0": "Voz em streaming",
   "550c4a94853f22b5": ["Adicionar chave de ", ["name"]],
   "a8f1df8583e7bbbd": ["Gerenciar chave de ", ["name"]],
-  "60fd0ccdaf144167": "Envia solicitações de voz e o contexto do palco à OpenAI para aplicar mudanças simples sem iniciar um turno do agente.",
+  "c693eae26ca7139d": "Envia solicitações de voz, o contexto do palco e os nomes de threads recentes, projetos e modelos à OpenAI para aplicar mudanças simples sem iniciar um turno do agente.",
   "ab46bb3195bb062a": "Controle rápido do palco (gpt-6-luna)",
   "931b0150c4dbad4a": "Usa sua chave de API da OpenAI salva",
   "cb18b85f45d51dfe": "É preciso ter uma chave de API da OpenAI",

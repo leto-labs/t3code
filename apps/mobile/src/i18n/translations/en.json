@@ -5836,7 +5836,7 @@
   "583c125f8dcc8f1d": [["account"], ", ", ["voice"], ", active voice call"],
   "ada37d57d639f608": "Check voices again",
   "ab46bb3195bb062a": "Fast viewport routing (gpt-6-luna)",
-  "60fd0ccdaf144167": "Send spoken requests and Stage context to OpenAI so simple changes can happen without an agent turn.",
+  "c693eae26ca7139d": "Send spoken requests, Stage context and the names of recent threads, projects and models to OpenAI so simple changes can happen without an agent turn.",
   "b34982dc025b8644": "Add OpenAI key",
   "6025735507242d2e": "Manage OpenAI key",
   "931b0150c4dbad4a": "Uses your saved OpenAI API key",

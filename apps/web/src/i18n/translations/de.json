@@ -9395,7 +9395,7 @@
   "fdaf46b3f7deddc0": "Streaming-Sprache",
   "550c4a94853f22b5": [["name"], "-Schlüssel hinzufügen"],
   "a8f1df8583e7bbbd": [["name"], "-Schlüssel verwalten"],
-  "60fd0ccdaf144167": "Sendet gesprochene Befehle und den Bühnenkontext an OpenAI, damit einfache Änderungen ohne Agentenlauf möglich sind.",
+  "c693eae26ca7139d": "Sendet gesprochene Befehle, den Bühnenkontext und die Namen der letzten Threads, Projekte und Modelle an OpenAI, damit einfache Änderungen ohne Agentenlauf möglich sind.",
   "ab46bb3195bb062a": "Schnelle Bühnensteuerung (gpt-6-luna)",
   "931b0150c4dbad4a": "Verwendet deinen gespeicherten OpenAI-API-Schlüssel",
   "cb18b85f45d51dfe": "Ein OpenAI-API-Schlüssel ist erforderlich",

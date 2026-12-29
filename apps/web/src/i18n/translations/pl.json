@@ -9804,7 +9804,7 @@
   "fdaf46b3f7deddc0": "Mowa w połączeniach strumieniowych",
   "550c4a94853f22b5": ["Dodaj klucz ", ["name"]],
   "a8f1df8583e7bbbd": ["Zarządzaj kluczem ", ["name"]],
-  "60fd0ccdaf144167": "Wysyła polecenia głosowe i kontekst sceny do OpenAI, aby proste zmiany nie wymagały uruchamiania agenta.",
+  "c693eae26ca7139d": "Wysyła polecenia głosowe, kontekst sceny oraz nazwy ostatnich wątków, projektów i modeli do OpenAI, aby proste zmiany nie wymagały uruchamiania agenta.",
   "ab46bb3195bb062a": "Szybkie sterowanie sceną (gpt-6-luna)",
   "931b0150c4dbad4a": "Używa zapisanego klucza API OpenAI",
   "cb18b85f45d51dfe": "Wymagany jest klucz API OpenAI",

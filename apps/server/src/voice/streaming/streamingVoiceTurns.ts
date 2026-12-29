@@ -35,7 +35,6 @@ import { describeElsewhere, nameAloud } from "../liveVoiceContext.ts";
 import { liveVoiceLimitOutcome, MODEL_RATE_LIMIT_NOTICE } from "../liveVoiceFailure.ts";
 import * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
 import type { PresentationNote } from "../liveVoicePresentation.ts";
-import type { PendingVoiceChoice } from "../liveVoiceRouter.ts";
 import { makeSpokenTextFilter, type SpokenTextFilter } from "./spokenText.ts";
 import { makeSessionFollower } from "./streamingVoiceSessions.ts";
 import { makeStreamingVoiceSettings } from "./streamingVoiceSettings.ts";
@@ -86,12 +85,12 @@ export interface SpokenRequest {
   readonly messageId: MessageId;
   readonly text: string;
   readonly speechEndedAt: number;
+  /** What the agent is to know of it. */
+  readonly note?: string | undefined;
   /** Shared by the calls that go on with it, since an earlier one can still be busy with it. */
   readonly direct: {
     /** What the call itself says to it, instead of the thread's agent. */
     confirmation?: string;
-    /** What the user can confirm or answer next. */
-    proposed?: PendingVoiceChoice;
   };
 }
 
@@ -120,8 +119,6 @@ export const confirmationId = ({ messageId }: SpokenRequest) =>
 export interface CallPosition {
   threadId: ThreadId;
   previousThreadId: ThreadId | undefined;
-  /** The last "Did you mean …?" of this call. */
-  question: StreamingVoiceTurn | undefined;
   /**
    * The request whose agent brought the call here. It says so itself and stays audible, and the call
    * says it when that agent does not.
@@ -280,12 +277,13 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   };
 
   const addTurn = (request: OwedRequest) => {
-    const { direct, messageId, number, speechEndedAt, text } = request;
+    const { direct, messageId, note, number, speechEndedAt, text } = request;
     const added: StreamingVoiceTurn = {
       messageId,
       number,
       speechEndedAt,
       text,
+      note,
       direct,
       heard: new Set(request.heard),
       presented: request.presented === true,
@@ -792,9 +790,9 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   });
 
   const send = Effect.fn("StreamingVoice.send")(function* (turn: StreamingVoiceTurn) {
-    const { messageId, text } = turn;
+    const { messageId, note, text } = turn;
     const callNote = yield* input.callNote;
-    const notes = [SPOKEN_NOTE, callNote?.text].filter((note) => note);
+    const notes = [SPOKEN_NOTE, note, callNote?.text].filter((note) => note);
     yield* handoffContext.set(messageId, notes.join("\n\n"));
     const commandId = CommandId.make(messageId);
     const { delivery } = yield* settings
@@ -824,7 +822,6 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     turn.firstTextAt ??= now;
     turn.firstSentenceAt ??= now;
     const messageId = confirmationId(turn);
-    if (turn.direct.proposed !== undefined && isHere()) position.question = turn;
     turn.heard.delete(messageId);
     const reply = yield* speakFor(turn, messageId);
     reply.write(words);

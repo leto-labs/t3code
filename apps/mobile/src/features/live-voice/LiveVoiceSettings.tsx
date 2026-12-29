@@ -136,7 +136,7 @@ function ViewportRoutingRows(props: {
     <>
       <SettingsSwitchRow
         label={gt`Fast viewport routing (gpt-6-luna)`}
-        subtitle={gt`Send spoken requests and Stage context to OpenAI so simple changes can happen without an agent turn.`}
+        subtitle={gt`Send spoken requests, Stage context and the names of recent threads, projects and models to OpenAI so simple changes can happen without an agent turn.`}
         value={props.enabled}
         disabled={!props.canToggle}
         onValueChange={props.onToggle}

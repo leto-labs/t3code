@@ -6359,7 +6359,7 @@
   "583c125f8dcc8f1d": [["account"], ", ", ["voice"], ", Appel vocal en cours"],
   "ada37d57d639f608": "Revérifier les voix",
   "ab46bb3195bb062a": "Pilotage rapide de la scène (gpt-6-luna)",
-  "60fd0ccdaf144167": "Envoie les demandes vocales et le contexte de la scène à OpenAI pour effectuer des changements simples sans lancer un tour de l’agent.",
+  "c693eae26ca7139d": "Envoie les demandes vocales, le contexte de la scène et les noms des fils récents, des projets et des modèles à OpenAI pour effectuer des changements simples sans lancer un tour de l’agent.",
   "b34982dc025b8644": "Ajouter une clé OpenAI",
   "6025735507242d2e": "Gérer la clé OpenAI",
   "931b0150c4dbad4a": "Utilise votre clé API OpenAI enregistrée",

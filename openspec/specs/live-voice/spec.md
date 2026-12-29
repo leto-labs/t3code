@@ -167,33 +167,20 @@ turn when the change waits for it to finish. The call and the current turn MUST 
 
 ### Requirement: the call can switch the thread model
 
-Both engines MUST recognize direct model picks without an agent or fast routing. Fast routing MAY
-recognize other model picks. Questions, work that mentions a model, and rules with no eligible match
-MUST take the ordinary route. The server MUST use the project's picker catalog under managed policy
-and prefer a pool over a single account for the same model.
+With fast routing on, both engines MUST take a request for another model from Decisions, which picks among the
+models of the project's picker catalog under managed policy, from a pool rather than from its members. Any
+other request that mentions a model MUST take the ordinary route.
 
-#### Scenario: a model switch also asks for work
+#### Scenario: a model that cannot be used
 
-- **WHEN** the user names an available model in a direct switch request and also asks for work
-- **THEN** the call confirms the switch and sends the work to the chosen model
-- **AND** an already running turn continues on its original model
-
-#### Scenario: a name needs confirmation
-
-- **WHEN** the user's model name fits more than one choice or only partly matches a model
-- **THEN** the call asks whether the user meant a specific eligible model
-- **AND** it makes the switch only if the user confirms
-
-#### Scenario: a switch asks for a model without naming it
-
-- **WHEN** the user says “Switch to another model”
-- **THEN** the call asks “Which model?” and takes a model named in the next answer
-- **AND** if the next answer names no model, the call drops the question and handles that answer as usual
+- **WHEN** Decisions names a model that is not offered, or is not sure enough of one
+- **THEN** the thread keeps its model and its agent gets the request
 
 ### Requirement: model settings during a switch
 
 Unspecified effort and speed MUST use picker defaults. A named setting MUST use a value the model
-advertises. T3 MUST use a paid speed tier only when requested.
+advertises, and Decisions MUST NOT be told the current one, since its answer repeats it. T3 MUST use a paid
+speed tier only when requested. A request to change only these settings goes to the agent.
 
 #### Scenario: the model cannot use a named setting
 
@@ -238,7 +225,7 @@ spoken reply. It MUST skip the notice when T3 is already recovering the run.
 #### Scenario: a gateway reports a rate limit
 
 - **WHEN** a terminal failure item reports a provider HTTP 429 or exhausted token quota
-- **THEN** the call says the model reached its rate limit and offers a spoken model switch
+- **THEN** the call says the model reached its rate limit and asks for another one
 - **AND** if the call has moved, the notice names the thread whose model hit the limit
 
 ### Requirement: settings
@@ -516,13 +503,7 @@ indicator while the call is held or being ended. Speech MUST be saved in the thr
 
 When a Streaming call moves, everything it says for the thread it leaves MUST stop, also a presentation. What
 the user says MUST be handled in the order it was said, each sentence once and on the thread the call is on
-when its turn comes. When one sentence asks for a move to a clearly named thread and then for something
-else, the new thread MUST get the second half.
-
-#### Scenario: the user asks for more in the same breath
-
-- **WHEN** the user says "Switch to Markets RS and check the fees"
-- **THEN** the call moves, and the Markets RS thread is asked to check the fees
+when its turn comes.
 
 #### Scenario: the user goes on before the call has moved
 
@@ -554,31 +535,23 @@ if one exists. A client MUST name its call by id.
 - **WHEN** a call ends while its request runs and a new call starts on the thread
 - **THEN** the turn can neither move nor refresh the new call, which still says the turn's result
 
-### Requirement: only a clear name moves a call
+### Requirement: only a listed thread moves a call
 
-A thread MAY be named by its id, or by words from its title or its project's name as someone would say
-them. When the words fit several threads equally, or fit only in part, the server MUST NOT move the call
-and MUST return `ambiguous` with the best few candidates, or `unsure` with the one partial match. Settled
-threads MUST NOT count when an open one fits, nor the call's own thread when another that counts fits.
-Words around the name, such as "All right, let's", MUST NOT change what it matches.
+Decisions MUST be offered the latest threads that can take a call, about 40 from all projects, by title and
+project, with the latest of each project marked. The call's own thread MUST NOT be among them. A thread MUST
+be picked with a confidence of 0.7 and a model with 0.55, since a wrong model is announced and quickly
+changed. An agent MUST name a thread by its id.
 
-#### Scenario: a project has several threads
+#### Scenario: the thread is not clear
 
-- **WHEN** the user names a project with two open threads
-- **THEN** the call stays where it is
-- **AND** the user is asked which of the two they mean
-
-#### Scenario: one thread partly matches what the user said
-
-- **WHEN** only part of the spoken name fits one thread
-- **THEN** the call asks whether the user meant that thread and stays in place
+- **WHEN** Decisions is not sure enough of a thread, or names one that was not offered
+- **THEN** the call stays, nothing else of the request is done, and the thread's agent gets all of it once
 
 ### Requirement: going back to the previous thread
 
 The server MUST remember which thread a call was on before its last move, also when the call drops and is
-rejoined. A request to switch back, or to go to the previous or last thread, MUST move the call there. When
-there is none, or it can no longer take the call, the thread's agent MUST get the request, and Decisions
-MUST NOT be asked.
+rejoined. Decisions MUST be offered it as a choice of its own while it can take the call. An agent that names
+no thread MUST move the call there.
 
 #### Scenario: the user switches there and back
 
@@ -587,8 +560,22 @@ MUST NOT be asked.
 
 #### Scenario: the previous thread is gone
 
-- **WHEN** the user says "Switch back" after the previous thread was archived, with the Stage in view
+- **WHEN** the user says "Switch back" after the previous thread was archived
 - **THEN** the call and the Stage stay as they are and the agent gets the request
+
+### Requirement: a switch that asks for more
+
+When one request asks for a thread, a model and work, both engines MUST move the call, then switch the model
+of the thread it is on by then, and then give that thread's agent the whole request with a note of what is
+done. What was understood but not done MUST be left to that agent too. When a switch is refused, the call
+MUST say why and send no work.
+
+#### Scenario: a thread, a model and work in one sentence
+
+- **WHEN** the user says "Switch to Markets RS, use Sonnet there and check the fees"
+- **THEN** the call says that it is on Markets RS and that the thread is on Sonnet
+- **AND** the agent of Markets RS gets all of the sentence and is told to do only the rest
+- **AND** a turn that was running there continues on its original model
 
 ### Requirement: a switch is announced once it is true
 
@@ -608,8 +595,8 @@ other confirmation may read like one: hiding the Stage MUST be confirmed as just
 
 #### Scenario: a Streaming call cannot move
 
-- **WHEN** the user of a Streaming call names a thread, or says yes to one, that is on a call or archived by
-  the time the call would move
+- **WHEN** the user of a Streaming call names a thread that is on a call, or archived by the time the call
+  would move
 - **THEN** the call says why, stays, and starts no agent turn
 
 #### Scenario: an agent moves a Streaming call
@@ -1702,11 +1689,10 @@ request was never sent. The check-in is then published unmarked.
 
 ### Requirement: asking OpenAI about Stage and call actions is opt-in
 
-With the setting on and an OpenAI key saved for speech, the server MUST ask OpenAI's Decisions API
-whether a spoken request changes the Stage, its rows, folds, text size or scroll position, the sidebar, or
-the call's current thread, and whether the request asks for anything else. The setting MUST be off by default.
-Requests that need Decisions MUST use one call. Codex Live gives it 1,500 ms. Streaming waits
-up to 600 ms for a route before sending the request to the agent.
+With the setting on and an OpenAI key saved for speech, the server MUST ask OpenAI's Decisions API once per
+spoken request which change it asks for to the Stage, the sidebar, the call's thread, or the thread's model,
+speed or effort, and whether it asks for more. No rule or word list MAY decide what a user means. The setting
+MUST be off by default. Codex Live waits 1,500 ms and Streaming 600 ms before the agent gets the request.
 
 #### Scenario: the setting is off
 
@@ -1717,9 +1703,9 @@ up to 600 ms for a route before sending the request to the agent.
 
 The server MUST offer Decisions only actions that would change what the user sees on their screen, and no
 two that would end in the same, because Decisions divides its confidence between those. A Stage out of
-view MUST NOT be offered to be hidden or closed. Giving the chat and the Stage half the width each,
-moving a background tab into a new Stage pane, and switching threads MUST be separate actions. Zooming
-needs a file or a diagram in view, and scrolling a client's word on which lines are.
+view MUST NOT be offered to be hidden or closed. Giving the chat and the Stage half the width each and
+moving a background tab into a new Stage pane MUST be separate actions. Zooming needs a file or a diagram in
+view, and scrolling a client's word on which lines are.
 
 #### Scenario: the user wants to switch back on a hidden Stage
 
@@ -1763,23 +1749,15 @@ sheet for itself alone. With several tabs in a pane, closing what is in view MUS
 - **WHEN** a file is open behind a diagram and the user says "close this"
 - **THEN** the diagram closes and the file is in view
 
-### Requirement: direct spoken commands
+### Requirement: commands without fast routing
 
-On both engines, the server MUST resolve a plain request to switch to a thread it can tell apart, a request
-to switch back, and a yes or no to a thread it asked about, without Decisions, even with no API key or
-with Decisions off. A request that could be about something on the Stage MUST NOT be taken for a thread.
-Stage and sidebar requests go to Decisions, or to the agent when that is off. An "okay" or "yeah" MUST count
-as a yes once a Streaming call has begun to ask, and only for 30 seconds.
+With Decisions off or without an API key, every spoken request MUST go to the thread's agent without a delay,
+also one to switch the thread or the model. The agent has tools for both.
 
-#### Scenario: the user names a thread in passing words
+#### Scenario: a switch while fast routing is off
 
-- **WHEN** the user says "All right, let's switch to Markets-RS"
-- **THEN** the call moves without a Decisions request or an agent turn
-
-#### Scenario: the user asks for something on the Stage
-
-- **WHEN** the user says "switch to the diff"
-- **THEN** no thread is looked up and Decisions or the agent gets the request
+- **WHEN** the user says "Switch to Markets RS" while the setting is off
+- **THEN** the thread's agent gets the request once and can move the call
 
 #### Scenario: the user asks for a layout in their own words
 

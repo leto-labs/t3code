@@ -8617,7 +8617,7 @@
   "fdaf46b3f7deddc0": "Streaming speech",
   "550c4a94853f22b5": ["Add ", ["name"], " key"],
   "a8f1df8583e7bbbd": ["Manage ", ["name"], " key"],
-  "60fd0ccdaf144167": "Send spoken requests and Stage context to OpenAI so simple changes can happen without an agent turn.",
+  "c693eae26ca7139d": "Send spoken requests, Stage context and the names of recent threads, projects and models to OpenAI so simple changes can happen without an agent turn.",
   "ab46bb3195bb062a": "Fast viewport routing (gpt-6-luna)",
   "931b0150c4dbad4a": "Uses your saved OpenAI API key",
   "cb18b85f45d51dfe": "An OpenAI API key is required",

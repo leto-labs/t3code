@@ -6,8 +6,6 @@ import type * as Effect from "effect/Effect";
 export const MOVE_WORDS = {
   switched: (title: string) => `You're now on ${title}.`,
   alreadyThere: (title: string) => `You're already on ${title}.`,
-  unsure: (title: string) => `Did you mean ${title}?`,
-  declined: "Staying on this thread.",
 } as const;
 
 /** Why a call stays where it is. A streaming call says these aloud. */

@@ -121,24 +121,21 @@ export const LiveVoiceThread = Schema.Struct({
 });
 export type LiveVoiceThread = typeof LiveVoiceThread.Type;
 
-/** Moves a live call to another thread of the environment. Takes exactly one way to name it. */
+/** Moves a live call to another thread of the environment. */
 export const LiveVoiceSwitchThreadInput = Schema.Struct({
   /** The thread the client knows the call on. The id finds the call wherever it is by now. */
   threadId: ThreadId,
   callId: TrimmedNonEmptyString,
+  /** Absent for the thread the call was on before. */
   toThreadId: Schema.optional(ThreadId),
-  /** Words from the thread's title or its project's name, as someone would say them. */
-  query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
 });
 export type LiveVoiceSwitchThreadInput = typeof LiveVoiceSwitchThreadInput.Type;
 
 export const LiveVoiceSwitchThreadResult = Schema.Struct({
   /** Only "switched" moved the call. */
-  status: Schema.Literals(["switched", "already-there", "unsure", "ambiguous", "not-found"]),
+  status: Schema.Literals(["switched", "already-there", "not-found"]),
   /** The thread the call is on now. Absent when nothing was chosen. */
   thread: Schema.optional(LiveVoiceThread),
-  /** With "unsure" or "ambiguous": matches for the user to confirm or choose from. */
-  candidates: Schema.optional(Schema.Array(LiveVoiceThread)),
   /** With "switched": whether Codex confirmed that the call knows the new thread's context. */
   contextUpdated: Schema.optional(Schema.Boolean),
 });

@@ -6466,7 +6466,7 @@
   "583c125f8dcc8f1d": [["account"], ", ", ["voice"], ", Laufender Sprachanruf"],
   "ada37d57d639f608": "Stimmen erneut prüfen",
   "ab46bb3195bb062a": "Schnelle Bühnensteuerung (gpt-6-luna)",
-  "60fd0ccdaf144167": "Sendet gesprochene Befehle und den Bühnenkontext an OpenAI, damit einfache Änderungen ohne Agentenlauf möglich sind.",
+  "c693eae26ca7139d": "Sendet gesprochene Befehle, den Bühnenkontext und die Namen der letzten Threads, Projekte und Modelle an OpenAI, damit einfache Änderungen ohne Agentenlauf möglich sind.",
   "b34982dc025b8644": "OpenAI-Schlüssel hinzufügen",
   "6025735507242d2e": "OpenAI-Schlüssel verwalten",
   "931b0150c4dbad4a": "Verwendet deinen gespeicherten OpenAI-API-Schlüssel",

@@ -18,13 +18,13 @@ The call keeps spoken answers short. When there is more, it says so, and the thr
 
 ## Switch models during a call
 
-Say “Switch to Claude Sonnet” or name a model with a setting, such as “Use Sol on high.” T3 Code looks for the model among the choices available to the thread. If the name could mean more than one choice, the call asks you to confirm. If the model lacks a setting you asked for, the call tells you which setting was unavailable.
+Say it in your own words, such as “Switch to Claude Sonnet” or “Use Sol on high.” The call tells you which model it's on now, and which setting you asked for that model doesn't have.
 
-The call and any running turn continue. The composer on the device you're calling from shows the new model, and the next spoken or typed request to the agent uses it. You can combine the switch with work by saying “Switch to Opus and explain this.” To choose a different model again, say so or use the composer. The thread keeps its permissions and interaction mode.
+The call and any running turn continue. The composer on the device you're calling from shows the new model, and the next spoken or typed request to the agent uses it. The thread keeps its permissions and interaction mode.
 
-You can also ask to adjust the current model’s settings, such as “Switch the text agent to low reasoning.”
+You can also ask the agent to adjust the current model’s settings, such as “Switch the text agent to low reasoning.”
 
-If the model hits a rate limit, say “Switch to another model.” The call asks which one. Say the name, then repeat your request. You can also say “Forget it” or go straight back to asking for work.
+If the model hits a rate limit, switch to another one, then repeat your request.
 
 During a call, its thread stays at the top of your active threads, also while its agent works. A pinned thread stays where you pinned it, and a thread in a group stays with its group. Suggested prompts are back once the call ends.
 
@@ -32,17 +32,17 @@ During a call, its thread stays at the top of your active threads, also while it
 
 One call can take you through all your work. Say “Switch to the Markets RS thread” and the call goes on there, in any project of the same environment. T3 Code opens that thread with its Stage, and what you ask for next runs there.
 
-Say “Switch back” to return to the thread you came from.
+Name a thread by its title or its project, which means its most recent thread. Say “Switch back” to return to the thread you came from. You can't switch to a thread that is on another call.
 
-Name a thread by its title or its project. If several fit, the call stays where it is and asks which one you mean. You can't switch to a thread that is on another call.
+You can ask for everything at once, such as “Switch to Markets RS, use Opus there and check the fees.” The agent of the thread you switch to does the work.
+
+With **Fast viewport routing** on, the call switches threads and models at once, among your most recent threads. When it's off, or when it's not clear what you mean, the thread’s agent gets your request and can move the call or change the model itself.
 
 Each thread keeps its own model and permissions. What you picked for one thread doesn't apply to the next.
 
 Some agents, such as Claude, can't change permissions while they work. If you pick stricter ones during a turn, the call tells you so when you next ask for something, and doesn't send it. Stop the turn or wait for it to end, then ask again.
 
 Work you started before the switch goes on in its own thread. When it finishes, the call tells you the result and which thread it is from.
-
-On a Streaming call, you can ask for both at once, such as “Switch to Markets RS and check the fees.” The second half goes to the thread you switch to.
 
 During a long Codex Live call, say “Refresh context from this thread” to have the call catch up on the thread and what is on its Stage.
 
@@ -95,7 +95,7 @@ Open **Settings → Voice → Live voice** to turn calls off or choose:
 
 - **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** on web or desktop to hear the thread’s selected model reply as it writes. Save an ElevenLabs or OpenAI API key in **Settings → Voice** on that environment first. The mobile app uses Codex Live for calls started on the device.
 - **Streaming speech** sets which provider transcribes you and speaks replies. **Automatic** uses the provider with a saved key and picks ElevenLabs when both keys are saved. Choose **OpenAI** or **ElevenLabs** to use that provider for the entire call. On web and desktop, use the key button on the row to add or replace its key. Provider changes apply when you start a call.
-- **Fast viewport routing (gpt-6-luna)** lets both engines handle simple Stage or sidebar changes without starting an agent turn. It sends the request and Stage context to OpenAI’s Decisions API and uses the environment’s saved OpenAI API key, even when ElevenLabs handles Streaming speech. If the route is unclear or you ask for other work too, the thread’s agent gets your request.
+- **Fast viewport routing (gpt-6-luna)** lets both engines change the Stage, the sidebar, the thread or the model without starting an agent turn. It sends the request, Stage context and the names of recent threads, projects and models to OpenAI’s Decisions API and uses the environment’s saved OpenAI API key, even when ElevenLabs handles Streaming speech. If the route is unclear or you ask for other work too, the thread’s agent gets your request.
 
 Codex Live also has these settings:
 

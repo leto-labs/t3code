@@ -1,4 +1,5 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { LiveVoiceThread } from "@t3tools/contracts/liveVoice";
 import {
   STAGE_MAX_PANES,
   stageRatios,
@@ -25,17 +26,20 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "../speech/CloudSpeech.ts";
 import * as StageService from "../stage/StageService.ts";
 import { describeStage, describeStageItem } from "../stage/stageState.ts";
+import type { ModelChoice, SpokenModel } from "./liveVoiceModels.ts";
 
 const DECISIONS_URL = "https://api.openai.com/v1/decisions";
 const DECISIONS_MODEL = "gpt-6-luna";
 /** The user is waiting on a call, and the agent can do all of this too. */
-const DECISION_TIMEOUT = "1500 millis";
+const DECISION_TIMEOUT_MS = 1_500;
 const MIN_ACTION_CONFIDENCE = 0.7;
 /** For what the user takes back with a word or a tap, so doing it wrongly costs less than waiting. */
 const UNDOABLE_CONFIDENCE = 0.5;
 /** Well below even odds: an agent that was not needed costs less than work that never ran. */
 const AGENT_PROBABILITY = 0.25;
-/** Two answers take under a kilobyte. */
+/** A wrong model is announced and quickly changed. */
+const MIN_MODEL_CONFIDENCE = 0.55;
+/** All answers take a few kilobytes. */
 const MAX_ANSWER_BYTES = 64 * 1024;
 const MAX_ITEM_CHOICES = 8;
 
@@ -54,14 +58,35 @@ class LiveVoiceDecisionError extends Schema.TaggedError<LiveVoiceDecisionError>(
   }
 }
 
-type LiveVoiceDecision = { readonly needsAgent: boolean } & (
+export interface VoiceSwitch {
+  readonly kind: "switch";
+  /** The thread the call moves to, before anything else happens. */
+  readonly toThreadId?: ThreadId | undefined;
+  readonly model?: SpokenModel | undefined;
+  /** Whether anything is left for the agent of the thread the call is on by then. */
+  readonly needsAgent: boolean;
+}
+
+export type LiveVoiceDecision =
+  | VoiceSwitch
   | {
       readonly kind: "stage";
       readonly apply: Effect.Effect<number | undefined, StageService.StageError>;
       readonly confirmation: string;
-    }
-  | { readonly kind: "switch_thread" | "switch_model" }
-);
+      readonly needsAgent: boolean;
+    };
+
+export interface ThreadChoice extends LiveVoiceThread {
+  /** Whether the project has no other choice that is as recent. */
+  readonly isLatest: boolean;
+  /** Whether the call was on it before. */
+  readonly isPrevious: boolean;
+}
+
+interface SwitchChoices {
+  readonly threads: ReadonlyArray<ThreadChoice>;
+  readonly models: ReadonlyArray<ModelChoice>;
+}
 
 export interface DecisionDetails {
   readonly decisionsEnabled: boolean;
@@ -81,7 +106,13 @@ interface DecisionResult {
 export class LiveVoiceDecisions extends Context.Service<
   LiveVoiceDecisions,
   {
-    readonly decide: (threadId: ThreadId, request: string) => Effect.Effect<DecisionResult>;
+    readonly decide: (input: {
+      readonly threadId: ThreadId;
+      readonly request: string;
+      /** What the call can switch to. Read only if OpenAI is asked. */
+      readonly choices: Effect.Effect<SwitchChoices>;
+      readonly timeoutMs?: number | undefined;
+    }) => Effect.Effect<DecisionResult>;
   }
 >()("t3/voice/LiveVoiceDecisions") {}
 
@@ -104,30 +135,17 @@ function fallback(
   };
 }
 
-interface StageChoice {
+interface Choice {
   readonly value: string;
   readonly description: string;
-  readonly confirmation: string;
   /** How sure Decisions has to be of it. `MIN_ACTION_CONFIDENCE` without it. */
   readonly minConfidence?: number;
-  readonly apply: Effect.Effect<StageSnapshot, StageService.StageError>;
 }
 
-const SWITCH_THREAD = {
-  value: "switch_thread",
-  description:
-    "Move this live call to another thread or project, or back to one. Never about showing the chat",
-  minConfidence: MIN_ACTION_CONFIDENCE,
-} as const;
-
-const SWITCH_MODEL = {
-  value: "switch_model",
-  description:
-    "Switch this thread to a different AI model, reasoning effort, or speed (such as Opus, Sonnet, Sol, Astra, Codex, Gemini, or Inkling). Never a question about models, a code/data model edit, a task like reviewing with a model, or moving to another thread.",
-  minConfidence: 0.7,
-} as const;
-
-const CALL_CHOICES = [SWITCH_THREAD, SWITCH_MODEL] as const;
+interface StageChoice extends Choice {
+  readonly confirmation: string;
+  readonly apply: Effect.Effect<StageSnapshot, StageService.StageError>;
+}
 
 const ROW_LAYOUTS = [
   { rows: 1, value: "layout_one_row", label: "one row" },
@@ -136,7 +154,7 @@ const ROW_LAYOUTS = [
   { rows: 4, value: "layout_four_rows", label: "four rows" },
 ] as const;
 
-export const itemName = (item: StageItem): string => {
+const itemName = (item: StageItem): string => {
   switch (item.kind) {
     case "file":
       return item.title ?? item.path.split("/").at(-1) ?? item.path;
@@ -520,52 +538,123 @@ const describeScreen = ({ panes }: StageSnapshot, { layout, sheet }: Screen) =>
         ? "chat and stage side by side"
         : "only the stage is in view, and the chat is hidden";
 
+/** Short values of our own, so that no title or id has to come back, or gets into a log. */
+const threadChoices = (threads: SwitchChoices["threads"]) =>
+  threads.map(({ isLatest, isPrevious, project, threadId, title }, index) => {
+    const name = `${JSON.stringify(title)}${project === null ? "" : ` (${isLatest ? "most recent " : ""}in ${project})`}`;
+    return {
+      value: isPrevious ? "previous" : `t${index + 1}`,
+      description: isPrevious
+        ? `Go back to the thread this call was on before: ${name}, e.g. 'switch back', 'go back', 'previous thread'`
+        : name,
+      threadId,
+    };
+  });
+
+const modelChoices = (models: SwitchChoices["models"]) =>
+  models.map((model, index) => ({
+    value: `m${index + 1}`,
+    description: `${model.name}, from ${model.provider}`,
+    minConfidence: MIN_MODEL_CONFIDENCE,
+    model,
+  }));
+
+/** Every speed or effort that one of the models offers. */
+const optionChoices = (models: SwitchChoices["models"], kind: "speed" | "effort") =>
+  Array.from(
+    new Set(
+      models
+        .flatMap(({ options }) => options.filter((option) => option.kind === kind))
+        .map(({ label }) => label),
+    ),
+    (label, index) => ({
+      value: `${kind[0]}${index + 1}`,
+      description: label,
+      minConfidence: MIN_MODEL_CONFIDENCE,
+      label,
+    }),
+  );
+
+const NONE = "none";
+const UNCHANGED = "unchanged";
+
+type ChoiceName = "viewport_action" | "thread" | "model" | "speed" | "effort";
+
 const decisionRequest = (
   stage: StageSnapshot,
   screen: Screen,
-  choices: ReadonlyArray<StageChoice>,
+  offered: Readonly<Record<ChoiceName, ReadonlyArray<Choice>>>,
   request: string,
-) => ({
-  model: DECISIONS_MODEL,
-  input: [
-    `Layout: ${describeScreen(stage, screen)}.`,
-    ...(stage.panes.length === 0 ? ["Nothing is open on the stage."] : describeStage(stage)),
-    `The user said: ${JSON.stringify(request)}`,
-  ].join("\n"),
-  questions: [
-    {
-      type: "choice",
-      name: "viewport_action",
-      instructions:
-        "Which one Stage, sidebar, or live-call action does the user ask for? The Stage shows code, diffs, pages, and diagrams. Only choose switch_thread for a request to move the call to another thread or project, and never a layout for one. An action that is already in effect is not listed. Choose none for unlisted actions or files that are not open.",
-      choices: [
-        { value: "none", description: "No listed action" },
-        ...choices.map(({ value, description }) => ({ value, description })),
-        ...CALL_CHOICES.map(({ value, description }) => ({ value, description })),
-      ],
-    },
-    {
-      type: "predicate",
-      name: "needs_coding_agent",
-      instructions:
-        // Names the actions: each question is answered without the other.
-        "Does the user ask for any work beyond just zooming, scrolling, hiding, showing, closing, resizing, or switching panes, opening the diff, switching the model, or moving the call to another thread, such as adding, renaming, removing, or highlighting diagram nodes, opening a file, explaining, summarizing, editing code, running commands, or answering a question?",
-    },
-  ],
-});
+) => {
+  const choose = (name: ChoiceName, nothing: Choice, instructions: string) =>
+    offered[name].length === 0
+      ? []
+      : [
+          {
+            type: "choice",
+            name,
+            instructions,
+            choices: [nothing, ...offered[name]].map(({ value, description }) => ({
+              value,
+              description,
+            })),
+          },
+        ];
+  return {
+    model: DECISIONS_MODEL,
+    input: [
+      `Layout: ${describeScreen(stage, screen)}.`,
+      ...(stage.panes.length === 0 ? ["Nothing is open on the stage."] : describeStage(stage)),
+      `The user said: ${JSON.stringify(request)}`,
+    ].join("\n"),
+    questions: [
+      ...choose(
+        "viewport_action",
+        { value: NONE, description: "No listed action" },
+        "Which one Stage or sidebar action does the user ask for? The Stage shows code, diffs, pages, and diagrams. An action that is already in effect is not listed. Choose none for unlisted actions or files that are not open, and for a request to move the call to another thread or project or to change the model.",
+      ),
+      ...choose(
+        "thread",
+        { value: NONE, description: "Stay on this thread" },
+        "Which thread does the user ask to move this live call to? They name it by its title or its project, as speech recognition heard it. A project alone means its most recent thread. Choose none unless they ask to switch, move or go to a thread or project, or back to one. Never about showing the chat or something on the Stage.",
+      ),
+      ...choose(
+        "model",
+        { value: UNCHANGED, description: "Keep the model" },
+        "Which AI model does the user ask to switch this thread to? They name it as speech recognition heard it. A name without a version means the newest one. Choose unchanged for a question about models, a code or data model edit, or a task like reviewing with a model.",
+      ),
+      ...choose(
+        "speed",
+        { value: UNCHANGED, description: "No speed named" },
+        "Which speed does the user ask the AI model to run at? Choose unchanged unless they name one.",
+      ),
+      ...choose(
+        "effort",
+        { value: UNCHANGED, description: "No reasoning effort named" },
+        "Which reasoning effort does the user ask the AI model to use? Choose unchanged unless they name one.",
+      ),
+      {
+        type: "predicate",
+        name: "needs_coding_agent",
+        instructions:
+          // Names the actions: each question is answered without the others.
+          "Does the user ask for any work beyond just zooming, scrolling, hiding, showing, closing, resizing, or switching panes, opening the diff, switching the model, its speed or its reasoning effort, or moving the call to another thread, such as adding, renaming, removing, or highlighting diagram nodes, opening a file, explaining, summarizing, editing code, running commands, or answering a question?",
+      },
+    ],
+  };
+};
 
 const Probability = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
 const DecisionResponse = Schema.Struct({ answers: Schema.Array(Schema.Unknown) });
 const decodeResponse = Schema.decodeUnknownEffect(Schema.fromJsonString(DecisionResponse));
 const isNamed = Schema.is(Schema.Struct({ name: Schema.String }));
-const isActionAnswer = Schema.is(
-  Schema.Struct({
-    type: Schema.Literal("choice"),
-    name: Schema.Literal("viewport_action"),
-    choice: Schema.String,
-    confidence: Probability,
-  }),
-);
+const ChoiceAnswer = Schema.Struct({
+  type: Schema.Literal("choice"),
+  name: Schema.String,
+  choice: Schema.String,
+  confidence: Probability,
+});
+const isChoiceAnswer = Schema.is(ChoiceAnswer);
 const isAgentAnswer = Schema.is(
   Schema.Struct({
     type: Schema.Literal("predicate"),
@@ -573,6 +662,30 @@ const isAgentAnswer = Schema.is(
     probability: Probability,
   }),
 );
+
+/** What a question came to, and why nothing is to be done about it. */
+const readChoice = <A extends Choice>(
+  answer: typeof ChoiceAnswer.Type | undefined,
+  offered: ReadonlyArray<A>,
+) => {
+  const { choice = NONE, confidence = null } = answer ?? {};
+  const named = offered.find(({ value }) => value === choice);
+  const skipReason =
+    named !== undefined
+      ? (confidence ?? 0) < (named.minConfidence ?? MIN_ACTION_CONFIDENCE)
+        ? "below_threshold"
+        : null
+      : choice === NONE || choice === UNCHANGED
+        ? "no_action"
+        : "unknown_action";
+  return {
+    named,
+    picked: skipReason === null ? named : undefined,
+    confidence,
+    skipReason,
+    isUnclear: skipReason === "below_threshold" || skipReason === "unknown_action",
+  };
+};
 
 /** Two answers to one question say nothing. */
 const hasRepeatedName = (answers: ReadonlyArray<unknown>) => {
@@ -645,16 +758,19 @@ const make = Effect.gen(function* () {
     );
     if (hasRepeatedName(answers))
       return yield* new LiveVoiceDecisionError({ threadId, reason: "answer" });
-    const action = answers.find(isActionAnswer);
+    const choices = new Map(answers.filter(isChoiceAnswer).map((answer) => [answer.name, answer]));
     const agent = answers.find(isAgentAnswer);
-    // Either question can be refused on its own.
-    if (action === undefined || agent === undefined)
+    // Any question can be refused on its own.
+    if (
+      agent === undefined ||
+      body.questions.some(({ name, type }) => type === "choice" && !choices.has(name))
+    )
       return yield* new LiveVoiceDecisionError({ threadId, reason: "answer" });
-    return { action, agent };
+    return { choices, probability: agent.probability };
   });
 
   const decide: LiveVoiceDecisions["Service"]["decide"] = Effect.fn("LiveVoiceDecisions.decide")(
-    function* (threadId, request) {
+    function* ({ choices, request, threadId, timeoutMs = DECISION_TIMEOUT_MS }) {
       const { cloudSpeechCredentials, liveVoiceDecisionsEnabled } =
         yield* settings.getSettings.pipe(
           Effect.mapError(
@@ -678,11 +794,21 @@ const make = Effect.gen(function* () {
             paneIndex === shown.activePane && itemId === focused?.activeItemId,
         )?.visibleLines,
       };
-      const choices = viewportChoices(stage, shown, screen);
       const started = yield* Clock.currentTimeMillis;
-      const response = yield* ask(threadId, decisionRequest(shown, screen, choices, request)).pipe(
+      const response = yield* Effect.gen(function* () {
+        const { models, threads } = yield* choices;
+        const offered = {
+          viewport_action: viewportChoices(stage, shown, screen),
+          thread: threadChoices(threads),
+          model: modelChoices(models),
+          speed: optionChoices(models, "speed"),
+          effort: optionChoices(models, "effort"),
+        };
+        const answers = yield* ask(threadId, decisionRequest(shown, screen, offered, request));
+        return { answers, offered };
+      }).pipe(
         Effect.timeoutOrElse({
-          duration: DECISION_TIMEOUT,
+          duration: timeoutMs,
           orElse: () => Effect.fail(new LiveVoiceDecisionError({ threadId, reason: "timeout" })),
         }),
         Effect.result,
@@ -692,47 +818,66 @@ const make = Effect.gen(function* () {
         const { reason } = response.failure;
         return fallback(reason === "timeout" ? "timeout" : "error", reason, latency);
       }
-      const { action, agent } = response.success;
-      const chosen = choices.find(({ value }) => value === action.choice);
-      const callAction = CALL_CHOICES.find(({ value }) => value === action.choice);
-      // Item ids contain paths. Never forward an unrecognized upstream string to logs.
-      const selectedAction = chosen?.value.startsWith("focus_item:")
-        ? "focus_item"
-        : (chosen?.value ?? callAction?.value ?? (action.choice === "none" ? "none" : null));
-      const skipReason =
-        chosen === undefined && callAction === undefined
-          ? selectedAction === "none"
-            ? "no_action"
-            : "unknown_action"
-          : action.confidence <
-              (chosen?.minConfidence ?? callAction?.minConfidence ?? MIN_ACTION_CONFIDENCE)
-            ? "below_threshold"
-            : null;
+      const { answers, offered } = response.success;
+      const { probability } = answers;
+      const action = readChoice(answers.choices.get("viewport_action"), offered.viewport_action);
+      const thread = readChoice(answers.choices.get("thread"), offered.thread);
+      const model = readChoice(answers.choices.get("model"), offered.model);
+      const speed = readChoice(answers.choices.get("speed"), offered.speed).picked?.label;
+      const effort = readChoice(answers.choices.get("effort"), offered.effort).picked?.label;
+      // A model can be meant for the thread that is not clear.
+      const pickedModel = thread.isUnclear ? undefined : model.picked?.model;
+      const switched = thread.picked ? thread : pickedModel && model;
+      const needsAgent = probability >= AGENT_PROBABILITY;
+      const decision: LiveVoiceDecision | null = switched
+        ? {
+            kind: "switch",
+            toThreadId: thread.picked?.threadId,
+            model: pickedModel && {
+              instanceId: pickedModel.instanceId,
+              slug: pickedModel.slug,
+              speed,
+              effort,
+            },
+            // The agent there also gets what was understood and is not done here.
+            needsAgent:
+              needsAgent ||
+              action.picked !== undefined ||
+              (pickedModel === undefined && (model.isUnclear || Boolean(speed ?? effort))),
+          }
+        : action.picked
+          ? {
+              kind: "stage",
+              confirmation: action.picked.confirmation,
+              needsAgent,
+              apply: Effect.map(action.picked.apply, (applied) =>
+                applied.revision === shown.revision ? undefined : applied.revision,
+              ),
+            }
+          : null;
+      const read =
+        switched ??
+        (action.picked
+          ? action
+          : ([thread, model, action].find(({ isUnclear }) => isUnclear) ?? action));
+      // Item ids contain paths, and an unrecognized answer can hold anything. Neither is logged.
+      const kind =
+        read === thread
+          ? "switch_thread"
+          : read === model
+            ? "switch_model"
+            : action.named?.value.replace(/^focus_item:.*$/su, "focus_item");
       return {
+        decision,
         details: {
           decisionsEnabled: true,
           decisionsStatus: "ok" as const,
           decisionsLatencyMs: latency,
-          selectedAction,
-          actionConfidence: action.confidence,
-          needsAgentProbability: agent.probability,
-          skipReason,
+          selectedAction: read.skipReason === "no_action" ? NONE : ((read.named && kind) ?? null),
+          actionConfidence: read.confidence,
+          needsAgentProbability: probability,
+          skipReason: read.skipReason,
         },
-        decision:
-          skipReason !== null
-            ? null
-            : chosen !== undefined
-              ? {
-                  kind: "stage" as const,
-                  confirmation: chosen.confirmation,
-                  needsAgent: agent.probability >= AGENT_PROBABILITY,
-                  apply: Effect.map(chosen.apply, (applied) =>
-                    applied.revision === shown.revision ? undefined : applied.revision,
-                  ),
-                }
-              : callAction !== undefined
-                ? { kind: callAction.value, needsAgent: agent.probability >= AGENT_PROBABILITY }
-                : null,
       };
     },
     (effect) =>

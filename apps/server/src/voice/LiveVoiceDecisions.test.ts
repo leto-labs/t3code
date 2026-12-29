@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as DateTime from "effect/DateTime";
@@ -15,6 +16,11 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
+import {
+  answerDecisions,
+  readDecisionsBody,
+  type SpokenMeaning,
+} from "../../testkit/DecisionsFixture.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "../speech/CloudSpeech.ts";
@@ -25,33 +31,7 @@ const threadId = ThreadId.make("thread-decisions");
 const KEY = "sk-saved-key";
 const vaultKey = { provider: SecretProviderId.make("work"), reference: "op://Work/OpenAI/key" };
 
-interface Question {
-  readonly type: string;
-  readonly name: string;
-  readonly instructions: string;
-  readonly choices?: ReadonlyArray<{ readonly value: string; readonly description: string }>;
-}
-interface SentBody {
-  readonly model: string;
-  readonly input: string;
-  readonly questions: ReadonlyArray<Question>;
-}
-
-/** The answers as OpenAI documents them. */
-const answers = (choice: string, confidence: number, agentProbability: number) => ({
-  model: "gpt-6-luna",
-  answers: [
-    {
-      type: "choice",
-      name: "viewport_action",
-      choice,
-      confidence,
-      probabilities: [{ value: choice, probability: confidence }],
-    },
-    { type: "predicate", name: "needs_coding_agent", probability: agentProbability },
-  ],
-  usage: { input_tokens: 42, output_tokens: 0, total_tokens: 42 },
-});
+const NO_SWITCH: Pick<typeof SWITCHES, "models" | "threads"> = { threads: [], models: [] };
 
 const makeHarness = Effect.fnUntraced(function* (options: {
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
@@ -59,7 +39,8 @@ const makeHarness = Effect.fnUntraced(function* (options: {
   const sent: Array<HttpClientRequest.HttpClientRequest> = [];
   const logged: Array<string> = [];
   const upstream = {
-    reply: (): Effect.Effect<Response> => Effect.succeed(Response.json(answers("none", 1, 1))),
+    reply: (request: HttpClientRequest.HttpClientRequest): Effect.Effect<Response> =>
+      Effect.succeed(answerDecisions(request, { work: 1 })),
   };
   /** What the vault answers. It is asked again only for what it has not answered yet. */
   const vault = { reads: 0, read: Effect.succeed<string | undefined>("sk-vault-key") };
@@ -82,9 +63,8 @@ const makeHarness = Effect.fnUntraced(function* (options: {
           HttpClient.HttpClient,
           HttpClient.make((request) => {
             sent.push(request);
-            return Effect.map(Effect.suspend(upstream.reply), (response) =>
-              HttpClientResponse.fromWeb(request, response),
-            );
+            const reply = Effect.suspend(() => upstream.reply(request));
+            return Effect.map(reply, (response) => HttpClientResponse.fromWeb(request, response));
           }),
         ),
       ),
@@ -126,9 +106,13 @@ const makeHarness = Effect.fnUntraced(function* (options: {
       upstream,
       vault,
       logged,
-      decide: (request: string) =>
+      /** Has OpenAI make this of all that is said from here on. */
+      means: (meaning: SpokenMeaning) => {
+        upstream.reply = (request) => Effect.succeed(answerDecisions(request, meaning));
+      },
+      decide: (request: string, choices: typeof NO_SWITCH = NO_SWITCH) =>
         decisions
-          .decide(threadId, request)
+          .decide({ threadId, request, choices: Effect.succeed(choices) })
           .pipe(
             Effect.provide(
               Logger.layer([
@@ -137,9 +121,9 @@ const makeHarness = Effect.fnUntraced(function* (options: {
             ),
           ),
       body: () => {
-        const last = sent.at(-1)?.body;
-        if (last?._tag !== "Uint8Array") throw new Error("Nothing was sent to OpenAI.");
-        return JSON.parse(new TextDecoder().decode(last.body)) as SentBody;
+        const last = sent.at(-1);
+        if (last === undefined) throw new Error("Nothing was sent to OpenAI.");
+        return readDecisionsBody(last);
       },
       bearer: () => sent.at(-1)?.headers.authorization,
     };
@@ -148,12 +132,11 @@ const makeHarness = Effect.fnUntraced(function* (options: {
 
 it.effect("a request that only moves the Stage needs no agent", () =>
   Effect.gen(function* () {
-    const { stage, sent, upstream, decide, body, bearer, logged } = yield* makeHarness({});
+    const { stage, sent, means, decide, body, bearer, logged } = yield* makeHarness({});
     yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
     yield* stage.show(threadId, { kind: "file", path: "src/b.ts" });
     yield* stage.show(threadId, { kind: "diff", pane: "new" });
-    upstream.reply = () =>
-      Effect.succeed(Response.json(answers("focus_item:file:src/a.ts", 0.9, 0.24)));
+    means({ viewport_action: "focus_item:file:src/a.ts", confidence: 0.9, work: 0.24 });
     const { decision, details } = yield* decide("Go back to a dot t s");
     expect(details).toMatchObject({
       selectedAction: "focus_item",
@@ -195,8 +178,6 @@ it.effect("a request that only moves the Stage needs no agent", () =>
       "split_stage_pane",
       "focus_pane_1",
       "focus_item:file:src/a.ts",
-      "switch_thread",
-      "switch_model",
     ]);
     expect(logged.join()).not.toContain(KEY);
   }).pipe(Effect.scoped),
@@ -225,7 +206,7 @@ it.effect("never offers what is already so", () =>
 
 it.effect("offers one diagram's actions by what each would change on that screen", () =>
   Effect.gen(function* () {
-    const { stage, decide, upstream, body } = yield* makeHarness({});
+    const { stage, decide, means, body } = yield* makeHarness({});
     const report = Effect.fnUntraced(function* (sheet: "none" | "open" | "closed") {
       const { revision } = yield* stage.get(threadId);
       const desktop = { sidebar: { widthPx: 256, widthRatio: 0.2, clamped: false } };
@@ -239,10 +220,10 @@ it.effect("offers one diagram's actions by what each would change on that screen
       yield* decide("Anything");
       return body()
         .questions[0]!.choices!.map(({ value }) => value)
-        .filter((value) => !["none", "switch_thread", "switch_model"].includes(value));
+        .filter((value) => value !== "none");
     });
     const act = Effect.fnUntraced(function* (choice: string) {
-      upstream.reply = () => Effect.succeed(Response.json(answers(choice, 0.9, 0)));
+      means({ viewport_action: choice, confidence: 0.9, work: 0 });
       const { decision } = yield* decide("Do it");
       if (decision?.kind !== "stage") throw new Error(`${choice} was not offered.`);
       yield* decision.apply;
@@ -298,8 +279,8 @@ it.effect("offers one diagram's actions by what each would change on that screen
 
 it.effect("closes only the tab in view", () =>
   Effect.gen(function* () {
-    const { stage, decide, upstream, body } = yield* makeHarness({});
-    upstream.reply = () => Effect.succeed(Response.json(answers("close_tab", 0.9, 0)));
+    const { stage, decide, means, body } = yield* makeHarness({});
+    means({ viewport_action: "close_tab", confidence: 0.9, work: 0 });
     yield* stage.show(threadId, { kind: "file", path: "a.ts" });
     yield* stage.show(threadId, { kind: "diagram", source: "flowchart LR\n A-->B" });
     const { decision } = yield* decide("Close this");
@@ -316,8 +297,8 @@ it.effect("closes only the tab in view", () =>
 
 it.effect("splits off a background tab, with its highlight, into a pane of its own", () =>
   Effect.gen(function* () {
-    const { stage, decide, upstream } = yield* makeHarness({});
-    upstream.reply = () => Effect.succeed(Response.json(answers("split_stage_pane", 0.9, 0)));
+    const { stage, decide, means } = yield* makeHarness({});
+    means({ viewport_action: "split_stage_pane", confidence: 0.9, work: 0 });
     yield* stage.show(threadId, { kind: "file", path: "a.ts", startLine: 3, label: "Here" });
     const [marked] = (yield* stage.get(threadId)).panes[0]!.items;
     expect((yield* decide("Open another pane")).details.skipReason).toBe("unknown_action");
@@ -342,9 +323,9 @@ it.effect("splits off a background tab, with its highlight, into a pane of its o
 
 it.effect("zooms and scrolls the focused file from what the user's screen shows", () =>
   Effect.gen(function* () {
-    const { stage, decide, upstream, body } = yield* makeHarness({});
+    const { stage, decide, means, body } = yield* makeHarness({});
     const act = Effect.fnUntraced(function* (choice: string) {
-      upstream.reply = () => Effect.succeed(Response.json(answers(choice, 0.9, 0)));
+      means({ viewport_action: choice, confidence: 0.9, work: 0 });
       const { decision } = yield* decide("Do it");
       if (decision?.kind !== "stage") return null;
       yield* decision.apply;
@@ -409,8 +390,8 @@ it.effect("zooms and scrolls the focused file from what the user's screen shows"
 
 it.effect("balances several Stage panes and keeps their contents and scale", () =>
   Effect.gen(function* () {
-    const { stage, decide, upstream } = yield* makeHarness({});
-    upstream.reply = () => Effect.succeed(Response.json(answers("equalize_panes", 0.9, 0)));
+    const { stage, decide, means } = yield* makeHarness({});
+    means({ viewport_action: "equalize_panes", confidence: 0.9, work: 0 });
     yield* stage.show(threadId, { kind: "file", path: "a.ts" });
     // With one pane there is nothing to balance.
     expect(yield* decide("Can you even those out?")).toMatchObject({
@@ -451,11 +432,11 @@ it.effect.each([
   "moves the Stage for %s once OpenAI is sure enough, also when the agent has more to do",
   ([choice, expected, minConfidence, panes = 1]) =>
     Effect.gen(function* () {
-      const { stage, upstream, decide } = yield* makeHarness({});
+      const { stage, means, decide } = yield* makeHarness({});
       for (let pane = 1; pane <= panes; pane++)
         yield* stage.show(threadId, { kind: "file", path: `src/${pane}.ts`, pane: "new" });
       const answer = (confidence: number) => {
-        upstream.reply = () => Effect.succeed(Response.json(answers(choice, confidence, 0.25)));
+        means({ viewport_action: choice, confidence: confidence, work: 0.25 });
         return decide("Do that and run the tests");
       };
       const unsure = yield* answer(minConfidence - 0.01);
@@ -469,39 +450,154 @@ it.effect.each([
     }).pipe(Effect.scoped),
 );
 
-it.effect(
-  "uses the model switch's confidence floor and lists model switches as direct actions",
-  () =>
-    Effect.gen(function* () {
-      const { upstream, decide, body } = yield* makeHarness({});
-      upstream.reply = () => Effect.succeed(Response.json(answers("switch_model", 0.69, 0)));
-      const unsure = yield* decide("Switch to Opus");
-      expect(unsure.decision).toBeNull();
-      expect(unsure.details.skipReason).toBe("below_threshold");
-      upstream.reply = () => Effect.succeed(Response.json(answers("switch_model", 0.7, 0)));
-      expect((yield* decide("Switch to Opus")).decision).toEqual({
-        kind: "switch_model",
-        needsAgent: false,
-      });
-      const [action, needsAgent] = body().questions;
-      const choice = action?.choices?.find(({ value }) => value === "switch_model");
-      expect(Object.keys(choice ?? {})).toEqual(["value", "description"]);
-      expect(needsAgent?.instructions).toContain(
-        "opening the diff, switching the model, or moving the call to another thread",
-      );
-    }).pipe(Effect.scoped),
+const [fees, venues] = [ThreadId.make("fees"), ThreadId.make("venues")];
+const [before, voice] = [ThreadId.make("before"), ThreadId.make("voice")];
+const offered = (
+  id: ThreadId,
+  title: string,
+  project: string | null,
+  { isLatest = false, isPrevious = false } = {},
+): LiveVoiceDecisions.ThreadChoice => ({ threadId: id, title, project, isLatest, isPrevious });
+const effort = (id: string, value: string, label: string) =>
+  ({ kind: "effort", id, value, label }) as const;
+const speed = (id: string, value: string | boolean, label: string) =>
+  ({ kind: "speed", id, value, label }) as const;
+const codex = { instanceId: ProviderInstanceId.make("codex-auto"), provider: "Codex Auto" };
+const claude = { instanceId: ProviderInstanceId.make("claude-auto"), provider: "Claude Auto" };
+const SWITCHES = {
+  threads: [
+    offered(fees, "Fix the fee table", "markets-rs", { isLatest: true }),
+    offered(before, "Order book rewrite", "core", { isLatest: true, isPrevious: true }),
+    offered(venues, "Compare venues", "markets-rs"),
+    offered(voice, "Voice notes", null, { isLatest: true }),
+  ],
+  models: [
+    {
+      ...codex,
+      slug: "gpt-6.2-sol",
+      name: "GPT-6.2-Sol",
+      options: [
+        effort("reasoningEffort", "low", "low"),
+        effort("reasoningEffort", "xhigh", "extra high"),
+        speed("serviceTier", "default", "standard"),
+        speed("serviceTier", "ultrafast", "ultrafast"),
+      ],
+    },
+    {
+      ...claude,
+      slug: "claude-opus-5-6",
+      name: "Claude Opus 5.6",
+      options: [
+        effort("effort", "low", "low"),
+        speed("fastMode", false, "standard"),
+        speed("fastMode", true, "fast"),
+      ],
+    },
+  ],
+};
+
+it.effect("asks everything in one request, with names in the choices and none in the values", () =>
+  Effect.gen(function* () {
+    const { stage, decide, body, sent } = yield* makeHarness({});
+    yield* stage.show(threadId, { kind: "diff" });
+    yield* decide("Switch to Markets RS", SWITCHES);
+    expect(sent).toHaveLength(1);
+    const { input, questions } = body();
+    expect(input).toBe(
+      'Layout: chat and stage side by side.\nPane 1: the diff\nThe user said: "Switch to Markets RS"',
+    );
+    expect(questions.map(({ name, choices }) => [name, choices?.map(Object.values)])).toEqual([
+      ["viewport_action", expect.anything()],
+      [
+        "thread",
+        [
+          ["none", "Stay on this thread"],
+          ["t1", '"Fix the fee table" (most recent in markets-rs)'],
+          [
+            "previous",
+            `Go back to the thread this call was on before: "Order book rewrite" (most recent in core), e.g. 'switch back', 'go back', 'previous thread'`,
+          ],
+          ["t3", '"Compare venues" (in markets-rs)'],
+          ["t4", '"Voice notes"'],
+        ],
+      ],
+      [
+        "model",
+        [
+          ["unchanged", "Keep the model"],
+          ["m1", "GPT-6.2-Sol, from Codex Auto"],
+          ["m2", "Claude Opus 5.6, from Claude Auto"],
+        ],
+      ],
+      [
+        "speed",
+        [
+          ["unchanged", "No speed named"],
+          ["s1", "standard"],
+          ["s2", "ultrafast"],
+          ["s3", "fast"],
+        ],
+      ],
+      [
+        "effort",
+        [
+          ["unchanged", "No reasoning effort named"],
+          ["e1", "low"],
+          ["e2", "extra high"],
+        ],
+      ],
+      ["needs_coding_agent", undefined],
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+const sol = { instanceId: codex.instanceId, slug: "gpt-6.2-sol" };
+it.effect.each<readonly [SpokenMeaning, object | null, string | null]>([
+  [{ thread: "t1", confidence: 0.7 }, { toThreadId: fees, needsAgent: false }, "switch_thread"],
+  [{ thread: "previous" }, { toThreadId: before, needsAgent: false }, "switch_thread"],
+  [{ model: "m1", confidence: 0.55 }, { model: sol, needsAgent: false }, "switch_model"],
+  [
+    { thread: "t3", model: "m1", speed: "ultrafast", effort: "extra high", work: 0.25 },
+    {
+      toThreadId: venues,
+      model: { ...sol, speed: "ultrafast", effort: "extra high" },
+      needsAgent: true,
+    },
+    "switch_thread",
+  ],
+  // What the call can't do on the other thread is left for the agent there.
+  [
+    { thread: "t1", viewport_action: "open_diff" },
+    { toThreadId: fees, needsAgent: true },
+    "switch_thread",
+  ],
+  [{ thread: "t1", effort: "low" }, { toThreadId: fees, needsAgent: true }, "switch_thread"],
+  [{ thread: "t1", confidence: 0.69 }, null, "switch_thread"],
+  [{ model: "m1", confidence: 0.54 }, null, "switch_model"],
+  [{ thread: "t9", model: "m1" }, null, null],
+  [{ model: "gpt-secret" }, null, null],
+  [{ effort: "low" }, null, "none"],
+])("switches only to what it offered and is sure enough of (%#)", ([meaning, switched, action]) =>
+  Effect.gen(function* () {
+    const { means, decide } = yield* makeHarness({});
+    means(meaning);
+    const { decision, details } = yield* decide("Do that", SWITCHES);
+    if (switched === null) expect(decision).toBeNull();
+    else expect(decision).toMatchObject({ kind: "switch", ...switched });
+    expect(details.selectedAction).toBe(action);
+  }).pipe(Effect.scoped),
 );
 
 it.effect("an empty Stage never covers the chat, so the agent finds something to show", () =>
   Effect.gen(function* () {
-    const { stage, upstream, decide, body } = yield* makeHarness({});
+    const { stage, means, decide, body } = yield* makeHarness({});
     for (const choice of ["layout_stage", "layout_split", "close_active_pane", "close_all_panes"]) {
-      upstream.reply = () => Effect.succeed(Response.json(answers(choice, 1, 0)));
+      means({ viewport_action: choice, confidence: 1, work: 0 });
       expect((yield* decide("Maximize the code")).decision, choice).toBeNull();
     }
     expect(body().input).toContain("Nothing is open on the stage.");
     expect((yield* stage.get(threadId)).revision).toBe(0);
-    upstream.reply = () => Effect.succeed(Response.json(answers("open_diff", 1, 0)));
+    means({ viewport_action: "open_diff", confidence: 1, work: 0 });
     const { decision } = yield* decide("Show me the diff");
     if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
     yield* decision.apply;
@@ -530,11 +626,17 @@ it.effect("offers at most eight tabs, and never the one in view", () =>
   }).pipe(Effect.scoped),
 );
 
-const refusal = { type: "refusal", name: "needs_coding_agent" };
-it.effect.each<readonly [string, () => Response | null]>([
-  ["is unsure of a move to another thread", () => Response.json(answers("switch_thread", 0.69, 0))],
-  ["sees no change to the Stage", () => Response.json(answers("none", 0.99, 0))],
-  ["names something that is not open", () => Response.json(answers("focus_pane_3", 0.99, 0))],
+type Reply = (request: HttpClientRequest.HttpClientRequest) => Response | null;
+const answered = (choice: string) => [
+  { type: "choice", name: "viewport_action", choice, confidence: 1 },
+  { type: "predicate", name: "needs_coding_agent", probability: 0 },
+];
+it.effect.each<readonly [string, Reply]>([
+  ["sees no change to the Stage", (request) => answerDecisions(request, {})],
+  [
+    "names something that is not open",
+    (request) => answerDecisions(request, { viewport_action: "focus_pane_3" }),
+  ],
   ["fails", () => new Response("secret upstream text", { status: 500 })],
   ["limits the rate", () => new Response(null, { status: 429 })],
   ["answers with no JSON", () => new Response("<html>")],
@@ -545,7 +647,7 @@ it.effect.each<readonly [string, () => Response | null]>([
       Response.json({
         answers: [
           { type: "choice", name: "viewport_action", choice: "layout_stage" },
-          answers("none", 1, 0).answers[1],
+          answered("none")[1],
         ],
       }),
   ],
@@ -553,20 +655,23 @@ it.effect.each<readonly [string, () => Response | null]>([
     "answers one question twice",
     () =>
       Response.json({
-        answers: [...answers("layout_stage", 1, 0).answers, answers("none", 1, 1).answers[1]],
+        answers: [...answered("layout_stage"), answered("none")[1]],
       }),
   ],
   [
     "refuses one question",
-    () => Response.json({ answers: [answers("layout_stage", 1, 0).answers[0], refusal] }),
+    () =>
+      Response.json({
+        answers: [answered("layout_stage")[0], { type: "refusal", name: "needs_coding_agent" }],
+      }),
   ],
   ["takes longer than a call can wait", () => null],
 ])("leaves the request to the agent when OpenAI %s", ([, reply]) =>
   Effect.gen(function* () {
     const { stage, sent, upstream, decide, logged } = yield* makeHarness({});
     const { revision } = yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
-    upstream.reply = () => {
-      const response = reply();
+    upstream.reply = (request) => {
+      const response = reply(request);
       return response === null ? Effect.never : Effect.succeed(response);
     };
     const deciding = yield* decide("Private request").pipe(Effect.forkScoped);
@@ -630,7 +735,7 @@ it.effect("reads a key from its vault for each request, so a rotated one works a
 
 it.effect("does nothing once the Stage has changed since the user spoke", () =>
   Effect.gen(function* () {
-    const { stage, upstream, decide } = yield* makeHarness({});
+    const { stage, means, decide } = yield* makeHarness({});
     yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
     yield* stage.show(threadId, { kind: "diff", pane: "new" });
     for (const choice of [
@@ -641,7 +746,7 @@ it.effect("does nothing once the Stage has changed since the user spoke", () =>
       "focus_pane_2",
       "close_tab",
     ]) {
-      upstream.reply = () => Effect.succeed(Response.json(answers(choice, 1, 0)));
+      means({ viewport_action: choice, confidence: 1, work: 0 });
       const { decision } = yield* decide("Close that one");
       // The agent opens a file while OpenAI decides, so another pane has the focus now.
       const after = yield* stage.show(threadId, { kind: "file", path: "src/b.ts", pane: 1 });

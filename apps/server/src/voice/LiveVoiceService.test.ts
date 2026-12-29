@@ -46,6 +46,7 @@ import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
+import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -70,6 +71,11 @@ import * as HtmlRenderOwners from "../htmlRender/HtmlRenderOwners.ts";
 import * as Calls from "../../testkit/story/Calls.ts";
 import * as StubAdapter from "../../testkit/story/StubAdapter.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import {
+  answerDecisions,
+  readDecisionsBody,
+  type SpokenMeaning,
+} from "../../testkit/DecisionsFixture.ts";
 import { layerNoStreamingCalls } from "../../testkit/StreamingVoiceTestkit.ts";
 import { VOICE_HANDOFF_CONTEXT } from "./liveVoiceContext.ts";
 import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
@@ -432,7 +438,10 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
   /** What OpenAI answers a request that was handed over, once a test has turned decisions on. */
   const openai = {
     asked: 0,
-    reply: (): Effect.Effect<Response> => Effect.succeed(new Response(null, { status: 500 })),
+    /** The threads of the last request. */
+    threads: [] as ReadonlyArray<string>,
+    reply: (_request: HttpClientRequest.HttpClientRequest): Effect.Effect<Response> =>
+      Effect.succeed(new Response(null, { status: 500 })),
   };
   const layerDecisions = LiveVoiceDecisions.layer.pipe(
     Layer.provide(CloudSpeech.layer),
@@ -443,7 +452,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
         HttpClient.make((request) =>
           Effect.suspend(() => {
             openai.asked += 1;
-            return openai.reply();
+            return openai.reply(request);
           }).pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response))),
         ),
       ),
@@ -687,6 +696,27 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
       ],
     });
   });
+  /** Turns decisions on, and has OpenAI make this of what the user says. */
+  const means = (meaningOf: (said: string) => SpokenMeaning) =>
+    settings
+      .updateSettings({
+        liveVoiceDecisionsEnabled: true,
+        cloudSpeechCredentials: { openai: "sk-test" },
+      })
+      .pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            openai.reply = (request) => {
+              const { input, questions } = readDecisionsBody(request);
+              const { choices = [] } = questions.find(({ name }) => name === "thread") ?? {};
+              openai.threads = choices.map(({ description }) => description);
+              const said = input.split("The user said: ")[1]!;
+              const meaning = meaningOf(JSON.parse(said) as string);
+              return Effect.succeed(answerDecisions(request, meaning));
+            };
+          }),
+        ),
+      );
   return {
     service: Context.get(runtime, LiveVoiceService.LiveVoiceService),
     realtime,
@@ -712,22 +742,10 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
         interactionMode,
       });
     }),
+    means,
     /** Has OpenAI choose this Stage change for every request, and say if the agent is needed. */
-    decide: Effect.fnUntraced(function* (choice: string, agentProbability: number) {
-      yield* settings.updateSettings({
-        liveVoiceDecisionsEnabled: true,
-        cloudSpeechCredentials: { openai: "sk-test" },
-      });
-      openai.reply = () =>
-        Effect.succeed(
-          Response.json({
-            answers: [
-              { type: "choice", name: "viewport_action", choice, confidence: 0.95 },
-              { type: "predicate", name: "needs_coding_agent", probability: agentProbability },
-            ],
-          }),
-        );
-    }),
+    decide: (choice: string, work: number) =>
+      means(() => ({ viewport_action: choice, confidence: 0.95, work })),
     opened,
     failingOpens,
     /** Changes which account the pool ranks best. */
@@ -1454,11 +1472,11 @@ it.effect("a request that fails leaves its part of a long row, whoever has the r
     const { reply } = openai;
     const asked = yield* Deferred.make<void>();
     const route = yield* Deferred.make<void>();
-    openai.reply = () => {
+    openai.reply = (request) => {
       openai.reply = reply;
       return Deferred.succeed(asked, undefined).pipe(
         Effect.andThen(Deferred.await(route)),
-        Effect.andThen(reply()),
+        Effect.andThen(reply(request)),
       );
     };
     const long = `Start ${"and on ".repeat(83)}end.`;
@@ -1570,15 +1588,21 @@ it.effect(
     }).pipe(Effect.scoped),
 );
 
-it.effect("moves for a plain request to switch, and back again, without asking a model", () =>
+it.effect("moves to a thread that OpenAI picks, and back, and leaves the rest to its agent", () =>
   Effect.gen(function* () {
     const harness = yield* makeHarness;
-    const { service, addThread, appended, ask, decide, openai, sent } = harness;
-    const markets = yield* addThread("Markets RS — Live Voice & Stage Demo", "markets-rs");
+    const { service, addThread, appended, ask, means, openai, orchestrator, sent } = harness;
+    const markets = yield* addThread("Markets RS", "markets-rs");
     const { events } = yield* collect(service);
-    // What the model answered on the recorded call, on a Stage that was hidden already.
-    yield* decide("layout_chat", 0);
+    const mixed = "Switch to Markets RS, use Inkling there and check the fees";
+    yield* means((said) =>
+      said === mixed
+        ? { thread: "Markets RS", model: "Inkling", work: 1 }
+        : { thread: "previous", confidence: 0.7 },
+    );
     const { callId } = yield* service.start({ ...attempt, offerSdp });
+    yield* harness.speak("user", "Good morning");
+    yield* harness.speak("assistant", "Good morning.");
     const asks = Effect.fnUntraced(function* (handoffId: string, words: string) {
       yield* ask(handoffId, words, nativeThreadId, true);
       return yield* takeUntil(
@@ -1586,43 +1610,55 @@ it.effect("moves for a plain request to switch, and back again, without asking a
         (event) => event.type === "handoff" && event.handoffId === handoffId && event.done,
       );
     });
-    const there = yield* asks("there", "All right, let's switch to Markets-RS");
+    const there = yield* asks("there", mixed);
+    // Never the thread that the call is on.
+    assert.deepEqual(openai.threads.slice(1), ['"Markets RS" (most recent in markets-rs)']);
     assert.deepInclude(there.find(switchedTo(markets)), { callId, fromThreadId: threadId });
-    assert.deepInclude(there.at(-1), {
-      text: "You're now on Markets RS — Live Voice & Stage Demo.",
-      threadId: markets,
-    });
-    const last = there.at(-1);
-    assert.equal(last?.type === "handoff" && last.timing?.switchedThreadId, markets);
+    assert.deepInclude(there.at(-1), { text: "The tests pass.", threadId: markets });
+    const done = "You're now on Markets RS. Now on Inkling.";
+    const speech = (yield* Queue.clear(appended)).filter(({ lane }) => lane === "speech");
+    assert.deepEqual(
+      speech.map(({ text }) => text),
+      [done, `About the user's request “${mixed}”: The tests pass.`],
+    );
+    assert.lengthOf(sent, 1);
+    assert.deepEqual(
+      [sent[0]!.threadId, sent[0]!.modelSelection.model],
+      [markets, "gpt-6-inkling"],
+    );
+    // All that was said, with what of it is done, and what that thread has not heard yet.
+    for (const part of [mixed, done, "Good morning"]) assert.include(sent[0]!.message.text, part);
+    assert.lengthOf(sent[0]!.message.text.split(mixed), 2);
+    assert.deepEqual(yield* harness.spokenOn(threadId), ["Good morning", "Good morning.", mixed]);
+    assert.deepEqual(yield* harness.spokenOn(markets), ["Now on Inkling."]);
 
     const back = yield* asks("back", "Alright, switch back");
+    assert.lengthOf(openai.threads, 2);
+    assert.include(openai.threads[1], 'the thread this call was on before: "Voice call"');
     assert.deepInclude(back.find(switchedTo(threadId)), { callId, fromThreadId: markets });
-    assert.deepInclude(back.at(-1), { text: "You're now on Voice call." });
-    const again = yield* asks("again", "Okay, go back to the previous thread please");
-    assert.isDefined(again.find(switchedTo(markets)));
-    const named = yield* asks("named", "Alright, switch back to the voice call thread");
-    assert.isDefined(named.find(switchedTo(threadId)));
-    assert.equal(openai.asked, 0);
-    assert.lengthOf(sent, 0);
+    const last = back.at(-1);
+    assert.deepInclude(last, { text: "You're now on Voice call." });
+    assert.equal(last?.type === "handoff" && last.timing?.switchedThreadId, threadId);
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    assert.notEqual(thread.modelSelection.model, "gpt-6-inkling");
 
     // A thread that is gone is no place to go back to, so the agent hears what the user wants.
-    yield* harness.orchestrator.dispatch({
+    yield* orchestrator.dispatch({
       type: "thread.archive",
       commandId: CommandId.make("archive"),
       threadId: markets,
     });
-    yield* Queue.clear(appended);
-    yield* harness.settings.updateSettings({ liveVoiceDecisionsEnabled: false });
     yield* asks("gone", "Switch back");
-    assert.lengthOf(sent, 1);
+    assert.lengthOf(sent, 2);
     assert.deepEqual(callsIn((yield* collect(service)).snapshot), [[threadId, callId]]);
   }).pipe(Effect.scoped),
 );
 
 it.effect("says it switched only once the call is there", () =>
   Effect.gen(function* () {
-    const { service, addThread, appended, ask, sent } = yield* makeHarness;
+    const { service, addThread, appended, ask, means, sent } = yield* makeHarness;
     const markets = yield* addThread("Markets RS", "markets-rs");
+    yield* means(() => ({ thread: "Markets RS" }));
     yield* service.start({ ...secondAttempt, threadId: markets, offerSdp });
     yield* service.start({ ...attempt, offerSdp });
     yield* Queue.clear(appended);
@@ -1635,8 +1671,9 @@ it.effect("says it switched only once the call is there", () =>
 
 it.effect("never says where the call was once a newer request has moved it on", () =>
   Effect.gen(function* () {
-    const { service, realtime, addThread, appended, ask, script, sent } = yield* makeHarness;
+    const { service, realtime, addThread, appended, ask, means, script, sent } = yield* makeHarness;
     const markets = yield* addThread("Markets RS", "markets-rs");
+    yield* means(() => ({ thread: "Markets RS" }));
     const venues = yield* addThread("Compare venues", "markets-rs");
     const { events } = yield* collect(service);
     const { callId } = yield* service.start({ ...attempt, offerSdp });
@@ -1672,32 +1709,6 @@ it.effect("never says where the call was once a newer request has moved it on", 
   }).pipe(Effect.scoped),
 );
 
-it.effect("asks the agent and no model when the thread to go back to is gone", () =>
-  Effect.gen(function* () {
-    const harness = yield* makeHarness;
-    const { service, stage, addThread, ask, decide, openai, sent } = harness;
-    const markets = yield* addThread("Markets RS", "markets-rs");
-    const { events } = yield* collect(service);
-    yield* stage.show(threadId, { kind: "diff" });
-    yield* decide("layout_chat", 0);
-    const { callId } = yield* service.start({ ...attempt, offerSdp });
-    yield* ask("never moved", "Switch back", nativeThreadId, true);
-    yield* handoffResult(events);
-    yield* service.switchThread({ threadId, callId, toThreadId: markets });
-    yield* service.switchThread({ threadId, callId, toThreadId: threadId });
-    yield* harness.orchestrator.dispatch({
-      type: "thread.archive",
-      commandId: CommandId.make("archive"),
-      threadId: markets,
-    });
-    yield* ask("archived", "Alright, switch back", nativeThreadId, true);
-    yield* handoffResult(events);
-    assert.equal(openai.asked, 0);
-    assert.lengthOf(sent, 2);
-    assert.equal((yield* stage.get(threadId)).layout, "split");
-  }).pipe(Effect.scoped),
-);
-
 it.effect("a call that rejoins still knows which thread it was on before", () =>
   Effect.gen(function* () {
     const { service, addThread, emit } = yield* makeHarness;
@@ -1712,10 +1723,10 @@ it.effect("a call that rejoins still knows which thread it was on before", () =>
       offerSdp,
       rejoinOf: first.callId,
     });
-    assert.deepInclude(
-      yield* service.switchThread({ threadId: markets, callId, query: "the previous thread" }),
-      { status: "switched", thread: { threadId, title: "Voice call", project: null } },
-    );
+    assert.deepInclude(yield* service.switchThread({ threadId: markets, callId }), {
+      status: "switched",
+      thread: { threadId, title: "Voice call", project: null },
+    });
   }).pipe(Effect.scoped),
 );
 
@@ -1804,76 +1815,6 @@ it.effect("logs a voice that loops, and what the client counted, without a word 
       },
     ]);
     assert.notMatch(JSON.stringify(logged), /secret| uh/);
-  }).pipe(Effect.scoped),
-);
-
-it.effect.each([
-  ...[
-    "Yes",
-    "Yeah",
-    "Yep",
-    "Yup",
-    "Yes please",
-    "Sure",
-    "Correct",
-    "OK",
-    "Okay",
-    "Yes, that one",
-    "Yeah, that one",
-    "Yep, that one",
-    "Yes, go ahead",
-    "That's right",
-    "Do it",
-    "Go ahead",
-    "Confirm",
-  ].map((words) => ({ words, moves: true })),
-  ...[
-    "No",
-    "Nope",
-    "Nah",
-    "No, thanks",
-    "Cancel",
-    "Never mind",
-    "Stay here",
-    "Don’t switch",
-    "No, not that one",
-    "Not that one",
-    "No, never mind",
-  ].map((words) => ({ words, moves: false })),
-])("Decisions handles $words when confirming a weak thread match", ({ words, moves }) =>
-  Effect.gen(function* () {
-    const { service, addThread, decide, ask, appended, sent, openai } = yield* makeHarness;
-    const markets = yield* addThread("Markets upgrade v5", "Trading");
-    const { events } = yield* collect(service);
-    yield* decide("switch_thread", 0);
-    const { callId } = yield* service.start({
-      ...attempt,
-      offerSdp,
-      handoffConfig: handoffConfig("codex", "approval-required"),
-    });
-    assert.deepInclude(yield* service.switchThread({ threadId, callId, query: "v5 test" }), {
-      status: "unsure",
-      candidates: [{ threadId: markets, title: "Markets upgrade v5", project: "Trading" }],
-    });
-    yield* ask("switch", "Switch to v5 test", nativeThreadId, true);
-    assert.include((yield* Queue.take(appended)).text, "Did you mean Markets upgrade v5?");
-    yield* handoffResult(events);
-    yield* ask("confirm", words, nativeThreadId, true);
-    const updates = yield* takeUntil(
-      events,
-      (event) => event.type === "handoff" && event.handoffId === "confirm" && event.done,
-    );
-    const confirmation = moves ? "You're now on Markets upgrade v5." : "Staying on this thread.";
-    if (moves)
-      assert.deepInclude(updates.find(switchedTo(markets)), { callId, fromThreadId: threadId });
-    else assert.isUndefined(updates.find(switchedTo(markets)));
-    assert.deepInclude(updates.at(-1), { text: confirmation });
-    assert.deepEqual(
-      (yield* Queue.clear(appended)).filter(({ lane }) => lane === "speech"),
-      [{ lane: "speech", text: confirmation }],
-    );
-    assert.lengthOf(sent, 0);
-    assert.equal(openai.asked, 1);
   }).pipe(Effect.scoped),
 );
 
@@ -1967,9 +1908,10 @@ it.effect(
     }).pipe(Effect.scoped),
 );
 
-it.effect("applies a spoken model switch with Decisions off and a stale composer", () =>
+it.effect("applies a spoken model switch over a stale composer", () =>
   Effect.gen(function* () {
-    const { service, ask, appended, openai, sent, script, orchestrator } = yield* makeHarness;
+    const { service, ask, appended, means, sent, script, orchestrator } = yield* makeHarness;
+    yield* means((said) => (said === "Switch to Inkling." ? { model: "Inkling" } : { work: 1 }));
     const old = handoffConfig("codex", "approval-required");
     const { events } = yield* collect(service);
     yield* service.start({
@@ -1999,57 +1941,13 @@ it.effect("applies a spoken model switch with Decisions off and a stale composer
     yield* ask("later-work", "Check the linter.");
     yield* handoffResult(events);
     assert.deepEqual(sent.at(-1)?.modelSelection, old.modelSelection);
-    assert.equal(openai.asked, 0);
   }).pipe(Effect.scoped),
-);
-
-it.effect.each([
-  { title: "Inkling", phrase: "Switch to Inkling.", reply: "You're now on Inkling." },
-  { title: "Inkling work", phrase: "Switch to Inkling.", reply: "Now on Inkling." },
-  { title: "Inkling", phrase: "Switch the model to Inkling.", reply: "Now on Inkling." },
-] as const)(
-  "prefers a thread over a model only for a complete title (%#)",
-  ({ title, phrase, reply }) =>
-    Effect.gen(function* () {
-      const { service, addThread, ask } = yield* makeHarness;
-      yield* addThread(title, "Research");
-      const { events } = yield* collect(service);
-      yield* service.start({ ...attempt, offerSdp });
-      yield* ask("named-target", phrase);
-      assert.equal(yield* handoffResult(events), reply);
-    }).pipe(Effect.scoped),
-);
-
-it.effect.each(["model", "thread"] as const)(
-  "only confirms the last proposed switch (%s)",
-  (latest) =>
-    Effect.gen(function* () {
-      const { service, addThread, decide, ask, appended } = yield* makeHarness;
-      yield* addThread("Markets upgrade v5", "Trading");
-      const { events } = yield* collect(service);
-      yield* decide("switch_thread", 0);
-      yield* service.start({ ...attempt, offerSdp });
-      const proposals = [
-        { phrase: "Switch to Inkl.", reply: "Did you mean Inkling?" },
-        { phrase: "Switch to v5 test", reply: "Did you mean Markets upgrade v5?" },
-      ];
-      if (latest === "model") proposals.reverse();
-      for (const [index, { phrase, reply }] of proposals.entries()) {
-        yield* ask(`proposal-${index}`, phrase, nativeThreadId, true);
-        assert.equal(yield* handoffResult(events), reply);
-        yield* Queue.take(appended);
-      }
-      yield* ask("confirm", "Yes", nativeThreadId, true);
-      assert.equal(
-        yield* handoffResult(events),
-        latest === "model" ? "Now on Inkling." : "You're now on Markets upgrade v5.",
-      );
-    }).pipe(Effect.scoped),
 );
 
 it.effect("does not reuse a model command when Codex repeats a handoff id in a new call", () =>
   Effect.gen(function* () {
-    const { service, emit, orchestrator } = yield* makeHarness;
+    const { service, emit, means, orchestrator } = yield* makeHarness;
+    yield* means((said) => ({ model: said.includes("Sol") ? "Sol" : "Inkling" }));
     const askBeforeTranscript = (phrase: string) =>
       emit({
         type: "item",
@@ -2096,7 +1994,7 @@ it.effect("tells Codex Live about exhausted quota without reading the raw provid
     });
     yield* service.start({ ...attempt, offerSdp });
     yield* ask("limited-work", request);
-    const notice = "The model hit its rate limit. Say switch to another model to keep going.";
+    const notice = "The model hit its rate limit. Choose another one to keep going.";
     assert.equal(yield* handoffResult(events), notice);
     const said = (yield* Queue.take(appended)).text;
     assert.include(said, notice);
@@ -2104,12 +2002,12 @@ it.effect("tells Codex Live about exhausted quota without reading the raw provid
   }).pipe(Effect.scoped),
 );
 
-it.effect("names the source of a rate-limited Codex Live follow-up after the call moves", () =>
+it.effect("names the source of a rate-limited Codex Live request after the call moves", () =>
   Effect.gen(function* () {
     const { service, ask, addThread, appended, holdTurns, script } = yield* makeHarness;
     const markets = yield* addThread("Markets RS", "Trading");
     const release = yield* holdTurns;
-    const work = "check the build.";
+    const work = "Check the build.";
     script.replies.set(work, []);
     script.endings.set(work, "failed");
     script.failures.set(work, {
@@ -2120,12 +2018,12 @@ it.effect("names the source of a rate-limited Codex Live follow-up after the cal
     });
     const { events } = yield* collect(service);
     const { callId } = yield* service.start({ ...attempt, offerSdp });
-    yield* ask("switch-and-work", "Switch to Inkling and check the build.");
+    yield* ask("limited-work", work);
     yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
     yield* service.switchThread({ threadId, callId, toThreadId: markets });
     yield* Queue.clear(appended);
     yield* release;
-    const notice = "The model hit its rate limit. Say switch to another model to keep going.";
+    const notice = "The model hit its rate limit. Choose another one to keep going.";
     assert.equal(yield* handoffResult(events), notice);
     const said = (yield* Queue.take(appended)).text;
     assert.include(said, "From the other thread “Voice call”");
@@ -2205,7 +2103,7 @@ it.effect.each([
     yield* decide("layout_stage", 0.1);
     const resumeDecision = yield* Deferred.make<void>();
     const { reply } = openai;
-    openai.reply = () => Deferred.await(resumeDecision).pipe(Effect.andThen(reply()));
+    openai.reply = (request) => Deferred.await(resumeDecision).pipe(Effect.andThen(reply(request)));
     const { callId } = yield* service.start({ ...attempt, offerSdp }).pipe(Effect.provide(logging));
     yield* ask("handoff-telemetry", "Maximize the private Stage");
     const handoff = (yield* takeUntil(events, (event) => event.type === "handoff")).at(-1);
@@ -2374,8 +2272,8 @@ it.effect.each(["OpenAI fails", "the Stage has changed meanwhile", "decisions ar
         openai.reply = () => Effect.succeed(new Response(null, { status: 500 }));
       if (why === "the Stage has changed meanwhile") {
         const { reply } = openai;
-        openai.reply = () =>
-          stage.close(threadId, { all: true }).pipe(Effect.orDie, Effect.andThen(reply()));
+        openai.reply = (request) =>
+          stage.close(threadId, { all: true }).pipe(Effect.orDie, Effect.andThen(reply(request)));
       }
       yield* service.start({ ...attempt, offerSdp });
       yield* ask("handoff-1", "Back to the diff");
@@ -3056,10 +2954,10 @@ it.effect(
       yield* decide("none", 1);
       const { reply } = openai;
       const picked = handoffConfig("claude", "approval-required");
-      openai.reply = () =>
+      openai.reply = (request) =>
         service
           .configure({ threadId, handoffConfig: picked })
-          .pipe(Effect.orDie, Effect.andThen(reply()));
+          .pipe(Effect.orDie, Effect.andThen(reply(request)));
       yield* ask("draft1", "First");
       yield* handoffResult(events);
       openai.reply = reply;
@@ -4433,7 +4331,7 @@ const snapshotIn = (
   return told.map(({ text }) => text).join("\n");
 };
 
-it.effect("a call moves to a thread named aloud and goes on there without a new connection", () =>
+it.effect("a call moves to a thread and goes on there without a new connection", () =>
   Effect.gen(function* () {
     const harness = yield* makeHarness;
     const { service, addThread, appended, ask, counts, emit, script, sent, speak } = harness;
@@ -4466,14 +4364,11 @@ it.effect("a call moves to a thread named aloud and goes on there without a new 
     yield* takeUntil(events, (event) => event.type === "transcript" && !event.done);
     yield* Queue.clear(appended);
 
-    assert.deepEqual(
-      yield* service.switchThread({ threadId, callId, query: "the markets RS thread" }),
-      {
-        status: "switched",
-        thread: { threadId: markets, title: "Markets RS", project: "markets-rs" },
-        contextUpdated: true,
-      },
-    );
+    assert.deepEqual(yield* service.switchThread({ threadId, callId, toThreadId: markets }), {
+      status: "switched",
+      thread: { threadId: markets, title: "Markets RS", project: "markets-rs" },
+      contextUpdated: true,
+    });
     yield* takeUntil(events, switchedTo(markets));
     const snapshot = snapshotIn(yield* Queue.clear(appended));
     for (const part of [
@@ -4579,10 +4474,9 @@ it.effect("a call that moved follows its new thread and outlives the one it left
   }).pipe(Effect.scoped),
 );
 
-it.effect("a call stays where it is unless one free thread is meant", () =>
+it.effect("a call stays where it is unless the thread can take it", () =>
   Effect.gen(function* () {
     const { service, addThread, appended, orchestrator } = yield* makeHarness;
-    const fees = yield* addThread("Fix the fee table", "markets-rs");
     const venues = yield* addThread("Compare venues", "markets-rs");
     const old = yield* addThread("Archived work", "markets-rs");
     yield* orchestrator.dispatch({
@@ -4593,18 +4487,13 @@ it.effect("a call stays where it is unless one free thread is meant", () =>
     const { callId } = yield* service.start({ ...attempt, offerSdp });
     yield* service.start({ ...secondAttempt, threadId: venues, offerSdp });
     yield* Queue.clear(appended);
-    const ambiguous = yield* service.switchThread({ threadId, callId, query: "Markets RS" });
-    assert.equal(ambiguous.status, "ambiguous");
-    assert.sameMembers(ambiguous.candidates?.map((thread) => thread.threadId) ?? [], [
-      fees,
-      venues,
-    ]);
-    for (const target of [{ query: "archived work" }, { toThreadId: old }])
+    // Without an id it goes back, and this call has not moved yet.
+    for (const target of [{}, { toThreadId: old }])
       assert.deepEqual(yield* service.switchThread({ threadId, callId, ...target }), {
         status: "not-found",
       });
     assert.equal(
-      (yield* service.switchThread({ threadId, callId, query: "voice call" })).status,
+      (yield* service.switchThread({ threadId, callId, toThreadId: threadId })).status,
       "already-there",
     );
     assert.match(

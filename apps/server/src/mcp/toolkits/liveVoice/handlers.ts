@@ -28,11 +28,10 @@ const onCall = Effect.fn("LiveVoiceToolkit.onCall")(
 );
 
 export const layer = McpToolAccess.toLayer(LiveVoiceToolkit, {
-  t3_live_voice_switch_thread: McpToolAccess.actsAsCaller(
-    ({ query, threadId: toThreadId }, runId) =>
-      onCall("t3_live_voice_switch_thread", (voice, threadId) =>
-        voice.switchThread({ threadId, runId, toThreadId, query }),
-      ),
+  t3_live_voice_switch_thread: McpToolAccess.actsAsCaller(({ threadId: toThreadId }, runId) =>
+    onCall("t3_live_voice_switch_thread", (voice, threadId) =>
+      voice.switchThread({ threadId, runId, toThreadId }),
+    ),
   ),
   t3_live_voice_refresh_context: McpToolAccess.actsAsCaller((_input, runId) =>
     onCall("t3_live_voice_refresh_context", (voice, threadId) =>

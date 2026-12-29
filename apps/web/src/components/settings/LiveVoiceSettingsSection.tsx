@@ -493,7 +493,7 @@ function ViewportRoutingRow() {
       serverScoped
       settingKeys={["liveVoiceDecisionsEnabled"]}
       {...setting("live-voice-viewport-routing")}
-      description={gt`Send spoken requests and Stage context to OpenAI so simple changes can happen without an agent turn.`}
+      description={gt`Send spoken requests, Stage context and the names of recent threads, projects and models to OpenAI so simple changes can happen without an agent turn.`}
       control={
         <Switch
           aria-label={gt`Fast viewport routing (gpt-6-luna)`}

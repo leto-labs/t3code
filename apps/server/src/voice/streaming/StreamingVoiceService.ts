@@ -41,7 +41,6 @@ import { listen, makeMicrophone } from "./streamingVoiceInput.ts";
 import {
   makeStreamingVoiceRequests,
   type MoveAsker,
-  type MoveTarget,
   type StreamingVoiceRequests,
 } from "./streamingVoiceRequests.ts";
 import {
@@ -92,15 +91,10 @@ interface CallHooks {
    */
   readonly claim: (threadOf: () => ThreadId, open: (threadId: ThreadId) => OpenCall) => OpenCall;
   readonly takesCalls: (threadId: ThreadId) => Effect.Effect<boolean>;
-  readonly findThread: (
-    call: StreamingVoiceCall,
-    request: string,
-    exactTitleOnly: boolean,
-  ) => Effect.Effect<ThreadId | undefined>;
   /** Finds the thread, holds it and the one the call is on, and then has the call `move`. */
   readonly switchThread: (
     call: StreamingVoiceCall,
-    target: MoveTarget,
+    toThreadId: ThreadId,
     asker: MoveAsker,
   ) => Effect.Effect<LiveVoiceSwitchThreadResult, LiveVoiceRpcError>;
   readonly describe: (
@@ -313,7 +307,6 @@ const make = Effect.gen(function* () {
     const position: CallPosition = {
       threadId,
       previousThreadId: rejoinOf === undefined ? undefined : past.get(rejoinOf)?.previousThreadId,
-      question: undefined,
       movedBy: undefined,
     };
     const legs = new Map<ThreadId, Leg>();
@@ -379,15 +372,7 @@ const make = Effect.gen(function* () {
       sending,
       awaitEarlier: (threadId) =>
         Effect.andThen(output.awaitPresentation, awaitEarlier(threadId, callId)),
-      canDecide: settings.getSettings.pipe(
-        Effect.map(
-          ({ liveVoiceDecisionsEnabled, cloudSpeechCredentials }) =>
-            liveVoiceDecisionsEnabled && Boolean(cloudSpeechCredentials.openai),
-        ),
-        Effect.orElseSucceed(() => false),
-      ),
-      findThread: (request, exactTitleOnly) => hooks.findThread(call, request, exactTitleOnly),
-      switchThread: (target, asker) => hooks.switchThread(call, target, asker),
+      switchThread: (toThreadId, asker) => hooks.switchThread(call, toThreadId, asker),
       onOverload,
     }).pipe(Scope.provide(scope), Effect.provide(callEngine));
 
@@ -420,7 +405,6 @@ const make = Effect.gen(function* () {
             leg = next;
             position.previousThreadId = from.threadId;
             position.threadId = to.threadId;
-            position.question = undefined;
             position.movedBy =
               asker.type === "agent" && asker.messageId !== undefined
                 ? { messageId: asker.messageId, confirmation: words, confirmed: false }

@@ -6069,7 +6069,7 @@
   "583c125f8dcc8f1d": [["account"], ", ", ["voice"], ", Pågående röstsamtal"],
   "ada37d57d639f608": "Kontrollera rösterna igen",
   "ab46bb3195bb062a": "Snabb scenstyrning (gpt-6-luna)",
-  "60fd0ccdaf144167": "Skickar röstkommandon och scenens kontext till OpenAI så att enkla ändringar kan göras utan att starta agenten.",
+  "c693eae26ca7139d": "Skickar röstkommandon, scenens kontext och namnen på de senaste trådarna, projekten och modellerna till OpenAI så att enkla ändringar kan göras utan att starta agenten.",
   "b34982dc025b8644": "Lägg till OpenAI-nyckel",
   "6025735507242d2e": "Hantera OpenAI-nyckel",
   "931b0150c4dbad4a": "Använder din sparade OpenAI API-nyckel",

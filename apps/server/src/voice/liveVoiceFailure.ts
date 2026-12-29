@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 
 export const MODEL_RATE_LIMIT_NOTICE =
-  "The model hit its rate limit. Say switch to another model to keep going.";
+  "The model hit its rate limit. Choose another one to keep going.";
 
 export const liveVoiceLimitOutcome = Effect.fnUntraced(function* (
   threads: ThreadManagementServiceShape,

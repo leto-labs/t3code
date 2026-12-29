@@ -3,7 +3,6 @@ import {
   LiveVoicePresentInput,
   LiveVoicePresentResult,
   LiveVoiceRefreshContextResult,
-  LiveVoiceSwitchThreadInput,
   LiveVoiceSwitchThreadResult,
 } from "@t3tools/contracts/liveVoice";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
@@ -31,15 +30,8 @@ const shared = {
 const SwitchThreadTool = Tool.make("t3_live_voice_switch_thread", {
   ...shared,
   description:
-    "Move the live call to another thread in any project. Give `threadId` or `query`. On `unsure`, confirm the one candidate. On `ambiguous`, ask which candidate. Work stays on its original thread.",
-  parameters: Schema.Struct({
-    threadId: Schema.optional(ThreadId),
-    query: LiveVoiceSwitchThreadInput.fields.query.pipe(
-      Schema.annotateEncoded({
-        description: 'The thread or project as the user named it, or "the previous thread".',
-      }),
-    ),
-  }),
+    "Move the live call to another thread in any project. Find its `threadId` with t3_thread_list (`allProjects`); ask the user when several fit. Omit `threadId` to go back to the thread the call was on before. Work stays on its original thread.",
+  parameters: Schema.Struct({ threadId: Schema.optional(ThreadId) }),
   success: LiveVoiceSwitchThreadResult,
 })
   .annotate(Tool.Title, "Switch the voice call's thread")

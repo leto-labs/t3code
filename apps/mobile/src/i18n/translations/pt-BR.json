@@ -6276,7 +6276,7 @@
   "583c125f8dcc8f1d": [["account"], ", ", ["voice"], ", Chamada de voz ativa"],
   "ada37d57d639f608": "Verificar as vozes de novo",
   "ab46bb3195bb062a": "Controle rápido do palco (gpt-6-luna)",
-  "60fd0ccdaf144167": "Envia solicitações de voz e o contexto do palco à OpenAI para aplicar mudanças simples sem iniciar um turno do agente.",
+  "c693eae26ca7139d": "Envia solicitações de voz, o contexto do palco e os nomes de threads recentes, projetos e modelos à OpenAI para aplicar mudanças simples sem iniciar um turno do agente.",
   "b34982dc025b8644": "Adicionar chave da OpenAI",
   "6025735507242d2e": "Gerenciar chave da OpenAI",
   "931b0150c4dbad4a": "Usa sua chave de API da OpenAI salva",
