@@ -319,14 +319,20 @@ it("issues a fresh nonce and a signed 60-second identity assertion", () => {
   ).toBe(true);
 });
 
-const { reviewMinimal, reviewWithOptionals, reviewVerdictCredential, reviewIdentityAssertion } =
-  reviewFixture;
+const {
+  reviewMinimal,
+  reviewWithOptionals,
+  reviewWorktreeFullAccess,
+  reviewVerdictCredential,
+  reviewIdentityAssertion,
+} = reviewFixture;
 const decodeReviewRequest = Schema.decodeUnknownSync(ManagedLaunchReviewCreateRequest);
 
 it("verifies and regenerates all shared review signatures and digests", () => {
   for (const [vector, key] of [
     [reviewMinimal, ledger],
     [reviewWithOptionals, ledger],
+    [reviewWorktreeFullAccess, ledger],
     [reviewVerdictCredential, host],
     [reviewIdentityAssertion, host],
   ] as const) {
@@ -347,7 +353,7 @@ it("verifies and regenerates all shared review signatures and digests", () => {
       }),
     ).toEqual(vector.envelope);
   }
-  for (const vector of [reviewMinimal, reviewWithOptionals]) {
+  for (const vector of [reviewMinimal, reviewWithOptionals, reviewWorktreeFullAccess]) {
     expect(sha256Prefixed(vector.brief)).toBe(vector.input.briefSha256);
     expect(sha256Prefixed(vector.canonicalPayloadJson)).toBe(vector.payloadDigest);
     const request = decodeReviewRequest({
@@ -395,7 +401,7 @@ it("verifies review start grants only under their own kind", async () => {
       }),
     );
     const trust = await loadManagedLaunchTrustStore(policyFilePath);
-    for (const vector of [reviewMinimal, reviewWithOptionals]) {
+    for (const vector of [reviewMinimal, reviewWithOptionals, reviewWorktreeFullAccess]) {
       expect(
         verifyManagedLaunchReviewStartGrant({ trust, envelope: vector.envelope, projectId }),
       ).toBe(true);

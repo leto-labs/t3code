@@ -1,4 +1,8 @@
-import { managedReadOnlyProfile } from "../../managedLaunch/threadStamp.ts";
+import { managedSessionProfile } from "../../managedLaunch/threadStamp.ts";
+import {
+  fullAccessReviewSecretEnvironmentPatterns,
+  reviewVerdictInstruction,
+} from "../../managedLaunch/reviewExecution.ts";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import {
   recordCodexSteers,
@@ -915,7 +919,7 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
   reviewProfile?: McpProviderSession.ManagedReviewExecutionProfile,
 ) {
-  if (reviewProfile !== undefined) {
+  if (reviewProfile !== undefined && reviewProfile !== "worktree_full_access") {
     return {
       approvalPolicy: "never" as const,
       approvalsReviewer: undefined,
@@ -1070,7 +1074,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               value:
                 input.reviewProfile === "background_read_only"
                   ? "Use the available file tools to inspect the project checkout read-only."
-                  : "Use only the t3_review_* MCP tools to inspect the pinned commit and submit your review verdict.",
+                  : input.reviewProfile === "worktree_full_access"
+                    ? reviewVerdictInstruction
+                    : "Use only the t3_review_* MCP tools to inspect the pinned commit and submit your review verdict.",
             },
           }
         : input.hasT3Mcp === true
@@ -2028,10 +2034,10 @@ export function codexThreadRuntimeParams(input: {
   };
   if (mcpSession?.reviewProfile !== undefined) {
     const reviewTools = McpProviderSession.managedReviewAllowedT3Tools(mcpSession.reviewProfile);
+    const readOnly = mcpSession.reviewProfile !== "worktree_full_access";
     return {
       ...threadParams,
-      approvalPolicy: "never",
-      sandbox: "read-only",
+      ...(readOnly ? { approvalPolicy: "never", sandbox: "read-only" } : {}),
       config: {
         ...selectionConfig,
         web_search: "disabled",
@@ -2040,13 +2046,25 @@ export function codexThreadRuntimeParams(input: {
         "tools.experimental_request_user_input.enabled": false,
         "tools.update_plan.enabled": false,
         "agents.enabled": false,
-        "features.shell_tool": false,
-        "features.shell_snapshot": false,
-        "features.shell_snapshot_v2": false,
-        "features.unified_exec": false,
+        ...(readOnly
+          ? {
+              "features.shell_tool": false,
+              "features.shell_snapshot": false,
+              "features.shell_snapshot_v2": false,
+              "features.unified_exec": false,
+              "features.apply_patch_freeform": false,
+              "shell_environment_policy.inherit": "none",
+            }
+          : {
+              "shell_environment_policy.exclude": [
+                ...fullAccessReviewSecretEnvironmentPatterns,
+                "T3CODE_*",
+                "T3_STORE_EPOCH_FILE",
+                "T3_MANAGED_LAUNCH_*",
+              ],
+            }),
         "features.multi_agent": false,
         "features.multi_agent_v2": false,
-        "features.apply_patch_freeform": false,
         "features.code_mode": false,
         "features.hooks": false,
         "features.plugins": false,
@@ -2058,7 +2076,6 @@ export function codexThreadRuntimeParams(input: {
         "features.send_message_to_user_async": false,
         "features.skill_mcp_dependency_install": false,
         "features.skip_host_skill_discovery": true,
-        "shell_environment_policy.inherit": "none",
         ...Object.fromEntries(
           (input.mcpServerNames?.all ?? [])
             .filter((name) => name !== CODEX_T3_MCP_SERVER)
@@ -10236,7 +10253,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
             const mcpSession = yield* readPinnedMcpSession(turnInput.threadId);
             const reviewProfile = mcpSession?.reviewProfile;
-            const requiredProfile = managedReadOnlyProfile(turnInput.appThread.managedLaunch);
+            const requiredProfile = managedSessionProfile(turnInput.appThread.managedLaunch);
             if (requiredProfile !== undefined && reviewProfile !== requiredProfile) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                 driver: CODEX_PROVIDER,
@@ -11050,7 +11067,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               );
               const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
                 excludeTurns: true,
-                ...(mcpSession?.reviewProfile !== undefined ||
+                ...((mcpSession?.reviewProfile !== undefined &&
+                  mcpSession.reviewProfile !== "worktree_full_access") ||
                 threadInput.restartContinuationRunId === undefined ||
                 threadInput.runtimePolicy === undefined
                   ? {}

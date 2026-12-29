@@ -285,6 +285,48 @@ describe("review worktrees", () => {
       }),
   );
 
+  it.effect("leaves an explicitly writable checkout writable and removes its build output", () =>
+    Effect.gen(function* () {
+      const directory = yield* testDirectory;
+      const { cwd, sha } = yield* Effect.promise(() => createRepo(directory, "receiver"));
+      const { worktreePath } = yield* createDetachedReviewWorktree({
+        repoRoot: cwd,
+        commitSha: sha,
+        worktreesRoot: NodePath.join(directory, "worktrees"),
+        projectSlug: "receiver",
+        reviewId: "writable",
+        readOnly: false,
+      });
+      const missingCheckout = NodePath.join(directory, "unrelated");
+      yield* Effect.promise(async () => {
+        await git(cwd, "worktree", "add", "--detach", missingCheckout, sha);
+        await NodeFSP.rename(missingCheckout, NodePath.join(directory, "unrelated-offline"));
+        expect((await NodeFSP.stat(worktreePath)).mode & 0o200).toBe(0o200);
+        const tracked = NodePath.join(worktreePath, "docs", "README.md");
+        expect((await NodeFSP.stat(tracked)).mode & 0o200).toBe(0o200);
+        await NodeFSP.writeFile(NodePath.join(worktreePath, "build-output"), "build complete\n");
+        expect(await git(worktreePath, "rev-parse", "HEAD")).toBe(sha);
+        expect(await git(worktreePath, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* removeDetachedReviewWorktreeByPath(worktreePath, {
+            cleanupScope: yield* Effect.scope,
+          });
+          yield* Effect.promise(async () => {
+            await expect(NodeFSP.stat(worktreePath)).rejects.toHaveProperty("code", "ENOENT");
+            const registered = await git(cwd, "worktree", "list", "--porcelain");
+            expect(registered).not.toContain(worktreePath);
+            expect(registered).toContain(missingCheckout);
+          });
+        }),
+      );
+      yield* Effect.promise(async () => {
+        expect(await NodeFSP.readdir(NodePath.dirname(worktreePath))).toEqual([]);
+      });
+    }),
+  );
+
   it.effect("cleans up failed creation and keeps any checkout already at that path", () =>
     Effect.gen(function* () {
       const directory = yield* testDirectory;

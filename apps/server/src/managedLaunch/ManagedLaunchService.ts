@@ -174,6 +174,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
   const adapters = yield* Effect.serviceOption(ProviderAdapterRegistryV2);
   const admission = yield* Semaphore.make(1);
+  const cleanupScope = yield* Effect.scope;
   const inFlightCreates = new Set<DispatchRequestId>();
   const peer = Option.getOrUndefined(yield* Effect.serviceOption(PeerMcpClient));
   const remoteRegistrations = yield* FiberMap.make<DispatchRequestId>();
@@ -1121,7 +1122,11 @@ const make = Effect.gen(function* () {
     );
     if (created) return false;
     yield* revokeVerdictToken(id, threadId);
-    yield* ReviewWorktree.removeDetachedReviewWorktree({ repoRoot, worktreePath }).pipe(
+    yield* ReviewWorktree.removeDetachedReviewWorktree({
+      repoRoot,
+      worktreePath,
+      cleanupScope,
+    }).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Unused managed review worktree could not be removed.", {
           worktreePath,
@@ -1185,10 +1190,12 @@ const make = Effect.gen(function* () {
 
     const repoRoot = project.value.workspaceRoot;
     const tokenStore = Option.getOrUndefined(verdictTokens);
+    const fullAccess = request.executionProfile === "worktree_full_access";
     const profileAvailable =
       tokenStore !== undefined &&
       (yield* getClaimKey()) !== undefined &&
       (request.executionProfile === "read_only" ||
+        fullAccess ||
         (yield* probeDocsSandbox().pipe(Effect.interruptible)));
     const objects = profileAvailable
       ? yield* resolveReviewObjects({
@@ -1223,6 +1230,7 @@ const make = Effect.gen(function* () {
         worktreesRoot: yield* reviewWorktreesRoot,
         projectSlug: projectId,
         reviewId: threadId,
+        readOnly: !fullAccess,
       }).pipe(Effect.interruptible)).worktreePath;
     }
     // Until admission hands the checkout to a launch attempt, any exit leaves it unused.
@@ -1335,7 +1343,7 @@ const make = Effect.gen(function* () {
               threadId,
               projectId,
               title: `Review ${request.beadId} (${subject.reviewDepth})`,
-              runtimeMode: "approval-required",
+              runtimeMode: fullAccess ? "full-access" : "approval-required",
               interactionMode: "default",
               modelSelection: selected.modelSelection,
               workspaceStrategy: { type: "existing_worktree", worktreePath },
@@ -1751,6 +1759,7 @@ const make = Effect.gen(function* () {
                     "managed_launch_review",
                     "managed_launch_review_parent",
                     "managed_launch_review_readonly_profile",
+                    "managed_launch_review_worktree_full_access_profile",
                   ]
                 : []),
               ...(reviewDocs ? ["managed_launch_review_docs_openspec"] : []),
@@ -1758,8 +1767,8 @@ const make = Effect.gen(function* () {
       reviewProfiles: !review
         ? []
         : reviewDocs
-          ? (["read_only", "read_only_docs"] as const)
-          : (["read_only"] as const),
+          ? (["read_only", "read_only_docs", "worktree_full_access"] as const)
+          : (["read_only", "worktree_full_access"] as const),
       restartSuppression: "grant_backed",
       claimSigningKey:
         key === undefined ? null : { kid: key.kid, publicKey: key.publicKeyBase64Url },

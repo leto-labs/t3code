@@ -4386,16 +4386,16 @@ it.effect("ProviderSessionManagerV2 sends the feedback mode with every turn it s
   }),
 );
 
-it.effect(
-  "uses a dedicated restricted MCP session for background launches on start and resume",
-  () =>
+it.effect.each(["background_read_only", "worktree_full_access"] as const)(
+  "uses a dedicated %s MCP session without worker credentials on start and resume",
+  (profile) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       yield* Effect.gen(function* () {
         const sink = yield* EventSink.EventSinkV2;
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const sessions = yield* McpProviderSessions.McpProviderSessions;
-        const threadId = ThreadId.make("background");
+        const threadId = ThreadId.make(profile);
         const event = yield* makeThreadCreatedEvent({
           idAllocator: yield* IdAllocator.IdAllocatorV2,
           threadId,
@@ -4407,16 +4407,34 @@ it.effect(
               ...event,
               payload: {
                 ...event.payload,
-                managedLaunch: {
-                  projectId: event.payload.projectId,
-                  launchPath: "daemon",
-                  launchKind: "background",
-                  dispatchRequestId: OrchestrationV2DispatchRequestId.make("background"),
-                  parentThreadId: ThreadId.make("parent"),
-                  parentTitle: "Parent",
-                  parentEnvironmentId: EnvironmentId.make("local"),
-                  notifyParentOnComplete: "never",
-                },
+                managedLaunch:
+                  profile === "background_read_only"
+                    ? {
+                        projectId: event.payload.projectId,
+                        launchPath: "daemon",
+                        launchKind: "background",
+                        dispatchRequestId: OrchestrationV2DispatchRequestId.make("background"),
+                        parentThreadId: ThreadId.make("parent"),
+                        parentTitle: "Parent",
+                        parentEnvironmentId: EnvironmentId.make("local"),
+                        notifyParentOnComplete: "never",
+                      }
+                    : {
+                        projectId: event.payload.projectId,
+                        launchPath: "daemon",
+                        launchKind: "review",
+                        dispatchRequestId: OrchestrationV2DispatchRequestId.make("review"),
+                        beadId: "bead-review",
+                        review: {
+                          executionProfile: profile,
+                          handoffCommit: "1".repeat(40),
+                          handoffRev: 1,
+                          reviewDepth: "deep",
+                          comparisonBaseSha: "2".repeat(40),
+                          packetDigest: `sha256:${"0".repeat(64)}`,
+                          verdictDeadline: "2099-01-01T00:00:00Z",
+                        },
+                      },
               },
             },
           ],
@@ -4430,12 +4448,38 @@ it.effect(
             ...(resume ? { initialNativeThreadId: "saved" } : {}),
           });
           const config = yield* sessions.read(threadId);
-          assert.equal(config?.reviewProfile, "background_read_only");
+          assert.equal(config?.reviewProfile, profile);
           assert.deepEqual([...(config?.capabilities ?? [])], ["review"]);
           assert.isUndefined(config?.identityAssertion);
+          const otherThreadId = ThreadId.make("interactive");
+          const attach = yield* manager
+            .open({
+              threadId: otherThreadId,
+              providerSessionId: session.providerSessionId,
+              modelSelection,
+              runtimePolicy,
+            })
+            .pipe(Effect.flip);
+          if (attach._tag !== "ProviderSessionOpenError") return assert.fail(attach._tag);
+          assert.include(String(attach.cause), "dedicated provider session");
+          const ensure = yield* session
+            .ensureThread({ threadId: otherThreadId, modelSelection, runtimePolicy })
+            .pipe(Effect.flip);
+          if (ensure._tag !== "ProviderAdapterProtocolError") return assert.fail(ensure._tag);
+          assert.include(ensure.detail, "dedicated provider session");
           yield* manager.close(session.providerSessionId);
         }
-      }).pipe(Effect.provide(layerTest({ state })));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            beforeOpen: ({ threadId }) =>
+              Effect.gen(function* () {
+                assert.deepEqual(yield* ProviderAdapter.claimProcessEnvironmentFor(threadId), {});
+              }),
+          }),
+        ),
+      );
     }),
 );
 

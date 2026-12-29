@@ -111,7 +111,7 @@ import * as ReviewVerdictTokens from "./ReviewVerdictTokenStore.ts";
 import * as ReviewWorktree from "./ReviewWorktree.ts";
 import * as Signing from "./Signing.ts";
 import * as StoreEpoch from "./StoreEpoch.ts";
-import { ManagedLaunchCreation } from "./threadStamp.ts";
+import { ManagedLaunchCreation, managedSessionProfile } from "./threadStamp.ts";
 
 const { ledger, host } = vectors.testKeys;
 const projectId = ProjectId.make("example-project");
@@ -686,25 +686,24 @@ const fixture = Effect.fn("ManagedLaunchHttpTest.fixture")(function* (
       name: Name,
       params: Parameters<typeof toolkit.handle<Name>>[1],
     ) =>
-      toolkit.handle(name, params).pipe(
-        Stream.unwrap,
-        Stream.runCollect,
-        Effect.map((parts) => parts.at(-1)?.result as Record<string, unknown>),
-        Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          environmentId,
-          requestNamespace: "review-session",
-          thread: {
-            threadId,
-            providerSessionId: "review-session",
-            providerInstanceId,
-            reviewOnly: true,
-          },
-          client: undefined,
-          capabilities: new Set<McpInvocationContext.McpCapability>(["review"]),
-          issuedAt: 0,
-        }),
-        Effect.provideService(ReviewHandlers.ReviewVerdictExecutor, executor),
-      );
+      Effect.gen(function* () {
+        const reviewProfile = managedSessionProfile(appThreads.get(threadId)?.managedLaunch);
+        assert.isDefined(reviewProfile);
+        const { config } = yield* registry.issue({ threadId, providerInstanceId, reviewProfile });
+        const resolved = yield* registry.resolve(
+          config.authorizationHeader.slice("Bearer ".length),
+        );
+        assert.isDefined(resolved);
+        assert.isTrue(resolved.thread.reviewOnly);
+        assert.deepEqual(resolved.capabilities, new Set(["review"]));
+        return yield* toolkit.handle(name, params).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((parts) => parts.at(-1)?.result as Record<string, unknown>),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, resolved),
+          Effect.provideService(ReviewHandlers.ReviewVerdictExecutor, executor),
+        );
+      });
     return { call, calls };
   });
   const watermark = Effect.promise(async () => parseJson(await NodeFSP.readFile(sidecar, "utf8")));
@@ -937,8 +936,9 @@ it.effect("authenticates, resolves without writing, creates, replays, and seals"
       "managed_launch_review",
       "managed_launch_review_parent",
       "managed_launch_review_readonly_profile",
+      "managed_launch_review_worktree_full_access_profile",
     ]);
-    assert.deepEqual(capabilities.body.reviewProfiles, ["read_only"]);
+    assert.deepEqual(capabilities.body.reviewProfiles, ["read_only", "worktree_full_access"]);
     for (const peer of [{ remoteAddress: "192.0.2.1" }, { forwardedFor: "192.0.2.1" }]) {
       const remote = yield* send("GET", "/capabilities", "read", undefined, undefined, peer);
       assert.equal(remote.status, 200);
@@ -948,6 +948,7 @@ it.effect("authenticates, resolves without writing, creates, replays, and seals"
         "managed_launch_review",
         "managed_launch_review_parent",
         "managed_launch_review_readonly_profile",
+        "managed_launch_review_worktree_full_access_profile",
       ]);
     }
     assert.equal(capabilities.body.restartSuppression, "grant_backed");
@@ -2233,8 +2234,9 @@ it.effect("advertises managed review only with a verdict store, and docs only wi
       "managed_launch_review",
       "managed_launch_review_parent",
       "managed_launch_review_readonly_profile",
+      "managed_launch_review_worktree_full_access_profile",
     ]);
-    assert.deepEqual(readOnly.reviewProfiles, ["read_only"]);
+    assert.deepEqual(readOnly.reviewProfiles, ["read_only", "worktree_full_access"]);
     setDocsSandbox(true);
     const docs = yield* capabilities;
     assert.deepEqual(docs.capabilities, [
@@ -2244,9 +2246,10 @@ it.effect("advertises managed review only with a verdict store, and docs only wi
       "managed_launch_review",
       "managed_launch_review_parent",
       "managed_launch_review_readonly_profile",
+      "managed_launch_review_worktree_full_access_profile",
       "managed_launch_review_docs_openspec",
     ]);
-    assert.deepEqual(docs.reviewProfiles, ["read_only", "read_only_docs"]);
+    assert.deepEqual(docs.reviewProfiles, ["read_only", "read_only_docs", "worktree_full_access"]);
 
     const without = yield* fixture(1, false, undefined, { withoutVerdictTokens: true });
     without.setDocsSandbox(true);
@@ -2636,7 +2639,10 @@ it.effect("refuses cross-kind grants and tombstones signed review refusals", () 
     const left = yield* Effect.promise(() =>
       NodeFSP.readdir(NodePath.join(directory, "worktrees", projectId)),
     );
-    assert.deepEqual(left, []);
+    assert.deepEqual(
+      left.filter((name) => name.startsWith("review-")),
+      [],
+    );
     assert.notInclude(git(repo.root, "worktree", "list", "--porcelain"), "review-");
     assert.isFalse(yield* Option.getOrThrow(tokens).deleteByDispatchRequest("provider-disabled"));
   }),
@@ -2818,92 +2824,139 @@ it.effect("fences a review, revokes its verdict token, and asserts a managed_rev
   }),
 );
 
-it.effect("delivers pass and rework verdicts for a launched review through the MCP tools", () =>
-  Effect.gen(function* () {
-    const { send, reviewRequest, reviewTools, repo, tokens } = yield* fixture(4, false, undefined, {
-      repo: true,
-    });
-    assert.isDefined(repo);
-    const store = Option.getOrThrow(tokens);
-    const { call, calls } = yield* reviewTools();
-    const launch = Effect.fnUntraced(function* (id: string) {
-      const signed = reviewRequest(id);
-      const launched = yield* send("POST", "", "launch", signed);
-      assert.equal(launched.status, 201);
-      return { signed, threadId: ThreadId.make(String(launched.body.threadId)) };
-    });
-    const expectDelivered = (
-      launched: Effect.Success<ReturnType<typeof launch>>,
-      verdict: "pass" | "rework",
-    ) => {
-      const command = calls.at(-1);
-      assert.isDefined(command);
-      assert.equal(command.command, "t3-fleet");
-      assert.deepEqual(command.args, ["lease", `review-${verdict}`, "--managed-verdict-stdin"]);
-      const stdin = decodeVerdictStdin(command.stdin);
-      assert.equal(stdin.verdict, verdict);
-      assert.equal(stdin.verdictToken, launched.signed.verdictToken);
-      assert.isTrue(
-        Signing.verifyManagedLaunchEnvelope({
-          envelope: stdin.verdictCredential,
-          expectedKind: ManagedLaunchReviewVerdictCredentialKind,
-          publicKeyBase64Url: host.publicKeyBase64Url,
-          expectedKid: host.kid,
-        }),
+it.effect.each(["read_only", "worktree_full_access"] as const)(
+  "delivers pass and rework verdicts for a launched %s review through the MCP tools",
+  (executionProfile) =>
+    Effect.gen(function* () {
+      const { send, reviewRequest, reviewTools, repo, tokens, appThreads, runtime, initial } =
+        yield* fixture(4, false, undefined, { repo: true });
+      assert.isDefined(repo);
+      const store = Option.getOrThrow(tokens);
+      const { call, calls } = yield* reviewTools();
+      const launch = Effect.fnUntraced(function* (id: string) {
+        const signed = reviewRequest(id, { executionProfile });
+        const launched = yield* send("POST", "", "launch", signed);
+        assert.equal(launched.status, 201);
+        return { signed, launched, threadId: ThreadId.make(String(launched.body.threadId)) };
+      });
+      const expectDelivered = (
+        launched: Effect.Success<ReturnType<typeof launch>>,
+        verdict: "pass" | "rework",
+      ) => {
+        const command = calls.at(-1);
+        assert.isDefined(command);
+        assert.equal(command.command, "t3-fleet");
+        assert.deepEqual(command.args, ["lease", `review-${verdict}`, "--managed-verdict-stdin"]);
+        const stdin = decodeVerdictStdin(command.stdin);
+        assert.equal(stdin.verdict, verdict);
+        assert.equal(stdin.verdictToken, launched.signed.verdictToken);
+        assert.isTrue(
+          Signing.verifyManagedLaunchEnvelope({
+            envelope: stdin.verdictCredential,
+            expectedKind: ManagedLaunchReviewVerdictCredentialKind,
+            publicKeyBase64Url: host.publicKeyBase64Url,
+            expectedKid: host.kid,
+          }),
+        );
+        assert.deepInclude(stdin.verdictCredential.payload, {
+          environmentId,
+          threadId: launched.threadId,
+          threadOrigin: "managed_review",
+          dispatchRequestId: launched.signed.dispatchRequestId,
+          beadId: launched.signed.beadId,
+          handoffCommit: repo.head,
+          handoffRev: 3,
+          reviewDepth: "deep",
+        });
+      };
+
+      const passing = yield* launch("review-pass");
+      const fullAccess = executionProfile === "worktree_full_access";
+      const thread = appThreads.get(passing.threadId)!;
+      assert.equal(thread.runtimeMode, fullAccess ? "full-access" : "approval-required");
+      assert.deepEqual(
+        yield* issueClaimProcessEnvironment(thread).pipe(Effect.provide(runtime)),
+        {},
       );
-      assert.deepInclude(stdin.verdictCredential.payload, {
-        environmentId,
-        threadId: launched.threadId,
-        threadOrigin: "managed_review",
-        dispatchRequestId: launched.signed.dispatchRequestId,
-        beadId: launched.signed.beadId,
+      assert.deepInclude(passing.launched.body, {
+        launchKind: "review",
+        executionProfile,
         handoffCommit: repo.head,
-        handoffRev: 3,
+        branch: null,
+      });
+      const worktreePath = String(passing.launched.body.worktreePath);
+      assert.equal(git(worktreePath, "rev-parse", "HEAD"), repo.head);
+      assert.equal(git(worktreePath, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
+      const stat = yield* Effect.promise(() =>
+        NodeFSP.stat(NodePath.join(worktreePath, "README.md")),
+      );
+      assert.equal(Boolean(stat.mode & 0o200), fullAccess);
+      const replay = { status: 200, body: passing.launched.body };
+      assert.deepEqual(yield* send("POST", "", "launch", passing.signed), replay);
+      assert.deepEqual(yield* send("GET", "/review-pass", "read"), replay);
+      const routePolicy = {
+        preferred: [{ providerInstanceId: unsupportedId, model: "example-model" }],
+      };
+      const resolved = yield* send("POST", "/resolve", "read", {
+        projectId,
+        routePolicy,
+        storeEpoch: initial.storeEpoch,
+        launchKind: "review",
+        executionProfile,
+      });
+      assert.equal(resolved.status, 503);
+      assert.equal(resolved.body.code, "route_unavailable");
+      const refused = yield* send(
+        "POST",
+        "",
+        "launch",
+        reviewRequest("unsupported-review", { executionProfile, routePolicy }),
+      );
+      assert.equal(refused.status, 503);
+      assert.equal(refused.body.code, "route_unavailable");
+      assert.deepInclude(yield* call(passing.threadId, "t3_review_openspec_validate", {}), {
+        code: "capability_denied",
+      });
+      const diff = yield* call(passing.threadId, "t3_review_git_diff", {});
+      assert.include(String(diff.diff), "+export const a = 2;");
+      const passed = yield* call(passing.threadId, "t3_review_submit_pass", {
+        summary: "Looks good",
+      });
+      assert.deepInclude(passed, {
+        accepted: true,
+        verdict: "pass",
+        beadId: "bead-review-pass",
+        handoffCommit: repo.head,
         reviewDepth: "deep",
       });
-    };
+      expectDelivered(passing, "pass");
+      assert.isUndefined(yield* store.getByThread(passing.threadId));
+      assert.deepInclude(
+        yield* call(passing.threadId, "t3_review_submit_pass", { summary: "Again" }),
+        { code: "capability_denied" },
+      );
+      assert.lengthOf(calls, 1);
 
-    const passing = yield* launch("review-pass");
-    const diff = yield* call(passing.threadId, "t3_review_git_diff", {});
-    assert.include(String(diff.diff), "+export const a = 2;");
-    const passed = yield* call(passing.threadId, "t3_review_submit_pass", {
-      summary: "Looks good",
-    });
-    assert.deepInclude(passed, {
-      accepted: true,
-      verdict: "pass",
-      beadId: "bead-review-pass",
-      handoffCommit: repo.head,
-      reviewDepth: "deep",
-    });
-    expectDelivered(passing, "pass");
-    assert.isUndefined(yield* store.getByThread(passing.threadId));
-    assert.deepInclude(
-      yield* call(passing.threadId, "t3_review_submit_pass", { summary: "Again" }),
-      { code: "capability_denied" },
-    );
-    assert.lengthOf(calls, 1);
-
-    const reworking = yield* launch("review-rework");
-    const findings = [
-      {
-        severity: "p1" as const,
-        pathOrInvariant: "src/a.ts",
-        evidence: "a changed to 2",
-        requestedCorrection: "Keep a at 1",
-      },
-    ];
-    const reworked = yield* call(reworking.threadId, "t3_review_submit_rework", {
-      summary: "Needs work",
-      findings,
-    });
-    assert.deepInclude(reworked, { accepted: true, verdict: "rework", findingCount: 1 });
-    expectDelivered(reworking, "rework");
-    assert.isUndefined(yield* store.getByThread(reworking.threadId));
-    assert.deepInclude(
-      yield* call(reworking.threadId, "t3_review_submit_rework", { summary: "Again", findings }),
-      { code: "capability_denied" },
-    );
-    assert.lengthOf(calls, 2);
-  }),
+      const reworking = yield* launch("review-rework");
+      const findings = [
+        {
+          severity: "p1" as const,
+          pathOrInvariant: "src/a.ts",
+          evidence: "a changed to 2",
+          requestedCorrection: "Keep a at 1",
+        },
+      ];
+      const reworked = yield* call(reworking.threadId, "t3_review_submit_rework", {
+        summary: "Needs work",
+        findings,
+      });
+      assert.deepInclude(reworked, { accepted: true, verdict: "rework", findingCount: 1 });
+      expectDelivered(reworking, "rework");
+      assert.isUndefined(yield* store.getByThread(reworking.threadId));
+      assert.deepInclude(
+        yield* call(reworking.threadId, "t3_review_submit_rework", { summary: "Again", findings }),
+        { code: "capability_denied" },
+      );
+      assert.lengthOf(calls, 2);
+    }),
 );

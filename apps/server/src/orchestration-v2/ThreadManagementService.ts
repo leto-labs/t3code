@@ -108,6 +108,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { ReviewVerdictTokenStore } from "../managedLaunch/ReviewVerdictTokenStore.ts";
 import * as ReviewWorktree from "../managedLaunch/ReviewWorktree.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
@@ -808,18 +809,22 @@ const make = Effect.gen(function* () {
     );
   const layerScope = yield* Effect.scope;
   const pendingCloses = yield* FiberMap.make<string>();
+  const pendingReviewReleases = yield* FiberMap.make<ThreadId>();
   const agentScope = yield* AgentScope;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
   const verdictTokens = yield* Effect.serviceOption(ReviewVerdictTokenStore);
+  const terminals = Option.getOrUndefined(
+    yield* Effect.serviceOption(TerminalManager.TerminalManager),
+  );
   // A sealed or deleted review thread must never submit a verdict.
   const revokeVerdictToken = (threadId: ThreadId) =>
     Option.isSome(verdictTokens) ? verdictTokens.value.deleteByThread(threadId) : Effect.void;
   // A detached review checkout has no branch, so nothing else would ever remove it. Only the
   // checkout recorded at launch is the review's own; the thread may have moved elsewhere since.
-  const releaseDeletedReview = Effect.fn("orchestrationV2.threadManagement.releaseDeletedReview")(
+  const releaseReviewThread = Effect.fn("orchestrationV2.threadManagement.releaseReviewThread")(
     function* (thread: OrchestrationV2AppThread) {
       const threadId = thread.id;
       yield* revokeVerdictToken(threadId);
@@ -827,17 +832,51 @@ const make = Effect.gen(function* () {
         thread.managedLaunch?.launchKind === "review" ? thread.managedLaunch.review : undefined;
       const worktreePath = review?.worktreePath;
       if (review === undefined || worktreePath === undefined) return;
-      const sharing = yield* orchestrator.getShellSnapshot({ worktreePath });
-      if ([...sharing.threads, ...sharing.archivedThreads].some(({ id }) => id !== threadId))
-        return;
-      yield* ReviewWorktree.removeDetachedReviewWorktreeByPath(worktreePath, {
-        expectedCommitSha: review.handoffCommit,
+      if (yield* FiberMap.has(pendingReviewReleases, threadId)) return;
+      const retire = Effect.gen(function* () {
+        const sharing = yield* orchestrator.getShellSnapshot({ worktreePath });
+        if ([...sharing.threads, ...sharing.archivedThreads].some(({ id }) => id !== threadId))
+          return;
+        yield* ReviewWorktree.removeDetachedReviewWorktreeByPath(worktreePath, {
+          // A writable review may have moved detached HEAD while running checks.
+          expectedCommitSha:
+            review.executionProfile === "worktree_full_access" ? undefined : review.handoffCommit,
+          cleanupScope: layerScope,
+        });
       });
+      if (terminals !== undefined) {
+        const open = (yield* terminals.listMetadata).filter(
+          (terminal) =>
+            terminal.threadId === threadId &&
+            (terminal.status === "running" || terminal.status === "starting") &&
+            (terminal.worktreePath === worktreePath || terminal.cwd === worktreePath),
+        );
+        if (open.length > 0) {
+          // A setup script can outlive the review turn and take time to stop.
+          yield* Effect.forEach(
+            open,
+            ({ terminalId, pid }) =>
+              terminals.close({
+                threadId,
+                terminalId,
+                ...(pid === null ? {} : { expectedPid: pid }),
+                awaitStop: true,
+              }),
+            { discard: true },
+          ).pipe(
+            Effect.andThen(retire),
+            Effect.ignoreCause({ log: true }),
+            FiberMap.run(pendingReviewReleases, threadId, { onlyIfMissing: true }),
+          );
+          return;
+        }
+      }
+      if (!(yield* FiberMap.has(pendingReviewReleases, threadId))) yield* retire;
     },
     (effect, thread) =>
       effect.pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("Deleted review thread could not be fully released.", {
+          Effect.logWarning("Review thread could not be fully released.", {
             threadId: thread.id,
             cause,
           }),
@@ -1131,7 +1170,7 @@ const make = Effect.gen(function* () {
           ? Effect.forEach(
               storedEvents,
               ({ event }) =>
-                event.type === "thread.deleted" ? releaseDeletedReview(event.payload) : Effect.void,
+                event.type === "thread.deleted" ? releaseReviewThread(event.payload) : Effect.void,
               { discard: true },
             )
           : command.type === "thread.delegation.seal"
@@ -2216,7 +2255,7 @@ const make = Effect.gen(function* () {
         cause: "The delegation seal was not persisted.",
       });
     }
-    yield* revokeVerdictToken(input.threadId);
+    yield* releaseReviewThread(thread);
     return { threadId: input.threadId, sealedAt: DateTime.formatIso(thread.delegationSealedAt) };
   });
 

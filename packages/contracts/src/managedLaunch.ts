@@ -98,7 +98,11 @@ export const ManagedLaunchReviewStartGrantKind = "t3.review_start_grant.v1";
 export const ManagedLaunchReviewVerdictCredentialKind = "t3.review_verdict_credential.v1";
 
 export const ManagedLaunchReviewDepth = Schema.Literals(["light", "deep"]);
-export const ManagedLaunchReviewExecutionProfile = Schema.Literals(["read_only", "read_only_docs"]);
+export const ManagedLaunchReviewExecutionProfile = Schema.Literals([
+  "read_only",
+  "read_only_docs",
+  "worktree_full_access",
+]);
 export type ManagedLaunchReviewExecutionProfile = typeof ManagedLaunchReviewExecutionProfile.Type;
 
 const hasOrderedReviewDeadlines = ({
@@ -489,6 +493,7 @@ export const ManagedLaunchResolveRequest = Schema.Union([
       routePolicy: managedLaunchRoutePolicy,
       storeEpoch: id,
       launchKind: Schema.optional(Schema.Literals(["implement", "review", "background"])),
+      executionProfile: Schema.optional(ManagedLaunchReviewExecutionProfile),
     }),
   ),
 ]);
