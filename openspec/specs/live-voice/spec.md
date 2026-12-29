@@ -543,6 +543,11 @@ but MUST be named, with the same mark, as the one to stay on. A thread MUST be p
 0.7 and a model with 0.55. An answer below 0.25 MUST count as none, so that it costs no agent turn. An agent
 MUST name a thread by its id.
 
+#### Scenario: a settled thread has a similar title
+
+- **WHEN** a settled thread is not the one the call was on before
+- **THEN** it is not offered, so that it leaves no doubt about the open ones, and only an agent can move there
+
 #### Scenario: the user names the project the call is on
 
 - **WHEN** the user says "Move to Markets RS" on a thread of that project

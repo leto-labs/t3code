@@ -1595,6 +1595,11 @@ it.effect("moves to a thread that OpenAI picks, and back, and leaves the rest to
     const markets = yield* addThread("Markets RS", "markets-rs");
     yield* TestClock.adjust("1 second");
     yield* addThread("Fix the fee table", "markets-rs");
+    yield* orchestrator.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("settle-old-markets"),
+      threadId: yield* addThread("Markets RS demo", "markets-rs"),
+    });
     const { events } = yield* collect(service);
     const mixed = "Switch to Markets RS, use Inkling there and check the fees";
     yield* means((said) =>

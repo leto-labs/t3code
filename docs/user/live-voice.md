@@ -36,7 +36,7 @@ Name a thread by its title or its project, which means its most recent thread. S
 
 You can ask for everything at once, such as “Switch to Markets RS, use Opus there and check the fees.” The agent of the thread you switch to does the work.
 
-With **Fast viewport routing** on, the call switches threads and models at once, among your most recent threads. When it's off, or when it's not clear what you mean, the thread’s agent gets your request and can move the call or change the model itself.
+With **Fast viewport routing** on, the call switches threads and models at once, among your most recent threads that aren't settled. When it's off, or when it's not clear what you mean, the thread’s agent gets your request and can move the call or change the model itself.
 
 Each thread keeps its own model and permissions. What you picked for one thread doesn't apply to the next.
 

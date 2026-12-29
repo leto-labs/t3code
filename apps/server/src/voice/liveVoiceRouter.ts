@@ -19,7 +19,10 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
   const decisions = yield* LiveVoiceDecisions.LiveVoiceDecisions;
   const models = yield* makeLiveVoiceModels;
 
-  /** The thread a call is on, and the latest ones that it can move to, in all projects. */
+  /**
+   * The thread a call is on, and the latest ones that it can move to, in all projects. Settled ones
+   * are left out: with their similar titles no thread is a sure answer.
+   */
   const listThreads = Effect.fn("LiveVoiceRouter.listThreads")(
     function* (threadId: ThreadId, previousThreadId: ThreadId | undefined) {
       const [listed, known] = yield* Effect.all([
@@ -28,11 +31,18 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
       ]);
       const titles = new Map(known.map(({ projectId, title }) => [projectId, title]));
       const seen = new Set<ProjectId>();
-      const choices = listed.map(({ id, projectId, title }) => {
+      const choices = listed.flatMap(({ id, projectId, settledOverride, title }) => {
+        const isPrevious = id === previousThreadId;
+        if (settledOverride === "settled" && id !== threadId && !isPrevious) return [];
         const isLatest = !seen.has(projectId);
         seen.add(projectId);
-        const project = titles.get(projectId) ?? null;
-        return { threadId: id, title, project, isLatest, isPrevious: id === previousThreadId };
+        return {
+          threadId: id,
+          title,
+          project: titles.get(projectId) ?? null,
+          isLatest,
+          isPrevious,
+        };
       });
       return {
         current: choices.find((choice) => choice.threadId === threadId),
