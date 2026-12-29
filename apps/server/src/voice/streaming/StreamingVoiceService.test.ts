@@ -1039,15 +1039,6 @@ it.effect("repeats no early change when the final text is another one", () =>
     );
     yield* client.until("audio The diagram is larger.");
     expect((yield* stage.get(threadId)).revision).toBe(zoomed);
-    // Hiding it is no longer offered by then.
-    const hidden = yield* say(
-      "Hide the sidebar",
-      "sidebar_hide",
-      "Hide the sidebar, please.",
-      decisionAnswer("none", false),
-    );
-    yield* client.until("audio The sidebar is hidden.");
-    expect(hidden).toBe(zoomed + 1);
     const mixed = yield* say(
       "Zoom in",
       "stage_scale_up",
@@ -1056,7 +1047,7 @@ it.effect("repeats no early change when the final text is another one", () =>
     );
     expect((yield* Queue.take(turns)).input.message.text).toContain("Zoom in and explain it.");
     expect((yield* stage.get(threadId)).revision).toBe(mixed);
-    expect(mixed).toBe(hidden + 1);
+    expect(mixed).toBe(zoomed + 1);
   }).pipe(Effect.scoped),
 );
 

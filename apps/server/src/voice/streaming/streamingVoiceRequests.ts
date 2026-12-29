@@ -18,7 +18,6 @@ import type * as Scope from "effect/Scope";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import {
-  asksNothing,
   type DecisionResult,
   type LiveVoiceDecision,
   type StageDecision,
@@ -77,14 +76,11 @@ interface ComingRequest {
 /** What is to be done about a request once `applied` is. */
 const decisionAfter = (
   applied: StageDecision | undefined,
-  routed: DecisionResult | undefined,
-): LiveVoiceDecision | null => {
-  const decision = routed?.decision ?? null;
-  if (routed === undefined || applied === undefined) return decision;
-  const isAgain = decision?.kind === "stage" && decision.action === applied.action;
-  if (!isAgain && !asksNothing(routed.details)) return decision;
-  return { ...(isAgain ? decision : applied), apply: Effect.undefined };
-};
+  decision: LiveVoiceDecision | null,
+): LiveVoiceDecision | null =>
+  decision?.kind === "stage" && decision.action === applied?.action
+    ? { ...decision, apply: Effect.undefined }
+    : decision;
 
 const hasWords = (said: string) => /[\p{L}\p{N}]/u.test(said.replace(/\[[^\]]*\]?/gu, ""));
 
@@ -376,7 +372,7 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
           elapsedMs: (yield* Clock.currentTimeMillis) - started,
         });
       });
-      const decision = decisionAfter(early?.applied, routed);
+      const decision = decisionAfter(early?.applied, routed?.decision ?? null);
       // Nothing was asked while Decisions is off.
       if (decision === null && routed?.details.decisionsLatencyMs !== null)
         yield* log("agent_only", routed?.details.decisionsStatus ?? "stopped");

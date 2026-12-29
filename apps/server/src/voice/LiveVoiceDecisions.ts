@@ -592,10 +592,6 @@ const optionChoices = (models: SwitchChoices["models"], kind: "speed" | "effort"
 const NONE = "none";
 const UNCHANGED = "unchanged";
 
-/** Whether a request asks for nothing, which is also what asking for something already so comes to. */
-export const asksNothing = ({ needsAgentProbability, selectedAction }: DecisionDetails): boolean =>
-  selectedAction === NONE && (needsAgentProbability ?? 1) < AGENT_PROBABILITY;
-
 type ChoiceName = "viewport_action" | "thread" | "model" | "speed" | "effort";
 
 const decisionRequest = (
