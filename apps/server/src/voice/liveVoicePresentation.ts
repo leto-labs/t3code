@@ -160,8 +160,13 @@ const playDeck = Effect.fn("liveVoicePresentation.playDeck")(function* (
     };
     const cueId = yield* voice.newCueId;
     deck.current = { cueId, record };
+    let failed = false;
+    const complete = () => {
+      record.outcome = failed ? "stage_failed" : "completed";
+      deck.next += 1;
+      deck.progress = { done: 0 };
+    };
     yield* Effect.gen(function* () {
-      let failed = false;
       if (stage !== undefined) {
         const from = yield* Clock.currentTimeMillis;
         const applied = yield* voice.applyStageStep(stage, deck.progress, cueId);
@@ -181,15 +186,15 @@ const playDeck = Effect.fn("liveVoicePresentation.playDeck")(function* (
         deck.playing = false;
         return;
       }
-      record.outcome = failed ? "stage_failed" : "completed";
-      deck.next += 1;
-      deck.progress = { done: 0 };
+      complete();
     }).pipe(
       Effect.ensuring(
         Effect.suspend(() => {
           if (record.outcome === "interrupted") {
             deck.playing = false;
-            record.waitReason = deck.stoppedBy ?? "call_ended";
+            // What stopped it can come just after its end, and before anyone could go on.
+            if (record.waitReason === "reply_done") complete();
+            else record.waitReason = deck.stoppedBy ?? "call_ended";
           }
           return Effect.andThen(voice.showProgress, voice.log(record));
         }),
@@ -222,9 +227,13 @@ export const playDeckOnStage = Effect.fn("liveVoicePresentation.playDeckOnStage"
         }),
       ),
     );
-  const showProgress = Effect.suspend(() =>
-    deck.playing && deck.next < deck.steps.length ? Effect.void : highlight(false),
-  ).pipe(Effect.andThen(saveSteps(deck, saveRow)));
+  const showProgress = saveSteps(deck, saveRow).pipe(
+    Effect.andThen(
+      Effect.suspend(() =>
+        deck.playing && deck.next < deck.steps.length ? Effect.void : highlight(false),
+      ),
+    ),
+  );
   const play = playDeck(deck, {
     ...voice,
     showProgress,
@@ -386,6 +395,8 @@ const listenFor = (say: string) => {
   };
 };
 
+const lettersOf = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
 /**
  * Keeps what a Codex call says of one step, in the step's own row. The call's transcript has a row
  * for each reply instead, and a step that is said again after an interruption would be there twice.
@@ -394,17 +405,28 @@ export class StepSpeech {
   readonly deck: PresentationDeck;
   readonly row: StepRow;
   private readonly say: string;
-  /** What an earlier try said, until this one has got further. */
-  private readonly before: string;
+  /** What an earlier try said, until this one has got further or to the end. */
+  private before: string;
   private readonly replies = new Map<MessageId, string>();
-  /** The words so far of a reply that goes on. */
+  /** The words so far of a reply that goes on, and whether the row has some of them already. */
   private open = "";
+  private isOpenKept = false;
 
   constructor(deck: PresentationDeck, { row, say }: PresentationStep) {
     this.deck = deck;
     this.row = row;
     this.say = say;
     this.before = row.words;
+  }
+
+  /** Whether nothing has been said of it in this try, so that what the call said is something else. */
+  get isUnsaid(): boolean {
+    return this.replies.size === 0;
+  }
+
+  /** All of the step has been said. */
+  complete(): void {
+    this.before = "";
   }
 
   /** Words of a reply that began while the step was to be said. */
@@ -414,9 +436,11 @@ export class StepSpeech {
 
   /** The end of such a reply, and its row, if it has one. Returns whether that is about the step. */
   finish(reply: { readonly messageId: MessageId; readonly text: string } | null): boolean {
-    this.open = "";
     const isAbout =
-      reply !== null && (this.replies.has(reply.messageId) || this.isAbout(reply.text));
+      reply !== null &&
+      (this.isOpenKept || this.replies.has(reply.messageId) || this.isAbout(reply.text));
+    this.open = "";
+    this.isOpenKept = false;
     if (isAbout) this.replies.set(reply.messageId, reply.text);
     this.keep();
     return isAbout;
@@ -424,7 +448,8 @@ export class StepSpeech {
 
   /** Puts what was said so far in the row. */
   keep(): void {
-    const said = [...this.replies.values(), this.isAbout(this.open) ? this.open : ""]
+    this.isOpenKept ||= this.isAbout(this.open);
+    const said = [...this.replies.values(), this.isOpenKept ? this.open : ""]
       .map((text) => text.trim())
       .filter((text) => text !== "")
       .join(" ");
@@ -432,7 +457,12 @@ export class StepSpeech {
   }
 
   private isAbout(text: string): boolean {
-    return text.trim() !== "" && listenFor(this.say).partOf(text) !== "";
+    const letters = lettersOf(text);
+    // A step that is cut off in its first word has said no word of it yet.
+    return (
+      letters !== "" &&
+      (lettersOf(this.say).startsWith(letters) || listenFor(this.say).partOf(text) !== "")
+    );
   }
 }
 
@@ -537,32 +567,26 @@ export const PRESENTING_NOTE =
 /** Something for an agent to know with a spoken request. */
 export interface PresentationNote {
   readonly text: string;
-  /** Called once a request has taken it to the agent. */
-  readonly onGiven: () => void;
+  /** For a request that does not reach the agent. */
+  readonly giveBack: () => void;
 }
 
 /**
- * Tells an agent which steps it can still have played. Where a presentation stopped is told once: the
- * agent then knows, and repeating it has the agent bring it up in answers to something else.
+ * Tells an agent where its presentation stopped, with one request and no other: the agent then knows,
+ * and repeating it has the agent bring it up in answers to something else.
  */
-export const describeStepsLeft = (
-  deck: PresentationDeck | undefined,
-  waiting: number,
-): PresentationNote | undefined => {
+export const takeStopNote = (deck: PresentationDeck | undefined): PresentationNote | undefined => {
   const stopped = deck && stoppedAt(deck);
-  if (deck !== undefined && stopped !== undefined)
-    return deck.isTold === true
-      ? undefined
-      : {
-          text: `[Your presentation stopped ${stopped.text}, and the user heard nothing after that. Do not bring it up. If they ask to go on, use ${RESUME}.]`,
-          onGiven: () => {
-            deck.isTold = true;
-          },
-        };
-  return waiting === 0
-    ? undefined
-    : {
-        text: `[${waiting} presentation step${waiting === 1 ? "" : "s"} prepared for this thread; play with ${RESUME} once the user wants to hear it.]`,
-        onGiven: () => undefined,
-      };
+  if (deck === undefined || stopped === undefined || deck.isTold === true) return undefined;
+  deck.isTold = true;
+  return {
+    text: `[Your presentation stopped ${stopped.text}, and the user heard nothing after that. Do not bring it up. If they ask to go on, use ${RESUME}.]`,
+    giveBack: () => {
+      deck.isTold = false;
+    },
+  };
 };
+
+/** Tells an agent that it has steps which nobody has asked for yet. */
+export const describeWaiting = (steps: number): string =>
+  `[${steps} presentation step${steps === 1 ? "" : "s"} prepared for this thread; play with ${RESUME} once the user wants to hear it.]`;

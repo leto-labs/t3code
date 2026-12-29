@@ -274,6 +274,49 @@ const StageItemHighlight = Schema.Struct({
 export type StageItemHighlight = typeof StageItemHighlight.Type;
 export const isSameHighlight = Schema.toEquivalence(StageItemHighlight);
 
+/** What a snapshot does not tell of an open item, as revisions of the Stage. */
+export interface StageItemHistory {
+  /** When it was opened, or drawn from another source. */
+  readonly openedAt: number;
+  /** When its highlight was last chosen, also if that was the one it had. */
+  readonly highlightedAt: number;
+}
+
+/** Follows open items through a change. `chosen` is the item whose highlight the change named. */
+export const followItems = (
+  known: ReadonlyMap<string, StageItemHistory>,
+  before: Pick<StageState, "panes">,
+  after: Pick<StageState, "panes">,
+  revision: number,
+  chosen: string | undefined,
+): ReadonlyMap<string, StageItemHistory> => {
+  const earlier = new Map(
+    before.panes.flatMap(({ items }) => items.map((item) => [item.id, item])),
+  );
+  const [was, is] = [highlightsOf(before), highlightsOf(after)];
+  return new Map(
+    after.panes.flatMap(({ items }) =>
+      items.map((item) => {
+        const previous = earlier.get(item.id);
+        const history = known.get(item.id);
+        if (previous === undefined || history === undefined)
+          return [item.id, { openedAt: revision, highlightedAt: revision }] as const;
+        const isRedrawn =
+          item.kind === "diagram" && previous.kind === "diagram" && item.source !== previous.source;
+        const isChosen =
+          item.id === chosen || !isSameHighlight(was.get(item.id)!, is.get(item.id)!);
+        return [
+          item.id,
+          {
+            openedAt: isRedrawn ? revision : history.openedAt,
+            highlightedAt: isChosen ? revision : history.highlightedAt,
+          },
+        ] as const;
+      }),
+    ),
+  );
+};
+
 /** The highlight of each open item, by its id. */
 export const highlightsOf = ({
   panes,

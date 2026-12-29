@@ -1035,6 +1035,39 @@ it.effect("takes back only what a presentation highlighted, and where nobody has
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect.each([
+  ["chooses the same highlight", ["A"]],
+  ["draws it anew", ["B"]],
+  ["closes it and opens another by its name", ["B"]],
+] as const)("leaves a diagram to someone else who %s", ([how, theirs]) =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const own = ThreadId.make("thread-stage-theirs");
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [threadCreatedEvent("stage-theirs", makeThread(own, now, { projectId }))],
+    });
+    const highlights = noHighlights();
+    const flow = { kind: "diagram", title: "Flow" } as const;
+    yield* stage.show(own, { ...flow, source: "graph TD; A-->B", highlightNodes: ["B"] });
+    const show = { ...flow, highlightNodes: ["A"] };
+    yield* applyStageStep(stage, own, { show }, { done: 0 }, highlights, 0);
+    if (how !== "chooses the same highlight")
+      yield* showCueHighlights(stage, own, highlights, false);
+    if (how.startsWith("closes")) yield* stage.close(own, { all: true });
+    yield* stage.show(own, {
+      ...flow,
+      ...(how === "chooses the same highlight" ? {} : { source: "graph TD; A[Database]-->B" }),
+      highlightNodes: theirs,
+    });
+    for (const isShown of [false, true, false]) {
+      yield* showCueHighlights(stage, own, highlights, isShown);
+      expect(highlightsOf(yield* stage.get(own)).get("diagram:Flow")).toEqual({
+        highlightNodes: theirs,
+      });
+    }
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("folds only distant gaps and keeps the marks through a scroll or expansion", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;

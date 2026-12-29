@@ -1233,8 +1233,8 @@ interruption they are sure of and, on Codex Live, of a hold and its end.
 
 On both engines, each step that the user has begun to hear MUST have one row with its words in the thread the
 presentation is about, in the order heard. It MUST stay after an interruption, a reload and a move of the
-call. A step that is said again MUST keep its row. On Codex Live, the row MUST hold what the call really said.
-A step that nobody heard MUST NOT get a row.
+call. A step that is said again MUST keep its row. On Codex Live, the row MUST hold what the call really said,
+however little, and nothing of another step. A step that nobody heard MUST NOT get a row.
 
 #### Scenario: the user interrupts the first step and goes on later
 
@@ -1266,20 +1266,36 @@ say so anymore once the presentation goes on.
 ### Requirement: whether a Streaming step was heard
 
 The client's report of what it played MUST decide whether a step was heard. Without one, as after a hang-up,
-a step MUST count as heard once the client has had it for half a second with nothing to play before it. A
-request said over a presentation MUST wait for that report before it goes to the thread, at most two seconds.
+a step MUST count as heard once the client has had it for half a second with nothing to play before it. A step
+whose end is reported MUST NOT be said again, also when the user already talks by then. The final reply MUST
+follow the same decision.
 
 #### Scenario: the user already talks when a step begins
 
 - **WHEN** a step reaches the client while the user talks, and the client reports that none of it was played
 - **THEN** the thread has no row of it, and the presentation stopped after the step before
 
+### Requirement: a request said over a Streaming presentation
+
+It MUST wait for the client's report before it goes to the thread, at most two seconds. Without a report by
+then, the presentation MUST stop, and the request MUST tell the agent where.
+
+#### Scenario: the report does not come
+
+- **WHEN** the user asks something during the first of two steps, and the client reports nothing
+- **THEN** two seconds later the call falls silent, and the request goes out and names that step
+
+#### Scenario: a step ends as the user begins to talk
+
+- **WHEN** the client reports the end of the first step just after the server has the user's question
+- **THEN** the presentation stopped after that step, and "Keep going" begins with the second one
+
 ### Requirement: a highlight belongs to its presentation
 
 When a presentation ends or stops, what it has highlighted on the Stage MUST go, and what was highlighted
 there before MUST be back. Nothing else on the Stage MUST change with it. A highlight that someone else has
-set since then MUST stay. When the presentation goes on, its highlights MUST be back first, and what they
-take the place of MUST be back once it is over.
+set since then MUST stay, also the same one. When the presentation goes on, its highlights MUST be back first,
+but not on what was opened or drawn anew since. What they take the place of MUST be back once it is over.
 
 #### Scenario: the user interrupts a step with a highlight
 
@@ -1329,7 +1345,8 @@ be repeated, not even to bring back what it showed, apart from its highlights.
 ### Requirement: telling the agent of a stopped presentation
 
 The next spoken request after a presentation stopped MUST tell the agent where that was, and that it is not to
-be brought up. Later requests MUST NOT repeat it unless the presentation goes on and stops again.
+be brought up. Other requests MUST NOT tell it, also not one that is sent first or is for another thread, unless
+the first does not reach the agent, or the presentation goes on and stops again.
 
 #### Scenario: the user asks for something else first
 

@@ -5176,6 +5176,115 @@ it.effect("keeps a step that was cut off in one row, also when it is said again"
   }).pipe(Effect.scoped),
 );
 
+it.effect("keeps each step in a row of its own, however the words of the call go on", () =>
+  Effect.gen(function* () {
+    const { begins, chat, emit, events, present, service, speak, steps, told } =
+      yield* makePresentation();
+    const first = "Requests enter the gateway.";
+    const second = "and then the worker checks the token.";
+    const third = "Its answer goes to three databases.";
+    yield* present({ steps: [first, second, third].map((say) => ({ say })) });
+    yield* told;
+    yield* speak("assistant", first);
+    yield* told;
+    const filler = "One moment, please.";
+    yield* speak("assistant", filler);
+    yield* speak("assistant", second);
+    yield* told;
+    // Not even its first word is whole.
+    yield* begins("It");
+    yield* service.reportTiming({ attemptId, listening: "interrupted" });
+    const cut = "It\n\n*Stopped during step 3 of 3.*";
+    const before = [first, filler, second];
+    assert.deepEqual(yield* chat, [...before, cut]);
+    yield* Queue.clear(steps);
+    // The reply ends only then, and with little that is about the step.
+    const said = "It, well, let me say this first, is one of the things that";
+    const spoken = { type: "transcript", threadId: nativeThreadId, role: "assistant" } as const;
+    yield* emit({ ...spoken, text: said, done: true });
+    yield* takeUntil(events, (event) => event.type === "transcript" && event.text === said);
+    assert.deepEqual(yield* chat, [...before, cut.replace("It", said)]);
+    yield* present({ resume: true });
+    yield* told;
+    yield* speak("assistant", third);
+    yield* Queue.take(steps);
+    // The whole step counts, also when the cut one had more words.
+    assert.deepEqual(yield* chat, [...before, third]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["the Stage", "Codex"] as const)(
+  "puts a step above the question that stopped it, however slowly %s lets go",
+  (what) =>
+    Effect.gen(function* () {
+      const harness = yield* makePresentation();
+      const { askAgent, begins, chat, present, service, stage, thread, told } = harness;
+      const releaseTurn = yield* harness.holdTurns;
+      yield* stage.show(thread, { kind: "diagram", title: "Flow", source: "graph TD; A-->B" });
+      const speech = what === "Codex" ? yield* harness.holdSpeechStop : undefined;
+      yield* present({ steps: walkthrough.slice(1) });
+      yield* told;
+      yield* begins("The workers are where");
+      const clearing = what === "Codex" ? undefined : yield* harness.holdStage;
+      yield* Effect.addFinalizer(() => (speech ?? clearing!).release);
+      const stopping = yield* service
+        .reportTiming({ attemptId, listening: "interrupted" })
+        .pipe(Effect.forkScoped);
+      yield* speech?.stopping ?? clearing!.reached;
+      yield* askAgent("where", "Where exactly?");
+      const rows = ["The workers are where\n\n*Stopped during step 1 of 2.*", "Where exactly?"];
+      assert.deepEqual(yield* chat, rows);
+      yield* (speech ?? clearing!).release;
+      yield* Fiber.join(stopping);
+      assert.deepEqual(yield* chat, rows);
+      yield* releaseTurn;
+    }).pipe(Effect.scoped),
+);
+
+it.effect("tells one request where the presentation stopped, or the next if that fails", () =>
+  Effect.gen(function* () {
+    const { ask, askAgent, begins, events, present, script, sent, told } =
+      yield* makePresentation();
+    const notes = () =>
+      sent
+        .filter(({ message }) => message.text.includes("Your presentation stopped"))
+        .map(({ message }) => message.text.replace(VOICE_HANDOFF_CONTEXT, "").split("\n").at(-1));
+    const sending = yield* Deferred.make<void>();
+    const send = yield* Deferred.make<void>();
+    const isDone = (handoffId: string) =>
+      takeUntil(
+        events,
+        (event) => event.type === "handoff" && event.handoffId === handoffId && event.done,
+      );
+    yield* present({ steps: walkthrough });
+    yield* told;
+    yield* begins("Requests enter the gateway");
+    script.beforeDispatch = Deferred.succeed(sending, undefined).pipe(
+      Effect.andThen(Deferred.await(send)),
+    );
+    yield* ask("first", "Why three workers?", nativeThreadId, true);
+    yield* Deferred.await(sending);
+    script.beforeDispatch = Effect.void;
+    yield* askAgent("second", "What did the tests show?");
+    yield* isDone("second");
+    assert.deepEqual(notes(), []);
+    yield* Deferred.succeed(send, undefined);
+    yield* isDone("first");
+    assert.deepEqual(notes(), ["Why three workers?"]);
+
+    // One that never reaches the agent leaves it to the next.
+    yield* present({ resume: true });
+    yield* begins("Requests enter the gateway");
+    script.beforeDispatch = Effect.die("lost");
+    yield* ask("lost", "Who runs them?", nativeThreadId, true);
+    yield* isDone("lost");
+    script.beforeDispatch = Effect.void;
+    yield* askAgent("again", "Who runs them, again?");
+    yield* isDone("again");
+    assert.deepEqual(notes(), ["Why three workers?", "Who runs them, again?"]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("leaves a step on its thread when the call moves in the middle of it", () =>
   Effect.gen(function* () {
     const { begins, callId, chat, conversation, emit, events, present, service, thread, told } =

@@ -4242,28 +4242,16 @@ it.effect.each(["with a summary", "without a summary", "with appended cues"] as 
 
       const first = yield* client.until("reply-audio-finished 1");
       expect(first).toContain("audio First step.");
+      const steps = ending === "with appended cues" ? [...cueWords, "Appended step."] : cueWords;
+      if (ending === "with appended cues") {
+        const appended = yield* presentViaTool({ mode: "append", steps: [{ say: steps[3] }] });
+        expect(appended.structuredContent).toMatchObject({ status: "presenting", totalSteps: 4 });
+      }
       if (ending !== "without a summary")
         yield* turn.write("summary", "That was the short tour.", { done: true });
       yield* turn.end("completed");
       yield* awaitRunEnd(turn);
 
-      // A new spoken request can be dispatched before the deck ends. Its reply waits for it.
-      yield* hears(ear, "What should I check next?");
-      // It goes out once the client has had the time to interrupt.
-      yield* client.until("transcript-final What should I check next?");
-      yield* TestClock.adjust("2 seconds");
-      const question = yield* Queue.take(turns);
-      if (ending === "with appended cues") {
-        const appended = yield* presentViaTool({
-          mode: "append",
-          steps: [{ say: "Appended step." }],
-        });
-        expect(appended.structuredContent).toMatchObject({ status: "presenting", totalSteps: 4 });
-      }
-      yield* question.write("next", "Check the logs.", { done: true });
-      yield* question.end("completed");
-      yield* awaitRunEnd(question);
-      yield* TestClock.adjust("3 seconds");
       const during = Effect.fnUntraced(function* (from: number, words: string) {
         yield* client.played(from);
         const frames = yield* client.until(`audio ${words}`);
@@ -4275,26 +4263,103 @@ it.effect.each(["with a summary", "without a summary", "with appended cues"] as 
         yield* client.until(`reply-audio-finished ${reply}`);
         return reply;
       });
-      const second = yield* during(1, cueWords[1]!);
-      const third = yield* during(second, cueWords[2]!);
-      if (ending === "with appended cues") {
-        const last = yield* during(third, "Appended step.");
-        yield* hears(ear, "What should I run?");
-        yield* client.until("transcript-final What should I run?");
-        yield* TestClock.adjust("2 seconds");
-        const followup = yield* Queue.take(turns);
-        yield* followup.write("run", "Run the checks.", { done: true });
-        yield* followup.end("completed");
-        yield* awaitRunEnd(followup);
-        yield* TestClock.adjust("3 seconds");
-        yield* during(last, "Run the checks.");
-      } else {
-        yield* during(third, "Check the logs.");
-      }
-      const steps = ending === "with appended cues" ? [...cueWords, "Appended step."] : cueWords;
+      let last = 1;
+      for (const words of steps.slice(1)) last = yield* during(last, words);
+      yield* client.played(last);
+      yield* awaitRow(orchestrator, threadId, steps.at(-1)!);
+      yield* hears(ear, "What should I check next?");
+      const question = yield* Queue.take(turns);
+      yield* question.write("next", "Check the logs.", { done: true });
+      const answer = yield* client.until("audio Check the logs.");
+      expect(answer.filter((event) => event.startsWith("audio "))).toHaveLength(1);
       const isOfStep = (text: string) => /step|Stopped/.test(text);
       expect((yield* chatOn(orchestrator, threadId)).filter(isOfStep)).toEqual(steps);
     }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  ["it was played to its end", "after step 1 of 2", 1],
+  ["it was the last one, and played", undefined, 0],
+  ["the client says nothing", "during step 1 of 2", 2],
+] as const)("settles a step that the next request comes over when %s", ([how, stopped, left]) =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, orchestrator, turns, voice } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Walk me through it.");
+    const walk = yield* Queue.take(turns);
+    const caller = { threadId, runId: walk.input.runId };
+    const steps = [{ say: "Step one." }, { say: "Step two." }];
+    yield* voice.present({ ...caller, steps: how.includes("last") ? steps.slice(0, 1) : steps });
+    yield* client.until("reply-audio-finished 1");
+    yield* walk.write("final", "It is on the call.", { done: true });
+    yield* walk.end("completed");
+    yield* awaitRunEnd(walk);
+    yield* TestClock.adjust("3 seconds");
+
+    // The end of the step is on its way, and too late for the client to interrupt it.
+    yield* hears(ear, "What should I run?");
+    yield* client.until("transcript-final What should I run?");
+    if (how === "the client says nothing") {
+      yield* TestClock.adjust(1_999);
+      expect(yield* Queue.size(turns)).toBe(0);
+      yield* TestClock.adjust(1);
+      yield* client.until("reply-interrupted 1");
+    } else yield* client.played(1);
+    const next = yield* Queue.take(turns);
+    const note = "Your presentation stopped";
+    if (stopped === undefined) expect(next.input.message.text).not.toContain(note);
+    else expect(next.input.message.text).toContain(`${note} ${stopped},`);
+    expect(yield* chatOn(orchestrator, threadId)).toEqual([
+      "Walk me through it.",
+      "It is on the call.",
+      stopped === undefined ? "Step one." : `Step one.\n\n*Stopped ${stopped}.*`,
+      "What should I run?",
+    ]);
+    yield* next.write("answer", "Run the checks.", { done: true });
+    yield* next.end("completed");
+    yield* awaitRunEnd(next);
+    // The first request has had its answer.
+    const spoken = yield* client.until("audio Run the checks.");
+    expect(spoken.filter((line) => line.startsWith("audio "))).toEqual(["audio Run the checks."]);
+
+    yield* hears(ear, "Keep going.");
+    const goOn = yield* Queue.take(turns);
+    const resumed = voice.present({ threadId, runId: goOn.input.runId, resume: true });
+    if (left === 0) yield* Effect.flip(resumed);
+    else expect(yield* resumed).toMatchObject({ status: "presenting", totalSteps: left });
+  }).pipe(Effect.scoped),
+);
+
+it.effect("tells a thread nothing of a presentation that the call has just left behind", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, service, turns, voice } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Walk me through it.");
+    const { input } = yield* Queue.take(turns);
+    yield* voice.present({ threadId, runId: input.runId, steps: [{ say: "Step one." }] });
+    yield* client.until("reply-audio-finished 1");
+    yield* client.interrupt(1);
+    yield* client.until("reply-interrupted 1");
+    // The call is there, and whoever moved it has not finished yet.
+    const call = Option.getOrThrow(yield* service.find(threadId));
+    const { move } = call;
+    const finish = yield* Deferred.make<void>();
+    Object.assign(call, {
+      move: (...to: Parameters<typeof move>) => Effect.tap(move(...to), Deferred.await(finish)),
+    });
+    const moving = yield* voice
+      .switchThread({ threadId, callId: call.callId, toThreadId: otherThreadId })
+      .pipe(Effect.forkScoped);
+    yield* client.until(`switched ${otherThreadId}`);
+    yield* hears(ear, "Any new results?");
+    const next = yield* Queue.take(turns);
+    expect(next.input.threadId).toBe(otherThreadId);
+    expect(next.input.message.text).not.toContain("Your presentation");
+    yield* Deferred.succeed(finish, undefined);
+    yield* Fiber.join(moving);
+  }).pipe(Effect.scoped),
 );
 
 it.effect("keeps a presentation that is interrupted and goes on, and its highlights, right", () =>

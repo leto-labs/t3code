@@ -794,25 +794,24 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   const send = Effect.fn("StreamingVoice.send")(function* (turn: StreamingVoiceTurn) {
     const { messageId, text } = turn;
     const callNote = yield* input.callNote;
-    yield* handoffContext.set(
-      messageId,
-      callNote === undefined ? SPOKEN_NOTE : `${SPOKEN_NOTE}\n\n${callNote.text}`,
-    );
+    const notes = [SPOKEN_NOTE, callNote?.text].filter((note) => note);
+    yield* handoffContext.set(messageId, notes.join("\n\n"));
     const commandId = CommandId.make(messageId);
-    const { delivery } = yield* settings.sendWith((options) =>
-      threads.sendToThread({
-        ...options,
-        projectId,
-        commandId,
-        threadId,
-        messageId,
-        text,
-        attachments: [],
-        createdBy: "user",
-        creationSource: "web",
-      }),
-    );
-    callNote?.onGiven();
+    const { delivery } = yield* settings
+      .sendWith((options) =>
+        threads.sendToThread({
+          ...options,
+          projectId,
+          commandId,
+          threadId,
+          messageId,
+          text,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        }),
+      )
+      .pipe(Effect.onError(() => Effect.sync(() => callNote?.giveBack())));
     turn.sentAt = yield* Clock.currentTimeMillis;
     turn.delivery = delivery;
   });

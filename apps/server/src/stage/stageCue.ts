@@ -4,7 +4,12 @@ import type { StageSnapshot } from "@t3tools/contracts/stage";
 import * as Effect from "effect/Effect";
 
 import type * as StageService from "./StageService.ts";
-import { highlightsOf, isSameHighlight, type StageItemHighlight } from "./stageState.ts";
+import {
+  highlightsOf,
+  isSameHighlight,
+  type StageItemHighlight,
+  type StageItemHistory,
+} from "./stageState.ts";
 
 /** What an agent asked to show, or what its request lacks. */
 export function stageShowInput({
@@ -49,7 +54,7 @@ export interface StageCueHighlights {
   isShown: boolean;
   readonly items: Map<
     string,
-    { readonly own: StageItemHighlight; readonly before: StageItemHighlight }
+    StageItemHistory & { readonly own: StageItemHighlight; readonly before: StageItemHighlight }
   >;
 }
 
@@ -59,21 +64,25 @@ export const noHighlights = (): StageCueHighlights => ({ isShown: true, items: n
 const noteHighlights = (
   { items }: StageCueHighlights,
   before: StageSnapshot,
+  historyBefore: ReadonlyMap<string, StageItemHistory>,
   after: StageSnapshot,
+  history: ReadonlyMap<string, StageItemHistory>,
 ) => {
   const earlier = highlightsOf(before);
   for (const [id, own] of highlightsOf(after)) {
     const previous = earlier.get(id) ?? {};
     if (isSameHighlight(previous, own)) continue;
     const known = items.get(id);
-    const isOwn = known !== undefined && isSameHighlight(known.own, previous);
-    items.set(id, { own, before: isOwn ? known.before : previous });
+    const isOwn =
+      known !== undefined && known.highlightedAt === historyBefore.get(id)?.highlightedAt;
+    items.set(id, { own, before: isOwn ? known.before : previous, ...history.get(id)! });
   }
 };
 
 /**
- * Takes back what a presentation has highlighted, but not what someone else has highlighted since. Or
- * shows it again, for as long as the presentation goes on, in place of what is highlighted by then.
+ * Takes back what a presentation has highlighted, or shows it again for as long as the presentation
+ * goes on, in place of what is highlighted by then. What someone else has highlighted, opened or drawn
+ * anew since is theirs, also if it looks the same.
  */
 export const showCueHighlights = Effect.fn("stageCue.showCueHighlights")(function* (
   stage: StageService.StageService["Service"],
@@ -84,11 +93,15 @@ export const showCueHighlights = Effect.fn("stageCue.showCueHighlights")(functio
   const { items } = highlights;
   while (highlights.isShown !== isShown) {
     const snapshot = yield* stage.get(threadId);
+    const history = yield* stage.history(threadId);
     const open = highlightsOf(snapshot);
-    for (const [id, { own }] of items) {
-      const now = open.get(id);
-      if (now === undefined || !(isShown || isSameHighlight(now, own))) items.delete(id);
-      else if (isShown) items.set(id, { own, before: now });
+    for (const [id, item] of items) {
+      const now = history.get(id);
+      const isTheirs = isShown
+        ? now?.openedAt !== item.openedAt
+        : now?.highlightedAt !== item.highlightedAt;
+      if (isTheirs) items.delete(id);
+      else if (isShown) items.set(id, { ...item, before: open.get(id) ?? {} });
     }
     yield* stage
       .highlight(
@@ -96,8 +109,9 @@ export const showCueHighlights = Effect.fn("stageCue.showCueHighlights")(functio
         new Map(Array.from(items, ([id, { before, own }]) => [id, isShown ? own : before])),
         {
           expectedRevision: snapshot.revision,
-          onCommit: () => {
+          onCommit: (_stage, history) => {
             highlights.isShown = isShown;
+            for (const [id, item] of items) items.set(id, { ...item, ...history.get(id) });
           },
         },
       )
@@ -141,12 +155,13 @@ export const applyStageStep = Effect.fn("stageCue.applyStageStep")(function* (
   while (progress.done < changes.length) {
     // Read before the user's last change, so one made in between shows up in either.
     const before = yield* stage.get(threadId);
+    const historyBefore = yield* stage.history(threadId);
     if ((yield* stage.userRevision(threadId)) > since) return "taken";
     yield* changes[progress.done]!({
       expectedRevision: before.revision,
-      onCommit: (after) => {
+      onCommit: (after, history) => {
         progress.done += 1;
-        noteHighlights(highlights, before, after);
+        noteHighlights(highlights, before, historyBefore, after, history);
       },
     }).pipe(Effect.catchTags({ StageChangedError: () => Effect.void }));
   }

@@ -49,6 +49,7 @@ import {
   describeStage,
   EMPTY_STAGE,
   findItem,
+  followItems,
   highlightItems,
   mergeMarks,
   mergeRanges,
@@ -56,6 +57,7 @@ import {
   syncState,
   type StageArrangement,
   type StageItemHighlight,
+  type StageItemHistory,
   type StagePaneTarget,
   type StageState,
 } from "./stageState.ts";
@@ -234,7 +236,9 @@ interface ChangeOptions {
   /** Refuses the change unless this is still the revision, for one decided on what it showed. */
   readonly expectedRevision?: number | undefined;
   /** Runs in the same step as the change, so an interruption cannot separate the two. */
-  readonly onCommit?: ((stage: StageSnapshot) => void) | undefined;
+  readonly onCommit?:
+    | ((stage: StageSnapshot, history: ReadonlyMap<string, StageItemHistory>) => void)
+    | undefined;
 }
 
 interface ShowOptions extends ChangeOptions {
@@ -315,6 +319,8 @@ export class StageService extends Context.Service<
   {
     readonly actions: Effect.Success<typeof StageActions.make>;
     readonly get: (threadId: ThreadId) => Effect.Effect<StageSnapshot>;
+    /** Of each open item, by its id. */
+    readonly history: (threadId: ThreadId) => Effect.Effect<ReadonlyMap<string, StageItemHistory>>;
     /** The current snapshot, then every change. What `client` reports from a call ends with it. */
     readonly subscribe: (threadId: ThreadId, client?: StageClient) => Stream.Stream<StageSnapshot>;
     readonly show: (threadId: ThreadId, input: StageShowInput) => Mutation;
@@ -416,6 +422,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const htmlRenders = yield* HtmlRenderOwners.HtmlRenderOwners;
   const stages = new Map<ThreadId, StageSnapshot>();
+  const histories = new Map<ThreadId, ReadonlyMap<string, StageItemHistory>>();
   const actions = yield* StageActions.make;
   // Selection-only revisions keep the same geometry and share the same wait.
   const measurements = new Map<
@@ -437,6 +444,8 @@ const make = Effect.gen(function* () {
 
   const current = (threadId: ThreadId): StageSnapshot =>
     stages.get(threadId) ?? { threadId, revision: 0, updatedAt: NEVER, ...EMPTY_STAGE };
+  const historyOf = (threadId: ThreadId): ReadonlyMap<string, StageItemHistory> =>
+    histories.get(threadId) ?? new Map();
 
   /**
    * Checks, changes and publishes in one step. Nothing can change the Stage between a check and
@@ -448,9 +457,15 @@ const make = Effect.gen(function* () {
     {
       byHand = false,
       expectedRevision,
+      highlights = false,
       onCommit,
       skipUnchanged = false,
-    }: ChangeOptions & { readonly byHand?: boolean; readonly skipUnchanged?: boolean } = {},
+    }: ChangeOptions & {
+      readonly byHand?: boolean;
+      /** Whether the change names the highlight of what it shows. */
+      readonly highlights?: boolean;
+      readonly skipUnchanged?: boolean;
+    } = {},
   ) {
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     return yield* Effect.suspend((): Effect.Effect<StageSnapshot, E | StageChangedError> => {
@@ -462,7 +477,7 @@ const make = Effect.gen(function* () {
       if (Result.isFailure(changed)) return Effect.fail(changed.failure);
       const next = { ...before, ...changed.success };
       if (skipUnchanged && isSameStage(before, next)) {
-        onCommit?.(before);
+        onCommit?.(before, historyOf(threadId));
         return Effect.succeed(before);
       }
       // Only a selection moves nothing on screen. After anything else, clients measure again.
@@ -480,12 +495,21 @@ const make = Effect.gen(function* () {
       }
       const committed = { ...next, revision: revision + 1, updatedAt };
       stages.set(threadId, committed);
+      const shown = committed.panes[committed.activePane - 1]?.activeItemId ?? undefined;
+      const history = followItems(
+        historyOf(threadId),
+        before,
+        committed,
+        committed.revision,
+        highlights ? shown : undefined,
+      );
+      histories.set(threadId, history);
       PubSub.publishUnsafe(changes, committed);
       if (byHand && moves) {
         userRevisions.set(threadId, committed.revision);
         PubSub.publishUnsafe(changesByHand, committed);
       }
-      onCommit?.(committed);
+      onCommit?.(committed, history);
       return Effect.succeed(committed);
     });
   });
@@ -625,6 +649,10 @@ const make = Effect.gen(function* () {
   const get: StageService["Service"]["get"] = Effect.fn("StageService.get")(function* (threadId) {
     return yield* Effect.sync(() => current(threadId));
   });
+
+  const history: StageService["Service"]["history"] = Effect.fn("StageService.history")(
+    (threadId) => Effect.sync(() => historyOf(threadId)),
+  );
 
   const subscribe: StageService["Service"]["subscribe"] = (threadId, client) =>
     Stream.unwrap(
@@ -805,7 +833,13 @@ const make = Effect.gen(function* () {
           Result.map(describedItem(stage, input, filePath, quotes), (item) =>
             showItem(stage, item, input),
           ),
-        input,
+        {
+          ...input,
+          highlights:
+            input.kind === "diagram"
+              ? input.highlightNodes !== undefined
+              : input.kind === "file" && requestedMarks(input).length > 0,
+        },
       );
     },
   );
@@ -1111,6 +1145,7 @@ const make = Effect.gen(function* () {
   return StageService.of({
     actions,
     get,
+    history,
     subscribe,
     show,
     setLayout,

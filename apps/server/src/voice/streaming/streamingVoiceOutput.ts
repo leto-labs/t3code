@@ -76,8 +76,11 @@ interface Reply {
 interface SpokenStep {
   /** The request that it answers. */
   readonly answer?: ReplyOwner | undefined;
-  /** Called once it is over, before anything else hears of that, if the user heard any of it. */
-  readonly onHeard?: (() => void) | undefined;
+  /**
+   * Called once it is over, before anything else hears of that, if the user heard any of it. With
+   * whether they heard it to its end.
+   */
+  readonly onHeard?: ((isWhole: boolean) => void) | undefined;
 }
 
 export interface ReplyWriter {
@@ -145,16 +148,15 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
   let isReady = false;
   let ended = false;
   let presentation: ReplyOwner | undefined;
-  /** Done once the last presentation is over, with all that it does then. */
-  let presented = Deferred.makeUnsafe<void>();
-  Deferred.doneUnsafe(presented, Effect.void);
+  /** Done once the presentation is over, with all that it does then. */
+  let presented: Deferred.Deferred<void> | undefined;
+  /** The same of the presentation that the user last said something over. */
+  let talkedOver: Deferred.Deferred<void> | undefined;
   /**
    * Set while the client may interrupt on words it was just sent. It cancels every reply it knows
    * of by then, so the answer to those words must not start before.
    */
   let interruptExpected: symbol | undefined;
-  /** When the user last said more than an "okay". */
-  let talkedAt = Number.NEGATIVE_INFINITY;
   let speech: Speech | undefined;
   let speaking:
     | {
@@ -198,7 +200,11 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
 
   /** This and the next three are steps of a change. */
   const settle = (reply: Reply, outcome: ReplyOutcome, isHeard = isBeingHeard(reply)) => {
-    if (isHeard) reply.step.onHeard?.();
+    if (isHeard) {
+      const { answer, onHeard } = reply.step;
+      onHeard?.(outcome === "played");
+      if (answer !== undefined) answer.presented = true;
+    }
     for (const item of reply.items)
       if (typeof item === "string") waitingTexts -= 1;
       else waitingBytes -= item.byteLength;
@@ -226,6 +232,12 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       send({ type: "reply-interrupted", replyId: reply.id });
     }
     settle(reply, "interrupted");
+  };
+
+  /** Stops it without a word from the client. This is a step of a change too. */
+  const stopPresentation = (reason: PresentationStop) => {
+    for (const reply of playing.values()) if (reply.owner === presentation) cancel(reply);
+    silence(presentation, reason);
   };
 
   const next = (now: number): StreamingVoiceFrame | undefined => {
@@ -481,7 +493,8 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
           final ? { type: "transcript-final", text, ...row } : { type: "transcript-partial", text },
         );
         if (isBackchannel) return Effect.void;
-        talkedAt = clock.currentTimeMillisUnsafe();
+        const asked = final ? presentation : undefined;
+        if (asked !== undefined) talkedOver = presented;
         onInterruption();
         if (playing.size === 0) {
           // Between two segments the client has no reply to interrupt.
@@ -494,6 +507,8 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
             Effect.sync(() => {
               change(() => {
                 if (interruptExpected === expected) interruptExpected = undefined;
+                // The request goes out now, and its agent has to know where the presentation stopped.
+                if (asked !== undefined && asked === presentation) stopPresentation("barge_in");
               });
             }),
           ),
@@ -516,8 +531,6 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     interrupt: (replyId: string, playedMs: number) =>
       change(() => {
         onInterruption();
-        const answer = playing.get(replyId)?.step.answer;
-        if (playedMs > 0 && answer !== undefined) answer.presented = true;
         const from = playing.get(replyId)?.order ?? 0;
         const known = withdrawn.get(replyId) ?? started;
         const cancelled = Array.from(playing.values()).filter(
@@ -536,7 +549,6 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       change(() => {
         const reply = playing.get(replyId);
         if (reply === undefined || replies.includes(reply)) return;
-        if (reply.step.answer !== undefined) reply.step.answer.presented = true;
         if (reply.messageId !== undefined) reply.owner.onPlayed?.(reply.messageId);
         // The user's words came as it ended, too late for the client to interrupt it.
         if (interruptExpected !== undefined && playing.size === 1)
@@ -597,20 +609,18 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       }),
     /**
      * Waits for the end of a presentation that the user has said something over, so that the thread
-     * has what they heard of it first. Not for long: a client can take it for no interruption.
+     * has what they heard of it first. No request waits forever for what is slow to be saved.
      */
-    awaitPresentation: Effect.suspend(() => {
-      const graceMs = talkedAt + INTERRUPT_GRACE_MS - clock.currentTimeMillisUnsafe();
-      return graceMs <= 0
+    awaitPresentation: Effect.suspend(() =>
+      talkedOver === undefined
         ? Effect.void
-        : Deferred.await(presented).pipe(Effect.timeoutOption(graceMs), Effect.asVoid);
-    }),
+        : Deferred.await(talkedOver).pipe(
+            Effect.timeoutOption(2 * INTERRUPT_GRACE_MS),
+            Effect.asVoid,
+          ),
+    ),
     /** The call moves on, and a presentation is about the thread it leaves. */
-    stopPresenting: () =>
-      change(() => {
-        for (const reply of playing.values()) if (reply.owner === presentation) cancel(reply);
-        silence(presentation, "thread_switched");
-      }),
+    stopPresenting: () => change(() => stopPresentation("thread_switched")),
     /** Drops what is left to say. Nothing is sent after `closed`. */
     end: (error?: string) =>
       change(() => {

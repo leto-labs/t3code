@@ -35,8 +35,8 @@ interface Utterance {
   settled: boolean;
   /** A run has it as its prompt, so no row may repeat or extend it. */
   handedOff: boolean;
-  /** Typed messages and earlier calls' speech are never continued. */
-  readonly closed: boolean;
+  /** Never continued: typed messages, earlier calls' speech, and what `beginAnew` ended. */
+  closed: boolean;
 }
 
 /** One Codex transcript turn that has not finished. */
@@ -362,6 +362,12 @@ export class LiveVoiceTranscript {
     next.lastRequest = this.lastRequest && { ...this.lastRequest, elsewhere: true };
     next.untranscribed = this.untranscribed;
     return { rows, next };
+  }
+
+  /** The next reply of the call is about something else, however its words go on from the last one. */
+  beginAnew(): void {
+    const last = this.utterances.findLast(({ role }) => role === "assistant");
+    if (last !== undefined) last.closed = true;
   }
 
   /** Speech or typing with a row of its own that a request may turn out to be about. */
