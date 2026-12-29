@@ -21,7 +21,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentConnection } from "../../state/presentation";
 import { lastReviewGitSectionsAtom, reviewEnvironment } from "../../state/review";
-import { reviewTurnDiffText } from "@t3tools/client-runtime/state/thread-repositories";
+import {
+  reviewTurnDiffText,
+  turnMayHaveChanged,
+} from "@t3tools/client-runtime/state/thread-repositories";
 import { lastReviewTurnDiffsAtom } from "../../state/reviewTurnDiffs";
 import { environmentSession } from "../../state/session";
 import { useSelectedThreadProjection } from "../../state/use-thread-detail";
@@ -147,10 +150,13 @@ export function useReviewSections(input: {
     ...(selectedThreadProject ? { rootName: selectedThreadProject.title } : {}),
     resolve: messages,
   });
-  const stageFileDiff = input.stage?.path !== undefined && input.stage.turnId === undefined;
+  const stageFilePath = input.stage?.turnId === undefined ? input.stage?.path : undefined;
+  const stageFileDiff = stageFilePath !== undefined;
   const stageCheckpoint =
     input.stage?.turnId === undefined
-      ? readyCheckpoints[0]
+      ? stageFileDiff
+        ? readyCheckpoints.find((checkpoint) => turnMayHaveChanged(checkpoint, stageFilePath))
+        : readyCheckpoints[0]
       : readyCheckpoints.find(({ runId }) => runId === input.stage?.turnId);
   const selectedSectionId = input.stage
     ? stageCheckpoint

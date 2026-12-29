@@ -325,6 +325,19 @@ export function repositoryFilePath(relativePath: string, filePath: string): stri
   return relativePath === "" || relativePath === "." ? filePath : `${relativePath}/${filePath}`;
 }
 
+/** Whether a turn changed the file at `path`, or lists too few of its files to rule that out. */
+export function turnMayHaveChanged(turn: TurnChangesSource, path: string): boolean {
+  const lists = (list: ChangedFileList, relativePath: string) =>
+    (list.filesTotal?.count ?? 0) > list.files.length ||
+    list.files.some((file) => repositoryFilePath(relativePath, file.path) === path);
+  return (
+    lists(turn, ".") ||
+    (turn.repositories ?? []).some((repository) =>
+      lists(repository, repository.relativePath ?? repository.cwd),
+    )
+  );
+}
+
 /**
  * The patches of a turn diff, the thread folder's own first. Empty patches are left out, so a
  * diff without repositories gives its one patch or nothing.

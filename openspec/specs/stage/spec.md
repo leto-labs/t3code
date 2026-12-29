@@ -39,6 +39,16 @@ oldest item.
 - **WHEN** sixteen panes are open and an item is shown in a new pane
 - **THEN** it opens in the sixteenth
 
+### Requirement: the diff of one file
+
+The diff of one file without a turn MUST show, unfolded, what the thread changed in it up to the last turn
+that touched it. When no turn did, it MUST show the branch's changes to that file.
+
+#### Scenario: the last turn only read files
+
+- **WHEN** the branch changed a file, no turn of the thread did, and the agent shows its diff
+- **THEN** the branch's changes to it are shown, not an empty diff
+
 ### Requirement: diagrams
 
 An agent MUST be able to show a Mermaid diagram of up to 8,000 characters. Its title MUST tell it apart

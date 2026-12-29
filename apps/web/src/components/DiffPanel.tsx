@@ -156,7 +156,7 @@ import {
   threadChangedRepositories,
   threadGitRepositories,
   turnDiffSections,
-  turnHasChanges,
+  turnMayHaveChanged,
   type TurnDiffSection,
 } from "@t3tools/client-runtime/state/thread-repositories";
 import { useOpenLink } from "../browser/useOpenLink";
@@ -482,12 +482,11 @@ export default function DiffPanel({
   const rememberedBaseRef = useDiffPanelStore((state) =>
     selectThreadBranchBaseRef(state, panelThreadRef),
   );
-  const stageFileDiff =
-    stageDiff?.path !== undefined && stageDiff.turnId === undefined && !useLocalDiffScope;
+  const stageFilePath =
+    stageDiff?.turnId === undefined && !useLocalDiffScope ? stageDiff?.path : undefined;
+  const stageFileDiff = stageFilePath !== undefined;
   const stageCheckpoint = stageFileDiff
-    ? orderedTurnDiffSummaries.find(
-        (summary) => summary.status === "ready" || turnHasChanges(summary),
-      )
+    ? orderedTurnDiffSummaries.find((summary) => turnMayHaveChanged(summary, stageFilePath))
     : undefined;
   const stageTurnId = stageDiff?.turnId ?? stageCheckpoint?.runId;
   const localDiffSelection: DiffPanelSelection =
