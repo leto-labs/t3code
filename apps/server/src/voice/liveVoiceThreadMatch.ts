@@ -57,6 +57,31 @@ export const asksForPreviousThread = (text: string): boolean =>
       .trim(),
   );
 
+/** Begins like a request to move the call, which is then worth looking up. */
+const MOVES = /^(?:switch|move|take|bring|return|go|get)\b/iu;
+export const mayMoveCall = (text: string): boolean =>
+  asksForPreviousThread(text) || MOVES.test(withoutLeadIn(text));
+
+const JOINT = /[\s,;.!?]+(?:and then|and|then)\s+|[,;.!?]\s+/giu;
+const POLITE = /^(?:please|thanks|thank you|now)\W*$/iu;
+/** Each cut costs a search. Nobody says more names than that before they come to the point. */
+const MAX_CUTS = 3;
+
+/**
+ * "Switch to Markets RS and check the fees", cut wherever the second request can begin. The longest
+ * name comes first, since a thread can be called "Search and replace".
+ */
+export const cutAfterSwitch = (
+  text: string,
+): ReadonlyArray<{ readonly said: string; readonly more: string }> =>
+  Array.from(text.matchAll(JOINT), (joint) => ({
+    said: text.slice(0, joint.index),
+    more: text.slice(joint.index + joint[0].length).trim(),
+  }))
+    .filter(({ said, more }) => mayMoveCall(said) && /\p{L}/u.test(more) && !POLITE.test(more))
+    .slice(-MAX_CUTS)
+    .toReversed();
+
 /** What the Stage has too, so "switch to the diff" is about no thread. */
 const STAGE_WORDS = new Set(
   "stage diff pane panes tab tabs file files line lines diagram sidebar page row rows column columns screen split view panel layout full half first second third next last other".split(

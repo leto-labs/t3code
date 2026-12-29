@@ -20,7 +20,7 @@ You can ask the thread’s agent to change its model, provider, reasoning effort
 
 During a call, its thread stays at the top of your active threads, also while its agent works. A pinned thread stays where you pinned it, and a thread in a group stays with its group. Suggested prompts are back once the call ends.
 
-## Switch threads during a Codex Live call
+## Switch threads during a call
 
 One call can take you through all your work. Say “Switch to the Markets RS thread” and the call goes on there, in any project of the same environment. T3 Code opens that thread with its Stage, and what you ask for next runs there.
 
@@ -28,9 +28,13 @@ Say “Switch back” to return to the thread you came from.
 
 Name a thread by its title or its project. If several fit, the call stays where it is and asks which one you mean. You can't switch to a thread that is on another call.
 
+Each thread keeps its own model and permissions. What you picked for one thread doesn't apply to the next.
+
 Work you started before the switch goes on in its own thread. When it finishes, the call tells you the result and which thread it is from.
 
-During a long call, say “Refresh context from this thread” to have the call catch up on the thread and what is on its Stage.
+On a Streaming call, you can ask for both at once, such as “Switch to Markets RS and check the fees.” The second half goes to the thread you switch to.
+
+During a long Codex Live call, say “Refresh context from this thread” to have the call catch up on the thread and what is on its Stage.
 
 ## If a call drops
 
@@ -75,7 +79,7 @@ The zoom is the same on all your devices, and on web and desktop it also sizes t
 
 Open **Settings → Voice → Live voice** to turn calls off or choose:
 
-- **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** on web or desktop to hear the thread’s selected model reply as it writes. Save an ElevenLabs or OpenAI API key in **Settings → Voice** on that environment first. Streaming calls stay on the thread where they started. The mobile app uses Codex Live for calls started on the device.
+- **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** on web or desktop to hear the thread’s selected model reply as it writes. Save an ElevenLabs or OpenAI API key in **Settings → Voice** on that environment first. The mobile app uses Codex Live for calls started on the device.
 - **Streaming speech** sets which provider transcribes you and speaks replies. **Automatic** uses the provider with a saved key and picks ElevenLabs when both keys are saved. Choose **OpenAI** or **ElevenLabs** to use that provider for the entire call. On web and desktop, use the key button on the row to add or replace its key. Provider changes apply when you start a call.
 - **Fast viewport routing (gpt-6-luna)** lets both engines handle simple Stage or sidebar changes without starting an agent turn. It sends the request and Stage context to OpenAI’s Decisions API and uses the environment’s saved OpenAI API key, even when ElevenLabs handles Streaming speech. If the route is unclear or you ask for other work too, the thread’s agent gets your request.
 

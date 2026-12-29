@@ -4,15 +4,21 @@ import * as Effect from "effect/Effect";
 
 import * as StageService from "../stage/StageService.ts";
 import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
-import { asksForNamedThread, asksForPreviousThread } from "./liveVoiceThreadMatch.ts";
+import {
+  asksForNamedThread,
+  asksForPreviousThread,
+  cutAfterSwitch,
+} from "./liveVoiceThreadMatch.ts";
 
 interface ThreadSwitch {
   readonly pendingThreadId: ThreadId | undefined;
   readonly isCurrent: () => boolean;
   readonly find: (request: string) => Effect.Effect<ThreadId | undefined>;
+  /** Set if the rest of "switch to Markets and check the fees" can go to the other thread. */
+  readonly takesMore?: true;
 }
 
-type RoutingAction =
+export type RoutingAction =
   | { readonly kind: "agent" }
   | {
       readonly kind: "stage";
@@ -23,6 +29,8 @@ type RoutingAction =
       readonly kind: "thread";
       /** Null means the user declined a proposed move. */
       readonly target: { readonly toThreadId: ThreadId } | { readonly query: string } | null;
+      /** The request itself, and what else was asked for in the same breath. */
+      readonly cut?: { readonly said: string; readonly more: string };
     };
 
 const skippedThreadSwitch: LiveVoiceDecisions.DecisionDetails = {
@@ -77,11 +85,20 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
       /^(?:nope|nah|no(?:,? (?:thanks|thank you))?|(?:no,? )?(?:not that one|cancel|never mind|stay here|don[’']t (?:switch|move)))(?:,? please)?$/u.test(
         command,
       );
-    const plain = accept
+    let plain = accept
       ? { threadId: pending }
       : decline || threadSwitch === undefined
         ? undefined
         : yield* threadAskedFor(threadId, request, threadSwitch);
+    let cut: ReturnType<typeof cutAfterSwitch>[number] | undefined;
+    if (plain === undefined && !decline && threadSwitch?.takesMore === true)
+      for (const candidate of cutAfterSwitch(request)) {
+        const asked = yield* threadAskedFor(threadId, candidate.said, threadSwitch);
+        if (asked === undefined || asked === "gone") continue;
+        plain = asked;
+        cut = candidate;
+        break;
+      }
     if (plain !== undefined || decline) {
       return {
         action:
@@ -90,6 +107,7 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
             : {
                 kind: "thread",
                 target: plain === undefined ? null : { toThreadId: plain.threadId },
+                ...(cut === undefined ? {} : { cut }),
               },
         details: {
           decisionsEnabled: false,

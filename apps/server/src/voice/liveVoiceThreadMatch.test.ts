@@ -3,6 +3,7 @@ import { expect, it } from "@effect/vitest";
 import {
   asksForNamedThread,
   asksForPreviousThread,
+  cutAfterSwitch,
   matchThread,
   type NamedThread,
 } from "./liveVoiceThreadMatch.ts";
@@ -91,6 +92,15 @@ it.each([
     type: "match",
     thread: meant,
   });
+});
+
+it("cuts a second request off a move, after the longest name first", () => {
+  expect(cutAfterSwitch("Okay, switch to Search and replace and check the fees.")).toEqual([
+    { said: "Okay, switch to Search and replace", more: "check the fees." },
+    { said: "Okay, switch to Search", more: "replace and check the fees." },
+  ]);
+  expect(cutAfterSwitch("Switch to Markets RS, thanks.")).toEqual([]);
+  expect(cutAfterSwitch("Check the fees and then switch to Markets RS")).toEqual([]);
 });
 
 it.each([

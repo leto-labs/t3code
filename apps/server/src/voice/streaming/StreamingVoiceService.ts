@@ -1,5 +1,10 @@
 import { ThreadId, type MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
-import { LiveVoiceRpcError } from "@t3tools/contracts/liveVoice";
+import {
+  LiveVoiceRpcError,
+  type LiveVoiceHandoffConfig,
+  type LiveVoiceSwitchThreadResult,
+  type LiveVoiceThread,
+} from "@t3tools/contracts/liveVoice";
 import { isManagedSettingPath, managedPolicyDeniedMessage } from "@t3tools/contracts/managedPolicy";
 import { resolveStreamingSpeechProvider } from "@t3tools/contracts/speech";
 import type { ServerSettings as Settings } from "@t3tools/contracts/settings";
@@ -14,8 +19,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import type * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
@@ -24,10 +31,17 @@ import * as ServerSettings from "../../serverSettings.ts";
 import type * as StageService from "../../stage/StageService.ts";
 import type * as LiveVoiceDecisions from "../LiveVoiceDecisions.ts";
 import type * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
+import { MOVE_REFUSALS, MOVE_WORDS, withBothThreads } from "../liveVoiceMove.ts";
 import type { PresentationStop } from "../liveVoicePresentation.ts";
 import type { StreamingSttEvent } from "./StreamingStt.ts";
 import * as StreamingSpeech from "./streamingSpeechLayer.ts";
 import { listen, makeMicrophone } from "./streamingVoiceInput.ts";
+import {
+  makeStreamingVoiceRequests,
+  type MoveAsker,
+  type MoveTarget,
+  type StreamingVoiceRequests,
+} from "./streamingVoiceRequests.ts";
 import {
   makeStreamingVoiceOutput,
   type ReplyOwner,
@@ -35,7 +49,12 @@ import {
   type StreamingVoiceFrame,
   type StreamingVoiceOutput,
 } from "./streamingVoiceOutput.ts";
-import { makeStreamingVoiceTurns, type StreamingVoiceTurn } from "./streamingVoiceTurns.ts";
+import {
+  makeStreamingVoiceTurns,
+  type CallPosition,
+  type OwedRequest,
+  type StreamingVoiceTurns,
+} from "./streamingVoiceTurns.ts";
 
 /** How long the next call still speaks what the last one owed, as on a Codex call. */
 const OWED_MS = 15 * 60 * 1_000;
@@ -63,21 +82,49 @@ type OpenCall = Effect.Effect<
   LiveVoiceRpcError | StreamingVoiceOnAnotherDeviceError,
   Scope.Scope
 >;
-interface PresentationHooks {
+/** What both engines share, from the service that holds the threads for either. */
+interface CallHooks {
+  /**
+   * Holds the thread that `threadOf` names, also when that changes meanwhile, and gives the call the
+   * place of one on the other engine. A rejoin is refused there instead.
+   */
+  readonly claim: (threadOf: () => ThreadId, open: (threadId: ThreadId) => OpenCall) => OpenCall;
+  readonly takesCalls: (threadId: ThreadId) => Effect.Effect<boolean>;
+  readonly findThread: (
+    call: StreamingVoiceCall,
+    request: string,
+  ) => Effect.Effect<ThreadId | undefined>;
+  /** Finds the thread, holds it and the one the call is on, and then has the call `move`. */
+  readonly switchThread: (
+    call: StreamingVoiceCall,
+    target: MoveTarget,
+    asker: MoveAsker,
+  ) => Effect.Effect<LiveVoiceSwitchThreadResult, LiveVoiceRpcError>;
   readonly describe: (threadId: ThreadId, callId: string) => Effect.Effect<string | undefined>;
   readonly onInterruption: (call: StreamingVoiceCall) => void;
 }
 
 export interface StreamingVoiceCall {
   readonly callId: string;
-  /** The thread it is on, which is not the one it was started for if it goes on with a call elsewhere. */
+  /** The thread it is on by now. */
   readonly threadId: ThreadId;
+  readonly previousThreadId: ThreadId | undefined;
   /** What to send to the client, in order. Ends after `closed`. For one consumer. */
   readonly frames: Stream.Stream<StreamingVoiceFrame>;
   /** Takes microphone audio without waiting. */
   readonly hear: (pcm: Uint8Array) => Effect.Effect<void>;
   readonly handle: (command: Exclude<StreamingVoiceCommand, StartCommand>) => Effect.Effect<void>;
+  /** Whether it was asked for on this call, wherever that was then. */
   readonly ownsRequest: (messageId: MessageId) => boolean;
+  /**
+   * Goes on on another thread, with the same connection, microphone and voice. The caller holds both
+   * threads. Fails, and stays, if the call is over or `check` fails, which comes last.
+   */
+  readonly move: (
+    thread: LiveVoiceThread,
+    asker: MoveAsker,
+    check: Effect.Effect<void, LiveVoiceRpcError>,
+  ) => Effect.Effect<void, LiveVoiceRpcError>;
   readonly answerFor: (runId: RunId) => Effect.Effect<ReplyOwner | undefined>;
   /**
    * Runs a presentation, which speaks one segment at a time through `say`. It is interrupted, and
@@ -99,24 +146,39 @@ export class StreamingVoiceService extends Context.Service<
      * Starts a call, whose `ready` follows once it can hear, and ends the one its thread was on. Only
      * a rejoin never ends another client's call. Closing the scope ends the call as dropped.
      */
-    readonly open: (
-      start: StartCommand,
-      /** Coordinates ownership with Codex on the thread the rejoin actually resolves to. */
-      claim: (threadId: ThreadId, open: OpenCall) => OpenCall,
-      presentation?: PresentationHooks,
-    ) => OpenCall;
+    readonly open: (start: StartCommand, hooks: CallHooks) => OpenCall;
     /** Ends the call on a thread for another one that takes its place. False without a call. */
     readonly end: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly find: (threadId: ThreadId) => Effect.Effect<Option.Option<StreamingVoiceCall>>;
+    /** Finds a call wherever it is by now. */
+    readonly findCall: (
+      matches: (call: StreamingVoiceCall) => boolean,
+    ) => Effect.Effect<Option.Option<StreamingVoiceCall>>;
   }
 >()("t3/voice/streaming/StreamingVoiceService") {}
+
+/** What a call asked one thread, and how it follows the answers. */
+interface Leg {
+  readonly threadId: ThreadId;
+  readonly scope: Scope.Closeable;
+  readonly turns: StreamingVoiceTurns;
+}
 
 interface ActiveCall extends StreamingVoiceCall {
   readonly scope: Scope.Closeable;
   readonly output: StreamingVoiceOutput;
-  readonly unanswered: () => ReadonlyArray<StreamingVoiceTurn>;
-  readonly stopAccepting: () => void;
-  readonly finishRequests: Effect.Effect<void>;
+  readonly requests: StreamingVoiceRequests;
+  /** The thread it is on comes first. The others still work on something it was asked there. */
+  readonly legs: () => ReadonlyArray<Leg>;
+}
+
+interface Owed {
+  /** For the thread the call was on, and for others that it had left. */
+  readonly threads: ReadonlyArray<{
+    readonly threadId: ThreadId;
+    readonly requests: ReadonlyArray<OwedRequest>;
+  }>;
+  readonly at: number;
 }
 
 const make = Effect.gen(function* () {
@@ -134,17 +196,24 @@ const make = Effect.gen(function* () {
   const serviceScope = yield* Effect.scope;
   const locks = yield* KeyedLock.make<ThreadId>();
   const calls = new Map<ThreadId, ActiveCall>();
-  const draining = new Map<ThreadId, Effect.Effect<void>>();
-  /** Where calls were, for a client that comes back for one from another thread. */
-  const past = new Map<string, { readonly threadId: ThreadId; readonly at: number }>();
-  /** What the last call on a thread was asked and the user has not heard the answer to. */
-  const owed = new Map<
+  /** Held while something is sent to a thread. */
+  const sending = yield* KeyedLock.make<ThreadId>();
+  /** Calls that are over and may still send what was said on them, oldest first. */
+  const draining = new Map<
     ThreadId,
+    ReadonlyArray<{ readonly callId: string; readonly sent: Effect.Effect<void> }>
+  >();
+  /** Where calls were, for a client that comes back for one from another thread. */
+  const past = new Map<
+    string,
     {
-      readonly turns: ReadonlyArray<StreamingVoiceTurn>;
+      readonly threadId: ThreadId;
+      readonly previousThreadId: ThreadId | undefined;
       readonly at: number;
     }
   >();
+  /** What the last call on a thread was asked and the user has not heard the answer to. */
+  const owed = new Map<ThreadId, Owed>();
 
   const forgetOld = (now: number) => {
     for (const [callId, { at }] of past) if (now - at > OWED_MS) past.delete(callId);
@@ -154,34 +223,52 @@ const make = Effect.gen(function* () {
   const readError = (threadId: ThreadId) => () =>
     new LiveVoiceRpcError({ threadId, message: "Could not read the thread." });
 
+  /** Waits until all calls that ended on a thread before this one have sent what was said on them. */
+  const awaitEarlier = (threadId: ThreadId, callId: string) =>
+    Effect.suspend(() => {
+      const calls = draining.get(threadId) ?? [];
+      const own = calls.findIndex((call) => call.callId === callId);
+      return Effect.forEach(own === -1 ? calls : calls.slice(0, own), ({ sent }) => sent, {
+        discard: true,
+      });
+    });
+
   /** The client hears that it ended before anything unwinds, however slow a provider is. */
   const endCall = Effect.fn("StreamingVoiceService.endCall")(function* (
     call: ActiveCall,
     how: { readonly error?: string; readonly dropped: boolean },
   ) {
     if (calls.get(call.threadId) !== call) return;
-    calls.delete(call.threadId);
+    const { callId, previousThreadId, requests, threadId } = call;
+    calls.delete(threadId);
     // Whoever ended a call on purpose has had the answers that were ready, but not later ones.
-    const turns = call.unanswered().filter(({ end }) => how.dropped || end === undefined);
-    // This can run the worker at once, and a turn it could not send is over by then.
-    call.stopAccepting();
-    const drain = call.finishRequests;
-    draining.set(call.threadId, drain);
+    const threads = call.legs().flatMap((leg) => {
+      const open: ReadonlyArray<OwedRequest> = [
+        ...leg.turns.unanswered().filter(({ end }) => how.dropped || end === undefined),
+        ...(leg.threadId === threadId ? requests.waiting() : []),
+      ];
+      return open.length === 0 ? [] : [{ threadId: leg.threadId, requests: open }];
+    });
+    // This can send at once, and a request that failed is over by then.
+    requests.stopAccepting();
+    const last = { callId, sent: requests.finished };
+    draining.set(threadId, [...(draining.get(threadId) ?? []), last]);
     const at = yield* Clock.currentTimeMillis;
-    past.set(call.callId, { threadId: call.threadId, at });
-    if (turns.length > 0) owed.set(call.threadId, { turns, at });
+    past.set(callId, { threadId, previousThreadId, at });
+    if (threads.length > 0) owed.set(threadId, { threads, at });
     call.output.end(how.error);
-    // Delivery can outlive the media and the ownership lock. The next call's requests
-    // wait for it in their own worker, so only the old worker can send its pending requests.
-    yield* drain.pipe(
+    // Delivery can outlive the media and the ownership lock.
+    yield* last.sent.pipe(
       Effect.ensuring(
         Effect.sync(() => {
-          if (draining.get(call.threadId) === drain) draining.delete(call.threadId);
+          const others = draining.get(threadId)?.filter((other) => other !== last) ?? [];
+          if (others.length > 0) draining.set(threadId, others);
+          else draining.delete(threadId);
         }),
       ),
       Effect.forkIn(serviceScope),
     );
-    yield* drain.pipe(Effect.timeoutOption("5 seconds"));
+    yield* last.sent.pipe(Effect.timeoutOption("5 seconds"));
     yield* Scope.close(call.scope, Exit.void);
   }, Effect.uninterruptible);
 
@@ -189,14 +276,11 @@ const make = Effect.gen(function* () {
     start: StartCommand,
     threadId: ThreadId,
     pickedAfter: number,
-    presentation: PresentationHooks | undefined,
+    hooks: CallHooks,
     savedSettings: Settings,
   ) {
     const { rejoinOf } = start;
     const left = owed.get(threadId);
-    const afterSequence = yield* threads
-      .getThreadEventSequence(threadId)
-      .pipe(Effect.mapError(readError(threadId)));
     const { thread } = yield* threads
       .getThreadRecords(threadId, [])
       .pipe(Effect.mapError(readError(threadId)));
@@ -216,43 +300,148 @@ const make = Effect.gen(function* () {
     const onOverload = () => {
       Deferred.doneUnsafe(overloaded, Effect.void);
     };
-    const { output, turns } = yield* Effect.gen(function* () {
-      const output = yield* makeStreamingVoiceOutput(
-        callId,
-        () => presentation?.onInterruption(call),
-        onOverload,
-      );
+    const position: CallPosition = {
+      threadId,
+      previousThreadId: rejoinOf === undefined ? undefined : past.get(rejoinOf)?.previousThreadId,
+      question: undefined,
+      movedBy: undefined,
+    };
+    const legs = new Map<ThreadId, Leg>();
+    /** Held while the call moves or lets go of a thread that it has left. */
+    const moving = yield* Semaphore.make(1);
+    const idleLegs = yield* Queue.unbounded<ThreadId>();
+    const makeLeg = Effect.fn("StreamingVoiceService.makeLeg")(function* (
+      legThreadId: ThreadId,
+      {
+        runConfig,
+        owed = [],
+      }: {
+        readonly runConfig?: LiveVoiceHandoffConfig | undefined;
+        /** Only for the first turns there, since the call has dealt with these by the next time. */
+        readonly owed?: ReadonlyArray<OwedRequest> | undefined;
+      } = {},
+    ) {
+      const afterSequence = yield* threads.getThreadEventSequence(legThreadId);
+      const { thread } = yield* threads.getThreadRecords(legThreadId, []);
+      const legScope = yield* Scope.fork(scope);
       const turns = yield* makeStreamingVoiceTurns({
         callId,
-        threadId,
+        threadId: legThreadId,
         projectId: thread.projectId,
         afterSequence,
         pickedAfter,
-        // They were picked for the thread it named, and another one keeps its own.
-        runConfig: threadId === start.threadId ? start.runConfig : undefined,
-        owed: left?.turns,
+        runConfig,
+        owed,
         forgottenCallId: rejoinOf === undefined || past.has(rejoinOf) ? undefined : rejoinOf,
         output,
-        requestScope: serviceScope,
-        previousRequests: draining.get(threadId) ?? Effect.void,
-        presentationNote: presentation?.describe(threadId, callId) ?? Effect.undefined,
-        onOverload,
-      });
-      return { output, turns };
+        position,
+        presentationNote: hooks.describe(legThreadId, callId),
+        onIdle: () => {
+          Queue.offerUnsafe(idleLegs, legThreadId);
+        },
+      }).pipe(
+        Scope.provide(legScope),
+        Effect.onError(() => Scope.close(legScope, Exit.void)),
+      );
+      return { threadId: legThreadId, scope: legScope, turns } satisfies Leg;
+    }, Effect.provide(callEngine));
+
+    const output = yield* makeStreamingVoiceOutput(
+      callId,
+      () => hooks.onInterruption(call),
+      onOverload,
+    ).pipe(Scope.provide(scope), Effect.provide(callEngine));
+    let leg = yield* makeLeg(threadId, {
+      // They were picked for the thread it named, and another one keeps its own.
+      runConfig: threadId === start.threadId ? start.runConfig : undefined,
+      owed: left?.threads.find((owes) => owes.threadId === threadId)?.requests,
     }).pipe(
-      Scope.provide(scope),
-      Effect.provide(callEngine),
       Effect.mapError(readError(threadId)),
       Effect.onError(() => Scope.close(scope, Exit.void)),
     );
+    legs.set(threadId, leg);
+    const requests = yield* makeStreamingVoiceRequests({
+      callId,
+      output,
+      position,
+      turns: () => leg.turns,
+      requestScope: serviceScope,
+      sending,
+      awaitEarlier: (threadId) => awaitEarlier(threadId, callId),
+      canDecide: settings.getSettings.pipe(
+        Effect.map(
+          ({ liveVoiceDecisionsEnabled, cloudSpeechCredentials }) =>
+            liveVoiceDecisionsEnabled && Boolean(cloudSpeechCredentials.openai),
+        ),
+        Effect.orElseSucceed(() => false),
+      ),
+      findThread: (request) => hooks.findThread(call, request),
+      switchThread: (target, asker) => hooks.switchThread(call, target, asker),
+      onOverload,
+    }).pipe(Scope.provide(scope), Effect.provide(callEngine));
+
+    /** Caller holds both threads and `moving`. */
+    const moveTo = Effect.fn("StreamingVoiceService.moveTo")(function* (
+      to: LiveVoiceThread,
+      asker: MoveAsker,
+      check: Effect.Effect<void, LiveVoiceRpcError>,
+    ) {
+      const from = leg;
+      const known = legs.get(to.threadId);
+      // Without any settings: the thread's own ones count until a client picks some there.
+      const next =
+        known ?? (yield* makeLeg(to.threadId).pipe(Effect.mapError(readError(to.threadId))));
+      const words = MOVE_WORDS.switched(to.title);
+      const answered = yield* from.turns
+        .betweenWrites(
+          Effect.gen(function* () {
+            yield* check;
+            if (calls.get(from.threadId) !== call)
+              return yield* new LiveVoiceRpcError({
+                threadId: to.threadId,
+                message: MOVE_REFUSALS.ended,
+              });
+            // The call can end at any time, so from here on it moves in one step.
+            calls.delete(from.threadId);
+            calls.set(to.threadId, call);
+            legs.set(to.threadId, next);
+            leg = next;
+            position.previousThreadId = from.threadId;
+            position.threadId = to.threadId;
+            position.question = undefined;
+            position.movedBy =
+              asker.type === "agent" && asker.messageId !== undefined
+                ? { messageId: asker.messageId, confirmation: words, confirmed: false }
+                : undefined;
+            known?.turns.comeBack();
+            output.stopPresenting();
+            from.turns.leave();
+            output.send({ type: "switched", threadId: to.threadId });
+            return asker.type === "spoken" ? asker.accept(words, to.threadId) : undefined;
+          }),
+        )
+        .pipe(
+          Effect.onError(() =>
+            known === undefined ? Scope.close(next.scope, Exit.void) : Effect.void,
+          ),
+        );
+      if (answered !== undefined) yield* next.turns.confirm(answered);
+      yield* Effect.forEach(legs.values(), ({ turns }) => turns.catchUp, { discard: true });
+      yield* Effect.logInfo("streaming_voice.moved", { callId, by: asker.type });
+    });
+
     const call: ActiveCall = {
       callId,
-      threadId,
+      get threadId() {
+        return position.threadId;
+      },
+      get previousThreadId() {
+        return position.previousThreadId;
+      },
       scope,
       output,
-      unanswered: turns.unanswered,
-      stopAccepting: turns.stopAccepting,
-      finishRequests: turns.finishRequests,
+      requests,
+      legs: () => [leg, ...Array.from(legs.values()).filter((other) => other !== leg)],
       frames: output.frames,
       hear: (pcm) => Effect.sync(() => microphone.offer(pcm)),
       handle: (command) =>
@@ -265,26 +454,62 @@ const make = Effect.gen(function* () {
               output.finishPlayback(command.replyId);
               return Effect.void;
             case "stop":
-              return locks.withLock(threadId, endCall(call, { dropped: false }));
+              return locks.withLock(position.threadId, endCall(call, { dropped: false }));
             case "configure":
               // Settings picked for one thread could loosen the permissions of another.
-              return command.threadId === threadId
-                ? turns.configure(command.runConfig)
+              return command.threadId === position.threadId
+                ? leg.turns.configure(command.runConfig)
                 : Effect.void;
           }
         }),
+      move: (thread, asker, check) =>
+        withBothThreads(
+          locks,
+          [position.threadId, thread.threadId],
+          moving.withPermit(moveTo(thread, asker, check).pipe(Effect.uninterruptible)),
+        ),
       present: (play, options) =>
         options?.answers === undefined
           ? output.present(play, undefined, options?.onStop)
-          : turns
+          : leg.turns
               .requestOf(options.answers)
               .pipe(Effect.flatMap((request) => output.present(play, request, options.onStop))),
-      ownsRequest: turns.ownsRequest,
-      answerFor: turns.requestOf,
+      ownsRequest: requests.owns,
+      answerFor: (runId) => leg.turns.requestOf(runId),
     };
     calls.set(threadId, call);
     // Only now, so that a call that could not start leaves them to the next one.
     owed.delete(threadId);
+    requests.resume(leg.turns);
+    // What earlier calls asked on threads that they had left by the end.
+    for (const { threadId: elsewhere, requests: asked } of left?.threads ?? []) {
+      if (elsewhere === threadId) continue;
+      yield* makeLeg(elsewhere, { owed: asked }).pipe(
+        Effect.tap((added) =>
+          Effect.sync(() => {
+            legs.set(elsewhere, added);
+            requests.resume(added.turns);
+          }),
+        ),
+        Effect.catch(() =>
+          Effect.logWarning("Streaming voice lost what a thread still owed.", { callId }),
+        ),
+      );
+    }
+    yield* Queue.take(idleLegs).pipe(
+      Effect.flatMap((idleThreadId) =>
+        moving.withPermit(
+          Effect.suspend(() => {
+            const idle = legs.get(idleThreadId);
+            if (idle === undefined || !idle.turns.isIdle()) return Effect.void;
+            legs.delete(idleThreadId);
+            return Scope.close(idle.scope, Exit.void);
+          }),
+        ),
+      ),
+      Effect.forever,
+      Effect.forkIn(scope),
+    );
     yield* Effect.logInfo("Selected streaming speech provider.", { callId, provider });
 
     let isReady = false;
@@ -293,18 +518,13 @@ const make = Effect.gen(function* () {
       isReady = true;
       output.start(
         { type: "ready", callId },
-        ...(threadId === start.threadId ? [] : [{ type: "switched", threadId } as const]),
+        ...(position.threadId === start.threadId
+          ? []
+          : [{ type: "switched", threadId: position.threadId } as const]),
       );
     });
     /** When the words of the turn last changed, since the pause that ends it is no speech. */
     let lastWords = { text: "", at: 0 };
-    const canRoute = settings.getSettings.pipe(
-      Effect.map(
-        ({ liveVoiceDecisionsEnabled, cloudSpeechCredentials }) =>
-          liveVoiceDecisionsEnabled && Boolean(cloudSpeechCredentials.openai),
-      ),
-      Effect.orElseSucceed(() => false),
-    );
     const onEvent = Effect.fnUntraced(function* ({ text, type }: StreamingSttEvent) {
       const now = yield* Clock.currentTimeMillis;
       if (type === "partial") {
@@ -313,9 +533,8 @@ const make = Effect.gen(function* () {
       }
       const speechEndedAt = lastWords.text === "" ? now : lastWords.at;
       lastWords = { text: "", at: 0 };
-      const request = turns.makeRequest(text, speechEndedAt);
-      yield* output.hearWords(text, true, request?.messageId);
-      if (request !== undefined) yield* turns.ask(request, yield* canRoute);
+      const messageId = yield* requests.hear(text, speechEndedAt);
+      yield* output.hearWords(text, true, messageId);
     });
     yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
     yield* listen({ callId, microphone: microphone.take, onConnected, onEvent }).pipe(
@@ -331,7 +550,7 @@ const make = Effect.gen(function* () {
   });
 
   const open: StreamingVoiceService["Service"]["open"] = Effect.fn("StreamingVoiceService.open")(
-    function* (start, claim, presentation) {
+    function* (start, hooks) {
       const { rejoinOf } = start;
       const savedSettings = yield* settings.getSettings.pipe(
         Effect.mapError(readError(start.threadId)),
@@ -358,34 +577,45 @@ const make = Effect.gen(function* () {
           message: "Live voice is turned off in Settings → Voice.",
         });
       forgetOld(yield* Clock.currentTimeMillis);
-      const rejoined = Array.from(calls.values()).find(({ callId }) => callId === rejoinOf);
-      const threadId =
-        (rejoined ?? (rejoinOf === undefined ? undefined : past.get(rejoinOf)))?.threadId ??
-        start.threadId;
+      const left = rejoinOf === undefined ? undefined : past.get(rejoinOf);
+      // Another call there refuses this one below, rather than leaving the client with two.
+      const goesOn =
+        left !== undefined &&
+        (left.threadId === start.threadId ||
+          calls.has(left.threadId) ||
+          (yield* hooks.takesCalls(left.threadId)));
+      const threadOf = () => {
+        const live = Array.from(calls.values()).find(({ callId }) => callId === rejoinOf);
+        const ended = rejoinOf === undefined ? undefined : past.get(rejoinOf);
+        // It can move, and end, until its thread is held.
+        const last = live ?? (goesOn || ended !== left ? ended : undefined);
+        return last?.threadId ?? start.threadId;
+      };
       // Read before it waits, since what the user sets in the thread meanwhile is newer.
       const pickedAfter = yield* threads
-        .getThreadEventSequence(threadId)
-        .pipe(Effect.mapError(readError(threadId)));
-      const open = locks.withLock(
-        threadId,
-        Effect.gen(function* () {
-          const current = calls.get(threadId);
-          if (current !== undefined) {
-            if (rejoinOf !== undefined && rejoinOf !== current.callId)
-              return yield* new StreamingVoiceOnAnotherDeviceError({
-                threadId,
-                moved: threadId !== start.threadId,
-              });
-            // Without a network, the client could not say that its call dropped.
-            yield* endCall(current, { dropped: rejoinOf !== undefined });
-          }
-          return yield* Effect.acquireRelease(
-            startCall(start, threadId, pickedAfter, presentation, savedSettings),
-            (call) => endCall(call, { dropped: true }),
-          );
-        }),
+        .getThreadEventSequence(start.threadId)
+        .pipe(Effect.mapError(readError(start.threadId)));
+      return yield* hooks.claim(threadOf, (threadId) =>
+        locks.withLock(
+          threadId,
+          Effect.gen(function* () {
+            const current = calls.get(threadId);
+            if (current !== undefined) {
+              if (rejoinOf !== undefined && rejoinOf !== current.callId)
+                return yield* new StreamingVoiceOnAnotherDeviceError({
+                  threadId,
+                  moved: threadId !== start.threadId,
+                });
+              // Without a network, the client could not say that its call dropped.
+              yield* endCall(current, { dropped: rejoinOf !== undefined });
+            }
+            return yield* Effect.acquireRelease(
+              startCall(start, threadId, pickedAfter, hooks, savedSettings),
+              (call) => endCall(call, { dropped: true }),
+            );
+          }),
+        ),
       );
-      return yield* claim(threadId, open);
     },
   );
 
@@ -404,6 +634,9 @@ const make = Effect.gen(function* () {
     ),
     find: Effect.fn("StreamingVoiceService.find")((threadId) =>
       Effect.sync(() => Option.fromUndefinedOr(calls.get(threadId))),
+    ),
+    findCall: Effect.fn("StreamingVoiceService.findCall")((matches) =>
+      Effect.sync(() => Option.fromUndefinedOr(Array.from(calls.values()).find(matches))),
     ),
   });
 });

@@ -115,6 +115,7 @@ import {
 } from "./liveVoiceSelection.ts";
 import type * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
 import * as LiveVoiceHandoffContext from "./LiveVoiceHandoffContext.ts";
+import { MOVE_REFUSALS, MOVE_WORDS, withBothThreads } from "./liveVoiceMove.ts";
 import {
   awaitSpoken,
   describeStepsLeft,
@@ -139,6 +140,7 @@ import {
 import { LiveVoiceTranscript, type LiveVoiceRow } from "./liveVoiceTranscript.ts";
 import * as StreamingVoice from "./streaming/StreamingVoiceService.ts";
 import type { ReplyOwner } from "./streaming/streamingVoiceOutput.ts";
+import type { MoveAsker } from "./streaming/streamingVoiceRequests.ts";
 
 /** Names a call: a client by its id, and an agent by the turn that the call asked for. */
 type LiveVoiceCaller = { readonly callId: string } | { readonly runId: RunId | null };
@@ -330,6 +332,12 @@ interface Call {
     readonly expiresAt: number;
   };
   status: Exclude<LiveVoiceCallStatus, "closed">;
+}
+
+/** Where a call is, for what it can be asked to move to. */
+interface CallPlace {
+  readonly threadId: ThreadId;
+  readonly previousThreadId: ThreadId | undefined;
 }
 
 /** Work a call asked the thread for. */
@@ -1247,8 +1255,7 @@ const make = Effect.gen(function* () {
         pendingThreadId: pending?.thread.threadId,
         isCurrent: () => call.destination === handoff.destination,
         find: (query) =>
-          findThread({ query, threadId }, call).pipe(
-            Effect.map((found) => (found.type === "match" ? found.thread.threadId : undefined)),
+          nameThread({ query, threadId }, () => placeOf(call)).pipe(
             Effect.orElseSucceed(() => undefined),
           ),
       },
@@ -1274,7 +1281,7 @@ const make = Effect.gen(function* () {
             destination: handoff.destination,
             expiresAt: decisionsEndedAt + 30_000,
           };
-          response = `Did you mean ${candidate.title}?`;
+          response = MOVE_WORDS.unsure(candidate.title);
         }
       } else if (switched?.thread !== undefined) {
         // It moved, also when a newer request has moved it on since. That one says where it is.
@@ -1283,10 +1290,10 @@ const make = Effect.gen(function* () {
           yield* addTiming(call, handoff, { switchedThreadId: confirmsThreadId });
         response =
           switched.status === "already-there"
-            ? `You're already on ${switched.thread.title}.`
-            : `You're now on ${switched.thread.title}.`;
+            ? MOVE_WORDS.alreadyThere(switched.thread.title)
+            : MOVE_WORDS.switched(switched.thread.title);
       } else if (action.target === null) {
-        response = "Staying on this thread.";
+        response = MOVE_WORDS.declined;
       }
       if (response !== null) directAction = "thread";
     }
@@ -2469,14 +2476,16 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  const findAskingStreaming = (threadId: ThreadId, messageIds: ReadonlyArray<MessageId>) =>
-    streaming
-      .find(threadId)
-      .pipe(
-        Effect.map(
-          Option.filter((call) => messageIds.length > 0 && messageIds.every(call.ownsRequest)),
-        ),
-      );
+  /** The streaming call that asked for a turn, wherever it is by now, or that a client names. */
+  const findAskingStreaming = (
+    caller: LiveVoiceCaller,
+    messageIds: ReadonlyArray<MessageId>,
+  ): Effect.Effect<Option.Option<StreamingVoice.StreamingVoiceCall>> =>
+    streaming.findCall((call) =>
+      "callId" in caller
+        ? call.callId === caller.callId
+        : messageIds.length > 0 && messageIds.every(call.ownsRequest),
+    );
 
   /** Whether a call can go on there. Workflow steps and native subagents take no messages. */
   const takesCalls = (threadId: ThreadId) =>
@@ -2557,6 +2566,17 @@ const make = Effect.gen(function* () {
         ),
       );
 
+  /** Fails if no call can move there. Caller holds the thread. */
+  const checkMayMoveTo = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (voices.get(threadId)?.call != null || Option.isSome(yield* streaming.find(threadId)))
+      return yield* voiceError(threadId, MOVE_REFUSALS.occupied);
+    // It can have been archived since it was found.
+    const isOpen = yield* takesCalls(threadId).pipe(
+      Effect.mapError((cause) => voiceError(threadId, "Could not read the thread.", cause)),
+    );
+    if (!isOpen) return yield* voiceError(threadId, MOVE_REFUSALS.gone);
+  });
+
   /** Whether it moved. Caller holds `call.giving`. */
   const moveCall = Effect.fn("LiveVoiceService.moveCall")(function* (
     call: Call,
@@ -2570,19 +2590,8 @@ const make = Effect.gen(function* () {
     const move = Effect.gen(function* () {
       const voice = voices.get(from.threadId);
       if (voice?.call !== call || call.status !== "active")
-        return yield* voiceError(threadId, "The call ended before it could move.");
-      if (voices.get(threadId)?.call != null || Option.isSome(yield* streaming.find(threadId)))
-        return yield* voiceError(
-          threadId,
-          "That thread has a call of its own. End that one first.",
-        );
-      // It can have been archived while its context was read.
-      if (
-        !(yield* takesCalls(threadId).pipe(
-          Effect.mapError((cause) => voiceError(threadId, "Could not read the thread.", cause)),
-        ))
-      )
-        return yield* voiceError(threadId, "That thread has been archived or deleted.");
+        return yield* voiceError(threadId, MOVE_REFUSALS.ended);
+      yield* checkMayMoveTo(threadId);
       const at = yield* Clock.currentTimeMillis;
       const followers = yield* Scope.fork(call.scope);
       yield* Scope.close(from.followers, Exit.void);
@@ -2617,17 +2626,23 @@ const make = Effect.gen(function* () {
       yield* followThread(call, binding, afterSequence);
       yield* Effect.forEach(rows, (row) => saveRow(from.threadId, call, row), { discard: true });
     }).pipe(Effect.uninterruptible);
-    // Always in one order, so two calls that swap threads cannot wait for each other.
-    const [first, second] = [from.threadId, threadId].toSorted();
-    yield* locks.withLock(first!, locks.withLock(second!, move));
+    yield* withBothThreads(locks, [from.threadId, threadId], move);
     return true;
   });
 
-  /** The thread a request names, among those of the environment that are not archived. */
+  const placeOf = ({ destination, previousThreadId }: Call): CallPlace => ({
+    threadId: destination.threadId,
+    previousThreadId,
+  });
+
+  /**
+   * The thread a request names, among those of the environment that are not archived. For a call on
+   * either engine, which `placeOf` tells the place of.
+   */
   const findThread = Effect.fn("LiveVoiceService.findThread")(
     function* (
       { query, threadId, toThreadId: byId }: Omit<LiveVoiceSwitchThreadInput, "callId">,
-      call: Call,
+      placeOf: () => CallPlace,
     ): Effect.fn.Return<
       ReturnType<typeof matchThread<LiveVoiceThread & { readonly settled: boolean }>>,
       | LiveVoiceRpcError
@@ -2638,7 +2653,7 @@ const make = Effect.gen(function* () {
       if ((byId === undefined) === (query === undefined))
         return yield* voiceError(threadId, "Name the thread by its id or by words, not both.");
       const previous = query !== undefined && asksForPreviousThread(query);
-      const toThreadId = previous ? call.previousThreadId : byId;
+      const toThreadId = previous ? placeOf().previousThreadId : byId;
       if (previous && toThreadId === undefined) return { type: "none" };
       if (toThreadId !== undefined) {
         const shell = yield* threads.getThreadShell(toThreadId);
@@ -2662,7 +2677,7 @@ const make = Effect.gen(function* () {
           project: titles.get(thread.projectId) ?? null,
           settled: thread.settledOverride === "settled",
         })),
-        (thread) => thread.threadId === call.destination.threadId,
+        (thread) => thread.threadId === placeOf().threadId,
       );
     },
     (effect, { threadId }) =>
@@ -2671,10 +2686,65 @@ const make = Effect.gen(function* () {
       ),
   );
 
+  /** The only thread that a request can mean. */
+  const nameThread = (...input: Parameters<typeof findThread>) =>
+    findThread(...input).pipe(
+      Effect.map((found) => (found.type === "match" ? found.thread.threadId : undefined)),
+    );
+
   const named = ({ project, threadId, title }: LiveVoiceThread): LiveVoiceThread => ({
     threadId,
     title,
     project,
+  });
+
+  /** The thread a call is to move to, or why it stays. */
+  const chooseThread = Effect.fnUntraced(function* (
+    input: Omit<LiveVoiceSwitchThreadInput, "callId">,
+    placeOf: () => CallPlace,
+  ): Effect.fn.Return<
+    | { readonly status: "found"; readonly thread: LiveVoiceThread }
+    | (LiveVoiceSwitchThreadResult & {
+        readonly status: Exclude<LiveVoiceSwitchThreadResult["status"], "switched">;
+      }),
+    LiveVoiceRpcError
+  > {
+    const found = yield* findThread(input, placeOf);
+    if (found.type === "none") return { status: "not-found" };
+    if (found.type === "unsure") return { status: "unsure", candidates: [named(found.candidate)] };
+    if (found.type === "ambiguous")
+      return { status: "ambiguous", candidates: found.candidates.map(named) };
+    const thread = named(found.thread);
+    return { status: thread.threadId === placeOf().threadId ? "already-there" : "found", thread };
+  });
+
+  /** Moves a streaming call, for something said on it or for the agent it asked. */
+  const switchStreaming = Effect.fn("LiveVoiceService.switchStreaming")(function* (
+    call: StreamingVoice.StreamingVoiceCall,
+    input: Omit<LiveVoiceSwitchThreadInput, "callId">,
+    asker: MoveAsker,
+  ): Effect.fn.Return<LiveVoiceSwitchThreadResult, LiveVoiceRpcError> {
+    const chosen = yield* chooseThread(input, () => call);
+    if (chosen.status !== "found") return chosen;
+    const { thread } = chosen;
+    while (true) {
+      const from = call.threadId;
+      // The same switch asked for twice at once.
+      if (from === thread.threadId) return { status: "already-there", thread };
+      const isDone = yield* withBothThreads(
+        locks,
+        [from, thread.threadId],
+        Effect.gen(function* () {
+          // Another switch can have come first.
+          if (call.threadId !== from) return false;
+          yield* call.move(thread, asker, checkMayMoveTo(thread.threadId));
+          // What is left of a presentation is about the thread it was made for.
+          delete streamingPresentation(call).deck;
+          return true;
+        }),
+      );
+      if (isDone) return { status: "switched", thread };
+    }
   });
 
   const switchThread: LiveVoiceServiceShape["switchThread"] = Effect.fn(
@@ -2682,23 +2752,19 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const { voice, messageIds } = yield* findAskingVoice(input);
     if (voice === undefined) {
-      const streamingCall = yield* findAskingStreaming(input.threadId, messageIds);
-      return yield* voiceError(
-        input.threadId,
-        Option.isSome(streamingCall)
-          ? "Moving a streaming voice call to another thread is not supported yet."
-          : "There is no live call here to change.",
-      );
+      const streamingCall = yield* findAskingStreaming(input, messageIds);
+      if (Option.isNone(streamingCall))
+        return yield* voiceError(input.threadId, "There is no live call here to change.");
+      return yield* switchStreaming(streamingCall.value, input, {
+        type: "agent",
+        messageId: messageIds.at(-1),
+      });
     }
     const { binding, call } = voice;
     const asked = voice.asked.at(-1);
-    const found = yield* findThread(input, call);
-    if (found.type === "none") return { status: "not-found" };
-    if (found.type === "unsure") return { status: "unsure", candidates: [named(found.candidate)] };
-    if (found.type === "ambiguous")
-      return { status: "ambiguous", candidates: found.candidates.map(named) };
-    const thread = named(found.thread);
-    if (thread.threadId === call.destination.threadId) return { status: "already-there", thread };
+    const chosen = yield* chooseThread(input, () => placeOf(call));
+    if (chosen.status !== "found") return chosen;
+    const { thread } = chosen;
     const target = yield* readThread(thread.threadId, call, "switched");
     yield* stopPresenting(call, "thread_switched");
     return yield* inCall(
@@ -2720,9 +2786,10 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const { voice, messageIds } = yield* findAskingVoice(input);
     if (voice === undefined) {
-      const { threadId } = input;
-      if (Option.isNone(yield* findAskingStreaming(threadId, messageIds)))
-        return yield* voiceError(threadId, "There is no live call here to change.");
+      const streamingCall = yield* findAskingStreaming(input, messageIds);
+      if (Option.isNone(streamingCall))
+        return yield* voiceError(input.threadId, "There is no live call here to change.");
+      const { threadId } = streamingCall.value;
       const shell = yield* threads
         .getThreadShell(threadId)
         .pipe(
@@ -3117,7 +3184,10 @@ const make = Effect.gen(function* () {
           threadId,
           Effect.gen(function* () {
             if (voice === undefined) {
-              const call = yield* findAskingStreaming(threadId, messageIds);
+              const call = Option.filter(
+                yield* findAskingStreaming({ runId }, messageIds),
+                (asker) => asker.threadId === threadId,
+              );
               if (Option.isSome(call)) return yield* presentOnStreaming(call.value, request, runId);
             }
             return yield* queueForCall(request);
@@ -3148,12 +3218,11 @@ const make = Effect.gen(function* () {
   const openStreaming: LiveVoiceServiceShape["openStreaming"] = Effect.fn(
     "LiveVoiceService.openStreaming",
   )(function* (input) {
-    return yield* streaming.open(
-      input,
-      (threadId, open) =>
-        locks.withLock(
-          threadId,
-          Effect.gen(function* () {
+    return yield* streaming.open(input, {
+      claim: (threadOf, open) =>
+        withCurrentLock(
+          threadOf,
+          Effect.fnUntraced(function* (threadId) {
             const voice = voices.get(threadId);
             if (voice?.call != null && voice.binding !== null) {
               const { binding, call } = voice;
@@ -3167,24 +3236,29 @@ const make = Effect.gen(function* () {
                 yield* closeCall(call);
               }).pipe(Effect.uninterruptible);
             }
-            return yield* open;
+            return yield* open(threadId);
           }),
         ),
-      {
-        describe: Effect.fnUntraced(function* (threadId, callId) {
-          const now = yield* Clock.currentTimeMillis;
-          const call = Option.getOrUndefined(yield* streaming.find(threadId));
-          if (call?.callId !== callId) return undefined;
-          return describeStepsLeft(
-            stepsLeft(streamingPresentations.get(call)?.deck).length,
-            waitingPresentations.get(threadId, now).steps.length,
-          );
-        }),
-        onInterruption: (call) => {
-          streamingPresentation(call).stoppedAt = ticks += 1;
-        },
+      takesCalls: (threadId) => takesCalls(threadId).pipe(Effect.orElseSucceed(() => false)),
+      findThread: (call, query) =>
+        nameThread({ query, threadId: call.threadId }, () => call).pipe(
+          Effect.orElseSucceed(() => undefined),
+        ),
+      switchThread: (call, target, asker) =>
+        switchStreaming(call, { threadId: call.threadId, ...target }, asker),
+      describe: Effect.fnUntraced(function* (threadId, callId) {
+        const now = yield* Clock.currentTimeMillis;
+        const call = Option.getOrUndefined(yield* streaming.find(threadId));
+        if (call?.callId !== callId) return undefined;
+        return describeStepsLeft(
+          stepsLeft(streamingPresentations.get(call)?.deck).length,
+          waitingPresentations.get(threadId, now).steps.length,
+        );
+      }),
+      onInterruption: (call) => {
+        streamingPresentation(call).stoppedAt = ticks += 1;
       },
-    );
+    });
   });
 
   const stop: LiveVoiceServiceShape["stop"] = Effect.fn("LiveVoiceService.stop")(function* (input) {

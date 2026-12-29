@@ -29,6 +29,7 @@ import {
 } from "@t3tools/contracts/speech";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -76,6 +77,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as CloudSpeech from "../../speech/CloudSpeech.ts";
 import * as StageService from "../../stage/StageService.ts";
 import * as LiveVoiceDecisions from "../LiveVoiceDecisions.ts";
+import { withBothThreads } from "../liveVoiceMove.ts";
 import * as LiveVoice from "../LiveVoiceService.ts";
 import {
   StreamingSpeechConnectionError,
@@ -161,6 +163,8 @@ const makeSpeech = Effect.gen(function* () {
     setMode: Effect.void as Effect.Effect<unknown>,
     /** Runs once, after a call has read the thread's position for the settings it was given. */
     picked: undefined as Effect.Effect<unknown> | undefined,
+    /** Runs before the engine reads its settings. */
+    readSettings: Effect.void as Effect.Effect<unknown>,
     /** Runs before a request reaches the thread. */
     send: Effect.void as Effect.Effect<unknown>,
   };
@@ -466,6 +470,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
   const sessions = Context.get(runtime, ProviderSessionManager.ProviderSessionManagerV2);
   const threads = Context.get(runtime, ThreadManagementService.ThreadManagementService);
+  const serverSettings = Context.get(runtime, ServerSettings.ServerSettingsService);
   const watched = new WeakMap<object, ProviderAdapter.ProviderAdapterSessionRuntime>();
   const count = (kind: keyof typeof held, by: number) =>
     Effect.sync(() => {
@@ -474,7 +479,19 @@ const makeHarnessWith = Effect.fnUntraced(function* (
   /** The engine as a server start makes it, which knows nothing of earlier calls. */
   const startServer = Layer.build(
     LiveVoice.layer.pipe(
-      Layer.provideMerge(StreamingVoiceService.layer.pipe(Layer.provide(speech.layer))),
+      Layer.provideMerge(
+        StreamingVoiceService.layer.pipe(
+          Layer.provide(speech.layer),
+          Layer.provide(
+            Layer.succeed(ServerSettings.ServerSettingsService, {
+              ...serverSettings,
+              getSettings: Effect.suspend(() => speech.script.readSettings).pipe(
+                Effect.andThen(serverSettings.getSettings),
+              ),
+            }),
+          ),
+        ),
+      ),
       Layer.provide(
         LiveVoiceDecisions.layer.pipe(
           Layer.provide(
@@ -587,13 +604,16 @@ const makeHarnessWith = Effect.fnUntraced(function* (
       updatedAt: at,
     },
   });
-  for (const id of [threadId, otherThreadId])
+  for (const [id, title] of [
+    [threadId, "Voice call"],
+    [otherThreadId, "Markets RS"],
+  ] as const)
     yield* orchestrator.dispatch({
       type: "thread.create",
       commandId: CommandId.make(`create:${id}`),
       threadId: id,
       projectId,
-      title: "Voice call",
+      title,
       modelSelection: selection("codex"),
       runtimeMode: "approval-required",
       interactionMode: "default",
@@ -676,16 +696,18 @@ const makeHarnessWith = Effect.fnUntraced(function* (
   ) => Queue.offer(events, { type, text });
   /** Until the checkpoint after it is captured, the thread counts as busy. */
   const awaitRunEnd = ({ input }: Pick<ModelTurn, "input">) =>
-    orchestrator.streamStoredEventsFrom({ threadId, eventType: "run.updated" }).pipe(
-      Stream.takeUntil(
-        ({ event }) =>
-          event.type === "run.updated" &&
-          event.payload.id === input.runId &&
-          event.payload.completedAt !== null,
-      ),
-      Stream.runDrain,
-      Effect.andThen(Context.get(runtime, EffectWorker.OrchestrationEffectWorkerV2).drain()),
-    );
+    orchestrator
+      .streamStoredEventsFrom({ threadId: input.threadId, eventType: "run.updated" })
+      .pipe(
+        Stream.takeUntil(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === input.runId &&
+            event.payload.completedAt !== null,
+        ),
+        Stream.runDrain,
+        Effect.andThen(Context.get(runtime, EffectWorker.OrchestrationEffectWorkerV2).drain()),
+      );
   return {
     ...speech,
     presentViaTool: Effect.fnUntraced(function* (args: Record<string, unknown>) {
@@ -728,7 +750,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (
         }),
       ),
     voice,
-    settings: Context.get(runtime, ServerSettings.ServerSettingsService),
+    settings: serverSettings,
     stage: Context.get(runtime, StageService.StageService),
     stopped,
     realtimeThreads,
@@ -743,7 +765,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (
     turns,
     steers,
     deciding,
-    enableRouting: Context.get(runtime, ServerSettings.ServerSettingsService).updateSettings({
+    enableRouting: serverSettings.updateSettings({
       liveVoiceDecisionsEnabled: true,
       cloudSpeechCredentials: { openai: "test-placeholder" },
     }),
@@ -1391,6 +1413,25 @@ it.effect("says plainly that a turn failed and answers the next one", () =>
   }).pipe(Effect.scoped),
 );
 
+const approvalOf = Effect.fnUntraced(function* ({ input }: Pick<ModelTurn, "input">) {
+  return {
+    type: "runtime_request.updated",
+    driver: input.providerThread.driver,
+    threadId: input.threadId,
+    runtimeRequest: {
+      id: RuntimeRequestId.make("request-1"),
+      nodeId: input.rootNodeId,
+      providerTurnId: ProviderTurnId.make(`turn:${input.attemptId}`),
+      nativeRequestRef: null,
+      kind: "command",
+      status: "pending",
+      responseCapability: { type: "message" },
+      createdAt: yield* DateTime.now,
+      resolvedAt: null,
+    },
+  } satisfies ProviderAdapter.ProviderAdapterEvent;
+});
+
 it.effect("says that a turn waits for the user", () =>
   Effect.gen(function* () {
     const { hearing, hears, open, turns } = yield* makeHarness;
@@ -1399,22 +1440,7 @@ it.effect("says that a turn waits for the user", () =>
     const turn = yield* Queue.take(turns);
     // Not finished, which must not hold back the notice.
     yield* turn.write("a", "One moment. ");
-    yield* turn.emit({
-      type: "runtime_request.updated",
-      driver: turn.input.providerThread.driver,
-      threadId,
-      runtimeRequest: {
-        id: RuntimeRequestId.make("request-1"),
-        nodeId: turn.input.rootNodeId,
-        providerTurnId: ProviderTurnId.make(`turn:${turn.input.attemptId}`),
-        nativeRequestRef: null,
-        kind: "command",
-        status: "pending",
-        responseCapability: { type: "message" },
-        createdAt: yield* DateTime.now,
-        resolvedAt: null,
-      },
-    });
+    yield* turn.emit(yield* approvalOf(turn));
     yield* client.until("audio I need your approval in the thread before I can go on.");
   }).pipe(Effect.scoped),
 );
@@ -2304,6 +2330,627 @@ it.effect("takes the last of two settings, also when the first is still being ap
   }).pipe(Effect.scoped),
 );
 
+/** What the user said on a thread, whether a run took it or not. */
+const saidOn = Effect.fnUntraced(function* (
+  orchestrator: Orchestrator.OrchestratorV2["Service"],
+  id: ThreadId,
+) {
+  const { messages } = yield* orchestrator.getThreadProjection(id);
+  return messages.flatMap(({ role, runId, text }) =>
+    role === "user" ? [`${runId === null ? "said" : "asked"}: ${text}`] : [],
+  );
+});
+
+it.effect("moves by voice, where the new thread keeps its own settings until some are picked", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, orchestrator, turns } = yield* makeHarness;
+    const loose = {
+      ...start.runConfig,
+      modelSelection: selection("claude"),
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+    } as const;
+    const client = yield* open({ ...start, runConfig: loose }, true);
+    const ear = yield* Queue.take(hearing);
+    const ask = Effect.fnUntraced(function* (request: string) {
+      yield* hears(ear, request);
+      return yield* answered;
+    });
+    const answered = Effect.gen(function* () {
+      const turn = yield* Queue.take(turns);
+      yield* turn.write("a", "Done.", { done: true });
+      yield* turn.end("completed");
+      yield* awaitRunEnd(turn);
+      const { interactionMode, runtimeMode } = turn.input.runtimePolicy;
+      return [turn.input.threadId, turn.input.modelSelection.model, runtimeMode, interactionMode];
+    });
+    const ownSettings = [otherThreadId, "codex-model", "approval-required", "default"];
+    expect(yield* ask("Clean up the branch.")).toEqual([
+      threadId,
+      "claude-model",
+      "full-access",
+      "plan",
+    ]);
+
+    yield* hears(ear, "Okay, switch to Markets RS.");
+    yield* client.until(`switched ${otherThreadId}`);
+    expect(yield* ask("Clean up the tags.")).toEqual(ownSettings);
+    expect(yield* client.until("audio Done.")).toContain("audio You're now on Markets RS.");
+    // Picked on the thread that the client was on before it learned of the move.
+    yield* client.call.handle({ type: "configure", threadId, runConfig: loose });
+    expect(yield* ask("And the stashes.")).toEqual(ownSettings);
+
+    yield* hears(ear, "Switch back.");
+    yield* client.until("audio You're now on Voice call.");
+    yield* client.call.handle({ type: "configure", threadId: otherThreadId, runConfig: loose });
+    // The second half is for the other thread, and it still has its own settings.
+    yield* hears(ear, "Switch to Markets RS and check the fees.");
+    expect(yield* answered).toEqual(ownSettings);
+    yield* client.call.handle({ type: "configure", threadId: otherThreadId, runConfig: loose });
+    expect((yield* ask("Clean up the logs.")).slice(0, 3)).toEqual([
+      otherThreadId,
+      "claude-model",
+      "full-access",
+    ]);
+    expect(Queue.sizeUnsafe(hearing)).toBe(0);
+    expect(yield* saidOn(orchestrator, threadId)).toEqual([
+      "asked: Clean up the branch.",
+      "said: Okay, switch to Markets RS.",
+      "said: Switch to Markets RS",
+    ]);
+    expect(yield* saidOn(orchestrator, otherThreadId)).toEqual([
+      "asked: Clean up the tags.",
+      "asked: And the stashes.",
+      "said: Switch back.",
+      "asked: check the fees.",
+      "asked: Clean up the logs.",
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  { heard: "before the call moves", isEarly: true },
+  { heard: "only once it has moved", isEarly: false },
+])("names the thread it left with its answer, if the user was heard $heard", ({ isEarly }) =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, held, open, turns } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Run the tests.");
+    const left = yield* Queue.take(turns);
+    yield* left.write("a", "I run them now. This ta");
+    yield* client.until("audio I run them now.");
+
+    if (isEarly) {
+      yield* hears(ear, "Switch to", "partial");
+      yield* client.until("transcript-partial Switch to");
+      yield* client.interrupt(1);
+      yield* client.until("reply-interrupted 1");
+    }
+    yield* hears(ear, "Switch to Markets RS.");
+    expect(yield* client.until(`switched ${otherThreadId}`)).toEqual([
+      "transcript-final Switch to Markets RS.",
+      ...(isEarly ? [] : ["reply-interrupted 1"]),
+      `switched ${otherThreadId}`,
+    ]);
+    yield* client.until("reply-started 2");
+    // On its way since before the client learned that the reply was over.
+    if (!isEarly) yield* client.interrupt(1);
+    yield* client.until("reply-audio-finished 2");
+    yield* client.played(2);
+    yield* left.write("a", "I run them now. This takes a minute.", { done: true });
+
+    yield* hears(ear, "What changed here?");
+    const here = yield* Queue.take(turns);
+    expect(here.input.threadId).toBe(otherThreadId);
+    yield* here.write("a", "Two fees changed. ");
+    yield* left.write("b", "All **tests** pass.", { done: true });
+    yield* here.write("a", "Two fees changed. Both went down.", { done: true });
+    yield* here.end("completed");
+    const spoken = (line: string) => /^audio|interrupted/.test(line);
+    expect((yield* client.until("audio Both went down.")).filter(spoken)).toEqual([
+      ...(isEarly ? [] : ["reply-interrupted 1"]),
+      "audio Two fees changed.",
+      "audio Both went down.",
+    ]);
+    yield* left.emit(yield* approvalOf(left));
+    yield* client.until(
+      "audio The other thread “Voice call” needs your approval before it can go on.",
+    );
+    yield* left.end("completed");
+    yield* awaitRunEnd(left);
+    const named = "From the other thread “Voice call”: All tests pass.";
+    expect((yield* client.until(`audio ${named}`)).filter(spoken)).toEqual([`audio ${named}`]);
+    // The row is on the other thread, where the client does not look for it.
+    expect(client.rows.at(-1)).toEqual([named, undefined]);
+    yield* client.until("reply-audio-finished 5");
+    yield* Effect.forEach([3, 4, 5], client.played, { discard: true });
+    // Nothing is left to follow there.
+    yield* TestClock.adjust(0);
+    expect(held).toEqual({ subscriptions: 1, sessions: 1 });
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["says so", "says nothing"] as const)(
+  "follows the agent that moves the call and %s, and lets it speak",
+  (how) =>
+    Effect.gen(function* () {
+      const { awaitRunEnd, hearing, hears, open, stage, turns, voice } = yield* makeHarness;
+      const client = yield* open();
+      const ear = yield* Queue.take(hearing);
+      yield* hears(ear, "Take me to the thread about fees.");
+      const { end, input, write } = yield* Queue.take(turns);
+      const caller = { threadId, runId: input.runId };
+      const second = {
+        say: "Second.",
+        stage: { show: { kind: "diff", path: "src/a.ts" } },
+      } as const;
+      yield* voice.present({ ...caller, steps: [{ say: "First." }, second] });
+      yield* client.until("reply-audio-finished 1");
+      expect(yield* voice.switchThread({ ...caller, query: "Markets RS" })).toEqual({
+        status: "switched",
+        thread: { threadId: otherThreadId, title: "Markets RS", project: "Voice project" },
+      });
+      expect(yield* client.until(`switched ${otherThreadId}`)).toEqual([
+        "reply-interrupted 1",
+        `switched ${otherThreadId}`,
+      ]);
+      expect(yield* voice.switchThread({ ...caller, toThreadId: otherThreadId })).toMatchObject({
+        status: "already-there",
+      });
+      expect(yield* voice.refreshContext(caller)).toMatchObject({
+        thread: { threadId: otherThreadId },
+      });
+      const words = how === "says so" ? "Here we are, on the fees." : "You're now on Markets RS.";
+      if (how === "says so") yield* write("a", words, { done: true });
+      yield* end("completed");
+      yield* awaitRunEnd({ input });
+      expect(yield* client.until("reply-audio-finished 2")).toContain(`audio ${words}`);
+      yield* client.played(2);
+      expect((yield* stage.get(threadId)).panes).toHaveLength(0);
+
+      yield* hears(ear, "What is open here?");
+      const next = yield* Queue.take(turns);
+      expect(next.input.threadId).toBe(otherThreadId);
+      yield* next.write("a", "Nothing.", { done: true });
+      expect(
+        (yield* client.until("audio Nothing.")).filter((line) => line.startsWith("audio ")),
+      ).toEqual(["audio Nothing."]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("takes what is said in order, each on the thread the call is on by then", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, orchestrator, script, steers, turns, voice } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Find the thread about fees.");
+    const { input, write } = yield* Queue.take(turns);
+    yield* write("a", "One moment. ");
+    yield* client.until("audio One moment.");
+    const sending = yield* Deferred.make<void>();
+    const sent = yield* Deferred.make<void>();
+    yield* Effect.addFinalizer(() => Deferred.succeed(sent, undefined));
+    script.send = Deferred.succeed(sending, undefined).pipe(Effect.andThen(Deferred.await(sent)));
+    yield* hears(ear, "Clean up the files.");
+    yield* Deferred.await(sending);
+    // The move ends the reply that this is said over, which does not make it an answer.
+    yield* hears(ear, "Okay.");
+    yield* hears(ear, "What changed here?");
+    // Not written before the call has left, and too late for that thread then.
+    const runConfig = { ...start.runConfig, runtimeMode: "full-access" } as const;
+    yield* client.call.handle({ type: "configure", threadId, runConfig });
+    yield* TestClock.adjust("500 millis");
+    yield* voice.switchThread({ threadId, runId: input.runId, toThreadId: otherThreadId });
+    script.send = Effect.void;
+    const next = yield* open({ ...start, attemptId: otherAttemptId });
+    yield* hears(yield* Queue.take(hearing), "Then the docs.");
+    yield* next.until("transcript-final Then the docs.");
+    yield* TestClock.adjust(0);
+    yield* Deferred.succeed(sent, undefined);
+
+    expect((yield* Queue.take(steers)).message.text).toContain("Clean up the files.");
+    expect((yield* Queue.take(steers)).message.text).toContain("Then the docs.");
+    const here = yield* Queue.take(turns);
+    expect(here.input.message.text).toContain("What changed here?");
+    expect([here.input.threadId, here.input.runtimePolicy.runtimeMode]).toEqual([
+      otherThreadId,
+      "approval-required",
+    ]);
+    yield* TestClock.adjust(0);
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    expect(thread.runtimeMode).toBe("approval-required");
+    expect(yield* saidOn(orchestrator, threadId)).toHaveLength(3);
+    expect(yield* saidOn(orchestrator, otherThreadId)).toEqual(["asked: What changed here?"]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("sends what follows a switch where that leads, however soon it is said", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, orchestrator, script, turns } = yield* makeHarness;
+    yield* open();
+    const ear = yield* Queue.take(hearing);
+    const preparing = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+    script.picked = Deferred.succeed(preparing, undefined).pipe(
+      Effect.andThen(Deferred.await(release)),
+    );
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* Deferred.await(preparing);
+    yield* hears(ear, "What are the fees?");
+    yield* hears(ear, "Switch back.");
+    yield* hears(ear, "Run the tests.");
+    yield* TestClock.adjust(0);
+    yield* Deferred.succeed(release, undefined);
+    // Each thread starts its own run, in no particular order.
+    yield* Queue.take(turns);
+    yield* Queue.take(turns);
+    expect(yield* saidOn(orchestrator, otherThreadId)).toEqual([
+      "asked: What are the fees?",
+      "said: Switch back.",
+    ]);
+    expect(yield* saidOn(orchestrator, threadId)).toEqual([
+      "said: Switch to Markets RS.",
+      "asked: Run the tests.",
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("sends all that was finished before a hang-up, also what nobody had looked at yet", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, orchestrator, script } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    const release = yield* Deferred.make<void>();
+    yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+    script.readSettings = Deferred.await(release);
+    yield* hears(ear, "Clean up the files.");
+    // Said in silence, so it answers something.
+    yield* hears(ear, "Okay.");
+    yield* client.until("transcript-final Okay.");
+    yield* client.call.handle({ type: "stop" });
+    expect(yield* saidOn(orchestrator, threadId)).toEqual([
+      "asked: Clean up the files.",
+      "asked: Okay.",
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("waits for another device's last requests when it comes back to a thread", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, script, steers, turns } = yield* makeHarness;
+    const first = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Run the tests.");
+    yield* Queue.take(turns);
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* first.until("reply-audio-finished 1");
+
+    const second = yield* open({ ...start, attemptId: otherAttemptId });
+    const secondEar = yield* Queue.take(hearing);
+    const sending = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+    script.send = Deferred.succeed(sending, undefined).pipe(
+      Effect.andThen(Deferred.await(release)),
+    );
+    yield* hears(secondEar, "Then check the totals.");
+    yield* Deferred.await(sending);
+    yield* hears(secondEar, "And the taxes.");
+    yield* second.until("transcript-final And the taxes.");
+    const stop = yield* second.call.handle({ type: "stop" }).pipe(Effect.forkScoped);
+    yield* second.until("closed");
+    yield* TestClock.adjust("5 seconds");
+    yield* Fiber.join(stop);
+
+    script.send = Effect.void;
+    yield* hears(ear, "Switch back.");
+    yield* hears(ear, "Finally check the fees.");
+    yield* first.until(`switched ${threadId}`);
+    yield* TestClock.adjust(0);
+    yield* Deferred.succeed(release, undefined);
+    for (const text of ["Then check the totals.", "And the taxes.", "Finally check the fees."])
+      expect((yield* Queue.take(steers)).message.text).toContain(text);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("leaves a thread only once the settings picked there are written", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, orchestrator, script, turns } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    const writing = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+    script.setMode = Deferred.succeed(writing, undefined).pipe(
+      Effect.andThen(Deferred.await(release)),
+    );
+    const runConfig = { ...start.runConfig, runtimeMode: "full-access" } as const;
+    yield* client.call.handle({ type: "configure", threadId, runConfig });
+    yield* Deferred.await(writing);
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* client.until("transcript-final Switch to Markets RS.");
+    yield* TestClock.adjust(0);
+    expect(client.call.threadId).toBe(threadId);
+    yield* Deferred.succeed(release, undefined);
+    yield* client.until(`switched ${otherThreadId}`);
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    expect(thread.runtimeMode).toBe("full-access");
+    yield* hears(ear, "What changed here?");
+    expect((yield* Queue.take(turns)).input.runtimePolicy.runtimeMode).toBe("approval-required");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("repeats no answer that was heard to its end, however short it was", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, turns } = yield* makeHarness;
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Run the tests.");
+    const left = yield* Queue.take(turns);
+    yield* left.write("a", "All tests pass.", { done: true });
+    yield* left.end("completed");
+    yield* awaitRunEnd(left);
+    yield* client.until("reply-audio-finished 1");
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* hears(ear, "What changed?");
+    yield* (yield* Queue.take(turns)).write("a", "Two fees.", { done: true });
+    const frames = yield* client.until("audio Two fees.");
+    expect(frames.filter((line) => line.startsWith("audio "))).toEqual([
+      "audio You're now on Markets RS.",
+      "audio Two fees.",
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("says an answer that moves cut off until somebody has heard it", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, turns, voice } = yield* makeHarness;
+    const client = yield* open();
+    const { callId } = client.call;
+    const move = (toThreadId: ThreadId) =>
+      voice
+        .switchThread({ threadId, callId, toThreadId })
+        .pipe(Effect.andThen(client.until(`switched ${toThreadId}`)));
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Run the tests.");
+    const left = yield* Queue.take(turns);
+    yield* move(otherThreadId);
+    yield* left.write("a", "All tests pass.", { done: true });
+    yield* left.end("completed");
+    yield* awaitRunEnd(left);
+    const answer = "audio From the other thread “Voice call”: All tests pass.";
+    yield* client.until(answer);
+    yield* move(threadId);
+    yield* TestClock.adjust("5 seconds");
+    yield* move(otherThreadId);
+    yield* client.until(answer);
+    yield* client.until("reply-audio-finished 2");
+    yield* client.played(2);
+    yield* move(threadId);
+    yield* move(otherThreadId);
+    yield* hears(ear, "What changed?");
+    yield* (yield* Queue.take(turns)).write("a", "Two fees.", { done: true });
+    expect(yield* client.until("audio Two fees.")).not.toContain(answer);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["the user says yes", "the move is prepared"] as const)(
+  "stays when the thread is archived by the time %s",
+  (when) =>
+    Effect.gen(function* () {
+      const { deciding, enableRouting, hearing, hears, open, orchestrator, script, turns } =
+        yield* makeHarness;
+      yield* enableRouting;
+      const client = yield* open(undefined, true);
+      const ear = yield* Queue.take(hearing);
+      const archive = orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive"),
+        threadId: otherThreadId,
+      });
+      if (when === "the user says yes") {
+        yield* hears(ear, "Switch to the markets upgrade.");
+        const decision = decisionAnswer("switch_thread", false);
+        yield* Deferred.succeed(yield* Queue.take(deciding), decision);
+        yield* client.until("reply-audio-finished 1");
+        yield* archive;
+        yield* hears(ear, "Yeah.");
+      } else {
+        script.picked = Effect.orDie(archive);
+        yield* hears(ear, "Switch to Markets RS.");
+      }
+      yield* client.until("audio That thread has been archived or deleted.");
+      expect(client.call.threadId).toBe(threadId);
+      expect(Queue.sizeUnsafe(turns)).toBe(0);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("tells a client that comes back what a thread has been waiting for since", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, orchestrator, turns } = yield* makeHarness;
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Run the tests.");
+    const left = yield* Queue.take(turns);
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* client.until("reply-audio-finished 1");
+    yield* Scope.close(client.scope, Exit.void);
+    yield* left.emit(yield* approvalOf(left));
+    yield* orchestrator
+      .streamStoredEventsFrom({ threadId, eventType: "runtime-request.updated" })
+      .pipe(Stream.runHead);
+    const again = yield* open({ ...start, rejoinOf: client.call.callId }, true);
+    const notice = "audio The other thread “Voice call” needs your approval before it can go on.";
+    yield* again.until(notice);
+    // The provider can report it again.
+    yield* left.emit(yield* approvalOf(left));
+    yield* hears(yield* Queue.take(hearing), "What changed?");
+    yield* (yield* Queue.take(turns)).write("a", "Two fees.", { done: true });
+    expect(yield* again.until("audio Two fees.")).not.toContain(notice);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["during", "after"] as const)(
+  "rejoins on the latest thread when the network drops %s a move",
+  (when) =>
+    Effect.gen(function* () {
+      const {
+        awaitRunEnd,
+        hearing,
+        hears,
+        open,
+        orchestrator,
+        script,
+        service,
+        turns,
+        ...harness
+      } = yield* makeHarness;
+      const client = yield* open();
+      const ear = yield* Queue.take(hearing);
+      yield* hears(ear, "Run the tests.");
+      const left = yield* Queue.take(turns);
+      yield* harness.enableRouting;
+      const dropped = yield* Deferred.make<void>();
+      const drop = Scope.close(client.scope, Exit.void).pipe(
+        Effect.andThen(Deferred.succeed(dropped, undefined)),
+      );
+      if (when === "during") script.picked = Effect.forkDetach(drop, { startImmediately: true });
+      yield* hears(ear, "Switch to Markets RS.");
+      if (when === "after") {
+        yield* client.until(`switched ${otherThreadId}`);
+        yield* drop;
+      }
+      yield* Deferred.await(dropped);
+      for (const id of [threadId, otherThreadId])
+        expect(Option.isNone(yield* service.find(id))).toBe(true);
+      yield* left.write("a", "All tests pass.", { done: true });
+      yield* left.end("completed");
+      yield* awaitRunEnd(left);
+
+      const again = yield* open({ ...start, rejoinOf: client.call.callId }, true);
+      const nextEar = yield* Queue.take(hearing);
+      const answer = "All tests pass.";
+      if (when === "during") {
+        // It is still where the user last heard it to be, and what it missed is worth asking again.
+        expect(
+          yield* again.until("audio Sorry, that did not reach the thread. Please say it again."),
+        ).toContain(`audio ${answer}`);
+        yield* hears(nextEar, "Switch to Markets RS.");
+      }
+      expect(yield* again.until("audio You're now on Markets RS.")).toContain(
+        `switched ${otherThreadId}`,
+      );
+      if (when === "after")
+        yield* again.until(`audio From the other thread “Voice call”: ${answer}`);
+
+      yield* hears(nextEar, "Switch back.");
+      yield* again.until("audio You're now on Voice call.");
+      yield* again.until(`reply-audio-finished ${when === "during" ? 4 : 3}`);
+      yield* again.call.handle({ type: "stop" });
+      const last = yield* open();
+      yield* hears(yield* Queue.take(hearing), "What is next?");
+      yield* Deferred.succeed(yield* Queue.take(harness.deciding), decisionAnswer("none", true));
+      yield* (yield* Queue.take(turns)).write("a", "Lunch.", { done: true });
+      expect((yield* last.until("audio Lunch.")).join("\n")).not.toContain(answer);
+      expect(yield* saidOn(orchestrator, threadId)).toEqual([
+        "asked: Run the tests.",
+        ...Array.from({ length: when === "during" ? 2 : 1 }, () => "said: Switch to Markets RS."),
+        "asked: What is next?",
+      ]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("stays when a thread has a call, also when two calls want to swap", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, held, open, orchestrator, script, service, turns, voice } =
+      yield* makeHarness;
+    const first = yield* open();
+    const ear = yield* Queue.take(hearing);
+    const second = yield* open({ ...start, attemptId: otherAttemptId, threadId: otherThreadId });
+    const otherEar = yield* Queue.take(hearing);
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* hears(otherEar, "Switch to the voice call thread.");
+    yield* hears(otherEar, "What changed?");
+    const refusal = "audio That thread has a call of its own. End that one first.";
+    yield* first.until(refusal);
+    yield* second.until(refusal);
+    expect((yield* Queue.take(turns)).input.threadId).toBe(otherThreadId);
+    yield* second.call.handle({ type: "stop" });
+    const codex = { attemptId: otherAttemptId, threadId: otherThreadId };
+    yield* voice.start({ ...codex, offerSdp: "test offer" });
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* first.interrupt(1);
+    yield* first.until(refusal);
+    expect(first.call.threadId).toBe(threadId);
+    yield* voice.stop(codex);
+
+    // Hanging up waits for the move, and then ends the call where it is.
+    const stopped = yield* Deferred.make<void>();
+    const stop = first.call
+      .handle({ type: "stop" })
+      .pipe(Effect.andThen(Deferred.succeed(stopped, undefined)));
+    script.picked = Effect.forkDetach(stop, { startImmediately: true });
+    yield* hears(ear, "Switch to Markets RS.");
+    yield* Deferred.await(stopped);
+    yield* first.until("closed");
+    for (const id of [threadId, otherThreadId])
+      expect(Option.isNone(yield* service.find(id))).toBe(true);
+    expect(held).toEqual({ subscriptions: 0, sessions: 0 });
+    expect(yield* saidOn(orchestrator, threadId)).toEqual(
+      Array.from({ length: 3 }, () => "said: Switch to Markets RS."),
+    );
+  }).pipe(Effect.scoped),
+);
+
+it.effect("lets two calls ask for each other's thread at once", () =>
+  Effect.gen(function* () {
+    const locks = yield* KeyedLock.make<ThreadId>();
+    const [first, second] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+    const wait = (id: ThreadId, until: Deferred.Deferred<void>) =>
+      locks.withLock(id, Deferred.await(until)).pipe(Effect.forkChild({ startImmediately: true }));
+    // Each waits for its first thread when that is freed, and gets it before the other one's.
+    yield* wait(threadId, first);
+    yield* wait(otherThreadId, second);
+    const moves = yield* Effect.forEach(
+      [
+        [threadId, otherThreadId],
+        [otherThreadId, threadId],
+      ] as const,
+      (threads) =>
+        withBothThreads(locks, threads, Effect.succeed("done")).pipe(
+          Effect.forkChild({ startImmediately: true }),
+        ),
+    );
+    yield* Deferred.succeed(first, undefined);
+    yield* TestClock.adjust(0);
+    yield* Deferred.succeed(second, undefined);
+    expect(yield* Effect.forEach(moves, Fiber.join)).toEqual(["done", "done"]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  { words: "Yeah.", answer: "You're now on Markets RS.", on: otherThreadId },
+  { words: "No, thanks.", answer: "Staying on this thread.", on: threadId },
+])("takes $words for the answer to a thread it is unsure of", ({ answer, on, words }) =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, orchestrator } = yield* makeHarness;
+    yield* enableRouting;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Switch to the markets upgrade.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("switch_thread", false));
+    yield* client.until("audio Did you mean Markets RS?");
+    yield* hears(ear, words);
+    yield* TestClock.adjust("2 seconds");
+    yield* client.until(`audio ${answer}`);
+    expect(client.call.threadId).toBe(on);
+    expect(Queue.sizeUnsafe(deciding)).toBe(0);
+    expect((yield* orchestrator.getThreadProjection(threadId)).runs).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
 const layerRequestAuth = EnvironmentAuth.layer.pipe(
   Layer.provide(ManagedPolicy.layerTest()),
   Layer.provide(SqlitePersistence.layerMemory),
@@ -2623,9 +3270,6 @@ it.live("keeps appended Stage cues paused after barge-in until the agent resumes
     expect(yield* voice.refreshContext(caller)).toMatchObject({
       note: expect.stringContaining("already has its context"),
     });
-    expect(
-      yield* voice.switchThread({ ...caller, toThreadId: otherThreadId }).pipe(Effect.flip),
-    ).toMatchObject({ message: expect.stringContaining("not supported yet") });
 
     const first = {
       say: "First cue.",

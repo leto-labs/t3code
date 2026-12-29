@@ -663,9 +663,25 @@ describe("during a streaming call", () => {
     expect(devices.track.stop).not.toHaveBeenCalled();
     expect(devices.audios[0]!.audio.close).not.toHaveBeenCalled();
 
+    // The composer that opens with the thread picks for that one, and the call is held from there.
+    registry.configure(markets, config("approval-required"));
+    expect(socket.sent().at(-1)).toMatchObject({ type: "configure", threadId: markets.threadId });
+    registry.setHeld(request, true);
+    expect(devices.track.enabled).toBe(true);
     registry.setHeld(markets, true);
+    expect(devices.track.enabled).toBe(false);
     socket.event({ type: "switched", threadId: request.threadId });
     expect(moves).toHaveBeenLastCalledWith({ ...on("thread"), show: false });
+    expect(view(request)?.state).toBe("held");
+
+    await registry.stop(markets);
+    expect(view(request)?.state).toBe("held");
+    const stopping = registry.stop(request);
+    expect(socket.sent().at(-1)).toEqual({ type: "stop" });
+    socket.event({ type: "closed" });
+    await stopping;
+    expectReleased(call, devices, socket);
+    expect(registry.getSnapshot().size).toBe(0);
   });
 
   it("sends changed settings at once, each to the thread they were picked on", async () => {

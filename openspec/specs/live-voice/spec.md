@@ -403,16 +403,10 @@ client connections. A stale native thread MUST be recreated before retrying.
 
 ### Requirement: moving a call to another thread
 
-A user MUST be able to move a Codex Live call to any thread of the environment that is not archived, in any
-project, by asking for it on the call. The media connection and the provider's call MUST stay as they
-are. The server MUST decide which thread a call is on and tell clients. The client that owns the call
-MUST move its indicator there and show that thread, or only move the indicator while the call is held
-or being ended. Speech MUST be saved in the thread the call is on when it is said.
-
-#### Scenario: the user asks to move a Streaming call
-
-- **WHEN** a request from a Streaming call asks to move it to another thread
-- **THEN** the tool explains that moving Streaming calls is unsupported
+A user MUST be able to move a call on either engine to any unarchived thread of the environment by asking
+for it. The call MUST keep its id, media connection and speech provider. The server MUST decide where a
+call is and tell clients. The owning client MUST move its indicator and show that thread, or only move the
+indicator while the call is held or being ended. Speech MUST be saved in the thread the call is on by then.
 
 #### Scenario: the user switches projects by voice
 
@@ -440,6 +434,29 @@ or being ended. Speech MUST be saved in the thread the call is on when it is sai
 
 - **WHEN** the thread a call has left is settled or archived
 - **THEN** the call goes on
+
+### Requirement: what a move of a Streaming call takes along
+
+When a Streaming call moves, everything it says for the thread it leaves MUST stop, also a presentation. What
+the user says MUST be handled in the order it was said, each sentence once and on the thread the call is on
+when its turn comes. When one sentence asks for a move to a clearly named thread and then for something
+else, the new thread MUST get the second half.
+
+#### Scenario: the user asks for more in the same breath
+
+- **WHEN** the user says "Switch to Markets RS and check the fees"
+- **THEN** the call moves, and the Markets RS thread is asked to check the fees
+
+#### Scenario: the user goes on before the call has moved
+
+- **WHEN** the user says "Switch to Markets RS" and "What are the fees?" before the switch takes effect
+- **THEN** the Markets RS thread gets the question
+- **AND** the thread the call was on gets it if the switch fails
+
+#### Scenario: the call comes back to a thread that another device has used
+
+- **WHEN** a call on another device ended there and its last requests are still on their way
+- **THEN** they arrive before what is said after the return
 
 ### Requirement: a turn acts on the call that asked for it
 
@@ -512,6 +529,18 @@ other confirmation may read like one: hiding the Stage MUST be confirmed as just
 - **WHEN** the user asks for a thread that is on a call of its own
 - **THEN** the call is not told that it switched
 
+#### Scenario: a Streaming call cannot move
+
+- **WHEN** the user of a Streaming call names a thread, or says yes to one, that is on a call or archived by
+  the time the call would move
+- **THEN** the call says why, stays, and starts no agent turn
+
+#### Scenario: an agent moves a Streaming call
+
+- **WHEN** the agent moves the call with its tool
+- **THEN** the call says what that agent still writes, as it is written, until the call moves again
+- **AND** says itself where it is now if the agent's turn completes without a word since the move
+
 ### Requirement: a thread that can take the call
 
 The server MUST refuse to move a call to a thread that has a call of its own, or that is archived or
@@ -527,6 +556,16 @@ deleted by the time the call would move. Moving a call to one thread twice at on
 - **WHEN** two requests move a call to the same thread at once
 - **THEN** it moves once and gets one snapshot
 
+#### Scenario: two calls want to swap threads
+
+- **WHEN** two calls ask for each other's thread at once
+- **THEN** both are refused and stay, and neither waits for the other
+
+#### Scenario: a Streaming call ends while it moves
+
+- **WHEN** the user hangs up or the connection drops during a move
+- **THEN** the call ends on one of the two threads and holds neither
+
 ### Requirement: run settings after a move
 
 When the client learns of a move, it MUST send the run settings shown by the destination's open
@@ -541,12 +580,14 @@ where they were picked.
 
 #### Scenario: the call moves while settings are picked
 
-- **WHEN** the user picks looser permissions just as the server moves a Codex Live call to another thread
+- **WHEN** the user picks looser permissions just as the server moves a call to another thread
 - **THEN** they do not apply there, and the other thread's open composer or its own settings do
+- **AND** the call leaves only once a mode that is being written is in place, and one that is not written by
+  then can only make the thread it left stricter
 
 ### Requirement: context after a move
 
-When a call moves, the server MUST give it a compact snapshot of the new thread: its title and
+When a Codex Live call moves, the server MUST give it a compact snapshot of the new thread: its title and
 project, what its agent is doing, its latest settled conversation, and its Stage. The snapshot MUST say
 that it replaces what the call knew of earlier threads. It MUST go in pieces of at most 500 bytes that
 each say they are only context. The result MUST tell whether the provider took all of it. Typed turns and
@@ -567,6 +608,39 @@ comes from when that is another one, whether the server or the client delivers i
 
 - **WHEN** a request handed to one thread completes after the call has moved to another
 - **THEN** the call says the result and the title of the thread it is from
+
+### Requirement: work a Streaming call left behind
+
+A Streaming call MUST say the final answer of a turn on a thread it has left once that turn is over, in at
+most 500 bytes. It MUST name that thread, also for a failure, a stopped turn, an approval or a question. The
+next call on its latest thread MUST say what is still owed on the others. Back on a thread, the call MUST say
+its answers as they are written again.
+
+#### Scenario: the user talks over progress to ask for the move
+
+- **WHEN** the user interrupts "I run the tests now" with "Switch to Markets RS" and the tests finish later
+- **THEN** the call says their result with the title of the thread it left
+- **AND** it repeats no answer that was heard to its end, nor a finished one that the user talked over
+
+#### Scenario: the move itself cuts off an answer
+
+- **WHEN** an answer is playing as an agent moves the call, or as the call moves on once more
+- **THEN** the call says it again, until the client confirms that it was heard to its end
+
+#### Scenario: the thread the call left waits for approval
+
+- **WHEN** a turn asks for approval after the call has moved to another thread
+- **THEN** the call says which thread needs it
+
+#### Scenario: a thread asks for approval while the call is away
+
+- **WHEN** a call drops, a turn it had asked for starts to wait for approval, and the client rejoins
+- **THEN** the rejoined call says once which thread needs it
+
+#### Scenario: the call drops before the other thread is done
+
+- **WHEN** a call moves, drops and is rejoined, and a request on the thread it left completes meanwhile
+- **THEN** the rejoined call is on the thread it had moved to and says the answer with the other thread's title
 
 ### Requirement: refreshing a call's context
 
@@ -1453,11 +1527,11 @@ sheet for itself alone. With several tabs in a pane, closing what is in view MUS
 
 ### Requirement: direct spoken commands
 
-For Codex Live, the server MUST resolve a plain request to switch to a thread it can tell apart, a request
+On both engines, the server MUST resolve a plain request to switch to a thread it can tell apart, a request
 to switch back, and a yes or no to a thread it asked about, without Decisions, even with no API key or
 with Decisions off. A request that could be about something on the Stage MUST NOT be taken for a thread.
-Streaming sends requests to move a call to the thread’s agent. For both engines, Stage and sidebar
-requests go to Decisions, or to the agent when that is off.
+Stage and sidebar requests go to Decisions, or to the agent when that is off. An "okay" or "yeah" MUST count
+as a yes once a Streaming call has begun to ask, and only for 30 seconds.
 
 #### Scenario: the user names a thread in passing words
 

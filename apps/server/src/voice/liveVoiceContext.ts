@@ -311,8 +311,16 @@ export const describeResult = (request: string, result: string, otherThread?: st
   );
 
 const NAME_MAX_BYTES = 100;
-const nameAloud = (name: string): string =>
+export const nameAloud = (name: string): string =>
   `“${clip(name.replace(/\s+/g, " ").trim(), NAME_MAX_BYTES) || "Untitled"}”`;
+
+/** What a thread that the call has left answers, for a call that says it word for word. */
+export const describeElsewhere = (thread: string, answer: string): string =>
+  boundSpeech(
+    answer,
+    `From the other thread ${nameAloud(thread)}: `,
+    " Full details are in that thread.",
+  );
 
 const SNAPSHOT_MESSAGES = 6;
 const SNAPSHOT_REQUEST_MAX_BYTES = 240;
