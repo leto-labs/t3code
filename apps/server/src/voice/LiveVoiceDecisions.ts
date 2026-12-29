@@ -60,7 +60,7 @@ type LiveVoiceDecision = { readonly needsAgent: boolean } & (
       readonly apply: Effect.Effect<number | undefined, StageService.StageError>;
       readonly confirmation: string;
     }
-  | { readonly kind: "switch_thread" }
+  | { readonly kind: "switch_thread" | "switch_model" }
 );
 
 export interface DecisionDetails {
@@ -117,7 +117,17 @@ const SWITCH_THREAD = {
   value: "switch_thread",
   description:
     "Move this live call to another thread or project, or back to one. Never about showing the chat",
+  minConfidence: MIN_ACTION_CONFIDENCE,
 } as const;
+
+const SWITCH_MODEL = {
+  value: "switch_model",
+  description:
+    "The user directs T3 to change this thread to another model, optionally naming reasoning level or speed. Never a question about models, a request to edit something that mentions a model, or a switch to another thread.",
+  minConfidence: 0.7,
+} as const;
+
+const CALL_CHOICES = [SWITCH_THREAD, SWITCH_MODEL] as const;
 
 const ROW_LAYOUTS = [
   { rows: 1, value: "layout_one_row", label: "one row" },
@@ -531,7 +541,7 @@ const decisionRequest = (
       choices: [
         { value: "none", description: "No listed action" },
         ...choices.map(({ value, description }) => ({ value, description })),
-        SWITCH_THREAD,
+        ...CALL_CHOICES.map(({ value, description }) => ({ value, description })),
       ],
     },
     {
@@ -539,7 +549,7 @@ const decisionRequest = (
       name: "needs_coding_agent",
       instructions:
         // Names the actions: each question is answered without the other.
-        "Does the user ask for any work beyond just zooming, scrolling, hiding, showing, closing, resizing, or switching panes, opening the diff, or moving the call to another thread, such as adding, renaming, removing, or highlighting diagram nodes, opening a file, explaining, summarizing, editing code, running commands, or answering a question?",
+        "Does the user ask for any work beyond just zooming, scrolling, hiding, showing, closing, resizing, or switching panes, opening the diff, switching the model, or moving the call to another thread, such as adding, renaming, removing, or highlighting diagram nodes, opening a file, explaining, summarizing, editing code, running commands, or answering a question?",
     },
   ],
 });
@@ -684,17 +694,18 @@ const make = Effect.gen(function* () {
       }
       const { action, agent } = response.success;
       const chosen = choices.find(({ value }) => value === action.choice);
-      const callAction = action.choice === SWITCH_THREAD.value ? SWITCH_THREAD.value : undefined;
+      const callAction = CALL_CHOICES.find(({ value }) => value === action.choice);
       // Item ids contain paths. Never forward an unrecognized upstream string to logs.
       const selectedAction = chosen?.value.startsWith("focus_item:")
         ? "focus_item"
-        : (chosen?.value ?? callAction ?? (action.choice === "none" ? "none" : null));
+        : (chosen?.value ?? callAction?.value ?? (action.choice === "none" ? "none" : null));
       const skipReason =
         chosen === undefined && callAction === undefined
           ? selectedAction === "none"
             ? "no_action"
             : "unknown_action"
-          : action.confidence < (chosen?.minConfidence ?? MIN_ACTION_CONFIDENCE)
+          : action.confidence <
+              (chosen?.minConfidence ?? callAction?.minConfidence ?? MIN_ACTION_CONFIDENCE)
             ? "below_threshold"
             : null;
       return {
@@ -720,7 +731,7 @@ const make = Effect.gen(function* () {
                   ),
                 }
               : callAction !== undefined
-                ? { kind: callAction, needsAgent: agent.probability >= AGENT_PROBABILITY }
+                ? { kind: callAction.value, needsAgent: agent.probability >= AGENT_PROBABILITY }
                 : null,
       };
     },

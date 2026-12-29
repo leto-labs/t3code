@@ -1,3 +1,5 @@
+import { resolveProviderWorkspaceSnapshot } from "@t3tools/contracts/server";
+export { resolveProvidersForCwd } from "@t3tools/contracts/server";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectReadFileResult } from "@t3tools/contracts/project";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -141,14 +143,6 @@ export function resolveProviderSkillSourceKind(
   }
 }
 
-function resolveProviderWorkspaceSnapshot(
-  provider: ServerProvider,
-  cwd: string | null | undefined,
-) {
-  if (!cwd) return undefined;
-  return provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
-}
-
 function hasCompleteProviderWorkspaceSnapshot(
   provider: ServerProvider | null | undefined,
   cwd: string | null | undefined,
@@ -211,26 +205,6 @@ export function resolveProviderSlashCommandsForCwd(
   cwd: string | null | undefined,
 ): ServerProvider["slashCommands"] {
   return resolveProviderWorkspaceSnapshot(provider, cwd)?.slashCommands ?? provider.slashCommands;
-}
-
-/** A project's own provider config can add models that only its workspace snapshot lists. */
-function resolveProviderModelsForCwd(
-  provider: ServerProvider,
-  cwd: string | null | undefined,
-): ServerProvider["models"] {
-  return resolveProviderWorkspaceSnapshot(provider, cwd)?.models ?? provider.models;
-}
-
-/** Providers keep their identity unless the cwd has its own catalog. */
-export function resolveProvidersForCwd<P extends ServerProvider>(
-  providers: ReadonlyArray<P>,
-  cwd: string | null | undefined,
-): ReadonlyArray<P> {
-  const resolved = providers.map((provider) => {
-    const models = resolveProviderModelsForCwd(provider, cwd);
-    return models === provider.models ? provider : { ...provider, models };
-  });
-  return resolved.every((provider, index) => provider === providers[index]) ? providers : resolved;
 }
 
 const WORKSPACE_SNAPSHOT_RETRY_COOLDOWN_MS = 10_000;

@@ -16,7 +16,12 @@ import type * as Scope from "effect/Scope";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { MOVE_REFUSALS, MOVE_WORDS } from "../liveVoiceMove.ts";
-import { makeLiveVoiceRouter, type RoutingAction } from "../liveVoiceRouter.ts";
+import { asksWhichModel, modelSwitchRequest } from "../liveVoiceModelSwitch.ts";
+import {
+  makeLiveVoiceRouter,
+  type PendingVoiceChoice,
+  type RoutingAction,
+} from "../liveVoiceRouter.ts";
 import { mayMoveCall } from "../liveVoiceThreadMatch.ts";
 import type { StreamingVoiceOutput } from "./streamingVoiceOutput.ts";
 import {
@@ -46,7 +51,7 @@ export type MoveAsker =
 type Answer =
   | {
       readonly words: string;
-      readonly proposed?: ThreadId;
+      readonly proposed?: PendingVoiceChoice;
       /** What else was asked for in the same breath. */
       readonly more?: string | undefined;
     }
@@ -72,7 +77,10 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
     readonly awaitEarlier: (threadId: ThreadId) => Effect.Effect<void>;
     /** Whether Decisions can be asked. */
     readonly canDecide: Effect.Effect<boolean>;
-    readonly findThread: (request: string) => Effect.Effect<ThreadId | undefined>;
+    readonly findThread: (
+      request: string,
+      exactTitleOnly: boolean,
+    ) => Effect.Effect<ThreadId | undefined>;
     readonly switchThread: (
       target: MoveTarget,
       asker: MoveAsker,
@@ -104,8 +112,8 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
       return rest;
     };
 
-    /** The thread that a request can say yes or no to, once "Did you mean …?" began to be heard. */
-    const proposalFor = ({ speechEndedAt }: SpokenRequest): ThreadId | undefined => {
+    /** The choice a request can answer, once the question began to be heard. */
+    const proposalFor = ({ speechEndedAt }: SpokenRequest): PendingVoiceChoice | undefined => {
       const askedAt = position.question?.firstAudioAt;
       return askedAt !== undefined &&
         speechEndedAt >= askedAt &&
@@ -180,19 +188,22 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
       if (status === "not-found" && "toThreadId" in target) return { words: MOVE_REFUSALS.gone };
       const [candidate] = candidates ?? [];
       return status === "unsure" && candidate !== undefined
-        ? { words: MOVE_WORDS.unsure(candidate.title), proposed: candidate.threadId }
+        ? {
+            words: MOVE_WORDS.unsure(candidate.title),
+            proposed: { kind: "thread", threadId: candidate.threadId },
+          }
         : "agent";
     });
 
     const route = Effect.fn("StreamingVoice.route")(function* (
       request: SpokenRequest,
-      proposed: ThreadId | undefined,
+      proposed: PendingVoiceChoice | undefined,
       canDecide: boolean,
     ): Effect.fn.Return<Answer> {
       const { threadId } = position;
+      const turns = input.turns();
       const started = yield* Clock.currentTimeMillis;
-      // Any request ends the wait for a yes or no.
-      if (proposed !== undefined) position.question = undefined;
+      const isHere = () => !stopped() && position.threadId === threadId;
       const routed = stopped()
         ? "stopped"
         : yield* Effect.raceFirst(
@@ -200,9 +211,16 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
               threadId,
               request: request.text,
               timeoutMs: ROUTING_TIMEOUT_MS,
+              fast: canDecide,
+              pending: proposed,
+              modelSwitch: {
+                commandId: CommandId.make(
+                  `live-voice:model:${threadId}:${callId}:${request.number}`,
+                ),
+                isCurrent: isHere,
+              },
               threadSwitch: {
-                pendingThreadId: proposed,
-                isCurrent: () => position.threadId === threadId,
+                isCurrent: isHere,
                 find: input.findThread,
                 takesMore: true,
               },
@@ -227,6 +245,27 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
           request.direct.confirmation !== undefined ? "moved" : stopped() ? "stopped" : "stayed",
         );
         return answer;
+      }
+      if (action?.kind === "model") {
+        const model = yield* turns.betweenWrites(
+          Effect.gen(function* () {
+            if (!isHere()) return undefined;
+            const result = yield* action.apply;
+            if (result.pick && isHere()) {
+              turns.selectModel(result.pick);
+              const { commandId, selection } = result.pick;
+              output.send({ type: "model-pick", threadId, pick: { commandId, selection } });
+            }
+            return result;
+          }),
+        );
+        if (model === undefined) return "agent";
+        yield* log(model.followUp ? "both" : "model_only", "applied");
+        return {
+          words: model.confirmation,
+          ...(model.pending ? { proposed: { kind: "model", pick: model.pending } as const } : {}),
+          more: model.followUp,
+        };
       }
       // A decision about the Stage of a thread that the call has left meanwhile is out of date.
       const stage =
@@ -279,14 +318,20 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
       // Opens a connection that ended while nobody spoke, so that the answer need not wait for it.
       if (!stopped()) yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
       yield* input.awaitEarlier(position.threadId);
-      const proposed = proposalFor(request);
       const canDecide = stopped()
         ? false
         : yield* Effect.raceFirst(input.canDecide, Effect.as(Deferred.await(ending), false));
-      // An agent can move the call at any time, and the answer is about the thread it is on now.
+      // An agent can move the call while the routing setting is read.
       const { threadId } = position;
+      const turns = input.turns();
+      const proposed = proposalFor(request);
+      position.question = undefined;
       const answer =
-        canDecide || proposed !== undefined || mayMoveCall(request.text)
+        canDecide ||
+        proposed !== undefined ||
+        mayMoveCall(request.text) ||
+        asksWhichModel(request.text) ||
+        modelSwitchRequest(request.text) !== undefined
           ? yield* route(request, proposed, canDecide).pipe(
               Effect.catchDefect(() =>
                 Effect.succeed<Answer>(waiting.has(request) ? "agent" : "handled"),
@@ -300,7 +345,7 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
       yield* saveRow(threadId, request.messageId, "user", request.text);
       yield* saveRow(threadId, confirmationId(request), "assistant", answer.words);
       waiting.delete(request);
-      if (position.threadId === threadId) yield* input.turns().confirm(request);
+      if (position.threadId === threadId) yield* turns.confirm(request);
       if (answer.more !== undefined) yield* handle(makeRest(answer.more, request));
     });
 

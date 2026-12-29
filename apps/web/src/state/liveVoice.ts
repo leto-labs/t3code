@@ -1,3 +1,4 @@
+import { useComposerDraftStore } from "../composerDraftStore";
 import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg, type M } from "gt-react";
 import { type EnvironmentId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -154,6 +155,12 @@ const streaming: StreamingVoicePlatform<MediaStream> = {
 };
 
 const platform: LiveVoicePlatform<MediaStream> = {
+  selectModel: (target, selection) => {
+    const store = useComposerDraftStore.getState();
+    store.setModelSelection(target, selection, { explicit: true, replaceOptions: true });
+    const applied = store.getComposerDraft(target)?.modelSelectionByProvider[selection.instanceId];
+    if (applied !== undefined) return () => store.releaseModelSelection(target, applied);
+  },
   streaming,
   acquireMedia: async (signal) => {
     signal.throwIfAborted();

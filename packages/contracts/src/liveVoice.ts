@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import {
+  CommandId,
   MessageId,
   NonNegativeInt,
   PositiveInt,
@@ -446,11 +447,18 @@ export const LiveVoiceCueTiming = Schema.Struct({
 });
 export type LiveVoiceCueTiming = typeof LiveVoiceCueTiming.Type;
 
+export const LiveVoiceModelPick = Schema.Struct({
+  commandId: CommandId,
+  selection: ModelSelection,
+});
+export type LiveVoiceModelPick = typeof LiveVoiceModelPick.Type;
+
 export const LiveVoiceCallSnapshot = Schema.Struct({
   threadId: ThreadId,
   callId: TrimmedNonEmptyString,
   status: LiveVoiceCallStatus,
   ...LiveVoiceSeat,
+  modelPick: Schema.optionalKey(LiveVoiceModelPick),
   /** Latest update per handoff, so a reconnecting client can still deliver results. */
   handoffs: Schema.Array(Schema.Struct(LiveVoiceHandoffFields)),
 });
@@ -468,6 +476,7 @@ export const LiveVoiceEvent = Schema.Union([
     callId: TrimmedNonEmptyString,
     status: LiveVoiceCallStatus,
     ...LiveVoiceSeat,
+    modelPick: Schema.optionalKey(LiveVoiceModelPick),
     error: Schema.optional(Schema.String),
     /** With "closed": the connection or Codex ended the call, so its client can offer to rejoin. */
     dropped: Schema.optional(Schema.Boolean),

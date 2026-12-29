@@ -16,7 +16,13 @@ To interrupt the call, just start talking. It goes silent right away and stays s
 
 The call keeps spoken answers short. When there is more, it says so, and the thread has the full answer.
 
-You can ask the thread’s agent to change its model, provider, reasoning effort or speed during a call. For example, say “Switch the text agent to low reasoning.” The agent can confirm the selection and when it takes effect. The call stays connected.
+## Switch models during a call
+
+Say “Switch to Claude Sonnet” or name a model with a setting, such as “Use Sol on high.” T3 Code looks for the model among the choices available to the thread. If the name could mean more than one choice, the call asks you to confirm. If the model lacks a setting you asked for, the call tells you which setting was unavailable.
+
+The call and any running turn continue. The composer on the device you're calling from shows the new model, and the next spoken or typed request to the agent uses it. You can combine the switch with work by saying “Switch to Opus and explain this.” To choose a different model again, say so or use the composer. The thread keeps its permissions and interaction mode.
+
+You can also ask to adjust the current model’s settings, such as “Switch the text agent to low reasoning.”
 
 During a call, its thread stays at the top of your active threads, also while its agent works. A pinned thread stays where you pinned it, and a thread in a group stays with its group. Suggested prompts are back once the call ends.
 

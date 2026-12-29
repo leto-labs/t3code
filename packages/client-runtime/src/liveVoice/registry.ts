@@ -1,3 +1,5 @@
+import type { LiveVoiceModelPick } from "@t3tools/contracts/liveVoice";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
@@ -76,6 +78,7 @@ export interface LiveVoiceServerCall {
   /** Closed on its own rather than by someone. */
   readonly dropped?: boolean;
   readonly handoffs: ReadonlyMap<string, LiveVoiceHandoff>;
+  readonly modelPick?: LiveVoiceModelPick | undefined;
   /** The last step of a presentation that changed the Stage. */
   readonly cue?: LiveVoiceCueTiming;
   /** How many turns the call has begun to speak. Codex ends one at every interruption. */
@@ -168,6 +171,7 @@ export function reduceLiveVoiceEvent(
             ...(call.providerInstanceId === undefined
               ? {}
               : { providerInstanceId: call.providerInstanceId }),
+            ...(call.modelPick ? { modelPick: call.modelPick } : {}),
             handoffs: new Map(call.handoffs.map(({ handoffId, ...rest }) => [handoffId, rest])),
             // Goes on from the last count, so a reconnect is never taken for a new reply.
             turns: state.calls.get(call.threadId)?.turns ?? 0,
@@ -185,7 +189,10 @@ export function reduceLiveVoiceEvent(
     if (moved?.callId !== event.callId) return state;
     calls.delete(event.fromThreadId);
     // The phrases were said in the other thread, which keeps them.
-    return { ...state, calls: calls.set(event.threadId, { ...moved, phrases: [] }) };
+    return {
+      ...state,
+      calls: calls.set(event.threadId, { ...moved, phrases: [], modelPick: undefined }),
+    };
   }
   const previous = state.calls.get(event.threadId);
   const same = previous?.callId === event.callId ? previous : undefined;
@@ -203,6 +210,7 @@ export function reduceLiveVoiceEvent(
       ? {
           ...base,
           status: event.status,
+          ...(event.modelPick ? { modelPick: event.modelPick } : {}),
           ...(event.providerInstanceId === undefined
             ? {}
             : { providerInstanceId: event.providerInstanceId }),
@@ -359,6 +367,11 @@ export interface StreamingVoicePlatform<Stream> {
 }
 
 export interface LiveVoicePlatform<Stream> {
+  /** Applies a draft pick and can release that exact pick once the call leaves its thread. */
+  readonly selectModel?: (
+    target: LiveVoiceTarget,
+    selection: ModelSelection,
+  ) => void | (() => void);
   /** Without it, every call runs on Codex Live, whatever the settings say. */
   readonly streaming?: StreamingVoicePlatform<Stream>;
   readonly acquireMedia: (signal: AbortSignal) => Promise<LiveVoiceMedia<Stream>>;
@@ -411,6 +424,8 @@ interface Entry<Stream> {
   /** The server state has shown this call, so its absence now means it ended. */
   seen: boolean;
   providerInstanceId: ProviderInstanceId | null;
+  lastModelPick?: LiveVoiceModelPick["commandId"];
+  releaseModelPick?: (() => void) | undefined;
   peerReconnecting: boolean;
   /** The reply the user talked over, whose rest nobody hears. */
   bargeIn: BargeIn | undefined;
@@ -1102,7 +1117,11 @@ export function createLiveVoiceRegistry<Stream>(
       // Its own call has ended, since another one is there now.
       if (there?.seen === true && !moves.some(({ entry }) => entry === there)) remove(there);
     }
-    for (const { from } of moves) entries.delete(from);
+    for (const { entry, from } of moves) {
+      entries.delete(from);
+      entry.releaseModelPick?.();
+      entry.releaseModelPick = undefined;
+    }
     const arrived = moves.filter(({ entry, to }) => {
       const key = liveVoiceKey(environmentId, to);
       // This client is just starting a call there, which replaces the one that moved.
@@ -1126,6 +1145,18 @@ export function createLiveVoiceRegistry<Stream>(
     }
   };
 
+  const takeModelPick = (entry: Entry<Stream>, threadId: ThreadId, pick: LiveVoiceModelPick) => {
+    if (entries.get(entry.key) !== entry || entry.lastModelPick === pick.commandId) return;
+    entry.lastModelPick = pick.commandId;
+    const release = platform.selectModel?.(
+      { environmentId: entry.environmentId, threadId },
+      pick.selection,
+    );
+    if (typeof release !== "function") return;
+    if (entry.threadId === threadId) entry.releaseModelPick = release;
+    else release();
+  };
+
   const reconcile = (entry: Entry<Stream>) => {
     const state = serverStates.get(entry.environmentId);
     if (
@@ -1147,6 +1178,7 @@ export function createLiveVoiceRegistry<Stream>(
         ? drop(entry, entry.callId, call.error)
         : remove(entry);
     }
+    if (call.modelPick) takeModelPick(entry, entry.threadId, call.modelPick);
     entry.providerInstanceId = call.providerInstanceId ?? entry.providerInstanceId;
     followSpeech(entry, call);
     followRequests(entry, call);
@@ -1275,6 +1307,7 @@ export function createLiveVoiceRegistry<Stream>(
           relocate(target.environmentId);
           publish();
         },
+        onModelPick: ({ threadId, pick }) => takeModelPick(entry, threadId, pick),
         onTurnError: (message) =>
           engine.reportTurnError({ ...target, threadId: entry.threadId }, message),
         onEnded: (last) => endStream(entry, last),

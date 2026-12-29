@@ -1,7 +1,12 @@
 import * as Schema from "effect/Schema";
 
 import { MessageId, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
-import { LiveVoiceAttemptInput, LiveVoiceHandoffConfig, LiveVoiceStartInput } from "./liveVoice.ts";
+import {
+  LiveVoiceAttemptInput,
+  LiveVoiceHandoffConfig,
+  LiveVoiceModelPick,
+  LiveVoiceStartInput,
+} from "./liveVoice.ts";
 
 /** @public */
 export const STREAMING_VOICE_PATH = "/ws/live-voice";
@@ -76,6 +81,11 @@ export const StreamingVoiceEvent = Schema.Union([
    * call is on a different thread from the one named by `start`.
    */
   Schema.Struct({ type: Schema.Literal("switched"), threadId: ThreadId }),
+  Schema.Struct({
+    type: Schema.Literal("model-pick"),
+    threadId: ThreadId,
+    pick: LiveVoiceModelPick,
+  }),
   /** Replaces any previous partial text for the current utterance. */
   Schema.Struct({ type: Schema.Literal("transcript-partial"), text: Schema.String }),
   Schema.Struct({ type: Schema.Literal("transcript-final"), text: Schema.String, ...SavedRow }),

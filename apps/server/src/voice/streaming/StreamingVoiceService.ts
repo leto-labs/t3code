@@ -29,6 +29,8 @@ import type * as ProviderSessionManager from "../../orchestration-v2/ProviderSes
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import type * as StageService from "../../stage/StageService.ts";
+import type * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import type * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import type * as LiveVoiceDecisions from "../LiveVoiceDecisions.ts";
 import type * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
 import { MOVE_REFUSALS, MOVE_WORDS, withBothThreads } from "../liveVoiceMove.ts";
@@ -93,6 +95,7 @@ interface CallHooks {
   readonly findThread: (
     call: StreamingVoiceCall,
     request: string,
+    exactTitleOnly: boolean,
   ) => Effect.Effect<ThreadId | undefined>;
   /** Finds the thread, holds it and the one the call is on, and then has the call `move`. */
   readonly switchThread: (
@@ -192,6 +195,9 @@ const make = Effect.gen(function* () {
     | LiveVoiceHandoffContext.LiveVoiceHandoffContext
     | LiveVoiceDecisions.LiveVoiceDecisions
     | StageService.StageService
+    | ProjectStore.ProjectStoreV2
+    | ProviderRegistry.ProviderRegistry
+    | ServerSettings.ServerSettingsService
   >();
   const serviceScope = yield* Effect.scope;
   const locks = yield* KeyedLock.make<ThreadId>();
@@ -375,7 +381,7 @@ const make = Effect.gen(function* () {
         ),
         Effect.orElseSucceed(() => false),
       ),
-      findThread: (request) => hooks.findThread(call, request),
+      findThread: (request, exactTitleOnly) => hooks.findThread(call, request, exactTitleOnly),
       switchThread: (target, asker) => hooks.switchThread(call, target, asker),
       onOverload,
     }).pipe(Scope.provide(scope), Effect.provide(callEngine));

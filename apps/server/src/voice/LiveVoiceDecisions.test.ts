@@ -28,6 +28,7 @@ const vaultKey = { provider: SecretProviderId.make("work"), reference: "op://Wor
 interface Question {
   readonly type: string;
   readonly name: string;
+  readonly instructions: string;
   readonly choices?: ReadonlyArray<{ readonly value: string; readonly description: string }>;
 }
 interface SentBody {
@@ -195,6 +196,7 @@ it.effect("a request that only moves the Stage needs no agent", () =>
       "focus_pane_1",
       "focus_item:file:src/a.ts",
       "switch_thread",
+      "switch_model",
     ]);
     expect(logged.join()).not.toContain(KEY);
   }).pipe(Effect.scoped),
@@ -237,7 +239,7 @@ it.effect("offers one diagram's actions by what each would change on that screen
       yield* decide("Anything");
       return body()
         .questions[0]!.choices!.map(({ value }) => value)
-        .slice(1, -1);
+        .filter((value) => !["none", "switch_thread", "switch_model"].includes(value));
     });
     const act = Effect.fnUntraced(function* (choice: string) {
       upstream.reply = () => Effect.succeed(Response.json(answers(choice, 0.9, 0)));
@@ -464,6 +466,29 @@ it.effect.each([
       if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
       yield* decision.apply;
       expect(yield* stage.get(threadId)).toMatchObject(expected);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "uses the model switch's confidence floor and lists model switches as direct actions",
+  () =>
+    Effect.gen(function* () {
+      const { upstream, decide, body } = yield* makeHarness({});
+      upstream.reply = () => Effect.succeed(Response.json(answers("switch_model", 0.69, 0)));
+      const unsure = yield* decide("Switch to Opus");
+      expect(unsure.decision).toBeNull();
+      expect(unsure.details.skipReason).toBe("below_threshold");
+      upstream.reply = () => Effect.succeed(Response.json(answers("switch_model", 0.7, 0)));
+      expect((yield* decide("Switch to Opus")).decision).toEqual({
+        kind: "switch_model",
+        needsAgent: false,
+      });
+      const [action, needsAgent] = body().questions;
+      const choice = action?.choices?.find(({ value }) => value === "switch_model");
+      expect(Object.keys(choice ?? {})).toEqual(["value", "description"]);
+      expect(needsAgent?.instructions).toContain(
+        "opening the diff, switching the model, or moving the call to another thread",
+      );
     }).pipe(Effect.scoped),
 );
 

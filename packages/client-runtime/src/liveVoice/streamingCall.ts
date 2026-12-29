@@ -56,6 +56,7 @@ export interface StreamingVoiceCallDependencies<Stream> {
   readonly createSocket: SessionOptions["createSocket"];
   /** The call is on another thread, or something was said. */
   readonly onChange: () => void;
+  readonly onModelPick?: SessionOptions["onModelPick"];
   readonly onTurnError: (message: string) => void;
   /** The connected call is over. */
   readonly onEnded: (last: StreamingVoiceSnapshot) => void;
@@ -162,6 +163,7 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
       getRunConfig: () => dependencies.runConfig() ?? runConfig,
       getUrl: dependencies.getUrl,
       createSocket: dependencies.createSocket,
+      ...(dependencies.onModelPick ? { onModelPick: dependencies.onModelPick } : {}),
       createAudio: (events, onFailed) => devices.createAudio(stream, events, onFailed),
     });
     this.session = session;

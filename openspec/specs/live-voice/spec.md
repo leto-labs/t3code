@@ -165,6 +165,70 @@ turn when the change waits for it to finish. The call and the current turn MUST 
 - **THEN** the newer selection wins
 - **AND** a handoff still awaiting Decisions uses the newer selection
 
+### Requirement: the call can switch the thread model
+
+Both engines MUST recognize direct model picks without an agent or fast routing. Fast routing MAY
+recognize other model picks. Questions, work that mentions a model, and rules with no eligible match
+MUST take the ordinary route. The server MUST use the project's picker catalog under managed policy
+and prefer a pool over a single account for the same model.
+
+#### Scenario: a model switch also asks for work
+
+- **WHEN** the user names an available model in a direct switch request and also asks for work
+- **THEN** the call confirms the switch and sends the work to the chosen model
+- **AND** an already running turn continues on its original model
+
+#### Scenario: a name needs confirmation
+
+- **WHEN** the user's model name fits more than one choice or only partly matches a model
+- **THEN** the call asks whether the user meant a specific eligible model
+- **AND** it makes the switch only if the user confirms
+
+#### Scenario: a switch asks for a model without naming it
+
+- **WHEN** the user says “Switch to another model”
+- **THEN** the call asks “Which model?” and takes a model named in the next answer
+- **AND** if the next answer names no model, the call drops the question and handles that answer as usual
+
+### Requirement: model settings during a switch
+
+Unspecified effort and speed MUST use picker defaults. A named setting MUST use a value the model
+advertises. T3 MUST use a paid speed tier only when requested.
+
+#### Scenario: the model cannot use a named setting
+
+- **WHEN** the user chooses an eligible model and names an unsupported effort or speed
+- **THEN** the call switches the model and says that the setting is unavailable
+
+### Requirement: a voice model switch persists
+
+A switch MUST confirm in speech and the transcript, preserve both thread modes, and save through
+the ordinary thread command when available. While a run is active, the pick MUST apply to the next
+request that starts a turn. T3 MUST refuse models that cannot run with the current permissions. The
+calling composer MUST adopt the pick, and a later user pick MUST take precedence.
+
+#### Scenario: a composer has an older pick
+
+- **WHEN** a voice switch succeeds while the composer has an older selection
+- **THEN** the composer shows the new model and uses it on the next spoken and typed request
+- **AND** a later model pick from the composer takes precedence
+
+#### Scenario: a model switch leaves an open question
+
+- **WHEN** the user switches models and then answers an open message-based question from a running turn
+- **THEN** the answer MUST reach the model that asked
+
+#### Scenario: a correction after a model switch
+
+- **WHEN** the user speaks a correction while a turn is already running on the voice pick
+- **THEN** the call MUST use the usual delivery rules for a correction to that turn
+
+#### Scenario: a call moves after a model switch
+
+- **WHEN** a caller picks a model by voice and moves the call to another thread
+- **THEN** the destination uses its own model selection
+- **AND** a pick that could not yet be saved on the source thread expires when the call leaves
+
 ### Requirement: settings
 
 Live voice settings MUST sit together in Voice settings: whether calls are on, the

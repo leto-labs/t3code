@@ -86,6 +86,7 @@ interface StreamingVoiceSessionOptions {
   >;
   /** Asked when the call starts on the server, which can be long after it was requested. */
   readonly getRunConfig: () => LiveVoiceHandoffConfig;
+  readonly onModelPick?: (event: Extract<StreamingVoiceEvent, { type: "model-pick" }>) => void;
   /** The signal aborts once the session is over. */
   readonly getUrl: (signal: AbortSignal) => string | Promise<string>;
   readonly createSocket: (url: string) => StreamingVoiceSocket;
@@ -490,6 +491,9 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     if (snapshot.status !== "active") return;
 
     switch (event.type) {
+      case "model-pick":
+        options.onModelPick?.(event);
+        break;
       case "switched":
         // What the user said so far belongs to the thread that the call has left.
         update({

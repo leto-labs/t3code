@@ -22,6 +22,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { AssetCreateUrlInput } from "@t3tools/contracts/assets";
 import {
+  CommandId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -1964,17 +1965,15 @@ class StreamingCallSocket extends EventTarget {
 }
 
 it("runs a streaming call from the same button, and leaves nothing open after it", async () => {
-  const thread = {
-    ...threadWithHistory("thread-voice-streaming", 1),
-    modelSelection: {
-      instanceId: ProviderInstanceId.make("claudeAgent"),
-      model: "claude-opus-4-6",
-    },
-  };
-  using _environment = installFakeEnvironment([thread], {
+  const thread = coldClaudeThread("thread-voice-streaming");
+  const elsewhere = threadWithHistory("thread-voice-elsewhere", 1);
+  using _environment = installFakeEnvironment([thread, elsewhere], {
     acceptCommands: true,
     // Such a call needs no Codex account. The thread's own mode is one that this provider lacks.
-    providers: [{ ...CLAUDE_PROVIDER, supportedRuntimeModes: ["approval-required", "auto"] }],
+    providers: [
+      { ...CLAUDE_PROVIDER, supportedRuntimeModes: ["approval-required", "auto"] },
+      CODEX_PROVIDER,
+    ],
     capabilities: { streamingVoice: true },
     settings: { liveVoiceEngine: "streaming" },
   });
@@ -2097,7 +2096,7 @@ it("runs a streaming call from the same button, and leaves nothing open after it
   ask.mockResolvedValueOnce(microphone());
   const replacing = liveVoiceCalls.start({
     environmentId: ENVIRONMENT_ID,
-    threadId: ThreadId.make("thread-voice-elsewhere"),
+    threadId: elsewhere.id,
     handoffConfig: {
       modelSelection: thread.modelSelection,
       runtimeMode: "full-access",
@@ -2120,6 +2119,38 @@ it("runs a streaming call from the same button, and leaves nothing open after it
   socket.say({ type: "closed" });
   await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeVisible();
 
+  const selected = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
+  next.say({
+    type: "model-pick",
+    threadId: thread.id,
+    pick: { commandId: CommandId.make("voice-pick"), selection: selected },
+  });
+  await vi.waitFor(() =>
+    expect(next.sent.filter((frame) => frame !== "audio").at(-1)).toMatchObject({
+      type: "configure",
+      threadId: thread.id,
+      runConfig: { modelSelection: selected },
+    }),
+  );
+  await expect.element(screen.getByRole("button", { name: /GPT-5.5/ })).toBeVisible();
+  next.say({ type: "switched", threadId: elsewhere.id });
+  await vi.waitFor(() =>
+    expect(
+      useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, thread.id))
+        ?.activeProvider ?? null,
+    ).toBeNull(),
+  );
+  next.say({ type: "switched", threadId: thread.id });
+  await expect
+    .element(screen.getByRole("button", { name: "Claude Opus 4.6", exact: true }))
+    .toBeVisible();
+  next.say({
+    type: "model-pick",
+    threadId: thread.id,
+    pick: { commandId: CommandId.make("voice-pick-after-return"), selection: selected },
+  });
+  await expect.element(screen.getByRole("button", { name: /GPT-5.5/ })).toBeVisible();
+
   // The engine cannot take typed text, so it goes to the thread as without a call.
   await userEvent.click(screen.getByTestId("composer-editor"));
   await insertText("Use port 4000");
@@ -2131,6 +2162,9 @@ it("runs a streaming call from the same button, and leaves nothing open after it
       ),
     ).toEqual(["Use port 4000"]),
   );
+  expect(dispatchedCommands().find(({ type }) => type === "message.dispatch")).toMatchObject({
+    modelSelection: selected,
+  });
 
   await userEvent.click(endCall);
   expect(next.sent.at(-1)).toEqual({ type: "stop" });
@@ -3373,10 +3407,11 @@ const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 
 /** A Claude thread whose 250k-token context went cold long ago, with its native thread kept for handoff. */
 function coldClaudeThread(threadId = "thread-claude") {
-  const thread = threadWithHistory(threadId, 3, {
+  const modelSelection = {
     instanceId: CLAUDE,
     model: "claude-opus-4-6",
-  });
+  };
+  const thread = threadWithHistory(threadId, 3, modelSelection);
   const at = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
   const providerThread: OrchestrationV2ProviderThread = {
     id: ProviderThreadId.make("provider-thread-claude"),
@@ -3399,7 +3434,7 @@ function coldClaudeThread(threadId = "thread-claude") {
     createdAt: at,
     updatedAt: at,
   };
-  return { ...thread, providerThreads: [providerThread] };
+  return { ...thread, modelSelection, providerThreads: [providerThread] };
 }
 
 it("sends a Codex follow-up on a cold Claude thread without compacting first", async () => {

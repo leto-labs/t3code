@@ -756,6 +756,70 @@ export type ServerProviders = typeof ServerProviders.Type;
 export const isProviderAvailable = (snapshot: ServerProvider): boolean =>
   snapshot.availability !== "unavailable";
 
+type ProviderReadinessSnapshot = Pick<
+  ServerProvider,
+  "status" | "installed" | "auth" | "models" | "subProviders" | "modelsRetained"
+>;
+
+/** A warning still offers the models of sub-providers that report no problem of their own. */
+export function isProviderSnapshotHealthy(snapshot: ProviderReadinessSnapshot): boolean {
+  if (snapshot.status === "ready") return true;
+  if (snapshot.status !== "warning") return false;
+  const usable = new Set(
+    snapshot.subProviders?.flatMap((subProvider) =>
+      subProvider.unavailableReason === undefined ? [subProvider.name] : [],
+    ),
+  );
+  return snapshot.models.some(
+    (model) => model.subProvider !== undefined && usable.has(model.subProvider),
+  );
+}
+
+/**
+ * Whether pickers offer the models of an enabled, available provider. Also true after a check that
+ * only failed or ran late: an earlier check's models stay offered.
+ */
+export function isProviderSnapshotPickerReady(snapshot: ProviderReadinessSnapshot): boolean {
+  if (isProviderSnapshotHealthy(snapshot)) return true;
+  if (snapshot.subProviders !== undefined) return false;
+  if (snapshot.modelsRetained === true) return true;
+  // The sign-in was confirmed, so the warning is about something else, such as a late catalog.
+  return (
+    snapshot.status === "warning" &&
+    snapshot.installed &&
+    snapshot.auth.status === "authenticated" &&
+    snapshot.models.length > 0
+  );
+}
+
+export function resolveProviderWorkspaceSnapshot(
+  provider: ServerProvider,
+  cwd: string | null | undefined,
+) {
+  if (!cwd) return undefined;
+  return provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+}
+
+/** A project's own provider config can add models that only its workspace snapshot lists. */
+function resolveProviderModelsForCwd(
+  provider: ServerProvider,
+  cwd: string | null | undefined,
+): ServerProvider["models"] {
+  return resolveProviderWorkspaceSnapshot(provider, cwd)?.models ?? provider.models;
+}
+
+/** Providers keep their identity unless the cwd has its own catalog. */
+export function resolveProvidersForCwd<P extends ServerProvider>(
+  providers: ReadonlyArray<P>,
+  cwd: string | null | undefined,
+): ReadonlyArray<P> {
+  const resolved = providers.map((provider) => {
+    const models = resolveProviderModelsForCwd(provider, cwd);
+    return models === provider.models ? provider : { ...provider, models };
+  });
+  return resolved.every((provider, index) => provider === providers[index]) ? providers : resolved;
+}
+
 /** Legacy producers omit this field and support text generation. */
 export const isProviderTextGenerationCapable = (snapshot: ServerProvider): boolean =>
   snapshot.supportsTextGeneration !== false;

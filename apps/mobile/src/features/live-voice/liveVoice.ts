@@ -1,3 +1,8 @@
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import {
+  releaseComposerDraftModelSelection,
+  updateComposerDraftSettings,
+} from "../../state/use-composer-drafts";
 import { smoothReadAloudLevel } from "@t3tools/shared/read-aloud";
 import {
   createLiveVoiceRegistry,
@@ -209,6 +214,11 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
   let connecting = false;
 
   const platform: LiveVoicePlatform<string> = {
+    selectModel: ({ environmentId, threadId }, modelSelection) => {
+      const key = scopedThreadKey(environmentId, threadId);
+      updateComposerDraftSettings(key, { modelSelection });
+      return () => releaseComposerDraftModelSelection(key, modelSelection);
+    },
     acquireMedia: async (lifecycle) => {
       lifecycle.throwIfAborted();
       const call: NativeCall = { id: uuidv4(), lifecycle: new AbortController() };

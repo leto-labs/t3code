@@ -54,6 +54,7 @@ import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -578,6 +579,29 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
       ),
       Layer.provideMerge(HtmlRenderOwners.layer),
       Layer.provideMerge(ProjectStore.layer),
+      Layer.provideMerge(
+        ProviderRegistryMock.layer(
+          adapters.map(({ driver, instanceId }) => ({
+            driver,
+            instanceId,
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-01-01T00:00:00.000Z",
+            version: null,
+            slashCommands: [],
+            skills: [],
+            models:
+              instanceId === "codex"
+                ? [
+                    { slug: "gpt-6-sol", name: "Sol", isCustom: false, capabilities: null },
+                    { slug: "gpt-6-inkling", name: "Inkling", isCustom: false, capabilities: null },
+                  ]
+                : [],
+          })),
+        ),
+      ),
       Layer.provideMerge(layerServerSettings),
       Layer.provideMerge(layerDatabase),
       Layer.provide(NodeCrypto.layer),
@@ -1929,6 +1953,120 @@ it.effect(
       assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runs, []);
       assert.deepEqual(yield* conversation, [["user", "Maximize the code", false]]);
     }).pipe(Effect.scoped),
+);
+
+it.effect("applies a spoken model switch with Decisions off and a stale composer", () =>
+  Effect.gen(function* () {
+    const { service, ask, appended, openai, sent, script, orchestrator } = yield* makeHarness;
+    const old = handoffConfig("codex", "approval-required");
+    const { events } = yield* collect(service);
+    yield* service.start({
+      ...attempt,
+      offerSdp,
+      handoffConfig: old,
+    });
+    script.endings.set("Check the branch.", "failed");
+    yield* ask("failed-work", "Check the branch.");
+    yield* handoffResult(events);
+    yield* Queue.take(appended);
+    yield* ask("model-switch", "Switch to Inkling.");
+    assert.equal(yield* handoffResult(events), "Now on Inkling.");
+    assert.equal((yield* Queue.take(appended)).text, "Now on Inkling.");
+    yield* service.configure({ threadId, handoffConfig: old });
+    yield* ask("next-work", "Run the tests.");
+    yield* handoffResult(events);
+    assert.equal(sent.at(-1)?.modelSelection.model, "gpt-6-inkling");
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(thread.runtimeMode, "approval-required");
+    assert.equal(thread.interactionMode, "default");
+    yield* service.configure({
+      threadId,
+      handoffConfig: { ...old, modelSelection: thread.modelSelection },
+    });
+    yield* service.configure({ threadId, handoffConfig: old });
+    yield* ask("later-work", "Check the linter.");
+    yield* handoffResult(events);
+    assert.deepEqual(sent.at(-1)?.modelSelection, old.modelSelection);
+    assert.equal(openai.asked, 0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  { title: "Inkling", phrase: "Switch to Inkling.", reply: "You're now on Inkling." },
+  { title: "Inkling work", phrase: "Switch to Inkling.", reply: "Now on Inkling." },
+  { title: "Inkling", phrase: "Switch the model to Inkling.", reply: "Now on Inkling." },
+] as const)(
+  "prefers a thread over a model only for a complete title (%#)",
+  ({ title, phrase, reply }) =>
+    Effect.gen(function* () {
+      const { service, addThread, ask } = yield* makeHarness;
+      yield* addThread(title, "Research");
+      const { events } = yield* collect(service);
+      yield* service.start({ ...attempt, offerSdp });
+      yield* ask("named-target", phrase);
+      assert.equal(yield* handoffResult(events), reply);
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["model", "thread"] as const)(
+  "only confirms the last proposed switch (%s)",
+  (latest) =>
+    Effect.gen(function* () {
+      const { service, addThread, decide, ask, appended } = yield* makeHarness;
+      yield* addThread("Markets upgrade v5", "Trading");
+      const { events } = yield* collect(service);
+      yield* decide("switch_thread", 0);
+      yield* service.start({ ...attempt, offerSdp });
+      const proposals = [
+        { phrase: "Switch to Inkl.", reply: "Did you mean Inkling?" },
+        { phrase: "Switch to v5 test", reply: "Did you mean Markets upgrade v5?" },
+      ];
+      if (latest === "model") proposals.reverse();
+      for (const [index, { phrase, reply }] of proposals.entries()) {
+        yield* ask(`proposal-${index}`, phrase, nativeThreadId, true);
+        assert.equal(yield* handoffResult(events), reply);
+        yield* Queue.take(appended);
+      }
+      yield* ask("confirm", "Yes", nativeThreadId, true);
+      assert.equal(
+        yield* handoffResult(events),
+        latest === "model" ? "Now on Inkling." : "You're now on Markets upgrade v5.",
+      );
+    }).pipe(Effect.scoped),
+);
+
+it.effect("does not reuse a model command when Codex repeats a handoff id in a new call", () =>
+  Effect.gen(function* () {
+    const { service, emit, orchestrator } = yield* makeHarness;
+    const askBeforeTranscript = (phrase: string) =>
+      emit({
+        type: "item",
+        threadId: nativeThreadId,
+        item: { type: "handoff_request", handoff_id: "first-handoff", input_transcript: phrase },
+      });
+    const { events } = yield* collect(service);
+    yield* service.start({ ...attempt, offerSdp });
+    yield* askBeforeTranscript("Switch to Inkling.");
+    assert.equal(yield* handoffResult(events), "Now on Inkling.");
+    yield* service.stop(attempt);
+    yield* service.start({ ...secondAttempt, offerSdp });
+    yield* askBeforeTranscript("Switch to Sol.");
+    assert.equal(yield* handoffResult(events), "Now on Sol.");
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(thread.modelSelection.model, "gpt-6-sol");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("uses the mobile composer's provider pick at call start", () =>
+  Effect.gen(function* () {
+    const { service, ask, sent } = yield* makeHarness;
+    const picked = handoffConfig("claude", "approval-required");
+    const { events } = yield* collect(service);
+    yield* service.start({ ...attempt, offerSdp, handoffConfig: picked });
+    yield* ask("mobile-handoff", "Run the tests.");
+    yield* handoffResult(events);
+    assert.deepEqual(sent.at(-1)?.modelSelection, picked.modelSelection);
+  }).pipe(Effect.scoped),
 );
 
 const handoffLogger = () => {

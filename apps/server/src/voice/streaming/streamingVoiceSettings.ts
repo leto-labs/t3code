@@ -1,3 +1,4 @@
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -12,6 +13,8 @@ import {
   liveVoiceSettingsCommandId,
   modeChangedSince,
   selectionChangedSince,
+  makeSpokenModelPick,
+  type SpokenModelPick,
 } from "../liveVoiceSelection.ts";
 
 interface SettingsPick {
@@ -53,6 +56,7 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
       modelAfter: afterSequence,
       modesAfter: afterSequence,
     });
+    const spokenModel = makeSpokenModelPick();
     let pick = input.runConfig && makePick(input.runConfig, input.pickedAfter);
 
     const applyModes = Effect.fn("StreamingVoice.applyModes")(function* () {
@@ -134,9 +138,12 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
       forget: () => {
         picked += 1;
         pick = undefined;
+        spokenModel.clear();
       },
       /** Runs while no modes are being written. */
       betweenWrites: writing.withPermit,
+      selectModel: (selection: SpokenModelPick) => spokenModel.set(selection),
+      clearSpokenModel: spokenModel.clear,
       /** Takes newer settings for all requests not sent yet. Does not wait for one being sent. */
       configure: Effect.fn("StreamingVoice.configure")(
         function* (settings: LiveVoiceHandoffConfig) {
@@ -147,7 +154,22 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
             Effect.gen(function* () {
               if (number !== picked) return;
               // Without that read, the thread's own settings are the safe ones.
+              const previous = pick;
+              spokenModel.configure(settings.modelSelection, previous?.settings.modelSelection);
               pick = Option.isSome(pickedAfter) ? makePick(settings, pickedAfter.value) : undefined;
+              if (pick && previous) {
+                const sameModel = modelSelectionsEqual(
+                  previous.settings.modelSelection,
+                  settings.modelSelection,
+                );
+                if (sameModel) pick.modelAfter = previous.modelAfter;
+                if (
+                  !sameModel &&
+                  previous.settings.runtimeMode === settings.runtimeMode &&
+                  previous.settings.interactionMode === settings.interactionMode
+                )
+                  pick.modesAfter = previous.modesAfter;
+              }
               yield* applyModes();
             }),
           );
@@ -167,9 +189,10 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
         }) => Effect.Effect<A, E, R>,
       ) {
         yield* applyModes();
-        const modelSelection = yield* pickModel();
+        const spoken = yield* spokenModel.settings(threads, threadId);
+        const modelSelection = spoken?.modelSelection ?? (yield* pickModel());
         // Last, since a change after this look at the turn goes unnoticed, as for a typed message.
-        const mode = (yield* turnHasThreadModes()) ? "auto" : "queue";
+        const mode = spoken?.mode ?? ((yield* turnHasThreadModes()) ? "auto" : "queue");
         return yield* send({ ...(modelSelection === undefined ? {} : { modelSelection }), mode });
       }, settling.withPermit),
     };

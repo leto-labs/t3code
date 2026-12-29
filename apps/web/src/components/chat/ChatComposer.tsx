@@ -5139,7 +5139,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const liveVoiceHandoffConfig = {
     modelSelection: selectedModelSelection,
     runtimeMode,
-    interactionMode: DEFAULT_INTERACTION_MODE,
+    interactionMode: activeThread?.interactionMode ?? DEFAULT_INTERACTION_MODE,
   };
   const streamingVoiceConfig = { ...liveVoiceHandoffConfig, runtimeMode: compatibleRuntimeMode };
   useLiveVoiceHandoffConfig(

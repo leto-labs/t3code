@@ -1,4 +1,4 @@
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceEvent, LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Option from "effect/Option";
@@ -66,6 +66,7 @@ function setup() {
   let attempts = 0;
   let pendingMedia: ReturnType<typeof fakeMedia> | null = null;
   const platform = {
+    selectModel: vi.fn(),
     newAttemptId: () => `attempt-${++attempts}`,
     acquireMedia: vi.fn(async (_signal: AbortSignal) => {
       pendingMedia = fakeMedia();
@@ -1117,6 +1118,31 @@ describe("createLiveVoiceRegistry", () => {
     registry.configure(target, config("claude", "approval-required"));
     expect(platform.configure).toHaveBeenCalledOnce();
     expect(platform.configure).toHaveBeenCalledWith(target, config("claude", "approval-required"));
+  });
+
+  it("takes a Codex Live model pick once on the device that owns the call", async () => {
+    const { registry, platform, emit } = setup();
+    const target = { environmentId: environmentA, threadId: threadA };
+    const passive = { ...target, threadId: threadB };
+    await registry.start(request(environmentA, threadA));
+    const modelPick = {
+      commandId: CommandId.make("voice-model-pick"),
+      selection: config("claude", "approval-required").modelSelection,
+    };
+    const updated = { type: "status", status: "active", callId: "call-1", modelPick } as const;
+    const snapshot = {
+      type: "snapshot",
+      calls: [{ threadId: target.threadId, callId: "call-1", status: "active", handoffs: [] }],
+    } as const;
+    emit(environmentA, snapshot, {
+      ...updated,
+      threadId: passive.threadId,
+      callId: "another-call",
+    });
+    expect(platform.selectModel).not.toHaveBeenCalled();
+    emit(environmentA, snapshot, { ...updated, threadId: target.threadId });
+    emit(environmentA, { ...snapshot, calls: [{ ...snapshot.calls[0], modelPick }] });
+    expect(platform.selectModel).toHaveBeenCalledExactlyOnceWith(target, modelPick.selection);
   });
 
   it("applies tightened permissions after an earlier model update and a link reconnect", async () => {

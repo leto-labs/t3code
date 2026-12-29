@@ -25,7 +25,7 @@ const FILLER = new Set(
 
 /** What people say before they come to it: "All right, let's switch to …". */
 const LEAD_IN =
-  /^(?:(?:al+ ?right|okay|ok|let['’]?s|let us|hey|please|so|now|well|um+|uh+|yeah|yes|and|then|just|(?:can|could|would|will) (?:you|we)|go ahead and)[\s,.!?;:—-]+)+/iu;
+  /^(?:(?:al+ ?right|okay|ok|let['’]?s|let us|hey|actually|please|so|now|well|um+|uh+|yeah|yes|and|then|just|(?:can|could|would|will) (?:you|we)|go ahead and)[\s,.!?;:—-]+)+/iu;
 const CALLER = "(?: (?:(?:the|this) call|me|us))?";
 const SWITCH_PREFIX = new RegExp(
   `^(?:(?:switch|move|take|bring|return)${CALLER}|go|get)(?: back)?(?: over)? to\\s+`,
@@ -46,7 +46,7 @@ const PREVIOUS = new RegExp(
   "u",
 );
 
-const withoutLeadIn = (text: string): string => text.trim().replace(LEAD_IN, "");
+export const withoutLeadIn = (text: string): string => text.trim().replace(LEAD_IN, "");
 
 /** Whether the user means the thread the call was on before, without naming it. */
 export const asksForPreviousThread = (text: string): boolean =>
@@ -163,6 +163,7 @@ export function matchThread<Thread extends NamedThread>(
   threads: ReadonlyArray<Thread>,
   /** The thread they are on, which they do not mean when another one fits as well. */
   isCurrent: (thread: Thread) => boolean,
+  exactTitleOnly = false,
 ): ThreadMatch<Thread> {
   interface Known {
     readonly thread: Thread;
@@ -201,6 +202,11 @@ export function matchThread<Thread extends NamedThread>(
       ? { type: "match", thread: first }
       : { type: "ambiguous", candidates: matches.slice(0, MAX_CANDIDATES) };
   };
+  if (exactTitleOnly)
+    return (
+      choose(known.filter(({ isTitle, thread }) => isTitle && !thread.settled)) ??
+      choose(known.filter(({ isTitle }) => isTitle)) ?? { type: "none" }
+    );
   const chooseFrom = (known: ReadonlyArray<Known>): ThreadMatch<Thread> | null => {
     const titled = known.filter(({ isTitle }) => isTitle);
     const inProject = known.filter(({ isProject }) => isProject);

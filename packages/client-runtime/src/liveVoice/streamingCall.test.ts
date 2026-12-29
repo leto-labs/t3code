@@ -1,4 +1,4 @@
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { StreamingVoiceEvent } from "@t3tools/contracts/streamingVoice";
@@ -145,6 +145,7 @@ function setup({ client = "web", chosen = () => true }: Partial<Setup> = {}) {
   const stopMeter = vi.fn();
   const platform = {
     ...(client === "web" ? { streaming } : {}),
+    selectModel: vi.fn<NonNullable<LiveVoicePlatform<string>["selectModel"]>>(),
     newAttemptId: () => `9b4a81b2-7f47-4719-aba3-81941650000${(attempts += 1)}`,
     acquireMedia: async () => ({ tracks: [{ enabled: true, stop: () => {} }], stream: "codex" }),
     createPeer: (events) => {
@@ -727,6 +728,35 @@ describe("during a streaming call", () => {
     registry.configure(markets, config("approval-required"));
     expect(settings(socket).slice(3)).toEqual([["markets", "approval-required"]]);
     expect(platform.configure).not.toHaveBeenCalled();
+  });
+
+  it("applies a model pick to the composer named by the frame after a move", async () => {
+    using call = setup();
+    const { socket } = await call.connect();
+    const markets = on("markets");
+    const release = vi.fn();
+    const lateRelease = vi.fn();
+    call.platform.selectModel.mockReturnValueOnce(release).mockReturnValueOnce(lateRelease);
+    const { modelSelection: selection } = config("approval-required");
+    socket.event({
+      type: "model-pick",
+      threadId: request.threadId,
+      pick: { commandId: CommandId.make("voice-pick-before-departure"), selection },
+    });
+    expect(release).not.toHaveBeenCalled();
+    socket.event({ type: "switched", threadId: markets.threadId });
+    expect(call.view(markets)?.state).toBe("active");
+    expect(release).toHaveBeenCalledOnce();
+    socket.event({
+      type: "model-pick",
+      threadId: request.threadId,
+      pick: { commandId: CommandId.make("voice-pick-on-original-thread"), selection },
+    });
+    expect(call.platform.selectModel.mock.calls).toEqual([
+      [on("thread"), selection],
+      [on("thread"), selection],
+    ]);
+    expect(lateRelease).toHaveBeenCalledOnce();
   });
 
   it("takes over what an open composer shows, along with the call it replaces there", async () => {

@@ -6,7 +6,11 @@ import {
   type RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import { isLiveVoiceMessageId, type LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
+import {
+  isLiveVoiceMessageId,
+  LiveVoiceRpcError,
+  type LiveVoiceHandoffConfig,
+} from "@t3tools/contracts/liveVoice";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
@@ -20,6 +24,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { extendsPrefix } from "../../orchestration-v2/assistantStreaming.ts";
@@ -28,6 +33,7 @@ import { cancelledBeforeStart } from "../../orchestration-v2/RestartBackgroundNo
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { describeElsewhere, nameAloud } from "../liveVoiceContext.ts";
 import * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
+import type { PendingVoiceChoice } from "../liveVoiceRouter.ts";
 import { makeSpokenTextFilter, type SpokenTextFilter } from "./spokenText.ts";
 import { makeSessionFollower } from "./streamingVoiceSessions.ts";
 import { makeStreamingVoiceSettings } from "./streamingVoiceSettings.ts";
@@ -45,6 +51,7 @@ const NOTICES = {
   approval: "I need your approval in the thread before I can go on.",
   question: "I have a question for you. Please answer it in the thread.",
 } as const;
+const isLiveVoiceRpcError = Schema.is(LiveVoiceRpcError);
 type Notice = keyof typeof NOTICES;
 
 /** The same once the call has left the thread, so that "the thread" would be another one. */
@@ -78,8 +85,8 @@ export interface SpokenRequest {
   readonly direct: {
     /** What the call itself says to it, instead of the thread's agent. */
     confirmation?: string;
-    /** The thread that this asks about, for the next yes or no. */
-    proposed?: ThreadId;
+    /** What the user can confirm or answer next. */
+    proposed?: PendingVoiceChoice;
   };
 }
 
@@ -805,7 +812,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     turn.firstTextAt ??= now;
     turn.firstSentenceAt ??= now;
     const messageId = confirmationId(turn);
-    if (turn.direct.proposed !== undefined) position.question = turn;
+    if (turn.direct.proposed !== undefined && isHere()) position.question = turn;
     turn.heard.delete(messageId);
     const reply = yield* speakFor(turn, messageId);
     reply.write(words);
@@ -842,6 +849,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
    * when they are over, also if the user talked over their progress to ask for the move.
    */
   const leave = () => {
+    settings.clearSpokenModel();
     for (const { concluded, messages, taken } of tracks.values()) {
       for (const [messageId, message] of messages) {
         const { done, item, speech, turn, waiting } = message;
@@ -956,7 +964,11 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
           Effect.fnUntraced(function* (cause) {
             if (Cause.hasInterruptsOnly(cause)) return;
             yield* warn("Streaming voice could not send a request.")(cause);
-            yield* tell("unsent");
+            const error = Cause.squash(cause);
+            if (isLiveVoiceRpcError(error)) {
+              output.send({ type: "error", message: error.message });
+              yield* announce(error.message);
+            } else yield* tell("unsent");
             settle(turn, "not_sent");
           }),
         ),
@@ -964,7 +976,11 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     },
     /** Says what the call itself has to say to a request, unless it has moved on by then. */
     confirm: (request: SpokenRequest) =>
-      sayConfirmation(addTurn(request), request.direct.confirmation ?? ""),
+      Effect.suspend(() =>
+        isHere()
+          ? sayConfirmation(addTurn(request), request.direct.confirmation ?? "")
+          : Effect.void,
+      ),
     /** What earlier calls asked here, for `resume`. */
     owed,
     resume,
@@ -986,6 +1002,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
             : !turn.heard.has(confirmationId(turn))),
       ),
     configure: settings.configure,
+    selectModel: settings.selectModel,
     /** The request that a run answers now, for a presentation that is its answer. */
     requestOf: Effect.fn("StreamingVoice.requestOf")(function* (runId: RunId) {
       const found = yield* Deferred.make<StreamingVoiceTurn | undefined>();
