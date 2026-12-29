@@ -204,7 +204,7 @@ it.effect("never offers what is already so", () =>
     yield* stage.setLayout(threadId, { layout: "stage", rows: 2, sidebarVisible: true });
     absent(["layout_stage", "layout_two_rows", "sidebar_show"], yield* offered());
     yield* stage.setLayout(threadId, { layout: "chat" });
-    absent(["layout_chat", "stage_scale_up", "stage_scroll_down"], yield* offered());
+    absent(["layout_chat", "zoom_in", "stage_scroll_down"], yield* offered());
   }).pipe(Effect.scoped),
 );
 
@@ -234,7 +234,7 @@ it.effect("offers one diagram's actions by what each would change on that screen
       return (yield* stage.get(threadId)).layout;
     });
     yield* stage.show(threadId, { kind: "diagram", title: "Flow", source: "flowchart LR\n A-->B" });
-    const zoomAndClose = ["close_active_pane", "stage_scale_up", "stage_scale_down"];
+    const zoomAndClose = ["close_active_pane", "zoom_in", "zoom_out"];
 
     yield* report("none");
     const beside = [
@@ -370,17 +370,17 @@ it.effect("zooms and scrolls the focused file from what the user's screen shows"
     expect((yield* act("stage_scroll_up"))?.panes[0]?.items[0]).toMatchObject({
       reveal: { line: 40, alignment: "bottom" },
     });
-    expect((yield* act("stage_scale_up"))?.scale).toBe(1.25);
+    expect((yield* act("zoom_in"))?.scale).toBe(1.25);
     // One step out is the normal size, so a reset would be the same.
-    expect(yield* act("stage_scale_reset")).toBeNull();
-    expect((yield* act("stage_scale_down"))?.scale).toBe(1);
-    expect(yield* act("stage_scale_reset")).toBeNull();
+    expect(yield* act("zoom_reset")).toBeNull();
+    expect((yield* act("zoom_out"))?.scale).toBe(1);
+    expect(yield* act("zoom_reset")).toBeNull();
     for (const kind of ["file", "diagram"] as const) {
       if (kind === "diagram")
         yield* stage.show(threadId, { kind, source: "flowchart LR\n A --> B" });
       yield* stage.setLayout(threadId, { scale: 2.25 });
-      expect(yield* act("stage_scale_up")).toBeNull();
-      expect((yield* act("stage_scale_reset"))?.scale).toBe(1);
+      expect(yield* act("zoom_in")).toBeNull();
+      expect((yield* act("zoom_reset"))?.scale).toBe(1);
     }
     // The Android app draws code at a size of its own.
     const { revision } = yield* stage.show(threadId, { kind: "file", path: "a.ts" });
@@ -388,7 +388,7 @@ it.effect("zooms and scrolls the focused file from what the user's screen shows"
       baseRevision: revision,
       window: { sheet: "open", scalesCode: false },
     });
-    expect(yield* act("stage_scale_up")).toBeNull();
+    expect(yield* act("zoom_in")).toBeNull();
   }).pipe(Effect.scoped),
 );
 
@@ -425,7 +425,7 @@ it.effect("balances several Stage panes and keeps their contents and scale", () 
 it.effect.each([
   ["layout_stage", { layout: "stage" }, 0.5],
   ["layout_chat", { layout: "chat" }, 0.5],
-  ["stage_scale_up", { scale: 1.25 }, 0.5],
+  ["zoom_in", { scale: 1.25 }, 0.5],
   ["open_diff", { layout: "split", panes: [{ activeItemId: "diff" }] }, 0.5],
   ["sidebar_hide", { sidebarRequest: { visible: false } }, 0.5],
   ["focus_pane_1", { activePane: 1 }, 0.5, 3],

@@ -1033,17 +1033,17 @@ it.effect("repeats no early change when the final text is another one", () =>
     });
     const zoomed = yield* say(
       "Zoom in",
-      "stage_scale_up",
+      "zoom_in",
       "Zoom in on it.",
-      decisionAnswer("stage_scale_up", false),
+      decisionAnswer("zoom_in", false),
     );
     yield* client.until("audio The diagram is larger.");
     expect((yield* stage.get(threadId)).revision).toBe(zoomed);
     const mixed = yield* say(
       "Zoom in",
-      "stage_scale_up",
+      "zoom_in",
       "Zoom in and explain it.",
-      decisionAnswer("stage_scale_up", true),
+      decisionAnswer("zoom_in", true),
     );
     expect((yield* Queue.take(turns)).input.message.text).toContain("Zoom in and explain it.");
     expect((yield* stage.get(threadId)).revision).toBe(mixed);

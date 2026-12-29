@@ -388,23 +388,23 @@ const viewportChoices = (
   const zooming: ReadonlyArray<StageChoice | false> = [
     zooms &&
       larger !== scale && {
-        value: "stage_scale_up",
-        description: `Zoom in: make ${size} bigger${normal(larger)}`,
+        value: "zoom_in",
+        description: `Zoom in on ${size} to make it bigger${normal(larger)}`,
         confirmation: `${sized} is larger.`,
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(larger),
       },
     zooms &&
       smaller !== scale && {
-        value: "stage_scale_down",
-        description: `Zoom out: make ${size} smaller${normal(smaller)}`,
+        value: "zoom_out",
+        description: `Zoom out of ${size} to make it smaller${normal(smaller)}`,
         confirmation: `${sized} is smaller.`,
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(smaller),
       },
     zooms &&
       ![scale, larger, smaller].includes(1) && {
-        value: "stage_scale_reset",
+        value: "zoom_reset",
         description: "Back to normal size: reset the zoom to 100 percent",
         confirmation: `${sized} is at its normal size.`,
         minConfidence: UNDOABLE_CONFIDENCE,
