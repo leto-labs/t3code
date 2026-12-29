@@ -187,6 +187,11 @@ speed tier only when requested. A request to change only these settings goes to 
 - **WHEN** the user chooses an eligible model and names an unsupported effort or speed
 - **THEN** the call switches the model and says that the setting is unavailable
 
+#### Scenario: a provider still has older versions
+
+- **WHEN** the user says "Opus" and the provider also lists legacy versions of it
+- **THEN** only the versions that are not legacy are offered
+
 ### Requirement: a voice model switch persists
 
 A switch MUST confirm in speech and the transcript, preserve both thread modes, and save through

@@ -112,8 +112,9 @@ export const makeLiveVoiceModels = Effect.gen(function* () {
         );
         return provider.models
           .filter(
-            ({ isCustom, slug, subProvider }) =>
-              (isCustom || !hidden.includes(slug)) &&
+            // Seven versions of Opus leave the fast model unsure which one "Opus" is.
+            ({ isCustom, isLegacy, slug, subProvider }) =>
+              (isCustom || !(isLegacy || hidden.includes(slug))) &&
               (subProvider === undefined || !unavailable.includes(subProvider)),
           )
           .map((model) => ({ provider, model }));

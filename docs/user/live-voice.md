@@ -18,7 +18,7 @@ The call keeps spoken answers short. When there is more, it says so, and the thr
 
 ## Switch models during a call
 
-Say it in your own words, such as “Switch to Claude Sonnet” or “Use Sol on high.” The call tells you which model it's on now, and which setting you asked for that model doesn't have.
+Say it in your own words, such as “Switch to Claude Sonnet” or “Use Sol on high.” The call tells you which model it's on now, and which setting you asked for that model doesn't have. Hidden and legacy models can only be picked in the composer.
 
 The call and any running turn continue. The composer on the device you're calling from shows the new model, and the next spoken or typed request to the agent uses it. The thread keeps its permissions and interaction mode.
 

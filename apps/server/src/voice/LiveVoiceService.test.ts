@@ -619,6 +619,13 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
                 ? [
                     { slug: "gpt-6-sol", name: "Sol", isCustom: false, capabilities: null },
                     { slug: "gpt-6-inkling", name: "Inkling", isCustom: false, capabilities: null },
+                    {
+                      slug: "gpt-5-inkling",
+                      name: "Inkling",
+                      isCustom: false,
+                      isLegacy: true,
+                      capabilities: null,
+                    },
                   ]
                 : [],
           })),
