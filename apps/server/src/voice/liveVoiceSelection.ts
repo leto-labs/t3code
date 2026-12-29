@@ -11,35 +11,13 @@ import {
   ACTIVE_RUN_STATUSES,
   type ThreadManagementServiceShape,
 } from "../orchestration-v2/ThreadManagementService.ts";
-
-const SETTINGS_PREFIX = "live-voice:settings:";
+import { VOICE_SETTINGS_COMMAND_PREFIX } from "../orchestration-v2/ThreadModes.ts";
 
 /** Marks a mode change that a call makes for its user, on either engine. */
 export const liveVoiceSettingsCommandId = (
   change: string,
   mode: "runtime-mode" | "interaction-mode",
-) => CommandId.make(`${SETTINGS_PREFIX}${change}:${mode}`);
-
-/**
- * Whether the user changed the mode in the thread since. An earlier pick of this call, or of one
- * that it replaced, can still arrive late and is no newer choice.
- */
-export const modeChangedSince = Effect.fnUntraced(function* (
-  threads: ThreadManagementServiceShape,
-  threadId: ThreadId,
-  afterSequence: number,
-  eventType: "thread.runtime-mode-updated" | "thread.interaction-mode-updated",
-) {
-  const throughSequence = yield* threads.getThreadEventSequence(threadId);
-  if (throughSequence <= afterSequence) return false;
-  return yield* threads
-    .streamStoredEventsFrom({ threadId, afterSequence, throughSequence, eventType })
-    .pipe(
-      Stream.filter(({ commandId }) => !commandId?.startsWith(SETTINGS_PREFIX)),
-      Stream.runHead,
-      Effect.map(Option.isSome),
-    );
-});
+) => CommandId.make(`${VOICE_SETTINGS_COMMAND_PREFIX}${change}:${mode}`);
 
 // A spoken send can persist its own model. Only a separate selection supersedes a draft or queued pick.
 export const selectionChangedSince = Effect.fnUntraced(function* (

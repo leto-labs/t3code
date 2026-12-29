@@ -61,6 +61,38 @@ describe("Spec: Steering & Completion Races", () => {
     ),
   );
 
+  it.effect("background results join a turn with older modes only when a goal needs them", () => {
+    const parent = Thread.ref("results-parent");
+    const child = Thread.ref("results-child");
+    return receipts(
+      Story.runningTurn(caller, "coordinate"),
+      Story.when(Thread.setRuntimeMode(caller, "approval-required")),
+      Story.when(launchNotice("completed")),
+      Story.runs(caller, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.turnStarts(caller, "launch completed"),
+      Story.when(Thread.setRuntimeMode(caller, "full-access")),
+      Story.emit(Provider.goalStarted(caller, "land it")),
+      Story.when(launchNotice("failed")),
+      Story.call(Provider.steerTurn, { threadId: caller, text: "launch failed" }),
+      Story.succeed(Provider.steerTurn),
+
+      Story.runningTurn(parent, "delegate a review"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+      Story.turnStarts(child),
+      Story.when(Thread.setRuntimeMode(parent, "approval-required")),
+      Story.emit(Provider.assistantMessage(child, "DIFF_REVIEWED")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.runs(parent, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.turnStarts(parent, /DIFF_REVIEWED/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.completionDelivery?.state, "delivered");
+      }),
+    );
+  });
+
   it.effect("sends a launch notice the provider refused as the next turn, once", () =>
     receipts(
       Story.runningTurn(caller, "coordinate"),
@@ -788,6 +820,59 @@ describe("Regressions: Steering & Stop Safety", () => {
       Story.turnStarts(target, /next task/),
       Story.emit(Provider.turnCompleted(target)),
       Story.turnStarts(target, /late ping/),
+    );
+  });
+
+  it.effect(
+    "a scheduled task's next run keeps its queued prompt out of a turn with older modes",
+    () => {
+      const t = Thread.ref("scheduled-steer-modes");
+      return story(
+        Story.runningTurn(t, "coordinate"),
+        Story.when(Thread.setRuntimeMode(t, "approval-required")),
+        Story.when(
+          Thread.steer(t, "check on the subagents", {
+            scheduledTaskId: ScheduledTaskId.make("task:modes"),
+            deliveryIntent: "auto",
+            creationSource: "mcp",
+          }),
+        ),
+        Story.runs(t, ["running", "queued"]),
+        Story.when(Thread.promoteQueued(t, 0, { unattended: true })),
+        Story.rejected("OrchestratorDispatchError", /stays queued/),
+        Story.runs(t, ["running", "queued"]),
+        Story.when(Thread.promoteQueued(t, 0)),
+        Story.call(Provider.steerTurn, { threadId: t }),
+        Story.succeed(Provider.steerTurn),
+      );
+    },
+  );
+
+  it.effect("an auto send joins only a turn that runs with the thread's modes", () => {
+    const t = Thread.ref("auto-send-modes");
+    const auto = { deliveryIntent: "auto" } as const;
+    const steers = (text: string) => [
+      Story.call(Provider.steerTurn, { threadId: t, text }),
+      Story.succeed(Provider.steerTurn),
+    ];
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.send(t, "same modes", auto)),
+      ...steers("same modes"),
+      Story.when(Thread.setRuntimeMode(t, "approval-required")),
+      Story.when(Thread.send(t, "stricter now", auto)),
+      Story.runs(t, ["running", "queued"]),
+      Story.when(Thread.steer(t, "send now", { deliveryIntent: "steer" })),
+      ...steers("send now"),
+      Story.emit(Provider.userInputRequest(t, { id: "async-q", responseMode: "message" })),
+      Story.when(Thread.send(t, "the second one", auto)),
+      ...steers("the second one"),
+      Story.emit(Provider.userInputRequest(t, { id: "panel-q", responseMode: "message" })),
+      Story.when(Thread.respond(t, "panel-q", { answers: { choice: "Yes" } })),
+      ...steers("Continue?\nYes"),
+      Story.runs(t, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "stricter now"),
     );
   });
 

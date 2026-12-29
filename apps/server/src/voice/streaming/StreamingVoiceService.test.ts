@@ -2244,6 +2244,34 @@ it.effect.each(["codex_live", "streaming"] as const)(
     }).pipe(Effect.scoped),
 );
 
+it.effect.each(["codex_live", "streaming"] as const)(
+  "keeps a mode that the user sets just before a %s call's own update commits",
+  (engine) =>
+    Effect.gen(function* () {
+      const { emitRealtime, hearing, hears, open, orchestrator, script, ...harness } =
+        yield* makeHarness;
+      const { realtimeThreads, turns, voice } = harness;
+      const loose = { ...start.runConfig, runtimeMode: "full-access" } as const;
+      script.setMode = setRuntimeMode(orchestrator, "approval-required").pipe(Effect.orDie);
+      if (engine === "streaming") {
+        yield* open({ ...start, runConfig: loose });
+        yield* hears(yield* Queue.take(hearing), "Clean up the branch.");
+      } else {
+        yield* voice.start({ threadId, attemptId, offerSdp: "test offer", handoffConfig: loose });
+        yield* emitRealtime({
+          type: "item",
+          threadId: yield* Queue.take(realtimeThreads),
+          item: {
+            type: "handoff_request",
+            handoff_id: "clean-branch",
+            input_transcript: "Clean up the branch.",
+          },
+        });
+      }
+      expect((yield* Queue.take(turns)).input.runtimePolicy.runtimeMode).toBe("approval-required");
+    }).pipe(Effect.scoped),
+);
+
 it.effect.each([
   { how: "the user hangs up", fast: false },
   { how: "the user hangs up", fast: true },

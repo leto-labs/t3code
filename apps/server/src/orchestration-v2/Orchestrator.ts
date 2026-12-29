@@ -320,6 +320,7 @@ import {
 } from "./ThreadForkService.ts";
 import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
+import * as ThreadModes from "./ThreadModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   limitRecoveryDeliveryMode,
@@ -6065,6 +6066,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is deleted.`,
       });
     }
+    if (yield* ThreadModes.newerModeStays(eventSink, command).pipe(mapDispatchError(command)))
+      return;
     if (
       command.type === "thread.pull-request.watch" &&
       command.watching &&
@@ -9875,6 +9878,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
+    // A turn keeps the modes it started with, so a message sent since they changed waits.
+    if (
+      command.deliveryIntent === "auto" &&
+      dispatchMode.type === "steer_active" &&
+      !ThreadModes.canJoinRun(projection, dispatchMode.targetRunId)
+    ) {
+      dispatchMode = { type: "queue_after_active" };
+    }
     // An agent's automatic send must not overtake its own earlier message still queued
     // (e.g. behind /compact), or the agent receives them out of send order. A message it
     // explicitly queued as a later turn is no such barrier until it has waited too long:
@@ -10156,6 +10167,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
         (!goalNotice || providerThread.goal?.status === "active") &&
+        // A goal can hold its turn open until it has the result, so there none may wait.
+        (providerThread.goal?.status === "active" ||
+          ThreadModes.runHasThreadModes(projection, active.id)) &&
         (!launchNotice ||
           unattendedSteerAllowed(
             projection,
@@ -15509,6 +15523,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.unattended === true &&
       (parsedGoalCommand !== null ||
         isSlashCommand(queuedMessage) ||
+        !ThreadModes.canJoinRun(projection, command.targetRunId) ||
         !unattendedSteerAllowed(
           projection,
           command.targetRunId,
@@ -21452,6 +21467,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          // A newer mode stays.
+          ThreadModes.isConditionalModeCommand(command) ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

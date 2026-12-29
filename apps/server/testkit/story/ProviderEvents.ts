@@ -995,6 +995,36 @@ export const ProviderEvents = {
       }),
     ),
 
+  /** The provider thread works on a goal from here on. */
+  goalStarted: (threadId: ThreadId, objective: string) =>
+    builder(
+      threadId,
+      `goal started (${objective})`,
+      Effect.fn("Story.Provider.goalStarted")(function* (turn, ctx) {
+        const { providerThreads } = yield* projectionOf(ctx.orchestrator, turn.threadId);
+        const providerThread = providerThreads.find((pt) => pt.id === turn.providerThreadId);
+        if (providerThread === undefined) {
+          return yield* new StepFailed({
+            message: `Provider.goalStarted: no provider thread ${turn.providerThreadId}`,
+          });
+        }
+        const goal = { objective, status: "active" as const };
+        return {
+          events: [
+            {
+              type: "provider_thread.updated",
+              driver: turn.driver,
+              providerThread: { ...providerThread, goal, updatedAt: yield* DateTime.now },
+            },
+          ],
+          ingested: (event) =>
+            event.type === "provider-thread.updated" &&
+            event.payload.id === turn.providerThreadId &&
+            event.payload.goal?.objective === objective,
+        };
+      }),
+    ),
+
   /** The provider thread's background task roster, as a snapshot after each change. */
   backgroundTasks: (
     threadId: ThreadId,

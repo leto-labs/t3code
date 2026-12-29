@@ -1080,8 +1080,8 @@ options apply until superseded by a model selection on the thread.
 ### Requirement: handoff permission and interaction modes
 
 A call MUST apply modes picked at start or configuration at most once, before the next handoff.
-A newer update on the thread supersedes the corresponding pick. A handoff that sees an active
-turn with different or unrecorded modes MUST queue for its own turn without deferring a steer.
+A newer update on the thread supersedes the corresponding pick, also when it lands while the call is
+applying the pick, and MUST NOT fail the handoff. What calls themselves applied is no newer update.
 Moving a call leaves the destination thread's modes in effect until the call is configured there.
 If applying a mode fails, the handoff MUST report the failure and send no work to the agent.
 
@@ -1090,7 +1090,44 @@ If applying a mode fails, the handoff MUST report the failure and send no work t
 - **WHEN** a thread's mode changes after the call's last pick, including while the call is
   connecting or waiting for an earlier send
 - **THEN** the next handoff keeps the thread's newer mode
-- **AND** if the current turn started with a different mode, the handoff queues separately
+
+#### Scenario: a mode changes while the call applies its own pick
+
+- **WHEN** the user picks a stricter mode in the thread just before the call's looser pick is applied
+- **THEN** the stricter mode stays and the handoff runs with it
+
+### Requirement: joining a running turn
+
+A message with automatic delivery, spoken, typed or from an agent, MUST join a running turn only if that
+turn started with the modes the thread has at dispatch. Otherwise, also when the turn recorded none, it
+MUST queue for its own turn without deferring a steer. An explicit steer MUST still join. While the turn
+has a question open that the next message answers, the message MUST go to that turn.
+
+#### Scenario: the modes change during a turn
+
+- **WHEN** a thread's mode changes during a turn, even just before a handoff is dispatched
+- **THEN** the handoff queues separately and runs with the thread's modes
+
+#### Scenario: a spoken answer after the modes changed
+
+- **WHEN** a running turn has a message-based question open and the thread's modes changed since it started
+- **THEN** the user's spoken answer reaches that turn
+
+#### Scenario: a scheduled prompt waits for its own turn
+
+- **WHEN** a task's prompt is queued because the modes changed and the task fires again during that turn
+- **THEN** the prompt stays queued until the turn ends or the user sends it now
+
+### Requirement: background results and turns with other modes
+
+A background result MUST join a running turn only if that turn started with the thread's modes, or if it
+works on a goal, which can wait for the result. Otherwise the result MUST start a turn of its own.
+
+#### Scenario: a background result after the modes changed
+
+- **WHEN** a launched thread or a delegated task reports back to a turn that started with other modes
+- **THEN** the result starts a turn of its own once that turn ends
+- **AND** if the turn works on a goal, which can wait for the result, it joins that turn
 
 ### Requirement: voice-aware handoff instructions
 

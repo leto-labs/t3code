@@ -113,7 +113,6 @@ import {
 } from "./liveVoiceContext.ts";
 import {
   liveVoiceSettingsCommandId,
-  modeChangedSince,
   selectionChangedSince,
   makeSpokenModelPick,
 } from "./liveVoiceSelection.ts";
@@ -1471,7 +1470,6 @@ const make = Effect.gen(function* () {
     const { thread } = yield* threads.getThreadRecords(threadId, []);
     if (
       thread.runtimeMode !== runtimeMode &&
-      !(yield* modeChangedSince(threads, threadId, afterSequence, "thread.runtime-mode-updated")) &&
       (ownsSettings() || isRuntimeModeAbove(thread.runtimeMode, runtimeMode))
     ) {
       yield* threads.dispatch({
@@ -1479,16 +1477,11 @@ const make = Effect.gen(function* () {
         commandId: liveVoiceSettingsCommandId(change, "runtime-mode"),
         threadId,
         runtimeMode,
+        unlessChangedSince: afterSequence,
       });
     }
     if (
       thread.interactionMode !== interactionMode &&
-      !(yield* modeChangedSince(
-        threads,
-        threadId,
-        afterSequence,
-        "thread.interaction-mode-updated",
-      )) &&
       (ownsSettings() || interactionMode === "plan")
     ) {
       yield* threads.dispatch({
@@ -1496,6 +1489,7 @@ const make = Effect.gen(function* () {
         commandId: liveVoiceSettingsCommandId(change, "interaction-mode"),
         threadId,
         interactionMode,
+        unlessChangedSince: afterSequence,
       });
     }
     config.modesAfter = null;
@@ -1537,21 +1531,6 @@ const make = Effect.gen(function* () {
       if (notes.length > 0) yield* handoffContext.set(messageId, notes.join("\n\n"));
       handoff.dispatchedAt ??= yield* Clock.currentTimeMillis;
       if (modelSelection !== undefined) handoff.requestedSelection ??= modelSelection;
-      const { thread, runs, attempts } = yield* threads.getThreadRecords(
-        threadId,
-        ["runs", "attempts"],
-        {
-          runStatuses: ["preparing", "starting", "running", "waiting"],
-          recentCommandRuns: { keepRunIds: [] },
-        },
-      );
-      const needsOwnTurn = runs.some((run) => {
-        const modes = attempts.find(({ id }) => id === run.activeAttemptId)?.startedModes;
-        return (
-          modes?.runtimeMode !== thread.runtimeMode ||
-          modes.interactionMode !== thread.interactionMode
-        );
-      });
       const delivered = yield* threads.sendToThread({
         projectId: destination.projectId,
         commandId: CommandId.make(commandId),
@@ -1560,7 +1539,7 @@ const make = Effect.gen(function* () {
         text: handoff.routing?.followUp ?? handoff.request,
         attachments: [],
         ...(modelSelection === undefined ? {} : { modelSelection }),
-        mode: spoken?.mode ?? (needsOwnTurn ? "queue" : "auto"),
+        mode: spoken?.mode ?? "auto",
         // The user's own words, whether a row of theirs moves into the run or this adds one.
         createdBy: "user",
         creationSource: "web",

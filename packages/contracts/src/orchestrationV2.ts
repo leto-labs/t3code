@@ -4320,12 +4320,19 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     runtimeMode: RuntimeMode,
+    /**
+     * Keeps the thread's mode, without an error, if it was changed after this event sequence of the
+     * thread. What voice calls write for their user's picks is no such change.
+     */
+    unlessChangedSince: Schema.optional(NonNegativeInt),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.interaction-mode.set"),
     commandId: CommandId,
     threadId: ThreadId,
     interactionMode: ProviderInteractionMode,
+    /** As on `thread.runtime-mode.set`. */
+    unlessChangedSince: Schema.optional(NonNegativeInt),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.model-selection.set"),

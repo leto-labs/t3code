@@ -134,7 +134,6 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
     /** Runs once, after a settings command reads the thread's position. */
     afterSequenceRead: undefined as Effect.Effect<void> | undefined,
     /** Runs once, before a handoff checks the turn's modes. */
-    beforeTurnModes: undefined as Effect.Effect<void> | undefined,
     /** Refuses a mode update through the same error channel as the orchestrator. */
     refuseMode: false,
     /** Runs once, before a typed message is given to the call. */
@@ -498,11 +497,6 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
                     const action = script.beforeReadFailure;
                     script.beforeReadFailure = undefined;
                     return action;
-                  }
-                  const modes = script.beforeTurnModes;
-                  if (modes !== undefined && fields.some((field) => field === "attempts")) {
-                    script.beforeTurnModes = undefined;
-                    return modes;
                   }
                   const prompts = script.beforePrompts;
                   if (prompts !== undefined && filter?.turnItemTypes?.[0] === "user_message") {
@@ -3261,22 +3255,22 @@ it.effect.each([
       yield* type("Run the tests", "running");
       const tighten = setThreadModes("desktop:tighten", runtimeMode, interactionMode);
       if (duringSend) {
-        const checking = yield* Deferred.make<void>();
-        const read = yield* Deferred.make<void>();
-        script.beforeTurnModes = Deferred.succeed(checking, undefined).pipe(
-          Effect.andThen(Deferred.await(read)),
+        const sending = yield* Deferred.make<void>();
+        const send = yield* Deferred.make<void>();
+        script.beforeDispatch = Deferred.succeed(sending, undefined).pipe(
+          Effect.andThen(Deferred.await(send)),
         );
         yield* ask("strict", "Check the fees");
-        yield* Deferred.await(checking);
+        yield* Deferred.await(sending);
         yield* tighten;
-        yield* Deferred.succeed(read, undefined);
+        yield* Deferred.succeed(send, undefined);
       } else {
         yield* tighten;
         yield* ask("strict", "Check the fees");
       }
       yield* takeUntil(events, (event) => event.type === "handoff" && event.phase === "working");
       const { runs } = yield* orchestrator.getThreadProjection(threadId);
-      assert.deepInclude(runs[1], { status: "queued", explicitQueue: true });
+      assert.equal(runs[1]?.status, "queued");
       assert.isUndefined(runs[1]?.steerWhenReadyRunId);
       assert.lengthOf(steers, 0);
       yield* release;

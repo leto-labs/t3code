@@ -11,7 +11,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import {
   liveVoiceSettingsCommandId,
-  modeChangedSince,
   selectionChangedSince,
   makeSpokenModelPick,
   type SpokenModelPick,
@@ -70,30 +69,22 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
       const { interactionMode, runtimeMode } = settings;
       if (
         thread.runtimeMode !== runtimeMode &&
-        (isHere() || isRuntimeModeAbove(thread.runtimeMode, runtimeMode)) &&
-        !(yield* modeChangedSince(threads, threadId, afterSequence, "thread.runtime-mode-updated"))
+        (isHere() || isRuntimeModeAbove(thread.runtimeMode, runtimeMode))
       )
         yield* threads.dispatch({
           type: "thread.runtime-mode.set",
           commandId: liveVoiceSettingsCommandId(change, "runtime-mode"),
           threadId,
           runtimeMode,
+          unlessChangedSince: afterSequence,
         });
-      if (
-        thread.interactionMode !== interactionMode &&
-        (isHere() || interactionMode === "plan") &&
-        !(yield* modeChangedSince(
-          threads,
-          threadId,
-          afterSequence,
-          "thread.interaction-mode-updated",
-        ))
-      )
+      if (thread.interactionMode !== interactionMode && (isHere() || interactionMode === "plan"))
         yield* threads.dispatch({
           type: "thread.interaction-mode.set",
           commandId: liveVoiceSettingsCommandId(change, "interaction-mode"),
           threadId,
           interactionMode,
+          unlessChangedSince: afterSequence,
         });
       // Until then, every request tries again and fails rather than run with other permissions.
       written.modesAfter = null;
@@ -110,23 +101,6 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
       );
       chosen.modelAfter = changed ? null : throughSequence;
       return changed ? undefined : chosen.settings.modelSelection;
-    });
-
-    /** Whether the running turn has the thread's modes. It keeps those it started with. */
-    const turnHasThreadModes = Effect.fn("StreamingVoice.turnHasThreadModes")(function* () {
-      const { runs, thread } = yield* threads.getThreadRecords(threadId, ["runs"], {
-        runStatuses: ["preparing", "starting", "running", "waiting"],
-      });
-      const running = runs.at(-1);
-      if (running === undefined) return true;
-      const { attempts } = yield* threads.getThreadRecords(threadId, ["attempts"], {
-        attemptIds: running.activeAttemptId === null ? [] : [running.activeAttemptId],
-      });
-      const started = attempts[0]?.startedModes;
-      return (
-        started?.runtimeMode === thread.runtimeMode &&
-        started.interactionMode === thread.interactionMode
-      );
     });
 
     yield* applyModes().pipe(
@@ -179,8 +153,8 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
         Effect.asVoid,
       ),
       /**
-       * Sends a request with the latest settings in place. It joins the running turn only if that has
-       * the thread's modes, and otherwise gets a turn of its own.
+       * Sends a request with the latest settings in place. Dispatch lets it join the running turn
+       * only if that has the thread's modes, and otherwise gives it a turn of its own.
        */
       sendWith: Effect.fn("StreamingVoice.sendWith")(function* <A, E, R>(
         send: (options: {
@@ -191,9 +165,10 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
         yield* applyModes();
         const spoken = yield* spokenModel.settings(threads, threadId);
         const modelSelection = spoken?.modelSelection ?? (yield* pickModel());
-        // Last, since a change after this look at the turn goes unnoticed, as for a typed message.
-        const mode = spoken?.mode ?? ((yield* turnHasThreadModes()) ? "auto" : "queue");
-        return yield* send({ ...(modelSelection === undefined ? {} : { modelSelection }), mode });
+        return yield* send({
+          ...(modelSelection === undefined ? {} : { modelSelection }),
+          mode: spoken?.mode ?? "auto",
+        });
       }, settling.withPermit),
     };
   },
