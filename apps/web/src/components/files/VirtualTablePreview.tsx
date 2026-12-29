@@ -116,6 +116,7 @@ export default function VirtualTablePreview(props: {
     <div
       ref={ref}
       data-stage-folds={folded ? JSON.stringify(folded.folds) : undefined}
+      data-ends-above-captions
       className="relative min-h-0 flex-1 overflow-x-auto contain-strict"
       onScroll={(event) => {
         event.currentTarget.style.setProperty(

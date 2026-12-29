@@ -28,10 +28,17 @@
 }
 
 /* Large captions float over the end of the Stage, which can be scrolled this much further for it. */
-[data-preview-panel-mode]:has([data-live-voice-large-captions])
+[data-preview-panel-mode]:has([data-live-voice-large-captions]) [data-stage-last-row] {
   :is([data-stage-diagram-view], .file-preview-virtualizer, .diff-render-surface) {
-  padding-bottom: calc(24vh + 1.5rem);
-  scroll-padding-bottom: 24vh;
+    padding-bottom: calc(24vh + 1.5rem);
+    scroll-padding-bottom: 24vh;
+  }
+
+  /* What scrolls inside, as a page does, ends above them. In a low pane it keeps some height. */
+  [data-ends-above-captions] {
+    margin-bottom: 24vh;
+    min-height: 20%;
+  }
 }
 
 /* A call lasts, so its capsule gets a row of its own and never covers the end of the chat. */

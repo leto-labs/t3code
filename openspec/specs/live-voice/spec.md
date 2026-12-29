@@ -1087,6 +1087,12 @@ picture. Nothing in them moves by itself. Android has no such toggle.
 - **THEN** they come into view above the captions
 - **AND** a diff can be scrolled until its last line is above them
 
+#### Scenario: a page or a table with large captions
+
+- **WHEN** large captions are on and an HTML page or a table is in the lowest row of the Stage
+- **THEN** it ends above the captions, so a page laid out for its window has only that height
+- **AND** panes in higher rows keep their height
+
 #### Scenario: large captions come and go
 
 - **WHEN** words appear or go away while large captions are on

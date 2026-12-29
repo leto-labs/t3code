@@ -185,6 +185,7 @@ export function StagePaneSplit({
                 ref={observePane}
                 data-stage-pane={paneIndex}
                 data-stage-item={itemId}
+                data-stage-last-row={cell.row === rowRatios.length - 1 || undefined}
                 className="flex min-h-0 min-w-0 flex-col overflow-hidden"
                 style={{
                   gridRow: 2 * cell.row + 1,
