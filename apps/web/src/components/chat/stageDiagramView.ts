@@ -45,8 +45,12 @@ export function connectStageDiagram(
   /** Each with the scale it began at. */
   let pinch: { distance: number; from: number; point: Point; held: Point } | null = null;
   let wheel: { end: number; from: number; point: Point; held: Point } | null = null;
+  /** Large captions lie over the end of the pane. */
+  const coveredHeight = () =>
+    Number.parseFloat(win.getComputedStyle(view).scrollPaddingBottom) || 0;
+  const freeHeight = () => view.clientHeight - coveredHeight();
   /** Of the pane when it last moved. A call's controls take some of it, and a full window gives some. */
-  let height = view.clientHeight;
+  let height = freeHeight();
   let pannedAt = -Infinity;
 
   const drawing = () => view.querySelector<SVGSVGElement>("svg[data-stage-diagram]");
@@ -114,7 +118,7 @@ export function connectStageDiagram(
   };
 
   /** Where to scroll to have these in view. Measured now, so before anything on them glides. */
-  const revealing = (parts: readonly Element[], paneHeight = view.clientHeight) => {
+  const revealing = (parts: readonly Element[], paneHeight = freeHeight()) => {
     const pane = view.getBoundingClientRect();
     const boxes = parts
       .map((part) => part.getBoundingClientRect())
@@ -130,7 +134,7 @@ export function connectStageDiagram(
         x + Math.max(...boxes.map(({ right }) => right)),
       ),
       top: stageDiagramReveal(
-        { pane: paneHeight, content: view.scrollHeight, offset: scrollTop },
+        { pane: paneHeight, content: view.scrollHeight - coveredHeight(), offset: scrollTop },
         y + Math.min(...boxes.map(({ top }) => top)),
         y + Math.max(...boxes.map(({ bottom }) => bottom)),
       ),
@@ -141,7 +145,7 @@ export function connectStageDiagram(
   const keepingHighlight = (change: () => void) => {
     const { scrollLeft, scrollTop } = view;
     const resting = revealing(highlighted(), height);
-    height = view.clientHeight;
+    height = freeHeight();
     change();
     if (resting?.left !== scrollLeft || resting.top !== scrollTop) return;
     const target = revealing(highlighted());
@@ -264,8 +268,8 @@ export function connectStageDiagram(
     wheel !== null ||
     win.performance.now() - pannedAt < PAN_END_MS;
   const unobserve = observeResize(view, () => {
-    if (isHeld()) height = view.clientHeight;
-    else if (view.clientHeight !== height) keepingHighlight(() => {});
+    if (isHeld()) height = freeHeight();
+    else if (freeHeight() !== height) keepingHighlight(() => {});
   });
   const { signal } = listening;
   view.addEventListener("wheel", handleWheel, { signal, passive: false });

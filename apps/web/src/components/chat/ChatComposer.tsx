@@ -81,12 +81,13 @@ import type {
 } from "@t3tools/client-runtime/connection";
 import {
   LIVE_VOICE_TOUCH_GAP,
+  LargeCaptionsButton,
   LiveVoiceCallControls,
   LiveVoicePill,
   LiveVoiceStartButton,
   useLiveVoiceHandoffConfig,
 } from "./LiveVoiceControls";
-import { LiveVoiceCaptions } from "./LiveVoiceCaptions";
+import { LiveVoiceCaptions, useLargeLiveVoiceCaptions } from "./LiveVoiceCaptions";
 import {
   liveVoiceCalls,
   liveVoiceErrorMessage,
@@ -5180,6 +5181,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       />
     ) : null;
   const onCall = liveVoiceCall !== null && liveVoiceTarget !== null;
+  const [hasLargeCaptions] = useLargeLiveVoiceCaptions();
   const workspaceVoicePill =
     props.liveVoiceOverlayHost &&
     (onCall || (startCallButton && props.liveVoiceStageScale !== null))
@@ -5192,10 +5194,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           >
             <div className="flex h-11 items-center justify-center gap-4 px-3">
               {onCall ? (
-                <div className="pointer-events-none absolute inset-x-3 bottom-full flex justify-center pb-1.5 @xl:static @xl:w-lg @xl:min-w-0 @xl:justify-start @xl:p-0">
+                <div
+                  data-live-voice-large-captions={hasLargeCaptions || undefined}
+                  className={cn(
+                    "pointer-events-none absolute inset-x-3 bottom-full flex justify-center",
+                    !hasLargeCaptions &&
+                      "pb-1.5 @xl:static @xl:w-lg @xl:min-w-0 @xl:justify-start @xl:p-0",
+                  )}
+                >
                   <LiveVoiceCaptions
                     key={liveVoiceKey(liveVoiceTarget.environmentId, liveVoiceTarget.threadId)}
                     target={liveVoiceTarget}
+                    isLarge={hasLargeCaptions}
                   />
                 </div>
               ) : null}
@@ -5211,6 +5221,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         )?.displayName ?? null
                       }
                     />
+                    <LargeCaptionsButton />
                     <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
                   </>
                 ) : (

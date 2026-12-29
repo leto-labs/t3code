@@ -1002,8 +1002,8 @@ their own below it. The panel MUST be that much shorter, so the controls never c
 
 On web and desktop, a call's controls and words MUST grow with the scale of the Stage they belong to,
 never below their normal size, and MUST fit the window. On a phone they keep their normal size. The strip
-MUST keep its height while words come and go. A wide window MUST show the words in it, beside the
-controls. Where they do not fit there, and on Android, they float over the end of the Stage.
+MUST keep its height while words come and go. Unless they are large, a wide window MUST show the words in
+it, beside the controls. Where they do not fit there, and on Android, they float over the end of the Stage.
 
 #### Scenario: words come and go
 
@@ -1033,8 +1033,8 @@ layout. In the chat, the collapsed composer MUST show Hold and End too.
 
 ### Requirement: words over the Stage
 
-While the Stage hides the chat, web, desktop and Android MUST show what is being said in at most two lines
-at the bottom: the user's words, then the reply's, which take both lines unless the user's
+While the Stage hides the chat, web, desktop and Android MUST show what is being said in at most two lines,
+or three large ones, at the bottom: the user's words, then the reply's, which take all lines unless the user's
 words fit whole above them. They MUST be the latest words and MUST go away a few seconds after the last
 one. They MUST NOT take clicks, appear while the chat is in view, or be read out by a screen reader as
 they arrive.
@@ -1060,6 +1060,30 @@ they arrive.
 
 - **WHEN** the user talks over a reply whose words are shown
 - **THEN** those words go together with the change to listening, before any new words arrive
+
+### Requirement: large captions over the Stage
+
+While the Stage hides the chat during a call, web and desktop MUST offer Large captions, off by default and
+kept on the device. When on, the words of either engine MUST float centered over the end of the Stage in at
+most three lines, on a background nothing shows through, and the strip MUST NOT repeat them. Their size MUST
+follow the window, not the Stage's zoom, so that a capital is at least 3 percent of the height of a 16:9
+picture. Nothing in them moves by itself. Android has no such toggle.
+
+#### Scenario: a room reads along
+
+- **WHEN** large captions are on and a 100 inch picture shows the Stage at 1080p or 4K, at any zoom
+- **THEN** a capital is about 38 mm high, and can be read from five metres
+
+#### Scenario: a highlight at the end with large captions
+
+- **WHEN** the call highlights the last node of a zoomed diagram, or the last lines of a file
+- **THEN** they come into view above the captions
+- **AND** a diff can be scrolled until its last line is above them
+
+#### Scenario: large captions come and go
+
+- **WHEN** words appear or go away while large captions are on
+- **THEN** nothing on the Stage moves
 
 ### Requirement: transcripts
 
