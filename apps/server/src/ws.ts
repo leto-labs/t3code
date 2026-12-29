@@ -3648,22 +3648,23 @@ const layerLiveVoiceWsRpc = LiveVoiceWsRpcGroup.toLayer(
   }),
 );
 
-const layerStageWsRpc = StageWsRpcGroup.toLayer(
-  Effect.gen(function* () {
-    const stage = yield* StageService.StageService;
-    return StageWsRpcGroup.of({
-      [WS_METHODS.stageGet]: ({ threadId }) => stage.get(threadId),
-      [WS_METHODS.stageSync]: ({ threadId, ...input }) =>
-        stage
-          .syncFromClient(threadId, input)
-          .pipe(Effect.mapError(({ message }) => new StageRpcError({ threadId, message }))),
-      [WS_METHODS.subscribeStageActions]: ({ threadId, capabilities }) =>
-        stage.actions.subscribe(threadId, capabilities),
-      [WS_METHODS.stageReply]: (reply) => stage.actions.reply(reply),
-      [WS_METHODS.subscribeStage]: ({ threadId }) => stage.subscribe(threadId),
-    });
-  }),
-);
+const layerStageWsRpc = (client: StageService.StageClient) =>
+  StageWsRpcGroup.toLayer(
+    Effect.gen(function* () {
+      const stage = yield* StageService.StageService;
+      return StageWsRpcGroup.of({
+        [WS_METHODS.stageGet]: ({ threadId }) => stage.get(threadId),
+        [WS_METHODS.stageSync]: ({ threadId, ...input }) =>
+          stage
+            .syncFromClient(threadId, input, client)
+            .pipe(Effect.mapError(({ message }) => new StageRpcError({ threadId, message }))),
+        [WS_METHODS.subscribeStageActions]: ({ threadId, capabilities }) =>
+          stage.actions.subscribe(threadId, capabilities),
+        [WS_METHODS.stageReply]: (reply) => stage.actions.reply(reply),
+        [WS_METHODS.subscribeStage]: ({ threadId }) => stage.subscribe(threadId, client),
+      });
+    }),
+  );
 
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
@@ -3690,7 +3691,7 @@ const layerWsRpc = (
     layerVcsStatusAndWorkspaceWsRpc,
     layerTerminalWsRpc,
     layerLiveVoiceWsRpc,
-    layerStageWsRpc,
+    layerStageWsRpc(Symbol("stage-client")),
     Layer.effectContext(
       Effect.gen(function* () {
         const currentSessionId = currentSession.sessionId;

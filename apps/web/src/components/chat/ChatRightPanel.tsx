@@ -305,13 +305,13 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     </RightPanelTabs>
   );
   if (!sheet) return panel;
-  const staged = stage?.panes.flatMap(({ items }) => items) ?? [];
-  const showsStage = staged.some(({ id }) => id === tabs.activeSurfaceId);
+  const showsStage =
+    stage?.panes.some(({ items }) => items.some(({ id }) => id === tabs.activeSurfaceId)) === true;
   return (
     <RightPanelSheet
       animationDurationMs={sheetAnimationDurationMs}
       open={tabs.open === true}
-      fullWidth={maximized || staged.length > 0}
+      fullWidth={maximized || showsStage}
       onClose={onCloseSheet}
     >
       {panel}

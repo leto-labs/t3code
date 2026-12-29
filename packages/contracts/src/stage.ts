@@ -444,6 +444,11 @@ export const StageSyncInput = Schema.Struct({
   /** Kept like `sidebarVisible`. A window's size outlives a change of the Stage, a closed sheet does not. */
   window: Schema.optional(StageWindow),
   /**
+   * Sent with each report: whether this client is on the thread's live call. What it reports is then
+   * what the user has in front of them, whatever the thread's other clients report.
+   */
+  onCall: Schema.optional(Schema.Boolean),
+  /**
    * Kept for the agent to read. It is no change to the Stage, so it reaches no subscriber. The
    * server ignores one measured before the last change on screen, or without `baseRevision`.
    */

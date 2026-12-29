@@ -657,7 +657,7 @@ const hasLocalPanelState = (panel: ThreadRightPanelState): boolean =>
   panel.proactivePullRequestsKey !== undefined ||
   panel.chatHidden === true;
 
-const isOnStage = ({ stage }: ThreadRightPanelState, surfaceId: string | null): boolean =>
+export const isOnStage = ({ stage }: ThreadRightPanelState, surfaceId: string | null): boolean =>
   stage?.panes.some(({ items }) => items.some(({ id }) => id === surfaceId)) === true;
 
 /** Whether the open panel's Stage hides the chat, rather than a maximized terminal or browser. */

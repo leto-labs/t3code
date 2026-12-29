@@ -270,7 +270,9 @@ const viewportChoices = (
       },
     !screen.sheet &&
       inView &&
-      chatWidthPct !== 50 && {
+      chatWidthPct !== 50 &&
+      // Without a width that someone has set, the client picks one.
+      !(screen.layout === "split" && screen.viewport?.chatWidthPct === 50) && {
         value: "layout_split_half",
         description: "Half and half: the chat and the Stage each get half of the screen, 50/50",
         confirmation: "The chat and the Stage have half the width each now.",
@@ -638,7 +640,6 @@ const make = Effect.gen(function* () {
       if (!liveVoiceDecisionsEnabled) return fallback("disabled", "disabled");
       if (!cloudSpeechCredentials.openai) return fallback("skipped", "no_api_key");
       const shown = yield* stage.get(threadId);
-      const viewport = yield* stage.viewport(threadId);
       const focused = shown.panes.find(({ paneIndex }) => paneIndex === shown.activePane);
       const window = yield* stage.shown(threadId);
       const screen: Screen = {
@@ -648,7 +649,7 @@ const make = Effect.gen(function* () {
         sidebarMoves:
           !window.sheet ||
           (window.layout === "chat" && (yield* stage.sidebar(threadId)) !== undefined),
-        visibleLines: viewport?.panes.find(
+        visibleLines: window.viewport?.panes.find(
           ({ paneIndex, itemId }) =>
             paneIndex === shown.activePane && itemId === focused?.activeItemId,
         )?.visibleLines,

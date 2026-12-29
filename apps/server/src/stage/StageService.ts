@@ -210,6 +210,22 @@ export interface StageShown {
   /** Whether the Stage and the chat cannot be in view together. */
   readonly sheet: boolean;
   readonly scalesCode: boolean;
+  /** Measured on that screen since the Stage last changed. */
+  readonly viewport: StageViewport | undefined;
+}
+
+/** One connection of a client. */
+export type StageClient = symbol;
+
+/** What a client last said of its window, each part with the revision it was seen on. */
+interface StageClientReport {
+  window?: StageWindow & { readonly revision: number };
+  sidebar?: {
+    readonly revision: number;
+    readonly visible: boolean | undefined;
+    readonly sidebar: StageSidebarReport | undefined;
+  };
+  viewport?: { readonly revision: number; readonly measured: StageViewport };
 }
 
 interface ChangeOptions {
@@ -297,8 +313,8 @@ export class StageService extends Context.Service<
   {
     readonly actions: Effect.Success<typeof StageActions.make>;
     readonly get: (threadId: ThreadId) => Effect.Effect<StageSnapshot>;
-    /** The current snapshot, then every change. */
-    readonly subscribe: (threadId: ThreadId) => Stream.Stream<StageSnapshot>;
+    /** The current snapshot, then every change. What `client` reports from a call ends with it. */
+    readonly subscribe: (threadId: ThreadId, client?: StageClient) => Stream.Stream<StageSnapshot>;
     readonly show: (threadId: ThreadId, input: StageShowInput) => Mutation;
     /** Each `sidebarVisible` is a new request, even for what was asked before. */
     readonly setLayout: (
@@ -315,6 +331,7 @@ export class StageService extends Context.Service<
     readonly syncFromClient: (
       threadId: ThreadId,
       input: Omit<StageSyncInput, "threadId">,
+      client?: StageClient,
     ) => Mutation;
     /** Each arrangement the user makes by hand, from now on. */
     readonly userChanges: (threadId: ThreadId) => Stream.Stream<StageSnapshot>;
@@ -397,16 +414,15 @@ const make = Effect.gen(function* () {
     ThreadId,
     {
       revision: number;
+      /** When the layout, the focus or a pane last changed, which opens a sheet a phone had closed. */
+      opened: number;
       ready?: Deferred.Deferred<void>;
-      viewport?: StageViewport;
     }
   >();
-  /** What clients reported, each with the revision it was seen on. */
-  const sidebars = new Map<
-    ThreadId,
-    { revision: number; visible?: boolean | undefined; sidebar?: StageSidebarReport | undefined }
-  >();
-  const windows = new Map<ThreadId, StageWindow & { revision: number }>();
+  /** Of whichever client reported last. */
+  const reports = new Map<ThreadId, StageClientReport>();
+  /** Of clients on the thread's call, for as long as they are and follow the Stage. The last joined last. */
+  const callReports = new Map<ThreadId, Map<StageClient, StageClientReport>>();
   const changes = yield* PubSub.unbounded<StageSnapshot>();
   const changesByHand = yield* PubSub.unbounded<StageSnapshot>();
   const userRevisions = new Map<ThreadId, number>();
@@ -446,7 +462,13 @@ const make = Effect.gen(function* () {
       if (moves) {
         const previous = measurements.get(threadId);
         if (previous?.ready) Deferred.doneUnsafe(previous.ready, Effect.void);
-        measurements.set(threadId, { revision: revision + 1 });
+        const { layout, activePane, panes } = next;
+        measurements.set(threadId, {
+          revision: revision + 1,
+          opened: isSameStage(before, { ...before, layout, activePane, panes })
+            ? (previous?.opened ?? 0)
+            : revision + 1,
+        });
       }
       const committed = { ...next, revision: revision + 1, updatedAt };
       stages.set(threadId, committed);
@@ -459,6 +481,24 @@ const make = Effect.gen(function* () {
       return Effect.succeed(committed);
     });
   });
+
+  const callReportOf = (threadId: ThreadId) =>
+    Array.from(callReports.get(threadId)?.values() ?? []).at(-1);
+  /** Of the client the user is on, as far as anyone knows. */
+  const reportOf = (threadId: ThreadId) => callReportOf(threadId) ?? reports.get(threadId);
+  const leaveCall = (threadId: ThreadId, client: StageClient) => {
+    const clients = callReports.get(threadId);
+    if (clients?.delete(client) && clients.size === 0) callReports.delete(threadId);
+  };
+  const measuredIn = (threadId: ThreadId, report: StageClientReport | undefined) =>
+    report?.viewport && report.viewport.revision >= (measurements.get(threadId)?.revision ?? 0)
+      ? report.viewport.measured
+      : undefined;
+  /** For the agent, which has another client's screen where the one on the call never measures. */
+  const measuredNow = (threadId: ThreadId) => {
+    const call = callReportOf(threadId);
+    return measuredIn(threadId, call?.viewport ? call : reports.get(threadId));
+  };
 
   /** Pages the thread has on its Stage already were checked when they were opened. */
   const requireOwnPage = Effect.fnUntraced(function* (threadId: ThreadId, artifactId: string) {
@@ -578,7 +618,7 @@ const make = Effect.gen(function* () {
     return yield* Effect.sync(() => current(threadId));
   });
 
-  const subscribe: StageService["Service"]["subscribe"] = (threadId) =>
+  const subscribe: StageService["Service"]["subscribe"] = (threadId, client) =>
     Stream.unwrap(
       Effect.gen(function* () {
         // Subscribed first, so a change made meanwhile is in the snapshot or follows it.
@@ -602,6 +642,12 @@ const make = Effect.gen(function* () {
           ),
         );
       }),
+    ).pipe(
+      Stream.ensuring(
+        Effect.sync(() => {
+          if (client !== undefined) leaveCall(threadId, client);
+        }),
+      ),
     );
 
   /** The item a request describes, with the path it was given resolved to `path`. */
@@ -874,44 +920,56 @@ const make = Effect.gen(function* () {
     "StageService.syncFromClient",
   )(function* (
     threadId,
-    { baseRevision, panes, selection, viewport, sidebarVisible, sidebar, window, ...arranged },
+    {
+      baseRevision,
+      panes,
+      selection,
+      viewport,
+      sidebarVisible,
+      sidebar,
+      window,
+      onCall,
+      ...arranged
+    },
+    client,
   ) {
     const { fromRoot } = yield* openThread(threadId);
     const snapshot = current(threadId);
     const { panes: open, revision: latest } = snapshot;
-    const sidebarRequest = stageSidebarRequest(snapshot);
-    if (
-      (sidebarVisible !== undefined || sidebar !== undefined) &&
-      baseRevision !== undefined &&
-      baseRevision >= (sidebarRequest?.revision ?? 0) &&
-      baseRevision <= latest
-    )
-      sidebars.set(threadId, {
-        visible: sidebarVisible ?? sidebars.get(threadId)?.visible,
-        sidebar,
-        revision: baseRevision,
-      });
-    if (
-      window !== undefined &&
-      baseRevision !== undefined &&
-      baseRevision >= (windows.get(threadId)?.revision ?? 0) &&
-      baseRevision <= latest
-    )
-      windows.set(threadId, { ...window, revision: baseRevision });
     const measurement = measurements.get(threadId);
-    if (
-      measurement &&
-      viewport !== undefined &&
-      baseRevision !== undefined &&
-      baseRevision >= measurement.revision &&
-      baseRevision <= latest
-    ) {
-      // A pane can have a tab in front that only this client has, such as a terminal.
-      const measured = viewport.panes.filter(({ paneIndex, itemId }) =>
-        open.some((pane) => pane.paneIndex === paneIndex && pane.activeItemId === itemId),
-      );
-      measurement.viewport = { ...viewport, panes: measured };
-      if (measurement.ready && !stageViewportPending(snapshot, measurement.viewport)) {
+    if (client !== undefined && onCall === false) leaveCall(threadId, client);
+    if (baseRevision !== undefined && baseRevision <= latest) {
+      const take = (report: StageClientReport): StageClientReport => {
+        if (
+          (sidebarVisible !== undefined || sidebar !== undefined) &&
+          baseRevision >= (stageSidebarRequest(snapshot)?.revision ?? 0)
+        )
+          report.sidebar = {
+            visible: sidebarVisible ?? report.sidebar?.visible,
+            sidebar,
+            revision: baseRevision,
+          };
+        if (window !== undefined && baseRevision >= (report.window?.revision ?? 0))
+          report.window = { ...window, revision: baseRevision };
+        if (measurement && viewport !== undefined && baseRevision >= measurement.revision)
+          report.viewport = {
+            revision: baseRevision,
+            measured: {
+              ...viewport,
+              // A pane can have a tab in front that only this client has, such as a terminal.
+              panes: viewport.panes.filter(({ paneIndex, itemId }) =>
+                open.some((pane) => pane.paneIndex === paneIndex && pane.activeItemId === itemId),
+              ),
+            },
+          };
+        return report;
+      };
+      reports.set(threadId, take(reports.get(threadId) ?? {}));
+      if (client !== undefined && onCall === true) {
+        const clients = callReports.get(threadId) ?? new Map<StageClient, StageClientReport>();
+        callReports.set(threadId, clients.set(client, take(clients.get(client) ?? {})));
+      }
+      if (measurement?.ready && !stageViewportPending(snapshot, measuredNow(threadId))) {
         Deferred.doneUnsafe(measurement.ready, Effect.void);
         delete measurement.ready;
       }
@@ -960,14 +1018,14 @@ const make = Effect.gen(function* () {
       if (observation && observation.revision < measurement.revision) return null;
       if (
         observation?.wait &&
-        stageViewportPending(snapshot, measurement.viewport) &&
+        stageViewportPending(snapshot, measuredNow(threadId)) &&
         actions.hasWorkspaceViewer(threadId)
       ) {
         measurement.ready ??= Deferred.makeUnsafe();
         yield* Deferred.await(measurement.ready).pipe(Effect.timeoutOption("1500 millis"));
       }
       // A newer arrangement also releases waiters, but its report belongs to a different snapshot.
-      return measurements.get(threadId) === measurement ? (measurement.viewport ?? null) : null;
+      return measurements.get(threadId) === measurement ? (measuredNow(threadId) ?? null) : null;
     },
   );
 
@@ -976,7 +1034,7 @@ const make = Effect.gen(function* () {
   )(function* (threadId) {
     return yield* Effect.sync(() => {
       const sidebarRequest = stageSidebarRequest(current(threadId));
-      const reported = sidebars.get(threadId);
+      const reported = reportOf(threadId)?.sidebar;
       return reported !== undefined && reported.revision >= (sidebarRequest?.revision ?? 0)
         ? reported.visible
         : (sidebarRequest?.visible ?? reported?.visible);
@@ -986,7 +1044,7 @@ const make = Effect.gen(function* () {
   const sidebar: StageService["Service"]["sidebar"] = Effect.fn("StageService.sidebar")(
     (threadId) =>
       Effect.sync(() => {
-        const reported = sidebars.get(threadId);
+        const reported = reportOf(threadId)?.sidebar;
         return reported &&
           reported.revision >= (stageSidebarRequest(current(threadId))?.revision ?? 0)
           ? reported.sidebar
@@ -996,16 +1054,17 @@ const make = Effect.gen(function* () {
 
   const shownNow = (threadId: ThreadId): StageShown => {
     const { layout } = current(threadId);
-    const { sheet, scalesCode, revision } = windows.get(threadId) ?? {
-      sheet: "none",
-      scalesCode: true,
-      revision: 0,
-    };
+    const report = reportOf(threadId);
+    const {
+      sheet,
+      scalesCode,
+      revision = 0,
+    } = report?.window ?? { sheet: "none" as const, scalesCode: true };
+    const viewport = measuredIn(threadId, report);
     if (sheet === "none" || layout === "chat")
-      return { layout, sheet: sheet !== "none", scalesCode };
-    // A new arrangement opens a sheet that was closed.
-    const closed = sheet === "closed" && revision >= (measurements.get(threadId)?.revision ?? 0);
-    return { layout: closed ? "chat" : "stage", sheet: true, scalesCode };
+      return { layout, sheet: sheet !== "none", scalesCode, viewport };
+    const closed = sheet === "closed" && revision >= (measurements.get(threadId)?.opened ?? 0);
+    return { layout: closed ? "chat" : "stage", sheet: true, scalesCode, viewport };
   };
 
   const shown: StageService["Service"]["shown"] = Effect.fn("StageService.shown")((threadId) =>
@@ -1026,7 +1085,7 @@ const make = Effect.gen(function* () {
           : "over the chat";
       return [
         `The Stage is open ${place}${stage.rows && stage.rows > 1 && stage.panes.length > 1 ? `, its panes in ${stage.rows === 2 ? "two" : stage.rows} rows` : ""}. t3_stage_read has its latest state.`,
-        ...describeStage(stage, measurements.get(threadId)?.viewport),
+        ...describeStage(stage, measuredNow(threadId)),
       ].join("\n");
     });
   });

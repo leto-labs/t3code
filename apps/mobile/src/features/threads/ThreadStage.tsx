@@ -31,6 +31,7 @@ import {
   liveVoiceBlocksDictation,
   reportMobileLiveVoiceStagePaint,
   reportMobileLiveVoiceThreadShown,
+  useMobileLiveVoice,
   useMobileLiveVoiceCaptions,
 } from "../live-voice/liveVoice";
 import { StageReview } from "../review/ReviewSheet";
@@ -177,7 +178,7 @@ export function ThreadStage({
   const focusedThread = useIsFocused();
   const { environmentId, threadId } = threadRef;
   const channel = useRef<ReturnType<typeof environment.acquire> | null>(null);
-  const sheetOpen = useRef(false);
+  const reported = useRef({ isOpen: false, onCall: false });
   const [view, setView] = useState<{ snapshot: StageSnapshot; open: boolean } | null>(null);
   const [localItem, setLocalItem] = useState<string | null>(null);
   // A connection that may not change the Stage keeps a zoom of its own.
@@ -219,7 +220,10 @@ export function ThreadStage({
     const unfollow = current.viewport.follow(() =>
       appAtomRegistry.get(environment.permissionAtom(environmentId))
         ? // Code keeps the size from this app's own settings.
-          { window: { sheet: sheetOpen.current ? "open" : "closed", scalesCode: false } }
+          {
+            window: { sheet: reported.current.isOpen ? "open" : "closed", scalesCode: false },
+            onCall: reported.current.onCall,
+          }
         : null,
     );
     return () => {
@@ -230,11 +234,13 @@ export function ThreadStage({
     };
   }, [environmentId, focusedThread, threadId]);
   const isOpen = view?.open === true;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether this phone's sheet covers the chat
+  const call = useMobileLiveVoice()?.target;
+  const onCall = call?.environmentId === environmentId && call.threadId === threadId;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether this phone's sheet covers the chat, and whether the user is on it
   useEffect(() => {
-    sheetOpen.current = isOpen;
+    reported.current = { isOpen, onCall };
     channel.current?.viewport.changed();
-  }, [isOpen]);
+  }, [isOpen, onCall]);
   const stageRevision = view?.snapshot.threadId === threadId ? view.snapshot.revision : undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure the frame after this Stage layout has been committed
   useEffect(() => {

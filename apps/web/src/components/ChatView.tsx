@@ -239,6 +239,7 @@ import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider"
 import { useRightPanelSheetLayout } from "../hooks/useRightPanelSheetLayout";
 import { PopoverCreateHandle } from "./ui/popover";
 import {
+  isOnStage,
   selectThreadPanelOpen,
   selectThreadRightPanelState,
   withoutConversationSurfaces,
@@ -1320,7 +1321,10 @@ export default function ChatView(props: ChatViewProps) {
     if (embedded || backgroundThread || routeKind !== "server") return;
     return followRightPanelStage(scopeThreadRef(environmentId, threadId));
   }, [embedded, backgroundThread, routeKind, environmentId, threadId]);
-  const stageSheet = !prefersPlanSidebarSheet ? "none" : rightPanelState.isOpen ? "open" : "closed";
+  // Another tab in front, such as a browser preview, hides the Stage as a closed panel does.
+  const stageInFront =
+    rightPanelState.isOpen && isOnStage(rightPanelState, rightPanelState.activeSurfaceId);
+  const stageSheet = !prefersPlanSidebarSheet ? "none" : stageInFront ? "open" : "closed";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether this window's Stage covers the chat
   useEffect(() => {
     if (embedded || backgroundThread || routeKind !== "server") return;
@@ -2978,7 +2982,7 @@ export default function ChatView(props: ChatViewProps) {
     rightPanelOpen,
     canMaximizeRightPanel,
     rightPanelMaximized,
-    stageCoversChat: shouldUsePlanSidebarSheet && stageOpen,
+    stageCoversChat: shouldUsePlanSidebarSheet && stageInFront,
     supportsPullRequests,
     pullRequestsSurfaceAvailable: linkedItemsSurfaceAvailable,
     subagentsSurfaceAvailable,
@@ -5017,7 +5021,7 @@ export default function ChatView(props: ChatViewProps) {
           layoutControls={
             rightPanelOpen ? (
               <div className="mr-px flex items-center gap-1">
-                {stageOpen ? (
+                {stageInFront ? (
                   <ShowChatButton onClick={closePreviewPanelStable} />
                 ) : (
                   <RightPanelMaximizeControl

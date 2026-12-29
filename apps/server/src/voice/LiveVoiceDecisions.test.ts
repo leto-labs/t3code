@@ -258,6 +258,13 @@ it.effect("offers one diagram's actions by what each would change on that screen
       "open_diff",
     ];
     expect(yield* offered()).toEqual(["layout_stage", ...beside]);
+    // Nobody has set a width, and the one that the client has picked is a half already.
+    const { revision } = yield* stage.get(threadId);
+    yield* stage.syncFromClient(threadId, {
+      baseRevision: revision,
+      viewport: { viewportWidth: 1_400, chatWidthPct: 50, panes: [] },
+    });
+    expect(yield* offered()).not.toContain("layout_split_half");
     expect(yield* act("layout_stage")).toBe("stage");
     expect(yield* offered()).toEqual(["layout_split", ...beside]);
     expect(yield* act("layout_chat")).toBe("chat");
@@ -278,8 +285,9 @@ it.effect("offers one diagram's actions by what each would change on that screen
       expect(yield* offered(), layout).toEqual(["stage_show", "open_diff"]);
       expect(yield* act("stage_show"), layout).toBe("split");
     }
-    // The Android app can close the sheet for itself alone, and opens it for another layout.
+    // The Android app can close the sheet for itself alone, and opens it for another layout only.
     yield* report("closed");
+    yield* stage.setLayout(threadId, { scale: 1.25 });
     expect(yield* offered()).toEqual(["stage_show", "open_diff"]);
     expect(yield* act("stage_show")).toBe("stage");
     expect(yield* offered()).toContain("layout_chat");

@@ -1,4 +1,5 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { liveVoiceKey } from "@t3tools/client-runtime/live-voice";
 import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
 import {
   expandStageFold,
@@ -31,6 +32,7 @@ import {
   useRightPanelStore,
   type RightPanelSurface,
 } from "../rightPanelStore";
+import { liveVoiceCalls } from "./liveVoice";
 
 export const stageEnvironment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
 const panels = new Map<string, ReturnType<typeof connectRightPanelStage>>();
@@ -85,6 +87,9 @@ function toStageItem(surface: RightPanelSurface): StageItem | undefined {
 function connectRightPanelStage(ref: ScopedThreadRef) {
   const key = scopedThreadKey(ref);
   const channel = stageEnvironment.acquire(ref);
+  const isOnCall = () =>
+    liveVoiceCalls.getSnapshot().has(liveVoiceKey(ref.environmentId, ref.threadId));
+  let onCall = isOnCall();
   let projecting = false;
   let applyingLocal = false;
   const project = () => {
@@ -104,8 +109,15 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
           ...(viewport ? { viewport } : {}),
           ...sidebar,
           ...(shownIn ? { window: shownIn } : {}),
+          onCall,
         }
       : null;
+  });
+  // Every spoken word is news of a call, and only its start and its end are for the Stage.
+  const unfollowCall = liveVoiceCalls.subscribe(() => {
+    if (onCall === isOnCall()) return;
+    onCall = !onCall;
+    channel.viewport.changed();
   });
   const unfollowStage = channel.subscribe(project);
   project();
@@ -202,6 +214,7 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
     },
     dispose: () => {
       unfollowPanel();
+      unfollowCall();
       unfollowViewport();
       unfollowStage();
       channel.release();

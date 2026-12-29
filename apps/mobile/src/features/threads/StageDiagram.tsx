@@ -118,7 +118,8 @@ function DrawnDiagram({ item, scale }: StageDiagramProps) {
   /** Where a new size is to be scrolled to, once the scroll views have it. */
   const pending = useRef<{ x?: number; y?: number }>({});
   const revealed = useRef("");
-  const isHeld = useRef(false);
+  /** The axes a finger moves, and those that go on after a flick. */
+  const moving = useRef(new Set<string>());
 
   const fitted =
     diagram.status === "ready"
@@ -166,7 +167,7 @@ function DrawnDiagram({ item, scale }: StageDiagramProps) {
       !isFirst &&
       reveal(before.x, before.x.offset, bounds.left, bounds.right) === before.x.offset &&
       reveal(before.y, before.y.offset, bounds.top, bounds.bottom) === before.y.offset;
-    if (bounds && !isHeld.current && (isNew || (isZoomed && wasInView))) {
+    if (bounds && moving.current.size === 0 && (isNew || (isZoomed && wasInView))) {
       x = reveal(next.x, x, bounds.left, bounds.right);
       y = reveal(next.y, y, bounds.top, bounds.bottom);
     }
@@ -218,14 +219,16 @@ function DrawnDiagram({ item, scale }: StageDiagramProps) {
     Math.sqrt((width * height * density ** 2) / MAX_DRAWN_PIXELS),
     (Math.max(width, height) * density) / MAX_DRAWN_SIDE,
   );
-  const hold = {
+  const followHand = (axis: "x" | "y") => ({
     onScrollBeginDrag: () => {
-      isHeld.current = true;
+      // A finger that stops a flick can end it without a word.
+      moving.current.delete(`${axis} flick`);
+      moving.current.add(axis);
     },
-    onScrollEndDrag: () => {
-      isHeld.current = false;
-    },
-  };
+    onScrollEndDrag: () => void moving.current.delete(axis),
+    onMomentumScrollBegin: () => void moving.current.add(`${axis} flick`),
+    onMomentumScrollEnd: () => void moving.current.delete(`${axis} flick`),
+  });
   return (
     <ScrollView
       ref={rows}
@@ -252,7 +255,7 @@ function DrawnDiagram({ item, scale }: StageDiagramProps) {
           y: { ...y, offset: Math.max(0, nativeEvent.contentOffset.y) },
         };
       }}
-      {...hold}
+      {...followHand("y")}
     >
       <ScrollView
         ref={columns}
@@ -277,7 +280,7 @@ function DrawnDiagram({ item, scale }: StageDiagramProps) {
             x: { ...x, offset: Math.max(0, nativeEvent.contentOffset.x) },
           };
         }}
-        {...hold}
+        {...followHand("x")}
       >
         <View
           accessible

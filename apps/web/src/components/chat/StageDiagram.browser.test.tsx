@@ -285,6 +285,20 @@ it("zooms around what the user looks at and tells a gesture's zoom once, at its 
   expect(Math.abs(middleOf(nodeBox(screen.container, "L")).x - held.x)).toBeLessThan(2);
   expect(onScale).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(onScale).toHaveBeenCalledExactlyOnceWith(2.25));
+
+  // At the smallest size there is nothing to turn, so what came meanwhile stands.
+  onScale.mockClear();
+  await screen.rerender(pane({ source: ROWS, onScale, scale: 0.75 }));
+  settle(screen.container);
+  const smallest = nodeBox(screen.container, "C").width;
+  view.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, ctrlKey: true, cancelable: true }));
+  await screen.rerender(pane({ source: ROWS, onScale, scale: 1.5 }));
+  expect(nodeBox(screen.container, "C").width).toBeCloseTo(smallest, 0);
+  await vi.waitFor(() => {
+    settle(screen.container);
+    expect(nodeBox(screen.container, "C").width).toBeCloseTo(2 * smallest, 0);
+  });
+  expect(onScale).not.toHaveBeenCalled();
 });
 
 it("moves to highlighted nodes only when they are out of view and nobody is panning", async () => {

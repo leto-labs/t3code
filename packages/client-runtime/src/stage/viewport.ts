@@ -14,7 +14,7 @@ const POST_LOAD_MS = 100;
 /** What a client tells the agent about its window. It changes nothing on the Stage. */
 export type StageReport = Pick<
   StageSyncInput,
-  "viewport" | "sidebarVisible" | "sidebar" | "window"
+  "viewport" | "sidebarVisible" | "sidebar" | "window" | "onCall"
 >;
 
 /**

@@ -40,8 +40,10 @@ export function connectStageDiagram(
   let shared = initialScale;
   let drag: (Point & { id: number; left: number; top: number }) | null = null;
   let dragged = false;
-  let pinch: { distance: number; scale: number; point: Point; held: Point } | null = null;
-  let wheel: { end: number; point: Point; held: Point } | null = null;
+  /** Each with the scale it began at. */
+  let pinch: { distance: number; from: number; point: Point; held: Point } | null = null;
+  let wheel: { end: number; from: number; point: Point; held: Point } | null = null;
+  let highlighted: readonly Element[] = [];
   let pannedAt = -Infinity;
 
   const drawing = () => view.querySelector<SVGSVGElement>("svg[data-stage-diagram]");
@@ -108,16 +110,70 @@ export function connectStageDiagram(
     zoomAt(scale, point, held);
   };
 
-  const endGesture = (point: Point, held: Point) => {
+  /** Where to scroll to have these in view. Measured now, so before anything on them glides. */
+  const revealing = (parts: readonly Element[]) => {
+    const pane = view.getBoundingClientRect();
+    const boxes = parts
+      .map((part) => part.getBoundingClientRect())
+      .filter(({ width }) => width > 0);
+    if (boxes.length === 0) return null;
+    const { scrollLeft, scrollTop } = view;
+    const { paddingTop, paddingBottom } = win.getComputedStyle(view);
+    /** What floats over the end of the pane, which has more room below the drawing for it. */
+    const covered = Number.parseFloat(paddingBottom) - Number.parseFloat(paddingTop);
+    const x = scrollLeft - pane.left;
+    const y = scrollTop - pane.top;
+    return {
+      left: stageDiagramReveal(
+        { pane: view.clientWidth, content: view.scrollWidth, offset: scrollLeft },
+        x + Math.min(...boxes.map(({ left }) => left)),
+        x + Math.max(...boxes.map(({ right }) => right)),
+      ),
+      top: stageDiagramReveal(
+        {
+          pane: view.clientHeight - covered,
+          content: view.scrollHeight - covered,
+          offset: scrollTop,
+        },
+        y + Math.min(...boxes.map(({ top }) => top)),
+        y + Math.max(...boxes.map(({ bottom }) => bottom)),
+      ),
+    };
+  };
+
+  /**
+   * Zooms around the middle of the pane, and further only for what is highlighted there to stay in
+   * view.
+   */
+  const zoomToShared = () => {
+    if (shared === scale) return;
+    const point = middle(view.getBoundingClientRect());
+    play(() => {
+      const { scrollLeft, scrollTop } = view;
+      const resting = revealing(highlighted);
+      zoomAt(shared, point, partAt(point));
+      if (resting?.left !== scrollLeft || resting.top !== scrollTop) return;
+      const target = revealing(highlighted);
+      if (target) view.scrollTo({ ...target, behavior: "instant" });
+    }, ZOOM_MS);
+  };
+  const toPercent = (value: number) => Math.round(value * 100) / 100;
+  const endGesture = ({ from, point, held }: { from: number; point: Point; held: Point }) => {
     pinch = null;
     wheel = null;
-    zoomAt(Math.round(scale * 100) / 100, point, held);
+    if (toPercent(scale) === toPercent(from)) {
+      // It has changed nothing, so it says nothing, and what came meanwhile applies now.
+      zoomAt(from, point, held);
+      zoomToShared();
+      return;
+    }
+    zoomAt(toPercent(scale), point, held);
     if (scale !== shared) onZoom(scale);
   };
   const endWheel = () => {
     if (!wheel) return;
     win.clearTimeout(wheel.end);
-    endGesture(wheel.point, wheel.held);
+    endGesture(wheel);
   };
 
   const handleWheel = (event: WheelEvent) => {
@@ -134,9 +190,10 @@ export function connectStageDiagram(
     const moved = !wheel || Math.hypot(at.x - wheel.point.x, at.y - wheel.point.y) > DRAG_PX;
     // Kept over the whole gesture: at its start there can be too little to scroll to hold it there.
     const { point, held } = wheel && !moved ? wheel : { point: at, held: partAt(at) };
+    const from = wheel?.from ?? scale;
     zoomAt(clampStageScale(scale * 2 ** (turned * -0.0125)), point, held);
     win.clearTimeout(wheel?.end);
-    wheel = { end: win.setTimeout(endWheel, WHEEL_END_MS), point, held };
+    wheel = { end: win.setTimeout(endWheel, WHEEL_END_MS), from, point, held };
   };
 
   const handleTouch = (event: TouchEvent) => {
@@ -144,7 +201,7 @@ export function connectStageDiagram(
     if (!first || !second) {
       if (event.type === "touchmove") pannedAt = win.performance.now();
       if (event.type === "touchstart") takeOver();
-      if (pinch) endGesture(pinch.point, pinch.held);
+      if (pinch) endGesture(pinch);
       return;
     }
     // Two fingers scroll otherwise, against the zoom.
@@ -157,11 +214,11 @@ export function connectStageDiagram(
     if (!pinch) {
       endWheel();
       takeOver();
-      pinch = { distance: Math.max(1, distance), scale, point, held: partAt(point) };
+      pinch = { distance: Math.max(1, distance), from: scale, point, held: partAt(point) };
       return;
     }
     pinch.point = point;
-    zoomAt(clampStageScale((pinch.scale * distance) / pinch.distance), point, pinch.held);
+    zoomAt(clampStageScale((pinch.from * distance) / pinch.distance), point, pinch.held);
   };
 
   const handlePointerDown = (event: PointerEvent) => {
@@ -223,37 +280,6 @@ export function connectStageDiagram(
     },
     { signal, passive: true },
   );
-  /** Where to scroll to have these in view. Measured now, so before anything on them glides. */
-  const revealing = (parts: readonly Element[]) => {
-    const pane = view.getBoundingClientRect();
-    const boxes = parts
-      .map((part) => part.getBoundingClientRect())
-      .filter(({ width }) => width > 0);
-    if (boxes.length === 0) return null;
-    const { scrollLeft, scrollTop } = view;
-    const { paddingTop, paddingBottom } = win.getComputedStyle(view);
-    /** What floats over the end of the pane, which has more room below the drawing for it. */
-    const covered = Number.parseFloat(paddingBottom) - Number.parseFloat(paddingTop);
-    const x = scrollLeft - pane.left;
-    const y = scrollTop - pane.top;
-    return {
-      left: stageDiagramReveal(
-        { pane: view.clientWidth, content: view.scrollWidth, offset: scrollLeft },
-        x + Math.min(...boxes.map(({ left }) => left)),
-        x + Math.max(...boxes.map(({ right }) => right)),
-      ),
-      top: stageDiagramReveal(
-        {
-          pane: view.clientHeight - covered,
-          content: view.scrollHeight - covered,
-          offset: scrollTop,
-        },
-        y + Math.min(...boxes.map(({ top }) => top)),
-        y + Math.max(...boxes.map(({ bottom }) => bottom)),
-      ),
-    };
-  };
-
   return {
     /** Sizes a new drawing. Between it and the last one there was nothing to scroll. */
     draw(scroll: { readonly left: number; readonly top: number } | undefined) {
@@ -270,22 +296,11 @@ export function connectStageDiagram(
       pinch !== null ||
       wheel !== null ||
       win.performance.now() - pannedAt < PAN_END_MS,
-    /**
-     * The Stage has another scale, from a button, a call, an agent or another client. Zooms around
-     * the middle of the pane, and further only for what is highlighted there to stay in view.
-     */
-    zoomTo(next: number, highlighted: readonly Element[]) {
+    /** The Stage has another scale, from a button, a call, an agent or another client. */
+    zoomTo(next: number, parts: readonly Element[]) {
       shared = next;
-      if (pinch || wheel || next === scale) return;
-      const point = middle(view.getBoundingClientRect());
-      play(() => {
-        const { scrollLeft, scrollTop } = view;
-        const resting = revealing(highlighted);
-        zoomAt(next, point, partAt(point));
-        if (resting?.left !== scrollLeft || resting.top !== scrollTop) return;
-        const target = revealing(highlighted);
-        if (target) view.scrollTo({ ...target, behavior: "instant" });
-      }, ZOOM_MS);
+      highlighted = parts;
+      if (!pinch && !wheel) zoomToShared();
     },
     dispose() {
       endWheel();

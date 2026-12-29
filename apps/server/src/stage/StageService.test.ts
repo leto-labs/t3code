@@ -18,6 +18,7 @@ import {
   type StageActionRequest,
 } from "@t3tools/contracts/stage";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -687,6 +688,86 @@ it.effect("tells what the screen measured since the last change", () =>
     expect(isViewport({ ...viewport, viewportWidth: 1e9 })).toBe(false);
     expect(isViewport({ ...viewport, panes: [{ ...pane(1, "a.ts"), widthPx: 1e9 }] })).toBe(false);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect("takes the screen of the client on the call, for as long as it is on it", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const [phone, desktop] = [Symbol("phone"), Symbol("desktop")];
+    const report = Effect.fnUntraced(function* (client: symbol, onCall: boolean) {
+      const { revision } = yield* stage.get(threadId);
+      const isPhone = client === phone;
+      yield* stage.syncFromClient(
+        threadId,
+        {
+          baseRevision: revision,
+          onCall,
+          window: { sheet: isPhone ? "open" : "none", scalesCode: true },
+          sidebarVisible: !isPhone,
+          viewport: {
+            viewportWidth: isPhone ? 412 : 1600,
+            chatWidthPct: isPhone ? 0 : 35,
+            panes: [
+              {
+                paneIndex: 1,
+                itemId: "file:a.ts",
+                widthPx: 400,
+                visibleLines: isPhone
+                  ? { startLine: 1, endLine: 20 }
+                  : { startLine: 50, endLine: 90 },
+              },
+            ],
+          },
+        },
+        client,
+      );
+    });
+    const seen = Effect.gen(function* () {
+      const { sheet, viewport } = yield* stage.shown(threadId);
+      return [
+        sheet ? "phone" : "desktop",
+        viewport?.panes[0]?.visibleLines?.startLine,
+        yield* stage.sidebarVisible(threadId),
+      ];
+    });
+    const follow = Effect.fnUntraced(function* (client: symbol) {
+      const following = yield* Deferred.make<void>();
+      const fiber = yield* stage.subscribe(threadId, client).pipe(
+        Stream.runForEach(() => Deferred.succeed(following, undefined)),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(following);
+      return fiber;
+    });
+    yield* stage.show(threadId, file("a.ts"));
+    const phoneStream = yield* follow(phone);
+
+    yield* report(phone, true);
+    yield* report(desktop, false);
+    expect(yield* seen).toEqual(["phone", 1, false]);
+    // The desktop answers a change first, and what the phone shows of it is not known yet.
+    yield* stage.setLayout(threadId, { scale: 1.5 });
+    yield* report(desktop, false);
+    expect(yield* seen).toEqual(["phone", undefined, false]);
+    yield* report(phone, true);
+    expect(yield* seen).toEqual(["phone", 1, false]);
+
+    // The call ends, and then another one begins on the phone and goes on at the desktop.
+    yield* report(phone, false);
+    yield* report(desktop, false);
+    expect(yield* seen).toEqual(["desktop", 50, true]);
+    yield* report(phone, true);
+    yield* report(desktop, true);
+    yield* report(phone, true);
+    expect(yield* seen).toEqual(["desktop", 50, true]);
+    yield* report(desktop, false);
+    expect(yield* seen).toEqual(["phone", 1, false]);
+
+    // The phone is gone without a word.
+    yield* Fiber.interrupt(phoneStream);
+    yield* report(desktop, false);
+    expect(yield* seen).toEqual(["desktop", 50, true]);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.effect("shows only pages that html_render made in the thread", () =>

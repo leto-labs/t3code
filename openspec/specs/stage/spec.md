@@ -112,6 +112,11 @@ to change the Stage, a client's zoom MUST stay its own.
 - **WHEN** the user holds Ctrl and turns the wheel over a node
 - **THEN** the node grows under the pointer, and the shared scale changes once, after the last notch
 
+#### Scenario: a gesture that has nothing to change
+
+- **WHEN** the user zooms out further at the smallest scale, and another client zooms in meanwhile
+- **THEN** the gesture changes no shared scale, and the diagram takes on the other client's
+
 #### Scenario: reduced motion
 
 - **WHEN** the user has asked their system for reduced motion and zooms with a button
@@ -524,14 +529,37 @@ rows, excluding folded gaps and counting split rows once. The Android sheet MUST
 ### Requirement: the server knows whether the Stage covers the chat
 
 Clients that may change the Stage MUST report whether their window shows it in a sheet over the chat,
-whether that sheet is open, and whether they scale code. The server MUST keep the last report over
-changes of the Stage, except that a new arrangement ends a sheet closed on the phone alone. The
-agent's note MUST then say that the screen has no room for both.
+whether the Stage is in view in it, and whether they scale code. A Stage behind another tab MUST count
+as closed, and the sheet MUST then keep that tab's width. The server MUST keep the last report over
+changes of the Stage, except that a sheet closed on the phone alone ends with another layout, focus or
+pane. The agent's note MUST then say that the screen has no room for both.
 
 #### Scenario: a phone with a split Stage
 
 - **WHEN** the layout is split and the phone reports an open sheet
 - **THEN** the server takes the chat to be covered, whatever the agent changes next
+
+#### Scenario: a browser preview in front of the Stage
+
+- **WHEN** a phone's sheet shows a preview, a diagram opens, and the user goes back to the preview
+- **THEN** the sheet has the preview's own width and controls, and the Stage is reported as closed
+
+### Requirement: the client on the call speaks for the user
+
+While a client is on a thread's live call and follows its Stage, what it reports of its window, its
+sidebar and the lines in view MUST be taken for what the user sees, whatever the thread's other clients
+report. That MUST end when the call ends or goes on at another client, and when the client leaves the
+thread or its connection is lost.
+
+#### Scenario: a call from a phone while a desktop shows the thread
+
+- **WHEN** the phone on the call shows the Stage in a sheet, and the desktop reports after it
+- **THEN** a spoken request gets the actions for the phone
+
+#### Scenario: the phone disappears
+
+- **WHEN** the phone loses its connection during the call and the desktop reports
+- **THEN** the desktop's report counts
 
 ### Requirement: a report is not a change
 
