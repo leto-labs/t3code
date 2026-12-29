@@ -861,10 +861,17 @@ from a phone, so that one MUST NOT offer it.
 - **THEN** its words appear at about 14 letters a second, and the last ones stay for two seconds before another
   reply takes their place
 
+#### Scenario: muting changes no settings
+
+- **WHEN** another device has made the thread's permissions stricter, or the call has moved to a thread whose
+  composer nobody opened, and the user presses Mute replies
+- **THEN** the replies are muted, and neither the permissions nor any other run setting of the thread change
+
 #### Scenario: an older server
 
-- **WHEN** the server does not know that replies can be muted
-- **THEN** it speaks them as before, and the client plays them without a sound
+- **WHEN** the server does not say that it can mute replies during a call
+- **THEN** it speaks them as before, and the client plays them without a sound and tells the server nothing,
+  since an unknown command would end the call
 
 ### Requirement: barge-in
 

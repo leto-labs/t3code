@@ -1444,6 +1444,7 @@ it.effect("never loosens the permissions that the user tightened during the call
     });
     expect(yield* ask("Clean up the branch.")).toBe("full-access");
     yield* setRuntimeMode(orchestrator, "approval-required");
+    yield* client.call.handle({ type: "mute-replies", muted: true });
     expect(yield* ask("Now clean up the tags.")).toBe("approval-required");
 
     yield* client.call.handle({ type: "configure", threadId, runConfig });
@@ -2930,7 +2931,7 @@ it.effect("paces a muted call in silence without text-to-speech, and speaks once
     yield* turn.write("a", "Lunch.", { done: true });
     yield* turn.write("b", "Then we ship.", { done: true });
     expect(yield* read(3)).toEqual(["reply-text 3 Lunch.", "1500 ms"]);
-    yield* client.call.handle({ ...start, type: "configure", repliesMuted: false });
+    yield* client.call.handle({ type: "mute-replies", muted: false });
     expect(yield* Queue.size(voices)).toBe(0);
     yield* client.played(3);
     yield* client.until("audio Then we ship.");

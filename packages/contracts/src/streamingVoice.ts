@@ -30,9 +30,6 @@ const Reply = { replyId: TrimmedNonEmptyString };
 /** The saved row that holds this text, or will hold it. Without one, clients go by the words. */
 const SavedRow = { messageId: Schema.optionalKey(MessageId) };
 
-/** The user reads the replies, so the server speaks new ones with silence. Unset changes nothing. */
-const Muted = { repliesMuted: Schema.optionalKey(Schema.Boolean) };
-
 /** @public */
 export const StreamingVoiceCommand = Schema.Union([
   Schema.Struct({
@@ -41,18 +38,23 @@ export const StreamingVoiceCommand = Schema.Union([
     runConfig: LiveVoiceHandoffConfig,
     /** Continues a dropped call on its latest thread, without replacing any other client's call. */
     rejoinOf: LiveVoiceStartInput.fields.rejoinOf,
-    ...Muted,
+    /** As after `mute-replies`. */
+    repliesMuted: Schema.optionalKey(Schema.Boolean),
   }),
   /**
+   * The user reads the replies, so the server speaks new ones with silence, wherever the call goes.
+   * Only for a server whose `ready` has `mutesReplies`: one that does not know it ends the call.
+   */
+  Schema.Struct({ type: Schema.Literal("mute-replies"), muted: Schema.Boolean }),
+  /**
    * Replaces the run settings of every spoken request not yet sent to the thread. The server ignores
-   * them when the call is no longer on that thread. After a move, the new thread's own settings apply
+   * it when the call is no longer on that thread. After a move, the new thread's own settings apply
    * until a `configure` arrives for it.
    */
   Schema.Struct({
     type: Schema.Literal("configure"),
     threadId: ThreadId,
     runConfig: LiveVoiceHandoffConfig,
-    ...Muted,
   }),
   /**
    * Names the reply being heard. The server cancels it and all later replies already started
@@ -80,7 +82,11 @@ export type StreamingVoiceCommand = typeof StreamingVoiceCommand.Type;
  * @public
  */
 export const StreamingVoiceEvent = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("ready"), callId: TrimmedNonEmptyString }),
+  Schema.Struct({
+    type: Schema.Literal("ready"),
+    callId: TrimmedNonEmptyString,
+    mutesReplies: Schema.optionalKey(Schema.Boolean),
+  }),
   /**
    * The same call continues on this thread. Also sent right after `ready` if a rejoined
    * call is on a different thread from the one named by `start`.

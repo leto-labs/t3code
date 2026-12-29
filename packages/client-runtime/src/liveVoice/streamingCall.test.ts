@@ -733,33 +733,40 @@ describe("during a streaming call", () => {
     expect(platform.configure).not.toHaveBeenCalled();
   });
 
-  it("mutes the replies at once, and keeps them so on another thread and in the next call", async () => {
+  it("mutes at once wherever the call is, without a word of its settings", async () => {
     using call = setup();
-    const { registry, streaming } = call;
-    const { devices, socket } = await call.connect();
-    const muted = (sent: ReturnType<typeof fakeSocket>) =>
-      sent.sent().map(({ type, threadId, repliesMuted }) => [type, threadId, repliesMuted]);
+    const { registry, streaming, devices } = call;
     const mute = (isMuted: boolean) => {
       streaming.areRepliesMuted.mockReturnValue(isMuted);
       registry.syncRepliesMuted();
-      expect(devices.audios[0]!.audio.setMuted).toHaveBeenLastCalledWith(isMuted);
+      expect(devices.at(-1)!.audios[0]!.audio.setMuted).toHaveBeenLastCalledWith(isMuted);
     };
+    const commands = (socket: ReturnType<typeof fakeSocket>) =>
+      socket.sent().map(({ type, repliesMuted, muted }) => [type, repliesMuted ?? muted]);
+    const starting = registry.start(request);
+    devices[0]!.allow();
+    const socket = await call.socket(0);
+    // Too late for the start of the call.
     mute(true);
+    expect(commands(socket)).toEqual([["start", false]]);
+    socket.event({ type: "ready", callId: "call-1", mutesReplies: true });
+    await starting;
+    // Nobody has opened this thread's composer, so there are no settings of it.
     const markets = on("markets");
     socket.event({ type: "switched", threadId: markets.threadId });
-    // The server keeps the call muted, and nothing says what this thread's settings are yet.
     mute(false);
     mute(true);
-    registry.configure(markets, config("approval-required"));
-    expect(muted(socket)).toEqual([
-      ["start", "thread", false],
-      ["configure", "thread", true],
-      ["configure", "markets", true],
+    expect(commands(socket).slice(1)).toEqual([
+      ["mute-replies", true],
+      ["mute-replies", false],
+      ["mute-replies", true],
     ]);
     socket.disconnect();
-    const again = await call.connect({ ...request, ...markets });
-    expect(muted(again.socket)).toEqual([["start", "markets", true]]);
-    expect(again.devices.audios[0]!.audio.setMuted).toHaveBeenCalledExactlyOnceWith(true);
+
+    // It stays muted in the next call. A server that does not know the command would end that one.
+    const old = await call.connect({ ...request, ...markets });
+    mute(false);
+    expect(commands(old.socket)).toEqual([["start", true]]);
   });
 
   it("applies a model pick to the composer named by the frame after a move", async () => {

@@ -36,6 +36,7 @@ const MAX_WAITING_BYTES = 8 * 1024 * 1024;
 const PCM_BYTES_PER_MS = (STREAMING_VOICE_REPLY_SAMPLE_RATE * 2) / 1_000;
 const MAX_AUDIO_AHEAD_MS = 10_000;
 const MAX_AUDIO_CHUNK_BYTES = PCM_BYTES_PER_MS * 1_000;
+const SILENCE = new Uint8Array(MAX_AUDIO_CHUNK_BYTES);
 /** Far more than a client that takes them ever leaves waiting. */
 const MAX_WAITING_EVENTS = 1_000;
 /** How long an interruption can take to arrive after the client got the words that cause it. */
@@ -346,8 +347,17 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
           contextId,
           write: (text) => {
             const ms = text.trim().length * LIVE_VOICE_READING_MS_PER_LETTER;
-            const pcm = new Uint8Array(Math.max(SHORTEST_READING_MS, ms) * PCM_BYTES_PER_MS);
-            return hearSpeech(silentVoice, { type: "audio", contextId, pcm, words: [] });
+            let left = Math.max(SHORTEST_READING_MS, ms) * PCM_BYTES_PER_MS;
+            return Effect.whileLoop({
+              while: () => left > 0,
+              body: () => {
+                const pcm = SILENCE.subarray(0, left);
+                return hearSpeech(silentVoice, { type: "audio", contextId, pcm, words: [] });
+              },
+              step: () => {
+                left -= SILENCE.byteLength;
+              },
+            });
           },
           flush: Effect.void,
           finish: Effect.suspend(() =>

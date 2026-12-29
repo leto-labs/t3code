@@ -1513,12 +1513,7 @@ export function createLiveVoiceRegistry<Stream>(
       };
     },
     syncRepliesMuted: (): void => {
-      for (const entry of entries.values()) {
-        if (entry.streaming === undefined) continue;
-        entry.streaming.syncMuted();
-        entry.sentConfig = null;
-        sendConfig(entry);
-      }
+      for (const entry of entries.values()) entry.streaming?.syncMuted();
     },
     /** Types a message into a call that is live, which answers it aloud. */
     sendText: async (target: LiveVoiceTarget, text: string): Promise<void> => {

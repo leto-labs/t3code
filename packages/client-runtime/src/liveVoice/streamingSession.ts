@@ -220,6 +220,9 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let socket: StreamingVoiceSocket | undefined;
   let audio: StreamingVoiceAudio | undefined;
   let startSent = false;
+  let serverMutes = false;
+  /** As the server last heard it. */
+  let toldMuted = false;
   let paused = false;
   let soundingReplyId: string | null = null;
   let pausedReplyId: string | null = null;
@@ -385,11 +388,12 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   function onOpen() {
     if (snapshot.status !== "connecting" || startSent) return;
     startSent = true;
+    toldMuted = options.areRepliesMuted();
     send({
       ...options.start,
       type: "start",
       runConfig: options.getRunConfig(),
-      repliesMuted: options.areRepliesMuted(),
+      repliesMuted: toldMuted,
     });
   }
 
@@ -500,7 +504,9 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     }
     if (event.type === "ready" && snapshot.status === "connecting" && startSent) {
       clearTimeout(connectTimer);
+      serverMutes = event.mutesReplies === true;
       update({ status: "active", callId: event.callId });
+      tellMuted();
       return;
     }
     if (snapshot.status !== "active") return;
@@ -621,7 +627,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   const configure = (threadId: ThreadId, runConfig: LiveVoiceHandoffConfig) =>
     snapshot.status === "active" &&
     threadId === snapshot.threadId &&
-    send({ type: "configure", threadId, runConfig, repliesMuted: options.areRepliesMuted() });
+    send({ type: "configure", threadId, runConfig });
 
   /** The reply up to about the word being heard. Its text arrives well before its voice. */
   const heardReply = (): string => {
@@ -635,16 +641,26 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     const letters = Math.ceil(
       Math.min(
         text.length * Math.min(1, heardMs / reply.receivedMs),
-        // All of it is here, so its own length tells.
-        reply.audioFinished ? text.length : heardMs * lettersPerMs,
+        // A voice that was muted on the way can be faster than reading.
+        isMuted && reply.audioFinished ? text.length : heardMs * lettersPerMs,
       ),
     );
     reply.heardLength = Math.max(reply.heardLength, wordEndFrom(text, letters));
     return text.slice(0, reply.heardLength).trim();
   };
 
-  /** Silences the reply that sounds now. The server learns of it with the next `configure`. */
-  const syncMuted = () => audio?.setMuted(options.areRepliesMuted());
+  const tellMuted = () => {
+    const muted = options.areRepliesMuted();
+    if (!serverMutes || snapshot.status !== "active" || muted === toldMuted) return;
+    toldMuted = muted;
+    send({ type: "mute-replies", muted });
+  };
+
+  /** Silences the reply that sounds now, and has the server speak no others. */
+  const syncMuted = () => {
+    audio?.setMuted(options.areRepliesMuted());
+    tellMuted();
+  };
 
   const isConnecting = () => snapshot.status === "connecting";
 

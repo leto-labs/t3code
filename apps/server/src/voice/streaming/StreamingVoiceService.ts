@@ -455,8 +455,10 @@ const make = Effect.gen(function* () {
               return Effect.void;
             case "stop":
               return locks.withLock(position.threadId, endCall(call, { dropped: false }));
+            case "mute-replies":
+              output.setMuted(command.muted);
+              return Effect.void;
             case "configure":
-              if (command.repliesMuted !== undefined) output.setMuted(command.repliesMuted);
               // Settings picked for one thread could loosen the permissions of another.
               return command.threadId === position.threadId
                 ? leg.turns.configure(command.runConfig)
@@ -518,7 +520,7 @@ const make = Effect.gen(function* () {
       if (isReady) return;
       isReady = true;
       output.start(
-        { type: "ready", callId },
+        { type: "ready", callId, mutesReplies: true },
         ...(position.threadId === start.threadId
           ? []
           : [{ type: "switched", threadId: position.threadId } as const]),

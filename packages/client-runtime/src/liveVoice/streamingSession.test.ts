@@ -630,32 +630,41 @@ describe("streaming voice session", () => {
     session.stop();
     expect(session.configure(next, runConfig)).toBe(false);
     expect(socket.sent().slice(1)).toEqual([
-      { type: "configure", threadId, runConfig, repliesMuted: false },
-      { type: "configure", threadId: next, runConfig, repliesMuted: false },
+      { type: "configure", threadId, runConfig },
+      { type: "configure", threadId: next, runConfig },
       { type: "stop" },
     ]);
   });
 
-  it("shows a muted reply no faster than one reads, and all of it before the next one", async () => {
-    using harness = setup({ areRepliesMuted: () => true });
+  it("shows a muted reply no faster than one reads, and a spoken one no faster than one speaks", async () => {
+    let isMuted = true;
+    using harness = setup({ areRepliesMuted: () => isMuted });
     const { session, socket, audio } = harness;
     await harness.connect();
     expect(audio.setMuted).toHaveBeenCalledExactlyOnceWith(true);
     const text = "One word after another. ".repeat(20).trim();
     const second = () => socket.frame(new ArrayBuffer(48_000));
-    socket.event({ type: "reply-started", replyId: "reply" });
-    socket.event({ type: "reply-text", replyId: "reply", delta: text });
+    const shownAt = (playedMs: number) => {
+      audio.setPlayedMs(playedMs);
+      return session.heardReply().length;
+    };
+    socket.event({ type: "reply-started", replyId: "muted" });
+    socket.event({ type: "reply-text", replyId: "muted", delta: text });
     // The server sends only ten seconds ahead, while the text is here at once.
     for (let sent = 0; sent < 10; sent += 1) second();
-    audio.setPlayedMs(5_000);
-    expect(session.heardReply().length).toBeCloseTo(7_000 / 70, -1);
-
+    expect(shownAt(5_000)).toBeCloseTo(7_000 / 70, -1);
     for (let sent = 10; sent < 34; sent += 1) second();
-    socket.event({ type: "reply-audio-finished", replyId: "reply" });
-    audio.setPlayedMs(17_000);
-    expect(session.heardReply().length).toBeLessThan(text.length * 0.6);
-    audio.setPlayedMs(32_000);
-    expect(session.heardReply()).toBe(text);
+    socket.event({ type: "reply-audio-finished", replyId: "muted" });
+    expect(shownAt(17_000)).toBeLessThan(text.length * 0.6);
+    expect(shownAt(32_000)).toBe(text.length);
+    audio.heard("muted");
+
+    isMuted = false;
+    socket.event({ type: "reply-started", replyId: "spoken" });
+    socket.event({ type: "reply-text", replyId: "spoken", delta: text });
+    for (let sent = 0; sent < 5; sent += 1) second();
+    socket.event({ type: "reply-audio-finished", replyId: "spoken" });
+    expect(shownAt(1_000)).toBeLessThan(45);
   });
 
   it("drops an unresponsive socket instead of resuming after an unacknowledged interrupt", async () => {
