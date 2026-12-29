@@ -29,6 +29,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { AnyRouter } from "@tanstack/react-router";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useSyncExternalStore } from "react";
@@ -37,6 +38,11 @@ import { preloadStageDiagram } from "../components/chat/rightPanelSurfacePreload
 import { toastManager } from "../components/ui/toast";
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import {
+  readLocalStorageValue,
+  subscribeLocalStorageKey,
+  useLocalStorage,
+} from "../hooks/useLocalStorage";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
@@ -100,6 +106,12 @@ const liveVoiceEngineAtom = Atom.family((environmentId: EnvironmentId) =>
 export const useLiveVoiceEngine = (environmentId: EnvironmentId) =>
   useAtomValue(liveVoiceEngineAtom(environmentId));
 
+const REPLIES_MUTED_KEY = "t3code:live-voice-replies-muted:v1";
+
+/** Whether this device shows the replies of streaming calls without their voice. */
+export const useLiveVoiceRepliesMuted = () =>
+  useLocalStorage(REPLIES_MUTED_KEY, false, Schema.Boolean);
+
 const showDropped = async (describe: (m: M) => string | undefined) => {
   const m = await getMessages();
   const description = describe(m);
@@ -113,6 +125,7 @@ const showDropped = async (describe: (m: M) => string | undefined) => {
 const streaming: StreamingVoicePlatform<MediaStream> = {
   isChosen: (environmentId) =>
     appAtomRegistry.get(liveVoiceEngineAtom(environmentId)) === "streaming",
+  areRepliesMuted: () => readLocalStorageValue(REPLIES_MUTED_KEY, false, Schema.Boolean),
   openDevices: () => {
     requireSecureContext();
     const output = prepareStreamingVoiceOutput();
@@ -249,6 +262,8 @@ const platform: LiveVoicePlatform<MediaStream> = {
 
 /** Calls live here, not in a view, so they continue across navigation. */
 export const liveVoiceCalls = createLiveVoiceRegistry(platform);
+if (typeof window !== "undefined")
+  subscribeLocalStorageKey(REPLIES_MUTED_KEY, liveVoiceCalls.syncRepliesMuted);
 
 /** Shows the thread a call has moved to, wherever this client is by then. */
 export function startLiveVoiceNavigation(router: AnyRouter): void {

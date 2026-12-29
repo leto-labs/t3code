@@ -82,6 +82,7 @@ function fakeAudio() {
     setPaused: vi.fn((next: boolean) => {
       paused = next;
     }),
+    setMuted: vi.fn<(muted: boolean) => void>(),
     position: () => {
       const replyId = queued.values().next().value;
       return replyId === undefined ? null : { replyId, playedMs };
@@ -127,6 +128,7 @@ function setup(overrides?: Partial<Parameters<typeof createStreamingVoiceSession
   const session = createStreamingVoiceSession({
     start,
     getRunConfig: () => start.runConfig,
+    areRepliesMuted: () => false,
     getUrl,
     createSocket,
     createAudio: audio.create,
@@ -209,7 +211,7 @@ describe("streaming voice session", () => {
     expect(socket.sent()).toEqual([]);
     socket.open();
     audio.microphone(pcm);
-    expect(socket.sent()).toEqual([{ type: "start", ...start }]);
+    expect(socket.sent()).toEqual([{ type: "start", ...start, repliesMuted: false }]);
     expect(session.getSnapshot().status).toBe("connecting");
 
     ready();
@@ -226,7 +228,7 @@ describe("streaming voice session", () => {
     socket.event({ type: "transcript-final", text: "Hello there!" });
     audio.microphone(new Uint8Array(1));
     audio.microphone(pcm);
-    expect(socket.sent()).toEqual([{ type: "start", ...start }, pcm]);
+    expect(socket.sent()).toEqual([{ type: "start", ...start, repliesMuted: false }, pcm]);
 
     const current = session.getSnapshot();
     expect(current).toMatchObject({ partialTranscript: "", finalTranscript: "Hello there!" });
@@ -628,10 +630,32 @@ describe("streaming voice session", () => {
     session.stop();
     expect(session.configure(next, runConfig)).toBe(false);
     expect(socket.sent().slice(1)).toEqual([
-      { type: "configure", threadId, runConfig },
-      { type: "configure", threadId: next, runConfig },
+      { type: "configure", threadId, runConfig, repliesMuted: false },
+      { type: "configure", threadId: next, runConfig, repliesMuted: false },
       { type: "stop" },
     ]);
+  });
+
+  it("shows a muted reply no faster than one reads, and all of it before the next one", async () => {
+    using harness = setup({ areRepliesMuted: () => true });
+    const { session, socket, audio } = harness;
+    await harness.connect();
+    expect(audio.setMuted).toHaveBeenCalledExactlyOnceWith(true);
+    const text = "One word after another. ".repeat(20).trim();
+    const second = () => socket.frame(new ArrayBuffer(48_000));
+    socket.event({ type: "reply-started", replyId: "reply" });
+    socket.event({ type: "reply-text", replyId: "reply", delta: text });
+    // The server sends only ten seconds ahead, while the text is here at once.
+    for (let sent = 0; sent < 10; sent += 1) second();
+    audio.setPlayedMs(5_000);
+    expect(session.heardReply().length).toBeCloseTo(7_000 / 70, -1);
+
+    for (let sent = 10; sent < 34; sent += 1) second();
+    socket.event({ type: "reply-audio-finished", replyId: "reply" });
+    audio.setPlayedMs(17_000);
+    expect(session.heardReply().length).toBeLessThan(text.length * 0.6);
+    audio.setPlayedMs(32_000);
+    expect(session.heardReply()).toBe(text);
   });
 
   it("drops an unresponsive socket instead of resuming after an unacknowledged interrupt", async () => {

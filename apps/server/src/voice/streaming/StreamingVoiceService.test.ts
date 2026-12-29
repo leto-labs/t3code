@@ -2887,6 +2887,57 @@ it.effect("says nothing between the steps of a presentation, nor its request's f
   }).pipe(Effect.scoped),
 );
 
+it.effect("paces a muted call in silence without text-to-speech, and speaks once unmuted", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, turns, voices } = yield* makeHarness;
+    const client = yield* open({ ...start, repliesMuted: true });
+    const ear = yield* Queue.take(hearing);
+    const read = Effect.fnUntraced(function* (reply: number) {
+      const frames = yield* client.until(`reply-audio-finished ${reply}`);
+      const silence = frames.filter((frame) => /^audio \0+$/u.test(frame));
+      const other = frames.filter(
+        (frame) => !silence.includes(frame) && /^audio|text/u.test(frame),
+      );
+      const bytes = silence.reduce((sum, frame) => sum + frame.length - "audio ".length, 0);
+      return [...other, `${bytes / 48} ms`];
+    });
+    const stage: Array<string> = [];
+    const presenting = yield* client.call
+      .present((say) =>
+        Effect.forEach(["Done.", "Here is what each of the parts does.", "Never said."], (text) =>
+          Effect.andThen(
+            Effect.sync(() => stage.push(text)),
+            say(text),
+          ),
+        ).pipe(Effect.asVoid),
+      )
+      .pipe(Effect.forkScoped);
+    expect(yield* read(1)).toEqual(["reply-text 1 Done.", "1500 ms"]);
+    yield* TestClock.adjust("1 minute");
+    expect(stage).toEqual(["Done."]);
+    yield* client.played(1);
+    expect(yield* read(2)).toEqual([
+      "reply-text 2 Here is what each of the parts does.",
+      `${36 * 70} ms`,
+    ]);
+    yield* hears(ear, "What comes next?");
+    yield* client.until("transcript-final What comes next?");
+    yield* client.interrupt(2);
+    expect(yield* Fiber.join(presenting)).toBe("stopped");
+    expect(stage.length).toBe(2);
+
+    const turn = yield* Queue.take(turns);
+    yield* turn.write("a", "Lunch.", { done: true });
+    yield* turn.write("b", "Then we ship.", { done: true });
+    expect(yield* read(3)).toEqual(["reply-text 3 Lunch.", "1500 ms"]);
+    yield* client.call.handle({ ...start, type: "configure", repliesMuted: false });
+    expect(yield* Queue.size(voices)).toBe(0);
+    yield* client.played(3);
+    yield* client.until("audio Then we ship.");
+    expect(yield* Queue.size(voices)).toBe(1);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("speaks the reply after all when no step of its presentation was heard", () =>
   Effect.gen(function* () {
     const { awaitRunEnd, hearing, hears, open, turns } = yield* makeHarness;

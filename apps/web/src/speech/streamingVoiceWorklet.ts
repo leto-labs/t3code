@@ -5,6 +5,7 @@ export type StreamingVoiceAudioCommand =
   | { readonly type: "finish"; readonly replyId: string }
   | { readonly type: "drop"; readonly replyIds: ReadonlyArray<string> }
   | { readonly type: "pause"; readonly paused: boolean }
+  | { readonly type: "mute"; readonly muted: boolean }
   /** How many seconds after it is rendered a sample is heard. */
   | { readonly type: "latency"; readonly latency: number }
   /** Forgets the voice it was hearing. Speech reports carry the `epoch` of the latest one. */
@@ -113,6 +114,8 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
   private gain = 0;
   private sounding = false;
   private paused = false;
+  private muted = false;
+  private volume = 1;
   private audibleAt = -Infinity;
   private renderedTo = 0;
 
@@ -147,6 +150,7 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
       } else if (data.type === "finish") this.replyOf(data.replyId).finished = true;
       else if (data.type === "drop") this.drop(data.replyIds);
       else if (data.type === "pause") this.paused = data.paused;
+      else if (data.type === "mute") this.muted = data.muted;
       else if (data.type === "latency") this.latency = data.latency * sampleRate;
       else if (data.type === "listen-anew") this.listenAnew(data.epoch);
       else this.closed = true;
@@ -261,7 +265,9 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
         else if (reply.left === 0) reply.needed = RESTART_SAMPLES;
         continue;
       }
-      const sample = this.filter.at(this.delay) * this.gain;
+      const volume = this.volume + (this.muted ? -this.fadeStep : this.fadeStep);
+      this.volume = Math.min(1, Math.max(0, volume));
+      const sample = this.filter.at(this.delay) * this.gain * this.volume;
       output[i++] = sample;
       reply.rendered += 1;
       peak = Math.max(peak, Math.abs(sample));

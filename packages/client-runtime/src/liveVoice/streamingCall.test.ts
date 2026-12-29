@@ -99,6 +99,7 @@ function fakeDevices() {
             setPaused: (next: boolean) => {
               paused = next;
             },
+            setMuted: vi.fn<(muted: boolean) => void>(),
             position: () => {
               const [replyId] = queued;
               return replyId === undefined ? null : { replyId, playedMs: 0 };
@@ -128,6 +129,7 @@ function setup({ client = "web", chosen = () => true }: Partial<Setup> = {}) {
   let attempts = 0;
   const streaming = {
     isChosen: chosen,
+    areRepliesMuted: vi.fn(() => false),
     openDevices: vi.fn(() => {
       devices.push(fakeDevices());
       return devices.at(-1)!.open;
@@ -499,6 +501,7 @@ describe("starting a streaming call", () => {
     expect(opened.sent()).toEqual([
       {
         type: "start",
+        repliesMuted: false,
         threadId: request.threadId,
         attemptId: expect.any(String),
         runConfig: config("approval-required"),
@@ -728,6 +731,35 @@ describe("during a streaming call", () => {
     registry.configure(markets, config("approval-required"));
     expect(settings(socket).slice(3)).toEqual([["markets", "approval-required"]]);
     expect(platform.configure).not.toHaveBeenCalled();
+  });
+
+  it("mutes the replies at once, and keeps them so on another thread and in the next call", async () => {
+    using call = setup();
+    const { registry, streaming } = call;
+    const { devices, socket } = await call.connect();
+    const muted = (sent: ReturnType<typeof fakeSocket>) =>
+      sent.sent().map(({ type, threadId, repliesMuted }) => [type, threadId, repliesMuted]);
+    const mute = (isMuted: boolean) => {
+      streaming.areRepliesMuted.mockReturnValue(isMuted);
+      registry.syncRepliesMuted();
+      expect(devices.audios[0]!.audio.setMuted).toHaveBeenLastCalledWith(isMuted);
+    };
+    mute(true);
+    const markets = on("markets");
+    socket.event({ type: "switched", threadId: markets.threadId });
+    // The server keeps the call muted, and nothing says what this thread's settings are yet.
+    mute(false);
+    mute(true);
+    registry.configure(markets, config("approval-required"));
+    expect(muted(socket)).toEqual([
+      ["start", "thread", false],
+      ["configure", "thread", true],
+      ["configure", "markets", true],
+    ]);
+    socket.disconnect();
+    const again = await call.connect({ ...request, ...markets });
+    expect(muted(again.socket)).toEqual([["start", "markets", true]]);
+    expect(again.devices.audios[0]!.audio.setMuted).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it("applies a model pick to the composer named by the frame after a move", async () => {

@@ -371,6 +371,11 @@ listening. A screen reader MUST NOT read the changes out over the call.
 - **WHEN** the user talks over a reply within a fifth of a second of its first sound
 - **THEN** the call never shows Speaking for it
 
+#### Scenario: a reply is muted
+
+- **WHEN** a reply plays on a call whose replies are muted
+- **THEN** the call shows Answering beside a muted speaker, not Speaking
+
 #### Scenario: a request is out
 
 - **WHEN** a handoff runs on Codex Live, or the server took a request on a streaming call and has not
@@ -819,6 +824,47 @@ step being said, rather than stopping.
 - **WHEN** the user holds a streaming call while it talks and resumes it later
 - **THEN** the reply goes on from the word it stopped at
 - **AND** the server has heard only silence in between
+
+### Requirement: muting the spoken replies
+
+A Streaming call MUST offer Mute replies. While muted, the server MUST make no speech and need no connection
+for it. It MUST send silence instead, for as long as reading takes, so that words, steps, interruptions and
+what the user has heard go on as with a voice. The microphone stays on. The device MUST keep the choice, for
+this call wherever it goes and for later ones. Codex makes the voice of a Codex Live call, also of every call
+from a phone, so that one MUST NOT offer it.
+
+#### Scenario: a muted presentation
+
+- **WHEN** the agent presents three steps on a muted call
+- **THEN** each step stays for 70 ms a letter and at least 1.5 seconds before the Stage shows the next one
+- **AND** no connection to text-to-speech is opened
+
+#### Scenario: the user mutes in the middle of a reply
+
+- **WHEN** the user presses Mute replies while a reply is heard
+- **THEN** it falls silent at once and plays on without a sound
+- **AND** the rest of it is heard if the user unmutes before it ends
+
+#### Scenario: the user unmutes
+
+- **WHEN** the user unmutes while a reply that began muted is still being shown
+- **THEN** that one ends in silence, and the next one is spoken, also when it was written before
+
+#### Scenario: the user talks over a muted reply
+
+- **WHEN** a reply plays without a sound and the user speaks at a normal level
+- **THEN** that interrupts it, since the microphone can hear no echo of it
+
+#### Scenario: a long muted answer
+
+- **WHEN** all text of a long answer arrives at once on a muted call
+- **THEN** its words appear at about 14 letters a second, and the last ones stay for two seconds before another
+  reply takes their place
+
+#### Scenario: an older server
+
+- **WHEN** the server does not know that replies can be muted
+- **THEN** it speaks them as before, and the client plays them without a sound
 
 ### Requirement: barge-in
 

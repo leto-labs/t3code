@@ -9,11 +9,17 @@ import {
   PhoneOffIcon,
   PlayIcon,
   Volume2Icon,
+  VolumeXIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
 import { memo, useEffect, type ReactNode } from "react";
 
-import { liveVoiceCalls, startLiveVoiceCall, useLiveVoiceActivity } from "../../state/liveVoice";
+import {
+  liveVoiceCalls,
+  startLiveVoiceCall,
+  useLiveVoiceActivity,
+  useLiveVoiceRepliesMuted,
+} from "../../state/liveVoice";
 import { cn } from "~/lib/utils";
 import { Button, type ButtonSize, type ButtonVariant } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -30,6 +36,8 @@ function VoiceButton(props: {
   readonly variant?: ButtonVariant;
   readonly size?: ButtonSize;
   readonly disabled?: boolean;
+  /** Only for a button that stays on until it is pressed again. */
+  readonly pressed?: boolean;
   readonly onClick: () => void;
   readonly children: ReactNode;
 }) {
@@ -42,6 +50,8 @@ function VoiceButton(props: {
           size={props.size ?? "icon-sm"}
           aria-label={props.label}
           disabled={props.disabled}
+          aria-pressed={props.pressed}
+          data-pressed={props.pressed ? "" : undefined}
           onPointerDown={(event) => event.preventDefault()}
           onClick={props.onClick}
           className="shrink-0"
@@ -126,12 +136,18 @@ function CallLevel({ target }: { readonly target: LiveVoiceTarget }) {
   );
 }
 
+/** Codex makes the voice of the other calls, and nothing here can keep it from doing so. */
+const isStreaming = (call: LiveVoiceCallView) => call.takesText === false;
+
 /** One width for all three, so the capsule keeps its size through a turn. */
-function CallActivity({ target }: { readonly target: LiveVoiceTarget }) {
+function CallActivity(props: { readonly target: LiveVoiceTarget; readonly canMute: boolean }) {
   const gt = useGT();
+  const { target } = props;
   const activity = useLiveVoiceActivity(target);
+  const isMuted = useLiveVoiceRepliesMuted()[0] && props.canMute;
+  const SpeakingIcon = isMuted ? VolumeXIcon : Volume2Icon;
   const Icon =
-    activity === "speaking" ? Volume2Icon : activity === "thinking" ? EllipsisIcon : MicIcon;
+    activity === "speaking" ? SpeakingIcon : activity === "thinking" ? EllipsisIcon : MicIcon;
   return (
     <span
       data-live-voice-activity={activity}
@@ -156,9 +172,11 @@ function CallActivity({ target }: { readonly target: LiveVoiceTarget }) {
             activity === "speaking" ? "font-medium" : "text-foreground/80",
           )}
         >
-          {activity === "speaking"
-            ? gt({ context: "voice call status" })`Speaking`
-            : gt({ context: "voice call status" })`Thinking`}
+          {activity === "thinking"
+            ? gt({ context: "voice call status" })`Thinking`
+            : isMuted
+              ? gt({ context: "voice call status" })`Answering`
+              : gt({ context: "voice call status" })`Speaking`}
         </span>
       )}
     </span>
@@ -233,7 +251,7 @@ export function LiveVoicePill(props: {
           </span>
         </>
       ) : (
-        <CallActivity target={target} />
+        <CallActivity target={target} canMute={isStreaming(call)} />
       )}
     </VoiceLevelPill>
   );
@@ -255,15 +273,26 @@ export function LiveVoicePill(props: {
  */
 export const LIVE_VOICE_TOUCH_GAP = "pointer-coarse:gap-3 pointer-coarse:sm:gap-4";
 
-/** Hold and End, where dictation has its Stop. */
+/** Hold and End, where dictation has its Stop, and Mute replies on a streaming call. */
 export function LiveVoiceCallControls(props: {
   readonly target: LiveVoiceTarget;
   readonly call: LiveVoiceCallView;
 }) {
   const gt = useGT();
+  const [isMuted, setMuted] = useLiveVoiceRepliesMuted();
   const { target, call } = props;
   return (
     <>
+      {isStreaming(call) ? (
+        <VoiceButton
+          label={gt`Mute replies`}
+          hint={gt`Read the answers instead of hearing them. The call still hears you.`}
+          pressed={isMuted}
+          onClick={() => setMuted(!isMuted)}
+        >
+          {isMuted ? <VolumeXIcon /> : <Volume2Icon />}
+        </VoiceButton>
+      ) : null}
       {call.state === "active" ? (
         <VoiceButton
           label={gt`Hold call`}

@@ -3,7 +3,11 @@ import {
   STREAMING_VOICE_REPLY_SAMPLE_RATE,
   type StreamingVoiceEvent,
 } from "@t3tools/contracts/streamingVoice";
-import { isLiveVoiceBackchannel, mayBeLiveVoiceBackchannel } from "@t3tools/shared/liveVoiceText";
+import {
+  isLiveVoiceBackchannel,
+  LIVE_VOICE_READING_MS_PER_LETTER,
+  mayBeLiveVoiceBackchannel,
+} from "@t3tools/shared/liveVoiceText";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -40,6 +44,8 @@ const INTERRUPT_GRACE_MS = 2_000;
 const ANSWER_WINDOW = "1 second";
 /** By then the user has heard the first word of a reply, also far from the server. */
 const FIRST_WORD_MS = 500;
+/** Nobody across a room finds and reads even one word sooner. */
+const SHORTEST_READING_MS = 1_500;
 
 export type StreamingVoiceFrame = StreamingVoiceEvent | Uint8Array;
 
@@ -167,6 +173,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
    */
   let interruptExpected: symbol | undefined;
   let speech: Speech | undefined;
+  let muted = false;
   let speaking:
     | {
         readonly speech: Speech;
@@ -330,6 +337,30 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     return room.await;
   };
 
+  /** Stands in for text-to-speech on a muted call: silence, for as long as reading takes. */
+  const silentVoice: Speech = {
+    connection: {
+      startReply: Effect.sync(() => {
+        const contextId = "silent";
+        return {
+          contextId,
+          write: (text) => {
+            const ms = text.trim().length * LIVE_VOICE_READING_MS_PER_LETTER;
+            const pcm = new Uint8Array(Math.max(SHORTEST_READING_MS, ms) * PCM_BYTES_PER_MS);
+            return hearSpeech(silentVoice, { type: "audio", contextId, pcm, words: [] });
+          },
+          flush: Effect.void,
+          finish: Effect.suspend(() =>
+            hearSpeech(silentVoice, { type: "finished", contextId, words: [] }),
+          ),
+          cancel: Effect.void,
+        };
+      }),
+      events: Stream.empty,
+    },
+    lost: Deferred.makeUnsafe(),
+  };
+
   /** Connects unless it is connected. Call it ahead of a reply, so that the reply need not wait. */
   const connect = connecting.withPermit(
     Effect.gen(function* () {
@@ -378,7 +409,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
   /* Runs for every reply of a turn, whose span covers it. */
   const synthesize = Effect.fnUntraced(function* (reply: Reply) {
     const first = yield* Queue.take(reply.sentences);
-    const connected = yield* connect;
+    const connected = muted ? silentVoice : yield* connect;
     const spoken = yield* connected.connection.startReply;
     const finished = yield* Deferred.make<void>();
     speaking = { speech: connected, contextId: spoken.contextId, reply, finished };
@@ -412,6 +443,10 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
             if (!reply.hasAudio) settle(reply, "played");
           });
         }),
+      ),
+      // The user can turn the voice back on until the next one begins.
+      Effect.andThen(
+        Effect.suspend(() => (speaking?.speech === silentVoice ? Effect.never : Effect.void)),
       ),
       Effect.raceFirst(Deferred.await(reply.outcome)),
       Effect.catchCauseIf(
@@ -515,7 +550,11 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
         events.unshift(...first);
         isReady = true;
       }),
-    connect,
+    connect: Effect.suspend(() => (muted ? Effect.void : Effect.asVoid(connect))),
+    /** For the replies that begin from here on. */
+    setMuted: (next: boolean) => {
+      muted = next;
+    },
     begin,
     /** Passes on what the user says, and does what the client leaves to the server. */
     hearWords: (text: string, final: boolean, messageId?: MessageId): Effect.Effect<void> =>

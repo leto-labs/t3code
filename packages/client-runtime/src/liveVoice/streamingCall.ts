@@ -52,6 +52,7 @@ export interface StreamingVoiceCallDependencies<Stream> {
   readonly target: Pick<SessionOptions["start"], "attemptId" | "threadId">;
   /** The latest ones, since the composer can change while the call connects. */
   readonly runConfig: () => LiveVoiceHandoffConfig | undefined;
+  readonly areRepliesMuted: SessionOptions["areRepliesMuted"];
   readonly getUrl: SessionOptions["getUrl"];
   readonly createSocket: SessionOptions["createSocket"];
   /** The call is on another thread, or something was said. */
@@ -161,6 +162,7 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
     const session = createStreamingVoiceSession({
       start: { ...dependencies.target, ...(rejoinOf === undefined ? {} : { rejoinOf }) },
       getRunConfig: () => dependencies.runConfig() ?? runConfig,
+      areRepliesMuted: dependencies.areRepliesMuted,
       getUrl: dependencies.getUrl,
       createSocket: dependencies.createSocket,
       ...(dependencies.onModelPick ? { onModelPick: dependencies.onModelPick } : {}),
@@ -243,6 +245,10 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   /** Whether the settings were sent. They count only while the call is on the thread. */
   configure(threadId: ThreadId, runConfig: LiveVoiceHandoffConfig): boolean {
     return this.session?.configure(threadId, runConfig) === true;
+  }
+
+  syncMuted(): void {
+    this.session?.syncMuted();
   }
 
   /** Releases the devices at once, then waits for the server to confirm. Safe to call repeatedly. */

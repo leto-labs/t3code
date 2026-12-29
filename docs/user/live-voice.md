@@ -10,7 +10,9 @@ What you both say is saved in the thread once. When you ask for work, your words
 
 **Hold** mutes your microphone and the call’s audio while keeping it connected. Press **On hold** to turn the microphone and the sound back on. Starting a second call on the same environment holds the first one. A new call on the same thread takes over the previous call on that thread.
 
-The status above the composer shows what the call is doing. While it listens, it shows how loud your microphone is. It says **Thinking** while T3 works on what you asked and **Speaking** while you hear a reply. On Android, the bar at the top shows the same with an icon.
+**Mute replies** turns the voice of the replies off and on during a Streaming call. The call still hears you, and its answers appear in the thread and in the [captions over the Stage](#use-the-stage-during-a-call) at a pace you can read. No speech is made of them, so they cost nothing. The voice is back with the next reply after you turn it on. T3 Code keeps your choice on this device. Codex Live calls always speak.
+
+The status above the composer shows what the call is doing. While it listens, it shows how loud your microphone is. It says **Thinking** while T3 works on what you asked and **Speaking** while you hear a reply, or **Answering** while a muted one goes on. On Android, the bar at the top shows the same with an icon.
 
 To interrupt the call, just start talking. It goes silent right away and stays silent for the rest of that reply. You hear it again with its next one. Saying “okay” or “mm-hmm” doesn't interrupt it, though the sound can drop for a moment.
 

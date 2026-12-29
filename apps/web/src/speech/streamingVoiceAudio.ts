@@ -269,6 +269,7 @@ export function createStreamingVoiceAudio(
       post({ type: "finish", replyId });
     },
     setPaused: (paused) => post({ type: "pause", paused }),
+    setMuted: (muted) => post({ type: "mute", muted }),
     position: () => {
       settle();
       const [current] = replies;

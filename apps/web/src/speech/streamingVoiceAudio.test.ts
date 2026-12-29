@@ -304,6 +304,21 @@ it("ignores what leaks from the speaker, but not a voice over it", async () => {
   expect(call.onSpeech.mock.calls).toEqual([["started"]]);
 });
 
+it("falls silent at once when muted, plays on, and then hears a normal voice", async () => {
+  using call = await openCall();
+  const quiet = voice(0.04);
+  call.audio.play("a", reply(20_000, voice(0.5)));
+  call.run(500, quiet);
+  expect(call.onSpeech).not.toHaveBeenCalled();
+  call.audio.setMuted(true);
+  expect(lastSound(call.run(200)) / 48).toBeLessThanOrEqual(5);
+  call.run(300, quiet);
+  expect(call.onSpeech.mock.calls).toEqual([["started"]]);
+  expect(call.audio.position()?.playedMs).toBeCloseTo(1_000, -1);
+  call.audio.setMuted(false);
+  expect(lastSound(call.run(48))).toBeGreaterThan(0);
+});
+
 it("learns a loud leak from the pause it causes", async () => {
   using call = await openCall({ outputLatency: 0.03 });
   call.onSpeech.mockImplementation((event) => call.audio.setPaused(event === "started"));

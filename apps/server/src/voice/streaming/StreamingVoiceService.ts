@@ -354,6 +354,7 @@ const make = Effect.gen(function* () {
       () => hooks.onInterruption(call),
       onOverload,
     ).pipe(Scope.provide(scope), Effect.provide(callEngine));
+    output.setMuted(start.repliesMuted === true);
     let leg = yield* makeLeg(threadId, {
       // They were picked for the thread it named, and another one keeps its own.
       runConfig: threadId === start.threadId ? start.runConfig : undefined,
@@ -455,6 +456,7 @@ const make = Effect.gen(function* () {
             case "stop":
               return locks.withLock(position.threadId, endCall(call, { dropped: false }));
             case "configure":
+              if (command.repliesMuted !== undefined) output.setMuted(command.repliesMuted);
               // Settings picked for one thread could loosen the permissions of another.
               return command.threadId === position.threadId
                 ? leg.turns.configure(command.runConfig)

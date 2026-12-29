@@ -30,6 +30,9 @@ const Reply = { replyId: TrimmedNonEmptyString };
 /** The saved row that holds this text, or will hold it. Without one, clients go by the words. */
 const SavedRow = { messageId: Schema.optionalKey(MessageId) };
 
+/** The user reads the replies, so the server speaks new ones with silence. Unset changes nothing. */
+const Muted = { repliesMuted: Schema.optionalKey(Schema.Boolean) };
+
 /** @public */
 export const StreamingVoiceCommand = Schema.Union([
   Schema.Struct({
@@ -38,16 +41,18 @@ export const StreamingVoiceCommand = Schema.Union([
     runConfig: LiveVoiceHandoffConfig,
     /** Continues a dropped call on its latest thread, without replacing any other client's call. */
     rejoinOf: LiveVoiceStartInput.fields.rejoinOf,
+    ...Muted,
   }),
   /**
    * Replaces the run settings of every spoken request not yet sent to the thread. The server ignores
-   * it when the call is no longer on that thread. After a move, the new thread's own settings apply
+   * them when the call is no longer on that thread. After a move, the new thread's own settings apply
    * until a `configure` arrives for it.
    */
   Schema.Struct({
     type: Schema.Literal("configure"),
     threadId: ThreadId,
     runConfig: LiveVoiceHandoffConfig,
+    ...Muted,
   }),
   /**
    * Names the reply being heard. The server cancels it and all later replies already started

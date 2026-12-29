@@ -7,7 +7,11 @@ import {
   StreamingVoiceMicChunk,
   type StreamingVoiceCommand,
 } from "@t3tools/contracts/streamingVoice";
-import { isLiveVoiceBackchannel, mayBeLiveVoiceBackchannel } from "@t3tools/shared/liveVoiceText";
+import {
+  isLiveVoiceBackchannel,
+  LIVE_VOICE_READING_MS_PER_LETTER,
+  mayBeLiveVoiceBackchannel,
+} from "@t3tools/shared/liveVoiceText";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -36,6 +40,8 @@ export interface StreamingVoiceAudio {
   readonly finish: (replyId: string) => void;
   /** Silences or resumes playback at once, keeping what is queued. */
   readonly setPaused: (paused: boolean) => void;
+  /** Plays on without a sound, which leaves no echo for the microphone. */
+  readonly setMuted: (muted: boolean) => void;
   /** The reply being heard and how much of it was, or null when nothing is queued or playing. */
   readonly position: () => { readonly replyId: string; readonly playedMs: number } | null;
   /** Drops these replies' audio, playing or queued. */
@@ -82,10 +88,12 @@ interface StreamingVoiceSocket {
 interface StreamingVoiceSessionOptions {
   readonly start: Omit<
     Extract<StreamingVoiceCommand, { readonly type: "start" }>,
-    "type" | "runConfig"
+    "type" | "runConfig" | "repliesMuted"
   >;
   /** Asked when the call starts on the server, which can be long after it was requested. */
   readonly getRunConfig: () => LiveVoiceHandoffConfig;
+  /** Whether the user reads the replies on this device rather than hearing them. */
+  readonly areRepliesMuted: () => boolean;
   readonly onModelPick?: (event: Extract<StreamingVoiceEvent, { type: "model-pick" }>) => void;
   /** The signal aborts once the session is over. */
   readonly getUrl: (signal: AbortSignal) => string | Promise<string>;
@@ -152,6 +160,8 @@ const SOCKET_OPEN = 1;
 const REPLY_BYTES_PER_MS = (STREAMING_VOICE_REPLY_SAMPLE_RATE * 2) / 1_000;
 /** People read a word as it begins, not once it is over. */
 const READ_AHEAD_MS = 300;
+/** Without a voice to follow, the last words stay for this long before the next reply. */
+const READ_AHEAD_MUTED_MS = 2_000;
 /** Silence within one reply that is more than a pause between sentences. */
 const REPLY_PAUSE_MS = 600;
 /** By then a request has a run, unless it was answered without one. */
@@ -375,7 +385,12 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   function onOpen() {
     if (snapshot.status !== "connecting" || startSent) return;
     startSent = true;
-    send({ ...options.start, type: "start", runConfig: options.getRunConfig() });
+    send({
+      ...options.start,
+      type: "start",
+      runConfig: options.getRunConfig(),
+      repliesMuted: options.areRepliesMuted(),
+    });
   }
 
   function onTransportEnd() {
@@ -606,7 +621,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   const configure = (threadId: ThreadId, runConfig: LiveVoiceHandoffConfig) =>
     snapshot.status === "active" &&
     threadId === snapshot.threadId &&
-    send({ type: "configure", threadId, runConfig });
+    send({ type: "configure", threadId, runConfig, repliesMuted: options.areRepliesMuted() });
 
   /** The reply up to about the word being heard. Its text arrives well before its voice. */
   const heardReply = (): string => {
@@ -614,13 +629,22 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     const reply = position == null ? undefined : replies.get(position.replyId);
     if (position == null || reply === undefined || reply.receivedMs === 0) return "";
     const { text } = reply;
-    const heardMs = position.playedMs + READ_AHEAD_MS;
+    const isMuted = options.areRepliesMuted();
+    const heardMs = position.playedMs + (isMuted ? READ_AHEAD_MUTED_MS : READ_AHEAD_MS);
+    const lettersPerMs = isMuted ? 1 / LIVE_VOICE_READING_MS_PER_LETTER : LETTERS_PER_MS;
     const letters = Math.ceil(
-      Math.min(text.length * Math.min(1, heardMs / reply.receivedMs), heardMs * LETTERS_PER_MS),
+      Math.min(
+        text.length * Math.min(1, heardMs / reply.receivedMs),
+        // All of it is here, so its own length tells.
+        reply.audioFinished ? text.length : heardMs * lettersPerMs,
+      ),
     );
     reply.heardLength = Math.max(reply.heardLength, wordEndFrom(text, letters));
     return text.slice(0, reply.heardLength).trim();
   };
+
+  /** Silences the reply that sounds now. The server learns of it with the next `configure`. */
+  const syncMuted = () => audio?.setMuted(options.areRepliesMuted());
 
   const isConnecting = () => snapshot.status === "connecting";
 
@@ -641,6 +665,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
         return;
       }
       audio = created;
+      syncMuted();
       syncPlayback();
     } catch {
       onAudioFailed();
@@ -692,6 +717,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     hold: () => setHeld(true),
     resume: () => setHeld(false),
     configure,
+    syncMuted,
     heardReply,
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {

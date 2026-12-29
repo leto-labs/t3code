@@ -357,6 +357,8 @@ export function readLiveVoiceMediaEvent(
 export interface StreamingVoicePlatform<Stream> {
   /** Asked at every press of Call. */
   readonly isChosen: (environmentId: EnvironmentId) => boolean;
+  /** Whether this device shows replies without their voice. After a change, `syncRepliesMuted`. */
+  readonly areRepliesMuted: () => boolean;
   readonly openDevices: StreamingVoiceCallDependencies<Stream>["openDevices"];
   readonly getUrl: (environmentId: EnvironmentId, signal: AbortSignal) => Promise<string>;
   readonly createSocket: StreamingVoiceCallDependencies<Stream>["createSocket"];
@@ -1301,6 +1303,7 @@ export function createLiveVoiceRegistry<Stream>(
           entry.sentConfig = handoffConfig === undefined ? null : JSON.stringify(handoffConfig);
           return handoffConfig;
         },
+        areRepliesMuted: engine.areRepliesMuted,
         getUrl: (signal) => engine.getUrl(target.environmentId, signal),
         createSocket: engine.createSocket,
         onChange: () => {
@@ -1508,6 +1511,14 @@ export function createLiveVoiceRegistry<Stream>(
       return () => {
         if (composers.get(key) === composer) composers.delete(key);
       };
+    },
+    syncRepliesMuted: (): void => {
+      for (const entry of entries.values()) {
+        if (entry.streaming === undefined) continue;
+        entry.streaming.syncMuted();
+        entry.sentConfig = null;
+        sendConfig(entry);
+      }
     },
     /** Types a message into a call that is live, which answers it aloud. */
     sendText: async (target: LiveVoiceTarget, text: string): Promise<void> => {
