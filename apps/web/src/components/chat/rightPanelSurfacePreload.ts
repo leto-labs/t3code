@@ -21,6 +21,12 @@ export const ThreadPullRequestsPanel = lazyPanel(async () => ({
 }));
 export const preloadThreadPullRequestsPanel = ThreadPullRequestsPanel.preload;
 
+export const StageDiagram = lazyPanel(() => import("./StageDiagram"));
+export function preloadStageDiagram(): void {
+  StageDiagram.preload();
+  preloadChunk(async () => (await import("./MermaidDiagram")).preloadDiagramTypes());
+}
+
 export function preloadRightPanelSurface(kind: RightPanelSurface["kind"]): void {
   switch (kind) {
     case "pull-request":

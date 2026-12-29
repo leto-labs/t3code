@@ -28,6 +28,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useSyncExternalStore } from "react";
 
+import { preloadStageDiagram } from "../components/chat/rightPanelSurfacePreload";
 import { toastManager } from "../components/ui/toast";
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -259,7 +260,8 @@ const reportStartFailure = async (error: unknown) => {
 };
 
 export function startLiveVoiceCall(request: LiveVoiceStartRequest): void {
-  void liveVoiceCalls.start(request).catch(reportStartFailure);
+  // The call comes first. Its connection does not share the network with the code for diagrams.
+  void liveVoiceCalls.start(request).then(preloadStageDiagram, reportStartFailure);
 }
 
 export function useLiveVoiceCall(

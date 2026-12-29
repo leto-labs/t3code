@@ -35,6 +35,21 @@ function loadDiagramType(pele: Pele, type: DiagramType): Promise<PeleLoad> {
   return load;
 }
 
+/**
+ * Loads the types that agents draw most, so that a diagram is drawn as soon as it is shown. Only
+ * a load that worked is kept, and the caller hears of one that did not.
+ */
+export async function preloadDiagramTypes(): Promise<void> {
+  await import("pele/lazy");
+  const core = await loadCore();
+  if (core.status === "failed") return;
+  await Promise.all([core.pele.load("flowchart"), core.pele.load("sequence")]);
+  await Promise.all([
+    loadDiagramType(core.pele, "flowchart"),
+    loadDiagramType(core.pele, "sequence"),
+  ]);
+}
+
 function detectDiagramType(pele: Pele, source: string): DiagramType | null {
   try {
     return pele.detectType(source);
