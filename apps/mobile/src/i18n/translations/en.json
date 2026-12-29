@@ -6570,6 +6570,7 @@
   "a4c719dc1000e7a4": [["modelDescription"], " subagent, ", ["statusLabel"], ". It runs on its own and cannot take messages."],
   "3c7d6219554ab7dc": "Too many attachments.",
   "7a107d22578ec4fd": [["label"], " reference in ", ["source"]],
+  "7109f67e68fdec36": ["Reset zoom (", ["percent"], "%)"],
   "e0c60793224ccc7d": "Diagram",
   "6de8e51516a62beb": ["Stopping workflow ", ["label"]],
   "008cfd4cecc13fd4": ["Stop workflow ", ["label"]],

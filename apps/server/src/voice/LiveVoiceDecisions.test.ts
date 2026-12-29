@@ -149,6 +149,7 @@ it.effect("a request that only moves the Stage needs no agent", () =>
   Effect.gen(function* () {
     const { stage, sent, upstream, decide, body, bearer, logged } = yield* makeHarness({});
     yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
+    yield* stage.show(threadId, { kind: "file", path: "src/b.ts" });
     yield* stage.show(threadId, { kind: "diff", pane: "new" });
     upstream.reply = () =>
       Effect.succeed(Response.json(answers("focus_item:file:src/a.ts", 0.9, 0.24)));
@@ -185,19 +186,14 @@ it.effect("a request that only moves the Stage needs no agent", () =>
       "layout_stage",
       "layout_split_half",
       "layout_chat",
+      "close_active_pane",
+      "close_all_panes",
       "sidebar_show",
       "sidebar_hide",
       "layout_two_rows",
-      "layout_three_rows",
-      "layout_four_rows",
-      "equalize_panes",
-      "open_diff",
-      "close_active_pane",
-      "close_all_panes",
+      "split_stage_pane",
       "focus_pane_1",
-      "focus_pane_2",
       "focus_item:file:src/a.ts",
-      "focus_item:diff",
       "switch_thread",
     ]);
     expect(logged.join()).not.toContain(KEY);
@@ -222,6 +218,90 @@ it.effect("never offers what is already so", () =>
     absent(["layout_stage", "layout_two_rows", "sidebar_show"], yield* offered());
     yield* stage.setLayout(threadId, { layout: "chat" });
     absent(["layout_chat", "stage_scale_up", "stage_scroll_down"], yield* offered());
+  }).pipe(Effect.scoped),
+);
+
+it.effect("offers one diagram's actions by what each would change on that screen", () =>
+  Effect.gen(function* () {
+    const { stage, decide, upstream, body } = yield* makeHarness({});
+    const report = Effect.fnUntraced(function* (sheet: "none" | "open" | "closed") {
+      const { revision } = yield* stage.get(threadId);
+      const desktop = { sidebar: { widthPx: 256, widthRatio: 0.2, clamped: false } };
+      yield* stage.syncFromClient(threadId, {
+        baseRevision: revision,
+        window: { sheet, scalesCode: true },
+        ...(sheet === "none" ? { sidebarVisible: true, ...desktop } : { sidebarVisible: false }),
+      });
+    });
+    const offered = Effect.fnUntraced(function* () {
+      yield* decide("Anything");
+      return body()
+        .questions[0]!.choices!.map(({ value }) => value)
+        .slice(1, -1);
+    });
+    const act = Effect.fnUntraced(function* (choice: string) {
+      upstream.reply = () => Effect.succeed(Response.json(answers(choice, 0.9, 0)));
+      const { decision } = yield* decide("Do it");
+      if (decision?.kind !== "stage") throw new Error(`${choice} was not offered.`);
+      yield* decision.apply;
+      return (yield* stage.get(threadId)).layout;
+    });
+    yield* stage.show(threadId, { kind: "diagram", title: "Flow", source: "flowchart LR\n A-->B" });
+    const zoomAndClose = ["close_active_pane", "stage_scale_up", "stage_scale_down"];
+
+    yield* report("none");
+    const beside = [
+      "layout_split_half",
+      "layout_chat",
+      ...zoomAndClose,
+      "sidebar_hide",
+      "open_diff",
+    ];
+    expect(yield* offered()).toEqual(["layout_stage", ...beside]);
+    expect(yield* act("layout_stage")).toBe("stage");
+    expect(yield* offered()).toEqual(["layout_split", ...beside]);
+    expect(yield* act("layout_chat")).toBe("chat");
+    expect(yield* offered()).toEqual([
+      "layout_stage",
+      "layout_split",
+      "layout_split_half",
+      "sidebar_hide",
+      "open_diff",
+    ]);
+
+    // The recorded failure: on a phone, two layouts seemed to show the chat, and one did not.
+    for (const layout of ["split", "stage"] as const) {
+      yield* stage.setLayout(threadId, { layout });
+      yield* report("open");
+      expect(yield* offered(), layout).toEqual(["layout_chat", ...zoomAndClose, "open_diff"]);
+      expect(body().input).toContain("the Stage covers the chat");
+      expect(yield* act("layout_chat"), layout).toBe("chat");
+      expect(yield* offered(), layout).toEqual(["stage_show", "open_diff"]);
+      expect(yield* act("stage_show"), layout).toBe("split");
+    }
+    // The Android app can close the sheet for itself alone, and opens it for another layout.
+    yield* report("closed");
+    expect(yield* offered()).toEqual(["stage_show", "open_diff"]);
+    expect(yield* act("stage_show")).toBe("stage");
+    expect(yield* offered()).toContain("layout_chat");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("closes only the tab in view", () =>
+  Effect.gen(function* () {
+    const { stage, decide, upstream, body } = yield* makeHarness({});
+    upstream.reply = () => Effect.succeed(Response.json(answers("close_tab", 0.9, 0)));
+    yield* stage.show(threadId, { kind: "file", path: "a.ts" });
+    yield* stage.show(threadId, { kind: "diagram", source: "flowchart LR\n A-->B" });
+    const { decision } = yield* decide("Close this");
+    expect(body().questions[0]!.choices!.map(({ value }) => value)).not.toContain(
+      "close_active_pane",
+    );
+    if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+    yield* decision.apply;
+    expect((yield* stage.get(threadId)).panes).toMatchObject([
+      { activeItemId: "file:a.ts", items: [{ path: "a.ts" }] },
+    ]);
   }).pipe(Effect.scoped),
 );
 
@@ -297,8 +377,23 @@ it.effect("zooms and scrolls the focused file from what the user's screen shows"
       reveal: { line: 40, alignment: "bottom" },
     });
     expect((yield* act("stage_scale_up"))?.scale).toBe(1.25);
+    // One step out is the normal size, so a reset would be the same.
+    expect(yield* act("stage_scale_reset")).toBeNull();
     expect((yield* act("stage_scale_down"))?.scale).toBe(1);
-    yield* stage.setLayout(threadId, { scale: 2.25 });
+    expect(yield* act("stage_scale_reset")).toBeNull();
+    for (const kind of ["file", "diagram"] as const) {
+      if (kind === "diagram")
+        yield* stage.show(threadId, { kind, source: "flowchart LR\n A --> B" });
+      yield* stage.setLayout(threadId, { scale: 2.25 });
+      expect(yield* act("stage_scale_up")).toBeNull();
+      expect((yield* act("stage_scale_reset"))?.scale).toBe(1);
+    }
+    // The Android app draws code at a size of its own.
+    const { revision } = yield* stage.show(threadId, { kind: "file", path: "a.ts" });
+    yield* stage.syncFromClient(threadId, {
+      baseRevision: revision,
+      window: { sheet: "open", scalesCode: false },
+    });
     expect(yield* act("stage_scale_up")).toBeNull();
   }).pipe(Effect.scoped),
 );
@@ -338,22 +433,25 @@ it.effect.each([
   ["layout_chat", { layout: "chat" }],
   ["open_diff", { layout: "split", panes: [{ activeItemId: "diff" }] }],
   ["close_active_pane", { layout: "chat", panes: [] }],
-  ["close_all_panes", { layout: "chat", panes: [] }],
-  ["focus_pane_1", { activePane: 1 }],
   ["sidebar_hide", { sidebarRequest: { visible: false } }],
-  ["layout_three_rows", { rows: 3 }],
-] as const)("moves the Stage for %s, also when the agent has more to do", ([choice, expected]) =>
-  Effect.gen(function* () {
-    const { stage, upstream, decide } = yield* makeHarness({});
-    yield* stage.show(threadId, { kind: "file", path: "src/a.ts" });
-    upstream.reply = () => Effect.succeed(Response.json(answers(choice, 0.7, 0.25)));
-    const { decision } = yield* decide("Do that and run the tests");
-    expect(decision?.needsAgent).toBe(true);
-    expect(decision?.kind).toBe("stage");
-    if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
-    yield* decision.apply;
-    expect(yield* stage.get(threadId)).toMatchObject(expected);
-  }).pipe(Effect.scoped),
+  ["close_all_panes", { layout: "chat", panes: [] }, 3],
+  ["focus_pane_1", { activePane: 1 }, 3],
+  ["layout_three_rows", { rows: 3 }, 3],
+] as const)(
+  "moves the Stage for %s, also when the agent has more to do",
+  ([choice, expected, panes = 1]) =>
+    Effect.gen(function* () {
+      const { stage, upstream, decide } = yield* makeHarness({});
+      for (let pane = 1; pane <= panes; pane++)
+        yield* stage.show(threadId, { kind: "file", path: `src/${pane}.ts`, pane: "new" });
+      upstream.reply = () => Effect.succeed(Response.json(answers(choice, 0.7, 0.25)));
+      const { decision } = yield* decide("Do that and run the tests");
+      expect(decision?.needsAgent).toBe(true);
+      expect(decision?.kind).toBe("stage");
+      if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+      yield* decision.apply;
+      expect(yield* stage.get(threadId)).toMatchObject(expected);
+    }).pipe(Effect.scoped),
 );
 
 it.effect("an empty Stage never covers the chat, so the agent finds something to show", () =>
@@ -361,9 +459,7 @@ it.effect("an empty Stage never covers the chat, so the agent finds something to
     const { stage, upstream, decide, body } = yield* makeHarness({});
     for (const choice of ["layout_stage", "layout_split", "close_active_pane", "close_all_panes"]) {
       upstream.reply = () => Effect.succeed(Response.json(answers(choice, 1, 0)));
-      const { decision } = yield* decide("Maximize the code");
-      if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
-      expect((yield* Effect.flip(decision.apply))._tag, choice).toBe("StageTargetError");
+      expect((yield* decide("Maximize the code")).decision, choice).toBeNull();
     }
     expect(body().input).toContain("Nothing is open on the stage.");
     expect((yield* stage.get(threadId)).revision).toBe(0);
@@ -374,14 +470,14 @@ it.effect("an empty Stage never covers the chat, so the agent finds something to
   }).pipe(Effect.scoped),
 );
 
-it.effect("offers at most eight open items, the one in view last", () =>
+it.effect("offers at most eight tabs, and never the one in view", () =>
   Effect.gen(function* () {
     const { stage, decide, body } = yield* makeHarness({});
     yield* Effect.forEach(Array.from({ length: 11 }), (_, index) =>
       stage.show(threadId, {
         kind: "file",
         path: `${index}.ts`,
-        pane: index === 0 ? "active" : index === 6 ? "new" : undefined,
+        pane: index === 0 ? "active" : index === 9 ? "new" : undefined,
       }),
     );
     yield* decide("Anything");
@@ -392,8 +488,7 @@ it.effect("offers at most eight open items, the one in view last", () =>
     expect(items()).toEqual(Array.from({ length: 8 }, (_, index) => `focus_item:file:${index}.ts`));
     yield* stage.close(threadId, { paneIndex: 1 });
     yield* decide("Anything");
-    expect(items().at(-1)).toBe("focus_item:file:10.ts");
-    expect(items()).toHaveLength(5);
+    expect(items()).toEqual(["focus_item:file:9.ts"]);
   }).pipe(Effect.scoped),
 );
 
@@ -503,11 +598,10 @@ it.effect("does nothing once the Stage has changed since the user spoke", () =>
     for (const choice of [
       "layout_stage",
       "layout_chat",
-      "open_diff",
       "close_active_pane",
       "close_all_panes",
-      "focus_pane_1",
-      "focus_item:diff",
+      "focus_pane_2",
+      "close_tab",
     ]) {
       upstream.reply = () => Effect.succeed(Response.json(answers(choice, 1, 0)));
       const { decision } = yield* decide("Close that one");

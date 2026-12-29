@@ -822,6 +822,7 @@ function serveStage(initial: Pick<StageSnapshot, "threadId" | "activePane" | "pa
   };
   let sidebarVisible: boolean | undefined;
   let sidebarReport: StageSyncInput["sidebar"];
+  let shownIn: StageSyncInput["window"];
   let subscriber: ReadableStreamDefaultController<StageSnapshot> | undefined;
   const viewports: Array<NonNullable<StageSyncInput["viewport"]>> = [];
   const change = (next: Partial<StageSnapshot>) => {
@@ -850,12 +851,14 @@ function serveStage(initial: Pick<StageSnapshot, "threadId" | "activePane" | "pa
         viewport,
         sidebarVisible: shown,
         sidebar,
+        window: reported,
         baseRevision: _,
         threadId,
         ...input
       }: StageSyncInput) => {
         if (viewport) viewports.push(viewport);
         if (sidebar) sidebarReport = sidebar;
+        if (reported) shownIn = reported;
         if (threadId === initial.threadId) sidebarVisible = shown ?? sidebarVisible;
         return Effect.succeed(
           Object.keys(input).length > 0 ? change(input as Partial<StageSnapshot>) : stage,
@@ -869,6 +872,7 @@ function serveStage(initial: Pick<StageSnapshot, "threadId" | "activePane" | "pa
     /** As the client last reported it. */
     sidebar: () => sidebarVisible,
     sidebarReport: () => sidebarReport,
+    sheet: () => shownIn?.sheet,
     agent: (next: Partial<StageSnapshot>) => subscriber?.enqueue(change(next)),
     askSidebar: (
       request: boolean | Omit<NonNullable<StageSnapshot["sidebarControls"]>, "revision">,
@@ -1506,6 +1510,8 @@ it("keeps the call controls and the way back to the chat in reach of a phone's S
   await expect.element(page.getByText("Check", { exact: true })).toBeVisible();
   const sheet = page.getByRole("dialog", { name: "Workspace panel" });
   await vi.waitFor(() => expect(sheet.element().getBoundingClientRect().left).toBe(0));
+  // Without it, the server takes a split Stage to have the chat beside it.
+  await vi.waitFor(() => expect(server.sheet()).toBe("open"));
   await page.getByRole("button", { name: "End call" }).click();
   expect(end).toHaveBeenCalledExactlyOnceWith(call.target);
   expect(server.current().layout).toBe("split");

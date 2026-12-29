@@ -1,3 +1,4 @@
+import { STAGE_DIAGRAM_DIMMED_OPACITY } from "@t3tools/client-runtime/stage/diagram";
 import type { StageDiagramItem } from "@t3tools/contracts/stage";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -12,13 +13,32 @@ import { measureStageViewport } from "./stageViewport";
 const FLOW = "flowchart LR\n A[Read] --> B[Check]\n B -->|ok| C[Write]\n C --- D[Done]";
 const EXTENDED = FLOW.replace("LR", "TD") + "\n D --> E[New]";
 
-const pane = (item: Pick<StageDiagramItem, "source" | "highlightNodes" | "sketch">) => (
+const pane = ({
+  scale = 1,
+  onScale = () => undefined,
+  ...item
+}: Pick<StageDiagramItem, "source" | "highlightNodes" | "sketch"> & {
+  readonly scale?: number;
+  readonly onScale?: (scale: number) => void;
+}) => (
   <div data-stage-pane="1" data-stage-item="diagram" style={{ width: 700, height: 320 }}>
     <div style={{ display: "flex", height: "100%" }}>
-      <StageDiagram {...item} onDraw={() => undefined} />
+      <StageDiagram {...item} scale={scale} onScale={onScale} onDraw={() => undefined} />
     </div>
   </div>
 );
+
+const pixelsOf = async (jpeg: string) => {
+  const image = new Image();
+  image.src = `data:image/jpeg;base64,${jpeg}`;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const context = canvas.getContext("2d")!;
+  context.drawImage(image, 0, 0);
+  return context.getImageData(0, 0, canvas.width, canvas.height);
+};
 
 const parts = (svg: SVGSVGElement) =>
   Object.fromEntries(
@@ -53,13 +73,13 @@ it("lights the nodes an agent names in the drawing that is there, without moving
   await vi.waitFor(() =>
     expect(parts(svg)).toEqual({
       "pele-edge:L_A_B_0": 1,
-      "pele-edge:L_B_C_0": 0.38,
-      "pele-edge:L_C_D_0": 0.38,
-      "pele-edge-label:L_B_C_0": 0.38,
+      "pele-edge:L_B_C_0": STAGE_DIAGRAM_DIMMED_OPACITY,
+      "pele-edge:L_C_D_0": STAGE_DIAGRAM_DIMMED_OPACITY,
+      "pele-edge-label:L_B_C_0": STAGE_DIAGRAM_DIMMED_OPACITY,
       "pele-node:A": 1,
       "pele-node:B": 1,
-      "pele-node:C": 0.38,
-      "pele-node:D": 0.38,
+      "pele-node:C": STAGE_DIAGRAM_DIMMED_OPACITY,
+      "pele-node:D": STAGE_DIAGRAM_DIMMED_OPACITY,
     }),
   );
   const stroke = (id: string) =>
@@ -81,7 +101,7 @@ it("lights the nodes an agent names in the drawing that is there, without moving
   await vi.waitFor(() =>
     expect(
       [...drawing().querySelectorAll(".pele-edge")].map((part) => getComputedStyle(part).opacity),
-    ).toEqual(["0.38", "1", "1"]),
+    ).toEqual([`${STAGE_DIAGRAM_DIMMED_OPACITY}`, "1", "1"]),
   );
 
   // Another source is drawn into the same pane, with the highlight it came with.
@@ -89,7 +109,10 @@ it("lights the nodes an agent names in the drawing that is there, without moving
   animate.mockClear();
   await screen.rerender(pane({ source: "sequenceDiagram\n A->>B: hi", highlightNodes: ["B"] }));
   await vi.waitFor(() =>
-    expect(parts(drawing())).toMatchObject({ "pele-node:A": 0.38, "pele-node:B": 1 }),
+    expect(parts(drawing())).toMatchObject({
+      "pele-node:A": STAGE_DIAGRAM_DIMMED_OPACITY,
+      "pele-node:B": 1,
+    }),
   );
   expect(screen.container.querySelector("[data-stage-diagram-view]")).toBe(view);
   expect(animate).not.toHaveBeenCalled();
@@ -196,22 +219,167 @@ it("keeps labels centered in their nodes in a browser's own capture of the pane"
     new AbortController().signal,
   );
   if (capture.kind !== "screenshot") throw new Error("Missing pane capture");
-  const image = new Image();
-  image.src = `data:image/jpeg;base64,${capture.screenshot.data}`;
-  await image.decode();
-  const canvas = document.createElement("canvas");
-  canvas.width = image.width;
-  canvas.height = image.height;
-  const context = canvas.getContext("2d")!;
-  context.drawImage(image, 0, 0);
-  const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+  const { data, width } = await pixelsOf(capture.screenshot.data);
   const inked: number[] = [];
   const brightness = (pixel: number) => data[pixel]! + data[pixel + 1]! + data[pixel + 2]!;
   for (let pixel = 0; pixel < data.length; pixel += 4)
-    if (Math.abs(brightness(pixel) - brightness(0)) > 400) inked.push((pixel / 4) % canvas.width);
+    if (Math.abs(brightness(pixel) - brightness(0)) > 400) inked.push((pixel / 4) % width);
   const middle = inked.reduce((sum, x) => sum + x, 0) / inked.length;
   // Text that starts where it should be centered has its middle at the node's right edge.
   expect(Math.abs(middle - (box.left + box.right) / 2 + left)).toBeLessThan(box.width / 10);
+});
+
+const viewOf = (container: Element) =>
+  container.querySelector<HTMLElement>("[data-stage-diagram-view]")!;
+const nodeBox = (container: Element, id: string) =>
+  container.querySelector(`.pele-node[data-id="${id}"]`)!.getBoundingClientRect();
+const middleOf = ({ x, y, width, height }: DOMRect) => ({ x: x + width / 2, y: y + height / 2 });
+const settle = (container: Element) => {
+  for (const animation of container.getAnimations({ subtree: true })) animation.finish();
+};
+const ROWS =
+  "flowchart TD\n" +
+  "ABCDEFGH".split("").join(" --> ") +
+  "\n A --> I[Input parts] & J[Join parts] & K[Keep parts] & L[Last part]";
+
+it("zooms around what the user looks at and tells a gesture's zoom once, at its end", async () => {
+  const onScale = vi.fn();
+  await using screen = await render(pane({ source: ROWS, onScale }));
+  await expect.element(screen.getByText("H", { exact: true })).toBeVisible();
+  const view = viewOf(screen.container);
+  const middle = middleOf(view.getBoundingClientRect());
+  /** The part of the drawing in the middle of the pane, also in the middle of a glide. */
+  const looksAt = () => {
+    const box = screen.container.querySelector("svg.pele")!.getBoundingClientRect();
+    return { x: (middle.x - box.x) / box.width, y: (middle.y - box.y) / box.height };
+  };
+  const before = { part: looksAt(), node: nodeBox(screen.container, "C") };
+  await screen.rerender(pane({ source: ROWS, onScale, scale: 2 }));
+  const [glide] = screen.container.getAnimations({ subtree: true });
+  glide!.pause();
+  for (const time of [0, 80, 199]) {
+    glide!.currentTime = time;
+    expect(looksAt().x).toBeCloseTo(before.part.x, 2);
+    expect(looksAt().y).toBeCloseTo(before.part.y, 2);
+  }
+  glide!.currentTime = 0;
+  expect(nodeBox(screen.container, "C").width).toBeCloseTo(before.node.width, 0);
+  settle(screen.container);
+  expect(nodeBox(screen.container, "C").width).toBeCloseTo(2 * before.node.width, 0);
+  expect(onScale).not.toHaveBeenCalled();
+
+  // The first notches have too little to scroll to hold the node there, and the last ones enough.
+  await screen.rerender(pane({ source: ROWS, onScale, scale: 1 }));
+  settle(screen.container);
+  const held = middleOf(nodeBox(screen.container, "L"));
+  for (let notch = 0; notch < 4; notch++)
+    view.dispatchEvent(
+      new WheelEvent("wheel", {
+        clientX: held.x,
+        clientY: held.y,
+        deltaY: -100,
+        ctrlKey: true,
+        cancelable: true,
+      }),
+    );
+  expect(Math.abs(middleOf(nodeBox(screen.container, "L")).x - held.x)).toBeLessThan(2);
+  expect(onScale).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(onScale).toHaveBeenCalledExactlyOnceWith(2.25));
+});
+
+it("moves to highlighted nodes only when they are out of view and nobody is panning", async () => {
+  const shown = (highlightNodes: string[], source = ROWS) =>
+    pane({ source, scale: 1.5, highlightNodes });
+  await using screen = await render(shown(["A"]));
+  await expect.element(screen.getByText("A", { exact: true })).toBeVisible();
+  const view = viewOf(screen.container);
+  const offset = () => ({ left: view.scrollLeft, top: view.scrollTop });
+  const isInView = (id: string) => {
+    const [box, frame] = [nodeBox(screen.container, id), view.getBoundingClientRect()];
+    return (
+      box.top >= frame.top &&
+      box.bottom <= frame.bottom &&
+      box.left >= frame.left &&
+      box.right <= frame.right
+    );
+  };
+  expect(isInView("H")).toBe(false);
+  const from = nodeBox(screen.container, "H");
+  await screen.rerender(shown(["H"]));
+  const [glide] = view.getAnimations({ subtree: true }).filter(({ id }) => id);
+  glide!.pause();
+  glide!.currentTime = 0;
+  expect(nodeBox(screen.container, "H").y).toBeCloseTo(from.y, 0);
+  settle(screen.container);
+  expect(isInView("H")).toBe(true);
+
+  const there = offset();
+  await screen.rerender(shown(["G", "H"]));
+  settle(screen.container);
+  expect(isInView("G")).toBe(true);
+  expect(offset()).toEqual(there);
+  // Alone, a zoom around the middle would push it out.
+  await screen.rerender(pane({ source: ROWS, scale: 1, highlightNodes: ["L"] }));
+  settle(screen.container);
+  expect(isInView("L")).toBe(true);
+  await screen.rerender(pane({ source: ROWS, scale: 2.25, highlightNodes: ["L"] }));
+  settle(screen.container);
+  expect(isInView("L")).toBe(true);
+  // An agent's step sends the two apart, and the second comes while the first still moves.
+  await screen.rerender(pane({ source: ROWS, scale: 1, highlightNodes: ["A"] }));
+  settle(screen.container);
+  view.scrollTo(0, view.scrollHeight);
+  await screen.rerender(pane({ source: ROWS, scale: 1, highlightNodes: ["L"] }));
+  await screen.rerender(pane({ source: ROWS, scale: 2.25, highlightNodes: ["L"] }));
+  settle(screen.container);
+  expect(isInView("L")).toBe(true);
+  await screen.rerender(shown(["H"]));
+
+  // A drawing that takes the place of this one starts where it was, and then moves on.
+  await screen.rerender(shown(["Z"], ROWS + "\n H --> Y --> Z"));
+  settle(screen.container);
+  expect(isInView("Z")).toBe(true);
+  const last = offset();
+  const { x, y } = middleOf(view.getBoundingClientRect());
+  const press = { pointerId: 1, buttons: 1, bubbles: true };
+  using _capture = vi.spyOn(view, "setPointerCapture").mockImplementation(() => {});
+  view.dispatchEvent(new PointerEvent("pointerdown", { ...press, clientX: x, clientY: y }));
+  view.dispatchEvent(new PointerEvent("pointermove", { ...press, clientX: x, clientY: y + 40 }));
+  expect(offset()).toEqual({ left: last.left, top: last.top - 40 });
+  await screen.rerender(shown(["A"], ROWS + "\n H --> Y --> Z"));
+  expect(offset()).toEqual({ left: last.left, top: last.top - 40 });
+});
+
+it("captures what a zoomed pane shows once it is still", async () => {
+  await page.viewport(900, 500);
+  await using screen = await render(pane({ source: ROWS }));
+  await expect.element(screen.getByText("H", { exact: true })).toBeVisible();
+  await screen.rerender(pane({ source: ROWS, scale: 2.25, highlightNodes: ["H"] }));
+  for (const animation of screen.container.getAnimations({ subtree: true })) animation.pause();
+  const capture = await captureStage(
+    window,
+    { scope: "pane", pane: 1 },
+    new AbortController().signal,
+  );
+  if (capture.kind !== "screenshot") throw new Error("Missing pane capture");
+  const box = nodeBox(screen.container, "H");
+  const frame = screen.container.querySelector("[data-stage-pane]")!.getBoundingClientRect();
+  const { data, width, height } = await pixelsOf(capture.screenshot.data);
+  /** Only the highlight is orange. */
+  const orange: Array<{ x: number; y: number }> = [];
+  for (let pixel = 0; pixel < data.length; pixel += 4)
+    if (data[pixel]! > 200 && data[pixel + 2]! < 90)
+      orange.push({ x: (pixel / 4) % width, y: Math.floor(pixel / 4 / width) });
+  expect([width, height]).toEqual([frame.width, frame.height]);
+  const xs = orange.map(({ x }) => x);
+  const ys = orange.map(({ y }) => y);
+  const seen = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  const sides = [box.left, box.top, box.right, box.bottom];
+  for (const [index, side] of sides.entries()) {
+    const origin = index % 2 === 0 ? frame.left : frame.top;
+    // The copy has no scrollbars, nor the room for them.
+    expect(Math.abs(seen[index]! - (side - origin))).toBeLessThan(12);
+  }
 });
 
 it("reports syntax errors and recovers without animating a hidden drawing", async () => {

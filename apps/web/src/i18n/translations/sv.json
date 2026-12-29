@@ -4817,6 +4817,8 @@
   "23fefe40b683dceb": "Tillgänglighetsdata",
   "6bf2a0fd092728b2": "Strukturerade tillgänglighetselement inkluderades, men de har inga läsbara namn eller värden.",
   "2b3277dfb1df94a4": "Appen eller inspelningsbackenden tillhandahöll ingen verifierad tillgänglighetsdata.",
+  "7bab2c3663e7f26a": "Diagrammets zoom",
+  "7109f67e68fdec36": ["Återställ zoom (", ["percent"], " %)"],
   "3c2fc751f02c2645": "Ändra storlek på scenpaneler",
   "89052811c1c99cf6": "inaktiv",
   "912e2ec7f0916961": "väntande",

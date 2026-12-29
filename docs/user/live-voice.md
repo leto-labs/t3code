@@ -59,7 +59,13 @@ Ask the call to show a file, highlight a range, or open a diff. On web and deskt
 
 Ask the call to walk you through something, such as a design, a change or a document. The agent can then present it step by step, and each diagram, file or diff appears as the call talks about it. Interrupt at any time with a question, then say “keep going” to continue from the step you interrupted. An agent can also prepare a presentation before you call. Start a call on its thread and ask to hear it.
 
-Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls float in a small pill at the bottom of the workspace. Press **Show chat** to return to the split view. Say it in your own words, such as “hide the sidebar”, “half and half”, “zoom in” or “scroll down”. With **Fast viewport routing** on, these changes don't wait for the agent.
+Ask to maximize the Stage to give the open items the workspace. On web and desktop, the call controls float in a small pill at the bottom of the workspace. Press **Show chat** to return to the split view. Say it in your own words, such as “hide the sidebar”, “half and half”, “zoom in” or “scroll down”. “Hide this diagram” puts the Stage out of view and keeps it open, and on a phone “show the chat” does the same. “Close this” closes what you are looking at. With **Fast viewport routing** on, these changes don't wait for the agent.
+
+### Zoom and move a diagram
+
+Use **−** and **+** at the top of a diagram, or press the percentage to go back to the normal size. You can also say “make it bigger”. In a browser and on desktop, pinch, or hold Ctrl or Cmd and turn the mouse wheel. Drag or scroll to move around. When the call highlights a part you can't see, the diagram moves there, unless you are moving it yourself.
+
+The zoom is the same on all your devices, and on web and desktop it also sizes the text of files on the Stage.
 
 ## Settings
 

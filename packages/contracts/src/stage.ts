@@ -52,7 +52,21 @@ export const StageRatios = StageWeights.check(
     { expected: "fractions summing to one" },
   ),
 );
+/** How large code and diagrams are drawn. 1 is a client's own size. */
 export const STAGE_SCALE = { min: 0.75, max: 2.25 } as const;
+const STAGE_SCALE_STEPS = [STAGE_SCALE.min, 1, 1.25, 1.5, 1.8, STAGE_SCALE.max];
+/** A step this small would look like nothing happened. */
+const STAGE_SCALE_MIN_STEP = 1.05;
+
+export const clampStageScale = (scale: number) =>
+  Math.min(STAGE_SCALE.max, Math.max(STAGE_SCALE.min, scale));
+
+/** One step of zoom from any scale, which a pinch can leave between two steps. */
+export const stepStageScale = (scale: number, direction: "in" | "out"): number =>
+  (direction === "in"
+    ? STAGE_SCALE_STEPS.find((step) => step >= scale * STAGE_SCALE_MIN_STEP)
+    : STAGE_SCALE_STEPS.findLast((step) => step * STAGE_SCALE_MIN_STEP <= scale)) ??
+  (direction === "in" ? STAGE_SCALE.max : STAGE_SCALE.min);
 const StageScale = Schema.Finite.check(
   Schema.isBetween({ minimum: STAGE_SCALE.min, maximum: STAGE_SCALE.max }),
 );
@@ -332,6 +346,18 @@ export const StageSidebarReport = Schema.Struct({
 });
 export type StageSidebarReport = typeof StageSidebarReport.Type;
 
+/** How one window shows the Stage, which the arrangement that all of them share does not say. */
+export const StageWindow = Schema.Struct({
+  /**
+   * With no room for both, the Stage is a sheet that covers the chat, also when `layout` is "split".
+   * A phone can close it for itself alone. "none" with room for both.
+   */
+  sheet: Schema.Literals(["none", "open", "closed"]),
+  /** Whether `scale` also sizes the code of a file. It always sizes diagrams. */
+  scalesCode: Schema.Boolean,
+});
+export type StageWindow = typeof StageWindow.Type;
+
 /** What one visible pane measured on the user's screen. */
 export const StagePaneViewport = Schema.Struct({
   paneIndex: StagePaneIndex,
@@ -415,6 +441,8 @@ export const StageSyncInput = Schema.Struct({
    */
   sidebarVisible: Schema.optional(Schema.Boolean),
   sidebar: Schema.optional(StageSidebarReport),
+  /** Kept like `sidebarVisible`. A window's size outlives a change of the Stage, a closed sheet does not. */
+  window: Schema.optional(StageWindow),
   /**
    * Kept for the agent to read. It is no change to the Stage, so it reaches no subscriber. The
    * server ignores one measured before the last change on screen, or without `baseRevision`.

@@ -7511,6 +7511,7 @@
   "a4c719dc1000e7a4": [["modelDescription"], " subagent, ", ["statusLabel"], ". Działa samodzielnie i nie może odbierać wiadomości."],
   "3c7d6219554ab7dc": "Za dużo załączników.",
   "7a107d22578ec4fd": ["odwołanie do ", ["label"], " w ", ["source"]],
+  "7109f67e68fdec36": ["Resetuj powiększenie (", ["percent"], "%)"],
   "e0c60793224ccc7d": "Diagram",
   "6de8e51516a62beb": ["Zatrzymywanie workflow ", ["label"]],
   "008cfd4cecc13fd4": ["Zatrzymaj workflow ", ["label"]],

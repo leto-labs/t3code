@@ -6089,6 +6089,7 @@
   "a4c719dc1000e7a4": [["modelDescription"], " 子智能体，", ["statusLabel"], "。它独立运行，无法接收消息。"],
   "3c7d6219554ab7dc": "附件过多。",
   "7a107d22578ec4fd": [["source"], " 中的 ", ["label"], " 引用"],
+  "7109f67e68fdec36": ["重置缩放（", ["percent"], "%）"],
   "e0c60793224ccc7d": "图表",
   "6de8e51516a62beb": ["正在停止工作流 ", ["label"]],
   "008cfd4cecc13fd4": ["停止工作流 ", ["label"]],

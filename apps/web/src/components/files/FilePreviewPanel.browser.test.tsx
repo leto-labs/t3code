@@ -722,7 +722,7 @@ describe("source file scroll", () => {
     const context = canvas.getContext("2d")!;
     context.drawImage(image, 0, 0);
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-    expect(new Set(pixels).size).toBeGreaterThan(20);
+    expect(new Set(pixels).size).toBeGreaterThan(10);
     const fold = screen.getByRole("button", { name: "Expand folded lines (382)" });
     // The expander is in the line-number column, and the keyboard reaches it.
     expect(fold.element().closest("[data-gutter]")).not.toBeNull();

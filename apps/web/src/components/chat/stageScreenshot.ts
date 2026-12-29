@@ -95,6 +95,8 @@ function snapshot(view: Window & typeof globalThis, root: HTMLElement) {
     const css = paint
       .map((key) => {
         const value = style.getPropertyValue(key);
+        // The copy is moved instead of scrolled, so its scrollbars would point elsewhere.
+        if (key === "overflow") return key + ":" + value.replace(/auto|scroll/g, "hidden");
         return value && !value.includes("url(") ? key + ":" + value : "";
       })
       .join(";");

@@ -1,6 +1,11 @@
 import { expect, it } from "vite-plus/test";
 
-import { stageDiagramEdges, stageDiagramFocus } from "./diagram.ts";
+import {
+  stageDiagramEdges,
+  stageDiagramFocus,
+  stageDiagramReveal,
+  stageDiagramZoomed,
+} from "./diagram.ts";
 
 const edge = (id: string, from: string, to: string, labeled = false) => ({ id, from, to, labeled });
 const nodes = ["A_B", "C", "A", "B_C"].map((id) => ({ part: "pele-node", id }) as const);
@@ -24,4 +29,26 @@ it("tells edges that share an id apart by the order they are drawn in", () => {
 it("reads the edges of a model it does not know as none", () => {
   expect(stageDiagramEdges({ type: "pie" })).toEqual([]);
   expect(stageDiagramEdges({ type: "sequence" })).toEqual([]);
+});
+
+it("scrolls to what is out of view, and keeps the middle where it was for a new size", () => {
+  const at = { pane: 400, content: 1000, offset: 200 };
+  expect(stageDiagramReveal(at, 250, 350)).toBe(200);
+  expect(stageDiagramReveal(at, 700, 800)).toBe(550);
+  // Larger than the pane, so its middle goes to the middle.
+  expect(stageDiagramReveal(at, 300, 900)).toBe(400);
+  expect(stageDiagramReveal(at, 0, 50)).toBe(0);
+  expect(stageDiagramReveal(at, 950, 1000)).toBe(600);
+
+  const fits = { pane: 400, content: 400, offset: 0, drawing: 300 };
+  const doubled = { pane: 400, content: 632, offset: 0, drawing: 600 };
+  expect(stageDiagramZoomed(fits, doubled)).toBe(116);
+  // 100 px from the start of the drawing is 200 px from it at twice the size.
+  expect(
+    stageDiagramZoomed(
+      { ...doubled, offset: 0, pane: 232 },
+      { pane: 232, content: 1232, offset: 0, drawing: 1200 },
+    ),
+  ).toBe(100);
+  expect(stageDiagramZoomed({ ...doubled, offset: 232 }, fits)).toBe(0);
 });

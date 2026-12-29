@@ -1286,16 +1286,27 @@ up to 600 ms for a route before sending the request to the agent.
 
 ### Requirement: only actions that change something
 
-The server MUST NOT offer Decisions an action that is already in effect: a layout or row count the Stage
-has, a sidebar that is shown or hidden so already, or a zoom or scroll at its end. A Stage out of view
-MUST NOT be offered to be hidden. Giving the chat and the Stage half the width each,
+The server MUST offer Decisions only actions that would change what the user sees on their screen, and no
+two that would end in the same, because Decisions divides its confidence between those. A Stage out of
+view MUST NOT be offered to be hidden or closed. Giving the chat and the Stage half the width each,
 moving a background tab into a new Stage pane, and switching threads MUST be separate actions. Zooming
-needs a file in view, and scrolling a client's word on which lines are.
+needs a file or a diagram in view, and scrolling a client's word on which lines are.
 
 #### Scenario: the user wants to switch back on a hidden Stage
 
 - **WHEN** the Stage is hidden or empty and the user asks to go back to another thread
 - **THEN** hiding the Stage is not among the actions Decisions can choose
+
+#### Scenario: a phone shows a diagram
+
+- **WHEN** the Stage covers the chat on a phone, with one diagram open, and Decisions gets a request
+- **THEN** one action shows the chat by hiding the diagram, one closes it, and the others zoom it
+- **AND** neither a layout beside the chat nor a full screen is offered
+
+#### Scenario: a zoom that ends at the normal size
+
+- **WHEN** the scale is one step above 1
+- **THEN** zooming out is offered as the way back to the normal size, and no separate reset
 
 #### Scenario: the user wants another pane
 
@@ -1306,6 +1317,22 @@ needs a file in view, and scrolling a client's word on which lines are.
 
 - **WHEN** lines 1 to 40 of a file are in view and the user says "scroll down"
 - **THEN** line 40 becomes the first line in view, and the highlight stays
+
+### Requirement: hiding and closing by voice
+
+Hiding MUST keep everything open and take the Stage out of view, and closing MUST remove from the Stage.
+While only the chat is in view, bringing the Stage back MUST be offered, also when a phone closed its
+sheet for itself alone. With several tabs in a pane, closing what is in view MUST leave the others.
+
+#### Scenario: the user hides a diagram and wants it back
+
+- **WHEN** the user says "hide this diagram" and later "bring it back"
+- **THEN** the diagram is out of view and then in view again, with its highlight
+
+#### Scenario: the user closes one of two tabs
+
+- **WHEN** a file is open behind a diagram and the user says "close this"
+- **THEN** the diagram closes and the file is in view
 
 ### Requirement: direct spoken commands
 

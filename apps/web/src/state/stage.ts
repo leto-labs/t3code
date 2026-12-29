@@ -21,6 +21,7 @@ import {
   type StageSnapshot,
   type StageUserSelection,
   type StageViewport,
+  type StageWindow,
 } from "@t3tools/contracts/stage";
 
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -33,8 +34,14 @@ import {
 
 export const stageEnvironment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
 const panels = new Map<string, ReturnType<typeof connectRightPanelStage>>();
+type StageSizing = Pick<
+  StageChange,
+  "chatWidthPct" | "rows" | "columnRatios" | "rowRatios" | "scale"
+>;
 /** Kept apart from `panels`: a thread's panel can mount before its Stage connects. */
 const viewportMeasures = new Map<string, () => StageViewport | null>();
+/** How the window showing a thread shows its Stage. */
+const windows = new Map<string, StageWindow>();
 /** Whether the window showing a thread shows the thread list, with or without anything on its Stage. */
 const sidebars = new Map<string, () => Pick<StageSyncInput, "sidebar" | "sidebarVisible">>();
 
@@ -91,10 +98,12 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
     if (!appAtomRegistry.get(stageEnvironment.permissionAtom(ref.environmentId))) return null;
     const viewport = channel.getSnapshot()?.panes.length ? viewportMeasures.get(key)?.() : null;
     const sidebar = sidebars.get(key)?.();
-    return viewport || sidebar
+    const shownIn = windows.get(key);
+    return viewport || sidebar || shownIn
       ? {
           ...(viewport ? { viewport } : {}),
           ...sidebar,
+          ...(shownIn ? { window: shownIn } : {}),
         }
       : null;
   });
@@ -186,7 +195,7 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
     channel,
     readers: 0,
     /** Keeps the tab the user is on, which need not be the Stage's. */
-    arrange(change: Pick<StageChange, "chatWidthPct" | "rows" | "columnRatios" | "rowRatios">) {
+    arrange(change: StageSizing) {
       applyingLocal = true;
       channel.update(change);
       applyingLocal = false;
@@ -220,10 +229,7 @@ export function moveFileIntoStagePane(ref: ScopedThreadRef, surfaceId: string, m
   }
 }
 
-export function arrangeStage(
-  ref: ScopedThreadRef,
-  change: Pick<StageChange, "chatWidthPct" | "rows" | "columnRatios" | "rowRatios">,
-) {
+export function arrangeStage(ref: ScopedThreadRef, change: StageSizing) {
   panels.get(scopedThreadKey(ref))?.arrange(change);
 }
 
@@ -299,6 +305,16 @@ export function followStageViewport(ref: ScopedThreadRef, measure: () => StageVi
   noteStageViewChange(ref);
   return () => {
     if (viewportMeasures.get(key) === measure) viewportMeasures.delete(key);
+  };
+}
+
+export function reportStageWindow(ref: ScopedThreadRef, sheet: StageWindow["sheet"]) {
+  const key = scopedThreadKey(ref);
+  const shownIn: StageWindow = { sheet, scalesCode: true };
+  windows.set(key, shownIn);
+  noteStageViewChange(ref);
+  return () => {
+    if (windows.get(key) === shownIn) windows.delete(key);
   };
 }
 

@@ -1,4 +1,6 @@
 import {
+  STAGE_DIAGRAM_DIMMED_OPACITY,
+  STAGE_DIAGRAM_FOOTER,
   STAGE_DIAGRAM_PARTS,
   stageDiagramFocus,
   type StageDiagramEdge,
@@ -51,7 +53,7 @@ export function focusMermaidSvg(
     const isShape = depth === shapes && /^(?:rect|circle|ellipse|polygon|path)$/.test(name);
     if (!attributes.endsWith("/")) depth += 1;
     if (isLit && (part === "pele-node" || part === "pele-cluster")) shapes = depth;
-    if (part && !isLit) return `<${name} opacity="0.38"${attributes}>`;
+    if (part && !isLit) return `<${name} opacity="${STAGE_DIAGRAM_DIMMED_OPACITY}"${attributes}>`;
     if (!isShape) return tag;
     const filled = attribute(attributes, "fill") !== "none";
     const rest = attributes
@@ -63,6 +65,69 @@ export function focusMermaidSvg(
       .replace(/(?<=[";])(?:stroke|stroke-width|fill):[^;"]*;?/g, "");
     return `<${name}${filled ? ` fill="${accent.fill}"` : ""} stroke="${accent.stroke}" stroke-width="2"${rest}>`;
   });
+}
+
+/** The box around nodes and subgraphs of a drawing, as fractions of its size. */
+export function mermaidNodeBounds(
+  svg: string,
+  ids: readonly string[],
+): {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+} | null {
+  const [, , width = 0, height = 0] = (/\sviewBox="([^"]*)"/.exec(svg)?.[1] ?? "")
+    .split(/[\s,]+/)
+    .map(Number);
+  const wanted = new Set(ids);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  /** Where each open element starts, and whether its shapes count. */
+  const open = [{ x: 0, y: 0, isNode: false }];
+  for (const [, close, name, attributes = ""] of svg.matchAll(TAG)) {
+    if (close) {
+      open.pop();
+      continue;
+    }
+    const parent = open.at(-1)!;
+    const move = /\stransform="translate\((-?[\d.]+)(?:[\s,]+(-?[\d.]+))?\)/.exec(attributes);
+    const x = parent.x + Number(move?.[1] ?? 0);
+    const y = parent.y + Number(move?.[2] ?? 0);
+    const classes = attribute(attributes, "class")?.split(" ") ?? [];
+    const isNode =
+      (classes[0] === "pele-node" || classes[0] === "pele-cluster") &&
+      !classes.includes(STAGE_DIAGRAM_FOOTER) &&
+      wanted.has(attribute(attributes, "data-id") ?? "");
+    if (!attributes.endsWith("/")) open.push({ x, y, isNode });
+    if (!parent.isNode) continue;
+    const number = (key: string) => Number(attribute(attributes, key) ?? 0);
+    if (name === "rect") {
+      xs.push(x + number("x"), x + number("x") + number("width"));
+      ys.push(y + number("y"), y + number("y") + number("height"));
+    } else if (name === "circle" || name === "ellipse") {
+      const [rx, ry] = [number("rx") || number("r"), number("ry") || number("r")];
+      xs.push(x + number("cx") - rx, x + number("cx") + rx);
+      ys.push(y + number("cy") - ry, y + number("cy") + ry);
+    } else if (name === "polygon") {
+      for (const point of (attribute(attributes, "points") ?? "").trim().split(/\s+/)) {
+        const [px = 0, py = 0] = point.split(",").map(Number);
+        xs.push(x + px);
+        ys.push(y + py);
+      }
+    } else if (name === "path" || name === "text") {
+      // Its outline is close to where it is drawn, which is all that a scroll needs.
+      xs.push(x);
+      ys.push(y);
+    }
+  }
+  if (xs.length === 0 || !width || !height) return null;
+  return {
+    left: Math.min(...xs) / width,
+    top: Math.min(...ys) / height,
+    right: Math.max(...xs) / width,
+    bottom: Math.max(...ys) / height,
+  };
 }
 
 /**

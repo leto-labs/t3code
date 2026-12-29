@@ -5122,6 +5122,8 @@
   "23fefe40b683dceb": "Données d’accessibilité",
   "6bf2a0fd092728b2": "Des éléments d’accessibilité structurés ont été inclus, mais ils n’ont aucun nom ni aucune valeur lisible.",
   "2b3277dfb1df94a4": "L’app ou le backend de capture n’a pas fourni de données d’accessibilité vérifiées.",
+  "7bab2c3663e7f26a": "Zoom du diagramme",
+  "7109f67e68fdec36": ["Réinitialiser le zoom (", ["percent"], " %)"],
   "3c2fc751f02c2645": "Redimensionner les volets de la scène",
   "89052811c1c99cf6": "inactif",
   "912e2ec7f0916961": "en attente",

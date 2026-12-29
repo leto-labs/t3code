@@ -1,5 +1,5 @@
 import { useStageActions } from "./chat/useStageActions";
-import { followRightPanelStage } from "../state/stage";
+import { followRightPanelStage, reportStageWindow } from "../state/stage";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -1320,6 +1320,12 @@ export default function ChatView(props: ChatViewProps) {
     if (embedded || backgroundThread || routeKind !== "server") return;
     return followRightPanelStage(scopeThreadRef(environmentId, threadId));
   }, [embedded, backgroundThread, routeKind, environmentId, threadId]);
+  const stageSheet = !prefersPlanSidebarSheet ? "none" : rightPanelState.isOpen ? "open" : "closed";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether this window's Stage covers the chat
+  useEffect(() => {
+    if (embedded || backgroundThread || routeKind !== "server") return;
+    return reportStageWindow(scopeThreadRef(environmentId, threadId), stageSheet);
+  }, [embedded, backgroundThread, routeKind, environmentId, threadId, stageSheet]);
   const [sheetVoiceHost, setSheetVoiceHost] = useState<HTMLElement | null>(null);
   const stageOpen = (rightPanelState.stage?.panes.length ?? 0) > 0;
   const shouldUsePlanSidebarSheet =

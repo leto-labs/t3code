@@ -19,6 +19,7 @@ import {
   type StageSidebarReport,
   type StageSyncInput,
   type StageViewport,
+  type StageWindow,
 } from "@t3tools/contracts/stage";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
@@ -203,6 +204,14 @@ export type StageError =
   | StageTargetError
   | StageChangedError;
 
+export interface StageShown {
+  /** The Stage's own layout, except in a sheet, where there is only it or the chat. */
+  readonly layout: StageLayout;
+  /** Whether the Stage and the chat cannot be in view together. */
+  readonly sheet: boolean;
+  readonly scalesCode: boolean;
+}
+
 interface ChangeOptions {
   /** Refuses the change unless this is still the revision, for one decided on what it showed. */
   readonly expectedRevision?: number | undefined;
@@ -325,6 +334,8 @@ export class StageService extends Context.Service<
      */
     readonly sidebarVisible: (threadId: ThreadId) => Effect.Effect<boolean | undefined>;
     readonly sidebar: (threadId: ThreadId) => Effect.Effect<StageSidebarReport | undefined>;
+    /** What the user has in view, as far as a client has said how its window shows the Stage. */
+    readonly shown: (threadId: ThreadId) => Effect.Effect<StageShown>;
     /** What is on screen, in 2 to 5 lines for a model, or null while the Stage is not in view. */
     readonly formatPromptContext: (threadId: ThreadId) => Effect.Effect<string | null>;
   }
@@ -395,6 +406,7 @@ const make = Effect.gen(function* () {
     ThreadId,
     { revision: number; visible?: boolean | undefined; sidebar?: StageSidebarReport | undefined }
   >();
+  const windows = new Map<ThreadId, StageWindow & { revision: number }>();
   const changes = yield* PubSub.unbounded<StageSnapshot>();
   const changesByHand = yield* PubSub.unbounded<StageSnapshot>();
   const userRevisions = new Map<ThreadId, number>();
@@ -862,7 +874,7 @@ const make = Effect.gen(function* () {
     "StageService.syncFromClient",
   )(function* (
     threadId,
-    { baseRevision, panes, selection, viewport, sidebarVisible, sidebar, ...arranged },
+    { baseRevision, panes, selection, viewport, sidebarVisible, sidebar, window, ...arranged },
   ) {
     const { fromRoot } = yield* openThread(threadId);
     const snapshot = current(threadId);
@@ -879,6 +891,13 @@ const make = Effect.gen(function* () {
         sidebar,
         revision: baseRevision,
       });
+    if (
+      window !== undefined &&
+      baseRevision !== undefined &&
+      baseRevision >= (windows.get(threadId)?.revision ?? 0) &&
+      baseRevision <= latest
+    )
+      windows.set(threadId, { ...window, revision: baseRevision });
     const measurement = measurements.get(threadId);
     if (
       measurement &&
@@ -975,14 +994,38 @@ const make = Effect.gen(function* () {
       }),
   );
 
+  const shownNow = (threadId: ThreadId): StageShown => {
+    const { layout } = current(threadId);
+    const { sheet, scalesCode, revision } = windows.get(threadId) ?? {
+      sheet: "none",
+      scalesCode: true,
+      revision: 0,
+    };
+    if (sheet === "none" || layout === "chat")
+      return { layout, sheet: sheet !== "none", scalesCode };
+    // A new arrangement opens a sheet that was closed.
+    const closed = sheet === "closed" && revision >= (measurements.get(threadId)?.revision ?? 0);
+    return { layout: closed ? "chat" : "stage", sheet: true, scalesCode };
+  };
+
+  const shown: StageService["Service"]["shown"] = Effect.fn("StageService.shown")((threadId) =>
+    Effect.sync(() => shownNow(threadId)),
+  );
+
   const formatPromptContext: StageService["Service"]["formatPromptContext"] = Effect.fn(
     "StageService.formatPromptContext",
   )(function* (threadId) {
     return yield* Effect.sync(() => {
       const stage = current(threadId);
       if (stage.panes.length === 0 || stage.layout === "chat") return null;
+      const { sheet } = shownNow(threadId);
+      const place = sheet
+        ? "over the chat, on a screen too narrow for both"
+        : stage.layout === "split"
+          ? "beside the chat"
+          : "over the chat";
       return [
-        `The Stage is open ${stage.layout === "split" ? "beside the chat" : "over the chat"}${stage.rows && stage.rows > 1 && stage.panes.length > 1 ? `, its panes in ${stage.rows === 2 ? "two" : stage.rows} rows` : ""}. t3_stage_read has its latest state.`,
+        `The Stage is open ${place}${stage.rows && stage.rows > 1 && stage.panes.length > 1 ? `, its panes in ${stage.rows === 2 ? "two" : stage.rows} rows` : ""}. t3_stage_read has its latest state.`,
         ...describeStage(stage, measurements.get(threadId)?.viewport),
       ].join("\n");
     });
@@ -1001,6 +1044,7 @@ const make = Effect.gen(function* () {
     viewport,
     sidebarVisible,
     sidebar,
+    shown,
     formatPromptContext,
   });
 });

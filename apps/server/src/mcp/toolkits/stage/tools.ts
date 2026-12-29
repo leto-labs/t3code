@@ -193,7 +193,7 @@ const StageLayoutTool = Tool.make("t3_stage_layout", {
     ProjectionStore.ProjectionStoreV2,
   ],
   description:
-    "Arrange the Stage and chat, resize or equalize panes, scale code, focus or swap panes, or show or hide or resize/filter the left thread sidebar (chat navigation list).",
+    "Arrange the Stage and chat, resize or equalize panes, zoom code or diagrams, focus or swap panes, or show or hide or resize/filter the left thread sidebar (chat navigation list).",
   parameters: Schema.Struct({
     layout: Schema.optional(StageLayout),
     pane: Schema.optional(StagePaneIndex.annotate({ description: "Pane to focus." })),
@@ -220,7 +220,9 @@ const StageLayoutTool = Tool.make("t3_stage_layout", {
       Schema.Boolean.annotate({ description: "Reset both axes to equal shares." }),
     ),
     scale: Schema.optional(
-      Schema.Finite.annotate({ description: "Stage font multiplier, 0.75–2.25." }),
+      Schema.Finite.annotate({
+        description: "Code and diagram zoom, 0.75–2.25.",
+      }),
     ),
     sidebarVisible: Schema.optional(Schema.Boolean),
     sidebarRequest: Schema.optional(

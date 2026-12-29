@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { useGT } from "gt-react";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -12,7 +13,7 @@ import type {
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { noteStageViewChange } from "../../state/stage";
+import { arrangeStage, noteStageViewChange, stageEnvironment } from "../../state/stage";
 import { lazy, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
@@ -25,6 +26,7 @@ import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import {
   type FileTabMode,
   type RightPanelSurface,
+  selectThreadRightPanelState,
   useRightPanelStore,
 } from "../../rightPanelStore";
 import {
@@ -266,6 +268,34 @@ function FilePanel(
   );
 }
 
+/** Zooms with the Stage. A connection that may not change the Stage keeps a zoom of its own. */
+function ScaledStageDiagram({
+  threadRef,
+  surface,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly surface: Extract<RightPanelSurface, { kind: "diagram" }>;
+}) {
+  const canEdit = useAtomValue(stageEnvironment.permissionAtom(threadRef.environmentId));
+  const shared = useRightPanelStore(
+    ({ byThreadKey }) => selectThreadRightPanelState(byThreadKey, threadRef).stage?.scale ?? 1,
+  );
+  const [own, setOwn] = useState<{ readonly over: number; readonly scale: number } | null>(null);
+  return (
+    <StageDiagram
+      source={surface.source}
+      highlightNodes={surface.highlightNodes}
+      sketch={surface.sketch}
+      scale={!canEdit && own?.over === shared ? own.scale : shared}
+      onScale={(scale) => {
+        if (canEdit) arrangeStage(threadRef, { scale });
+        else setOwn({ over: shared, scale });
+      }}
+      onDraw={() => noteStageViewChange(threadRef)}
+    />
+  );
+}
+
 function SelectedSurface(props: RightPanelSurfaceContentProps) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   const gt = useGT();
@@ -313,12 +343,10 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
     case "diagram":
       return (
         <Suspense fallback={<FileSurfaceLoading />}>
-          <StageDiagram
+          <ScaledStageDiagram
             key={`${scopedThreadKey(threadRef)}:${surface.id}`}
-            source={surface.source}
-            highlightNodes={surface.highlightNodes}
-            sketch={surface.sketch}
-            onDraw={() => noteStageViewChange(threadRef)}
+            threadRef={threadRef}
+            surface={surface}
           />
         </Suspense>
       );

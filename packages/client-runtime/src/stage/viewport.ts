@@ -12,7 +12,10 @@ const SETTLE_MS = 500;
 const POST_LOAD_MS = 100;
 
 /** What a client tells the agent about its window. It changes nothing on the Stage. */
-export type StageReport = Pick<StageSyncInput, "viewport" | "sidebarVisible" | "sidebar">;
+export type StageReport = Pick<
+  StageSyncInput,
+  "viewport" | "sidebarVisible" | "sidebar" | "window"
+>;
 
 /**
  * Tells the server what the Stage measures on screen, once it has been still for a moment and only

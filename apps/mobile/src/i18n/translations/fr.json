@@ -7093,6 +7093,7 @@
   "a4c719dc1000e7a4": ["Sous-agent ", ["modelDescription"], ", ", ["statusLabel"], ". Il travaille seul et ne peut pas recevoir de messages."],
   "3c7d6219554ab7dc": "Trop de pièces jointes.",
   "7a107d22578ec4fd": ["Référence de ", ["label"], " dans ", ["source"]],
+  "7109f67e68fdec36": ["Réinitialiser le zoom (", ["percent"], " %)"],
   "e0c60793224ccc7d": "Diagramme",
   "6de8e51516a62beb": ["Arrêt du workflow ", ["label"]],
   "008cfd4cecc13fd4": ["Arrêter le workflow ", ["label"]],

@@ -7,6 +7,12 @@ export const STAGE_DIAGRAM_PARTS = [
   "pele-lifeline",
 ] as const;
 
+/** A participant of a sequence, drawn again below it. Its name is worth seeing above it only. */
+export const STAGE_DIAGRAM_FOOTER = "pele-actor-footer";
+
+/** What is not highlighted. Labels keep a contrast of 4.5 to 1 on a light background. */
+export const STAGE_DIAGRAM_DIMMED_OPACITY = 0.6;
+
 /** A part of a drawing, with the id Pele gave it. */
 export interface StageDiagramPart {
   readonly part: (typeof STAGE_DIAGRAM_PARTS)[number];
@@ -155,4 +161,41 @@ export function stageDiagramFocus(
       ? edge !== undefined && joinsLit(edge)
       : shared.edges.length > 0 && shared.edges.every(joinsLit);
   });
+}
+
+/** One direction of a pane that scrolls over a drawing, and how far it is scrolled. */
+export interface StageDiagramScroll {
+  readonly pane: number;
+  /** The drawing with the margins around it. Not less than the pane. */
+  readonly content: number;
+  readonly offset: number;
+}
+
+const scrolledTo = ({ pane, content }: StageDiagramScroll, offset: number) =>
+  Math.min(Math.max(0, content - pane), Math.max(0, offset));
+
+/**
+ * Where to scroll when a drawing in the middle of its content gets another size, for the middle of the
+ * pane to show the same part of it. For a client whose scroll view cannot be measured and moved at once.
+ */
+export function stageDiagramZoomed(
+  before: StageDiagramScroll & { readonly drawing: number },
+  after: StageDiagramScroll & { readonly drawing: number },
+): number {
+  const from = (before.content - before.drawing) / 2;
+  const part = (before.offset + before.pane / 2 - from) / before.drawing;
+  return scrolledTo(
+    after,
+    (after.content - after.drawing) / 2 + part * after.drawing - after.pane / 2,
+  );
+}
+
+const DIAGRAM_REVEAL_MARGIN = 16;
+
+/** Where to scroll for what is at `from` to `to` in the content: nowhere if it is in view already. */
+export function stageDiagramReveal(scroll: StageDiagramScroll, from: number, to: number): number {
+  const { pane, offset } = scroll;
+  if (from >= offset + DIAGRAM_REVEAL_MARGIN && to <= offset + pane - DIAGRAM_REVEAL_MARGIN)
+    return offset;
+  return scrolledTo(scroll, (from + to - pane) / 2);
 }

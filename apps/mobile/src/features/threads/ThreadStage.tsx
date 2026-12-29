@@ -150,8 +150,11 @@ export function ThreadStage({
   const focusedThread = useIsFocused();
   const { environmentId, threadId } = threadRef;
   const channel = useRef<ReturnType<typeof environment.acquire> | null>(null);
+  const sheetOpen = useRef(false);
   const [view, setView] = useState<{ snapshot: StageSnapshot; open: boolean } | null>(null);
   const [localItem, setLocalItem] = useState<string | null>(null);
+  // A connection that may not change the Stage keeps a zoom of its own.
+  const [localScale, setLocalScale] = useState<number | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the active thread's Stage subscription
   useEffect(() => {
@@ -186,12 +189,25 @@ export function ThreadStage({
     };
     const unsubscribe = current.subscribe(sync);
     sync();
+    const unfollow = current.viewport.follow(() =>
+      appAtomRegistry.get(environment.permissionAtom(environmentId))
+        ? // Code keeps the size from this app's own settings.
+          { window: { sheet: sheetOpen.current ? "open" : "closed", scalesCode: false } }
+        : null,
+    );
     return () => {
       channel.current = null;
+      unfollow();
       unsubscribe();
       current.release();
     };
   }, [environmentId, focusedThread, threadId]);
+  const isOpen = view?.open === true;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether this phone's sheet covers the chat
+  useEffect(() => {
+    sheetOpen.current = isOpen;
+    channel.current?.viewport.changed();
+  }, [isOpen]);
   const stageRevision = view?.snapshot.threadId === threadId ? view.snapshot.revision : undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure the frame after this Stage layout has been committed
   useEffect(() => {
@@ -293,7 +309,15 @@ export function ThreadStage({
             ) : item.kind === "html" ? (
               <StageHtml key={item.id} threadRef={threadRef} item={item} />
             ) : item.kind === "diagram" ? (
-              <StageDiagram key={item.id} item={item} />
+              <StageDiagram
+                key={item.id}
+                item={item}
+                scale={(!canEdit && localScale) || (snapshot.scale ?? 1)}
+                onScale={(scale) => {
+                  if (canEdit) channel.current?.update({ scale });
+                  else setLocalScale(scale);
+                }}
+              />
             ) : (
               <StageReview key={item.id} threadRef={threadRef} item={item} />
             )}

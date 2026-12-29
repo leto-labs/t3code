@@ -1,12 +1,26 @@
-import type { StageDiagramItem } from "@t3tools/contracts/stage";
+import {
+  stageDiagramReveal,
+  stageDiagramZoomed,
+  type StageDiagramScroll,
+} from "@t3tools/client-runtime/stage/diagram";
+import { STAGE_SCALE, stepStageScale, type StageDiagramItem } from "@t3tools/contracts/stage";
 import { T, useGT, Var } from "gt-react-native";
-import { Suspense, use, useDeferredValue } from "react";
-import { ScrollView, useWindowDimensions, View } from "react-native";
+import { Suspense, use, useDeferredValue, useLayoutEffect, useRef, useState } from "react";
+import {
+  PixelRatio,
+  Pressable,
+  ScrollView,
+  type ScrollViewInstance,
+  useWindowDimensions,
+  View,
+} from "react-native";
+import { useReducedMotion } from "react-native-reanimated";
 import { SvgXml } from "react-native-svg";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
-import { focusMermaidSvg, mermaidSvgForNative } from "../../lib/mermaidSvg";
+import { IconButton } from "../../components/ui/IconButton";
+import { focusMermaidSvg, mermaidNodeBounds, mermaidSvgForNative } from "../../lib/mermaidSvg";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { diagramColors, loadDiagram } from "../../native/MermaidCodeBlock";
@@ -15,32 +29,156 @@ import { useAppearanceCodeSurface } from "../settings/appearance/useAppearanceCo
 const PADDING = 16;
 /** A wide diagram scrolls sideways rather than shrink past this, where labels stop being readable. */
 const SMALLEST_SCALE = 0.6;
+/**
+ * Android draws all of an SVG into one bitmap, and shows none that is much larger than this or has
+ * a side longer than a texture. Past either, the drawing is stretched and a little soft, which only a
+ * very large diagram gets to.
+ */
+const MAX_DRAWN_PIXELS = 16_000_000;
+const MAX_DRAWN_SIDE = 8192;
+
+interface StageDiagramProps {
+  readonly item: StageDiagramItem;
+  readonly scale: number;
+  readonly onScale: (scale: number) => void;
+}
 
 /**
  * A Mermaid diagram on the Stage. `sketch` changes nothing here: react-native-svg implements neither
  * filter that web roughens the lines with.
  */
-export function StageDiagram({ item }: { readonly item: StageDiagramItem }) {
+export function StageDiagram(props: StageDiagramProps) {
   return (
-    <Suspense
-      fallback={
-        <View className="flex-1 items-center justify-center">
-          <AppActivityIndicator />
-        </View>
-      }
-    >
-      <DrawnDiagram item={item} />
-    </Suspense>
+    <View className="min-h-0 flex-1">
+      <DiagramZoom scale={props.scale} onScale={props.onScale} />
+      <Suspense
+        fallback={
+          <View className="flex-1 items-center justify-center">
+            <AppActivityIndicator />
+          </View>
+        }
+      >
+        <DrawnDiagram {...props} />
+      </Suspense>
+    </View>
   );
 }
 
-function DrawnDiagram({ item }: { readonly item: StageDiagramItem }) {
+/** Above the diagram, which on a phone has no corner to spare. */
+function DiagramZoom({ scale, onScale }: Pick<StageDiagramProps, "scale" | "onScale">) {
+  const gt = useGT();
+  const percent = Math.round(scale * 100);
+  return (
+    <View className="shrink-0 flex-row items-center justify-end px-1">
+      <IconButton
+        icon="minus"
+        accessibilityLabel={gt`Zoom out`}
+        disabled={scale <= STAGE_SCALE.min}
+        onPress={() => onScale(stepStageScale(scale, "out"))}
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Reset zoom (${{ percent }}%)`}
+        accessibilityState={{ disabled: scale === 1 }}
+        disabled={scale === 1}
+        onPress={() => onScale(1)}
+        className="min-h-11 min-w-14 items-center justify-center"
+      >
+        <Text className="text-xs text-foreground-muted">{percent}%</Text>
+      </Pressable>
+      <IconButton
+        icon="plus"
+        accessibilityLabel={gt`Zoom in`}
+        disabled={scale >= STAGE_SCALE.max}
+        onPress={() => onScale(stepStageScale(scale, "in"))}
+      />
+    </View>
+  );
+}
+
+interface DiagramView {
+  readonly x: StageDiagramScroll & { readonly drawing: number };
+  readonly y: StageDiagramScroll & { readonly drawing: number };
+}
+
+const NOWHERE = { pane: 0, content: 0, offset: 0, drawing: 0 };
+
+function DrawnDiagram({ item, scale }: StageDiagramProps) {
   const gt = useGT();
   const theme = useUniwindTheme();
   const { monoFontFamily } = useAppearanceCodeSurface();
   const { width: windowWidth } = useWindowDimensions();
+  const reducedMotion = useReducedMotion();
   // The last drawing stays until the next one is ready.
   const diagram = use(loadDiagram(useDeferredValue(item.source)));
+  const rows = useRef<ScrollViewInstance>(null);
+  const columns = useRef<ScrollViewInstance>(null);
+  const [pane, setPane] = useState<{ width: number; height: number } | null>(null);
+  const shown = useRef<DiagramView>({ x: NOWHERE, y: NOWHERE });
+  /** Where a new size is to be scrolled to, once the scroll views have it. */
+  const pending = useRef<{ x?: number; y?: number }>({});
+  const revealed = useRef("");
+  const isHeld = useRef(false);
+
+  const fitted =
+    diagram.status === "ready"
+      ? Math.min(diagram.width, Math.max(windowWidth - 2 * PADDING, diagram.width * SMALLEST_SCALE))
+      : 0;
+  const width = fitted * scale;
+  const height = diagram.status === "ready" ? (width * diagram.height) / diagram.width : 0;
+  const drawnSvg = diagram.status === "ready" ? diagram.svg : null;
+  const highlight = item.highlightNodes?.join("\n") ?? "";
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the native views for a new size or highlight
+  useLayoutEffect(() => {
+    if (!pane || !drawnSvg || width === 0) return;
+    const before = shown.current;
+    const along = (size: number, drawing: number, offset: number) => ({
+      pane: size,
+      content: Math.max(size, drawing + 2 * PADDING),
+      drawing,
+      offset,
+    });
+    const next = {
+      x: along(pane.width, width, before.x.offset),
+      y: along(pane.height, height, before.y.offset),
+    };
+    const isFirst = before.x.drawing === 0;
+    const isZoomed = before.x.drawing !== width || before.y.drawing !== height;
+    let [x, y] = [before.x.offset, before.y.offset];
+    if (!isFirst && isZoomed) {
+      x = stageDiagramZoomed(before.x, next.x);
+      y = stageDiagramZoomed(before.y, next.y);
+    }
+    const bounds = highlight === "" ? null : mermaidNodeBounds(drawnSvg, highlight.split("\n"));
+    const reveal = (at: DiagramView["x"], offset: number, from: number, to: number) => {
+      const start = (at.content - at.drawing) / 2;
+      return stageDiagramReveal(
+        { ...at, offset },
+        start + from * at.drawing,
+        start + to * at.drawing,
+      );
+    };
+    const isNew = highlight !== revealed.current;
+    // What was in view before a zoom stays in view, and what is new comes into view.
+    const wasInView =
+      bounds !== null &&
+      !isFirst &&
+      reveal(before.x, before.x.offset, bounds.left, bounds.right) === before.x.offset &&
+      reveal(before.y, before.y.offset, bounds.top, bounds.bottom) === before.y.offset;
+    if (bounds && !isHeld.current && (isNew || (isZoomed && wasInView))) {
+      x = reveal(next.x, x, bounds.left, bounds.right);
+      y = reveal(next.y, y, bounds.top, bounds.bottom);
+    }
+    revealed.current = highlight;
+    shown.current = { x: { ...next.x, offset: x }, y: { ...next.y, offset: y } };
+    if (x === before.x.offset && y === before.y.offset) return;
+    const animated = !isZoomed && !reducedMotion;
+    pending.current = isZoomed ? { x, y } : {};
+    columns.current?.scrollTo({ x, animated });
+    rows.current?.scrollTo({ y, animated });
+  }, [pane, drawnSvg, width, height, highlight, reducedMotion]);
+
   if (diagram.status === "error") {
     const message =
       diagram.reason === "load"
@@ -74,13 +212,50 @@ function DrawnDiagram({ item }: { readonly item: StageDiagramItem }) {
       monoFontFamily,
     }),
   );
-  const width = Math.min(
-    diagram.width,
-    Math.max(windowWidth - 2 * PADDING, diagram.width * SMALLEST_SCALE),
+  const density = PixelRatio.get();
+  const stretch = Math.max(
+    1,
+    Math.sqrt((width * height * density ** 2) / MAX_DRAWN_PIXELS),
+    (Math.max(width, height) * density) / MAX_DRAWN_SIDE,
   );
+  const hold = {
+    onScrollBeginDrag: () => {
+      isHeld.current = true;
+    },
+    onScrollEndDrag: () => {
+      isHeld.current = false;
+    },
+  };
   return (
-    <ScrollView className="flex-1" contentContainerStyle={{ flexGrow: 1 }}>
+    <ScrollView
+      ref={rows}
+      className="flex-1"
+      contentContainerStyle={{ flexGrow: 1 }}
+      scrollEventThrottle={16}
+      onLayout={({ nativeEvent: { layout } }) =>
+        setPane((previous) =>
+          previous?.width === layout.width && previous.height === layout.height
+            ? previous
+            : { width: layout.width, height: layout.height },
+        )
+      }
+      onContentSizeChange={() => {
+        const { y } = pending.current;
+        if (y === undefined) return;
+        delete pending.current.y;
+        rows.current?.scrollTo({ y, animated: false });
+      }}
+      onScroll={({ nativeEvent }) => {
+        const { y } = shown.current;
+        shown.current = {
+          ...shown.current,
+          y: { ...y, offset: Math.max(0, nativeEvent.contentOffset.y) },
+        };
+      }}
+      {...hold}
+    >
       <ScrollView
+        ref={columns}
         horizontal
         contentContainerStyle={{
           flexGrow: 1,
@@ -88,14 +263,38 @@ function DrawnDiagram({ item }: { readonly item: StageDiagramItem }) {
           justifyContent: "center",
           padding: PADDING,
         }}
+        scrollEventThrottle={16}
+        onContentSizeChange={() => {
+          const { x } = pending.current;
+          if (x === undefined) return;
+          delete pending.current.x;
+          columns.current?.scrollTo({ x, animated: false });
+        }}
+        onScroll={({ nativeEvent }) => {
+          const { x } = shown.current;
+          shown.current = {
+            ...shown.current,
+            x: { ...x, offset: Math.max(0, nativeEvent.contentOffset.x) },
+          };
+        }}
+        {...hold}
       >
         <View
           accessible
           accessibilityRole="image"
           accessibilityLabel={item.title ?? gt`Diagram`}
-          style={{ width, aspectRatio: diagram.width / diagram.height }}
+          style={{ width, height }}
         >
-          <SvgXml xml={svg} width="100%" height="100%" />
+          <View
+            style={{
+              width: width / stretch,
+              height: height / stretch,
+              transform: [{ scale: stretch }],
+              transformOrigin: "top left",
+            }}
+          >
+            <SvgXml xml={svg} width="100%" height="100%" />
+          </View>
         </View>
       </ScrollView>
     </ScrollView>

@@ -2,7 +2,12 @@ import { stageDiagramEdges } from "@t3tools/client-runtime/stage/diagram";
 import { parse, render } from "pele";
 import { describe, expect, it } from "vite-plus/test";
 
-import { focusMermaidSvg, mermaidSvgForNative, withDiagramBackground } from "./mermaidSvg";
+import {
+  focusMermaidSvg,
+  mermaidNodeBounds,
+  mermaidSvgForNative,
+  withDiagramBackground,
+} from "./mermaidSvg";
 
 describe("mermaidSvgForNative", () => {
   it("turns Pele's CSS variables and styles into attributes react-native-svg draws", () => {
@@ -49,7 +54,7 @@ describe("focusMermaidSvg", () => {
     const native = mermaidSvgForNative(focused, {});
     const group = (part: string, id: string) =>
       new RegExp(`<g[^>]* class="${part}\\b[^>]* data-id="${id}".*?</g>`).exec(native)![0];
-    const fades = (part: string, id: string) => group(part, id).startsWith('<g opacity="0.38" ');
+    const fades = (part: string, id: string) => group(part, id).startsWith('<g opacity="0.6" ');
     expect(["A", "B", "C"].map((id) => fades("pele-node", id))).toEqual([false, false, true]);
     expect(["L_A_B_0", "L_B_C_0"].map((id) => fades("pele-edge", id))).toEqual([false, true]);
     expect(fades("pele-edge-label", "L_B_C_0")).toBe(true);
@@ -83,7 +88,7 @@ describe("focusMermaidSvg", () => {
     const focused = focusMermaidSvg(svg, stageDiagramEdges(parse(source)), highlightNodes, accent);
     const drawn = [
       ...focused.matchAll(
-        /<(?:g|path)( opacity="0.38")? class="(pele-edge(?:-label)?)[ "].*?data-id="([^"]*)"/g,
+        /<(?:g|path)( opacity="0.6")? class="(pele-edge(?:-label)?)[ "].*?data-id="([^"]*)"/g,
       ),
     ];
     return drawn.flatMap(([, faded, part, id], index) =>
@@ -161,4 +166,35 @@ describe("focusMermaidSvg", () => {
   ])("lights %s", (_name, source, highlightNodes, expected) => {
     expect(litEdges(source, highlightNodes)).toEqual(expected);
   });
+});
+
+it("finds where highlighted nodes are drawn, for the Stage to scroll to them", () => {
+  const options = { links: false, images: false, autoDirection: false };
+  const bounds = (source: string, ids: readonly string[]) => {
+    const { svg, width, height } = render(source, options);
+    const box = mermaidNodeBounds(svg, ids);
+    if (!box) return null;
+    return [box.left * width, box.top * height, box.right * width, box.bottom * height].map(
+      Math.round,
+    );
+  };
+  const flow = "flowchart LR\n A[Read] --> B{Ok} --> C((Go))";
+  const { width, height } = render(flow, options);
+  // Pele leaves 8 px around a drawing, which all three nodes together fill to the next whole pixel.
+  expect(bounds(flow, ["A"])![0]).toBe(8);
+  const [left, top, right, bottom] = bounds(flow, ["A", "B", "C"])!;
+  expect([left, top]).toEqual([8, 8]);
+  expect(Math.abs(right! - (width - 8))).toBeLessThanOrEqual(1);
+  expect(Math.abs(bottom! - (height - 8))).toBeLessThanOrEqual(1);
+  // A card's place is within its column, and a sequence has each participant at both ends.
+  const [columnLeft, , , columnBottom] = bounds(
+    "kanban\n todo[Todo]\n  a[Read]\n done[Done]\n  c[Write]",
+    ["done"],
+  )!;
+  const card = bounds("kanban\n todo[Todo]\n  a[Read]\n done[Done]\n  c[Write]", ["c"])!;
+  expect(card[0]).toBeGreaterThan(columnLeft!);
+  expect(card[3]).toBeLessThan(columnBottom!);
+  const sequence = "sequenceDiagram\n A->>B: hi\n B-->>A: yo";
+  expect(bounds(sequence, ["A"])![3]).toBeLessThan(render(sequence, options).height / 2);
+  expect(bounds(flow, ["gone"])).toBeNull();
 });

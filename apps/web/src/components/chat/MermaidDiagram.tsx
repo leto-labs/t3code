@@ -214,6 +214,8 @@ function diagramImageUrl(svg: SVGSVGElement): string {
     if (value) element.style.setProperty(name, value);
   }
   element.style.maxWidth = "none";
+  // A zoom on the Stage is not for the expanded image.
+  element.style.width = "";
   element.style.backgroundColor = getComputedStyle(document.body).backgroundColor;
   if (expandedImageUrl) URL.revokeObjectURL(expandedImageUrl);
   expandedImageUrl = URL.createObjectURL(
@@ -315,7 +317,7 @@ export function MermaidDiagram({
           if (svg) onExpand(diagramImageUrl(svg));
         }}
       >
-        <span ref={mountDiagram} className="flex w-full justify-center" />
+        <span ref={mountDiagram} className="flex w-full justify-center-safe" />
       </button>
     </div>
   );

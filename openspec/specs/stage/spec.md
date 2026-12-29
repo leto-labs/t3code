@@ -80,8 +80,8 @@ than one could be meant.
 
 An agent MUST be able to highlight up to 40 nodes of a diagram by their ids, and to clear them with an
 empty list. Clients MUST then accent those nodes, keep the edges that the source draws between them,
-whatever those are called, and fade everything else to about 40 percent. A new highlight MUST NOT redraw the diagram or move anything in it. When none of
-the ids is drawn, nothing MUST fade.
+whatever those are called, and fade everything else to 60 percent, at which labels stay readable. A new
+highlight MUST NOT redraw the diagram or move anything in it. When none of the ids is drawn, nothing MUST fade.
 
 #### Scenario: one step after another
 
@@ -98,6 +98,51 @@ the ids is drawn, nothing MUST fade.
 - **WHEN** a sequence, a state diagram or a flowchart with named edges highlights both ends of one edge
 - **THEN** that edge stays lit
 - **AND** `A_B --> C` does not light up for A and B_C, though both edges have one id
+
+### Requirement: zooming a diagram
+
+Every client that shows diagrams MUST draw them at the Stage's scale, sharp once still, and MUST look
+at 1 as without a zoom. Zooming MUST keep the middle of the pane in place, or on web and desktop what is
+under the pointer or the fingers, and MUST keep a highlight in view that was in view. A diagram MUST have
+labeled controls to zoom out, reset and zoom in, which MUST NOT cover it on a phone. Without permission
+to change the Stage, a client's zoom MUST stay its own.
+
+#### Scenario: a node under the pointer
+
+- **WHEN** the user holds Ctrl and turns the wheel over a node
+- **THEN** the node grows under the pointer, and the shared scale changes once, after the last notch
+
+#### Scenario: reduced motion
+
+- **WHEN** the user has asked their system for reduced motion and zooms with a button
+- **THEN** the diagram has its new size at once
+
+### Requirement: panning a diagram
+
+On web and desktop, a diagram larger than its pane MUST pan by scrolling, dragging and touch, and a drag
+MUST NOT expand it. The Android app MUST pan it by touch.
+
+#### Scenario: a drag over a node
+
+- **WHEN** the user drags a zoomed diagram by one of its nodes
+- **THEN** it moves with the pointer, and no dialog opens
+
+#### Scenario: a screenshot of a zoomed diagram
+
+- **WHEN** the agent captures the pane while a zoom or a move is under way
+- **THEN** the picture shows where that ends, at its zoom and scroll position
+
+### Requirement: moving to highlighted nodes
+
+When the highlight changes and its nodes are not all in view, the pane MUST move there smoothly, with
+their middle in its middle where they do not fit. It MUST NOT move when they are in view, or while the
+user is panning. When the diagram changes too, both MUST be one motion.
+
+#### Scenario: a walk through a zoomed diagram
+
+- **WHEN** a diagram is zoomed in and the agent highlights a node outside the pane
+- **THEN** the pane glides to that node
+- **AND** highlighting its neighbor in view next moves nothing
 
 ### Requirement: clean diagrams by default
 
@@ -159,8 +204,9 @@ Closing all panes MUST reset both axes.
 
 ### Requirement: Stage type size and readback
 
-Web and desktop MUST scale code without page zoom, defaulting to 1 and clamping to 0.75–2.25
-and 40 px. Phone sheets MAY keep their own type size and MUST preserve the shared layout.
+Web and desktop MUST scale code and diagrams together without page zoom, defaulting to 1 and clamping
+to 0.75–2.25, and code to 40 px. The Android app MUST scale diagrams, MAY keep its own type size for
+code, and MUST preserve the shared layout.
 Layout calls MUST return effective fractions and scale and note ignored or clamped inputs.
 Reads MUST also include measured chat share and estimated characters per pane in viewport
 order when available, excluding the file tree and gutter.
@@ -457,7 +503,7 @@ conversation last received the same note. An empty or hidden Stage MUST supply n
 Clients that may change the Stage MUST report changes after the view settles. Reports include
 window width, chat share, pane widths, file tree visibility, HTML height and page or diagram
 readiness. File and diff panes MUST report visible source line bounds and count visible code
-rows, excluding folded gaps and counting split rows once. The Android sheet MUST NOT report.
+rows, excluding folded gaps and counting split rows once. The Android sheet MUST NOT report measurements.
 
 #### Scenario: a split diff crosses file boundaries
 
@@ -474,6 +520,18 @@ rows, excluding folded gaps and counting split rows once. The Android sheet MUST
 
 - **WHEN** the user scrolls without a pause
 - **THEN** nothing is sent until they stop
+
+### Requirement: the server knows whether the Stage covers the chat
+
+Clients that may change the Stage MUST report whether their window shows it in a sheet over the chat,
+whether that sheet is open, and whether they scale code. The server MUST keep the last report over
+changes of the Stage, except that a new arrangement ends a sheet closed on the phone alone. The
+agent's note MUST then say that the screen has no room for both.
+
+#### Scenario: a phone with a split Stage
+
+- **WHEN** the layout is split and the phone reports an open sheet
+- **THEN** the server takes the chat to be covered, whatever the agent changes next
 
 ### Requirement: a report is not a change
 

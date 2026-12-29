@@ -1,6 +1,6 @@
 import {
   STAGE_MAX_COLUMNS,
-  STAGE_SCALE,
+  clampStageScale,
   stageRatios,
   stageTracks,
   stageViewportPending,
@@ -225,10 +225,7 @@ function sizing(
   return {
     columnRatios: ratios(tracks.columns, change.columnRatios, state.columnRatios),
     rowRatios: ratios(tracks.rows, change.rowRatios, state.rowRatios),
-    scale:
-      change.scale === undefined
-        ? state.scale
-        : Math.max(STAGE_SCALE.min, Math.min(STAGE_SCALE.max, change.scale)),
+    scale: change.scale === undefined ? state.scale : clampStageScale(change.scale),
   };
 }
 

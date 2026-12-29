@@ -1,17 +1,23 @@
 import {
   stageDiagramFocus,
   type StageDiagramEdge,
+  STAGE_DIAGRAM_DIMMED_OPACITY,
+  STAGE_DIAGRAM_FOOTER,
   STAGE_DIAGRAM_PARTS,
 } from "@t3tools/client-runtime/stage/diagram";
-import type { StageDiagramItem } from "@t3tools/contracts/stage";
+import { STAGE_SCALE, stepStageScale, type StageDiagramItem } from "@t3tools/contracts/stage";
 import { useGT } from "gt-react";
+import { MinusIcon, PlusIcon } from "lucide-react";
 import type { DiagramType } from "pele/lazy";
 import { useDeferredValue, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { cn } from "~/lib/utils";
 
+import { Button } from "../ui/button";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import { MermaidDiagram } from "./MermaidDiagram";
+import { connectStageDiagram } from "./stageDiagramView";
 import { STAGE_DIAGRAM_ANIMATION } from "./stageScreenshot";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -96,7 +102,7 @@ const diagramCss = (id: string) => {
   // oxlint-disable-next-line t3code/no-untranslated-copy -- a stylesheet
   return `
 ${root} :is(${PARTS}) { transition: opacity 160ms ease-out; }
-${root} [data-stage-part="dim"] { opacity: 0.38; }
+${root} [data-stage-part="dim"] { opacity: ${STAGE_DIAGRAM_DIMMED_OPACITY}; }
 ${root} [data-stage-part="lit"]${NODES} > ${SHAPES} {
   /* A diagram's own classDef is inline on the shape. */
   stroke: var(--pele-focus) !important;
@@ -153,7 +159,10 @@ function addSketchFilter(svg: SVGSVGElement, id: string) {
   });
 }
 
-/** Changes how a drawing looks and never where anything in it is, so nothing moves or redraws. */
+/**
+ * Changes how a drawing looks and never where anything in it is, so nothing in it moves or redraws.
+ * Returns the highlighted nodes and subgraphs, for the pane to move to.
+ */
 function decorateStageDiagram(
   svg: SVGSVGElement,
   id: string,
@@ -177,10 +186,61 @@ function decorateStageDiagram(
     edges,
     highlightNodes,
   );
+  const highlighted: SVGElement[] = [];
   for (const [index, element] of elements.entries()) {
     if (lit) element.dataset.stagePart = lit[index] ? "lit" : "dim";
     else delete element.dataset.stagePart;
+    if (lit?.[index] && element.matches(NODES) && !element.matches(`.${STAGE_DIAGRAM_FOOTER}`))
+      highlighted.push(element);
   }
+  return highlighted;
+}
+
+/** In the corner of a pane with room for it, and otherwise above the diagram, which it would cover. */
+function StageDiagramZoom({
+  scale,
+  onScale,
+}: {
+  readonly scale: number;
+  readonly onScale: (scale: number) => void;
+}) {
+  const gt = useGT();
+  const percent = Math.round(scale * 100);
+  return (
+    <div
+      role="group"
+      aria-label={gt`Diagram zoom`}
+      className="flex shrink-0 items-center justify-end px-1 pt-1 pointer-fine:@md:absolute pointer-fine:@md:top-1 pointer-fine:@md:right-3 pointer-fine:@md:z-10 pointer-fine:@md:rounded-md pointer-fine:@md:bg-background/80 pointer-fine:@md:p-0"
+    >
+      <Button
+        variant="ghost-muted"
+        size="icon-xs"
+        aria-label={gt`Zoom out`}
+        disabled={scale <= STAGE_SCALE.min}
+        onClick={() => onScale(stepStageScale(scale, "out"))}
+      >
+        <MinusIcon />
+      </Button>
+      <Button
+        variant="ghost-muted"
+        size="xs"
+        aria-label={gt`Reset zoom (${{ percent }}%)`}
+        disabled={scale === 1}
+        onClick={() => onScale(1)}
+      >
+        <span className="w-9 text-center tabular-nums">{percent}%</span>
+      </Button>
+      <Button
+        variant="ghost-muted"
+        size="icon-xs"
+        aria-label={gt`Zoom in`}
+        disabled={scale >= STAGE_SCALE.max}
+        onClick={() => onScale(stepStageScale(scale, "in"))}
+      >
+        <PlusIcon />
+      </Button>
+    </div>
+  );
 }
 
 /** A Mermaid diagram that fills a Stage pane. Another highlight changes the drawing in place. */
@@ -188,8 +248,13 @@ export default function StageDiagram({
   source,
   highlightNodes,
   sketch,
+  scale,
+  onScale,
   onDraw,
 }: Pick<StageDiagramItem, "source" | "highlightNodes" | "sketch"> & {
+  /** How much larger it is drawn than fits the pane. */
+  readonly scale: number;
+  readonly onScale: (scale: number) => void;
   /** Called once the pane shows another drawing. */
   readonly onDraw: () => void;
 }) {
@@ -197,31 +262,50 @@ export default function StageDiagram({
   const id = `stage-diagram-${useId().replace(/[^\w-]/g, "")}`;
   const view = useRef<HTMLDivElement>(null);
   const edges = useRef<readonly StageDiagramEdge[]>([]);
+  const lit = useRef<readonly SVGElement[]>([]);
   const [expanded, setExpanded] = useState<string | null>(null);
   // The last drawing stays while the parts another kind of diagram needs are loaded.
   const shownSource = useDeferredValue(source);
   const previous = useRef<{
     source: string;
     type: DiagramType;
-    layout: Map<string, DOMRect | null>;
+    layout: Map<string, DOMRect | null> | null;
+    scroll: { left: number; top: number };
   } | null>(null);
+  const viewer = useRef<ReturnType<typeof connectStageDiagram> | null>(null);
+  const highlight = highlightNodes?.join("\n") ?? "";
+  /** The highlight the pane has moved to. The user may have moved on from it since. */
+  const revealed = useRef("");
+  const zoomed = useStableCallback(onScale);
   const handleDraw = useStableCallback(
     (svg: SVGSVGElement, drawn: readonly StageDiagramEdge[], type: DiagramType) => {
       edges.current = drawn;
-      decorateStageDiagram(svg, id, drawn, { highlightNodes, sketch });
+      lit.current = decorateStageDiagram(svg, id, drawn, { highlightNodes, sketch });
       const before = previous.current;
       previous.current = null;
-      if (before?.type === type && before.source !== shownSource) {
-        animateDiagram(svg, before.layout);
-      }
+      const canvas = svg.closest<HTMLElement>("[data-stage-diagram-canvas]")!;
+      const shown = (viewer.current ??= connectStageDiagram(
+        canvas.parentElement!,
+        canvas,
+        scale,
+        zoomed,
+      ));
+      shown.draw(before?.scroll);
+      const redrawn = before?.source === shownSource;
+      const target = redrawn || shown.isHeld() ? null : shown.revealing(lit.current);
+      if (!redrawn) revealed.current = highlight;
+      if (before?.layout && before.type === type && !redrawn) animateDiagram(svg, before.layout);
+      if (target && before) shown.play(() => shown.scrollTo(target));
+      else if (target) shown.scrollTo(target);
       onDraw();
       return () => {
-        const parts = view.current && svg.isConnected ? diagramLayout(svg) : null;
-        if (parts) {
+        if (view.current && svg.isConnected) {
+          const parts = diagramLayout(svg);
           previous.current = {
             source: shownSource,
             type,
-            layout: new Map(parts.map(({ key, box }) => [key, box])),
+            layout: parts && new Map(parts.map(({ key, box }) => [key, box])),
+            scroll: { left: view.current.scrollLeft, top: view.current.scrollTop },
           };
         }
         for (const animation of svg.getAnimations({ subtree: true })) {
@@ -230,21 +314,54 @@ export default function StageDiagram({
       };
     },
   );
+  // Before a new highlight, which is then looked for at the new size.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the drawing is zoomed around what is in view, which only the DOM knows
+  useLayoutEffect(() => viewer.current?.zoomTo(scale, lit.current), [scale]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the SVG is Pele's, so a new highlight is applied to it rather than rendered
   useLayoutEffect(() => {
     const svg = view.current?.querySelector<SVGSVGElement>("svg.pele");
-    if (svg) decorateStageDiagram(svg, id, edges.current, { highlightNodes, sketch });
-  }, [id, highlightNodes, sketch]);
+    if (!svg) return;
+    lit.current = decorateStageDiagram(svg, id, edges.current, { highlightNodes, sketch });
+    const shown = viewer.current;
+    if (highlight === revealed.current || !shown) return;
+    revealed.current = highlight;
+    if (shown.isHeld()) return;
+    shown.play(() => {
+      const target = shown.revealing(lit.current);
+      if (target) shown.scrollTo(target);
+    });
+  }, [id, highlight, highlightNodes, sketch]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a drawing connects it, and the pane that goes away disconnects it
+  useLayoutEffect(
+    () => () => {
+      viewer.current?.dispose();
+      viewer.current = null;
+    },
+    [],
+  );
   return (
-    <div
-      ref={view}
-      data-stage-diagram-view
-      tabIndex={-1}
-      aria-keyshortcuts="Space Shift+Space"
-      className="scrollbar-gutter-both flex min-h-0 flex-1 overflow-auto p-6 outline-none"
-    >
-      <div className="m-auto w-full [&_.chat-markdown-mermaid]:overflow-visible [&_svg.pele]:overflow-visible">
-        <MermaidDiagram source={shownSource} onExpand={setExpanded} onDraw={handleDraw} />
+    <div className="@container relative flex min-h-0 flex-1 flex-col">
+      <StageDiagramZoom scale={scale} onScale={onScale} />
+      <div
+        ref={view}
+        data-stage-diagram-view
+        tabIndex={-1}
+        aria-keyshortcuts="Space Shift+Space"
+        // On a phone, a call's controls float over the end of it.
+        className="@container group/diagram scrollbar-gutter-both flex min-h-0 flex-1 touch-pan-x touch-pan-y overflow-auto overscroll-contain p-6 outline-none in-[[data-slot=sheet-popup]:has([data-live-voice-dock])]:pb-16"
+      >
+        <div
+          data-stage-diagram-canvas
+          className={cn(
+            "m-auto w-full shrink-0 [&_.chat-markdown-mermaid]:overflow-visible [&_svg.pele]:shrink-0 [&_svg.pele]:origin-top-left [&_svg.pele]:overflow-visible",
+            "group-data-zoomed/diagram:[&_button]:cursor-grab group-data-panning/diagram:[&_button]:cursor-grabbing!",
+          )}
+        >
+          {/* As wide as at scale 1: some kinds of diagram are laid out for the width they get. */}
+          <div className="w-[100cqi]">
+            <MermaidDiagram source={shownSource} onExpand={setExpanded} onDraw={handleDraw} />
+          </div>
+        </div>
       </div>
       {expanded ? (
         <ExpandedImageDialog

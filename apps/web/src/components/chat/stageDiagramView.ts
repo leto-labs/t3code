@@ -1,0 +1,295 @@
+import { stageDiagramReveal } from "@t3tools/client-runtime/stage/diagram";
+import { clampStageScale } from "@t3tools/contracts/stage";
+
+import { STAGE_DIAGRAM_ANIMATION } from "./stageScreenshot";
+
+const ZOOM_MS = 200;
+/** Long enough to follow where it goes, which can be several screens away. */
+const MOVE_MS = 320;
+const DRAG_PX = 4;
+/** A wheel does not say when it stops, and neither does a scroll that goes on after a flick. */
+const WHEEL_END_MS = 200;
+const PAN_END_MS = 150;
+
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+const middle = ({ left, top, width, height }: DOMRect): Point => ({
+  x: left + width / 2,
+  y: top + height / 2,
+});
+
+/**
+ * Zoom and movement of the drawing in a pane that scrolls. It is always laid out at the size it is
+ * shown at, so it stays sharp and the browser can scroll all of it. A change is made at once and
+ * then played from what was in view. Until a gesture ends, nobody else hears of its zoom.
+ */
+export function connectStageDiagram(
+  view: HTMLElement,
+  /** The element in it that is as large as the drawing. */
+  canvas: HTMLElement,
+  initialScale: number,
+  onZoom: (scale: number) => void,
+) {
+  const win = view.ownerDocument.defaultView!;
+  const listening = new AbortController();
+  let scale = initialScale;
+  /** Of the Stage, which a gesture leaves behind until it ends. */
+  let shared = initialScale;
+  let drag: (Point & { id: number; left: number; top: number }) | null = null;
+  let dragged = false;
+  let pinch: { distance: number; scale: number; point: Point; held: Point } | null = null;
+  let wheel: { end: number; point: Point; held: Point } | null = null;
+  let pannedAt = -Infinity;
+
+  const drawing = () => view.querySelector<SVGSVGElement>("svg[data-stage-diagram]");
+  const glides = (svg: SVGSVGElement) =>
+    svg.getAnimations().filter(({ id }) => id === STAGE_DIAGRAM_ANIMATION);
+  /** Set on the two elements it is for: all of the drawing inherits a variable, which takes 4 times as long. */
+  const setScale = (next: number) => {
+    scale = next;
+    view.toggleAttribute("data-zoomed", next > 1);
+    const svg = drawing();
+    if (!svg) return;
+    const width = `min(${svg.width.baseVal.value}px, 100cqi) * ${next}`;
+    svg.style.maxWidth = "none";
+    svg.style.width = `calc(${width})`;
+    canvas.style.width = `max(100%, ${width})`;
+  };
+  /** The part of the drawing at a point on screen, which is the same part at every size. */
+  const partAt = (point: Point): Point => {
+    const box = drawing()?.getBoundingClientRect();
+    if (!box?.width || !box.height) return { x: 0.5, y: 0.5 };
+    return { x: (point.x - box.left) / box.width, y: (point.y - box.top) / box.height };
+  };
+  const zoomAt = (next: number, point: Point, held: Point) => {
+    setScale(next);
+    const box = drawing()?.getBoundingClientRect();
+    if (!box) return;
+    view.scrollLeft += box.left + held.x * box.width - point.x;
+    view.scrollTop += box.top + held.y * box.height - point.y;
+  };
+
+  /**
+   * Plays a change from what is in view now, also when that is the middle of another one. The change
+   * finds the drawing at rest.
+   */
+  const play = (change: () => void, duration = MOVE_MS) => {
+    const svg = drawing();
+    const from = svg?.getBoundingClientRect();
+    if (svg) for (const glide of glides(svg)) glide.cancel();
+    change();
+    const to = svg?.getBoundingClientRect();
+    if (!svg || !from?.width || !to?.width) return;
+    if (win.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const x = from.left - to.left;
+    const y = from.top - to.top;
+    const size = from.width / to.width;
+    if (Math.abs(x) < 1 && Math.abs(y) < 1 && Math.abs(size - 1) < 0.001) return;
+    svg.animate(
+      { transform: [`translate(${x}px, ${y}px) scale(${size})`, "translate(0px, 0px) scale(1)"] },
+      {
+        id: STAGE_DIAGRAM_ANIMATION,
+        duration,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      },
+    );
+  };
+  /** Leaves the drawing where a glide has brought it, for the user to go on from there. */
+  const takeOver = () => {
+    const svg = drawing();
+    const running = svg ? glides(svg) : [];
+    if (running.length === 0) return;
+    const point = middle(view.getBoundingClientRect());
+    const held = partAt(point);
+    for (const glide of running) glide.cancel();
+    zoomAt(scale, point, held);
+  };
+
+  const endGesture = (point: Point, held: Point) => {
+    pinch = null;
+    wheel = null;
+    zoomAt(Math.round(scale * 100) / 100, point, held);
+    if (scale !== shared) onZoom(scale);
+  };
+  const endWheel = () => {
+    if (!wheel) return;
+    win.clearTimeout(wheel.end);
+    endGesture(wheel.point, wheel.held);
+  };
+
+  const handleWheel = (event: WheelEvent) => {
+    takeOver();
+    if (!event.ctrlKey && !event.metaKey) {
+      pannedAt = win.performance.now();
+      return;
+    }
+    event.preventDefault();
+    const unit = event.deltaMode === 0 ? 1 : event.deltaMode === 1 ? 16 : view.clientHeight;
+    // One notch of a mouse wheel is a hundred pixels, and a pinch on a trackpad only a few at a time.
+    const turned = Math.min(24, Math.max(-24, event.deltaY * unit));
+    const at = { x: event.clientX, y: event.clientY };
+    const moved = !wheel || Math.hypot(at.x - wheel.point.x, at.y - wheel.point.y) > DRAG_PX;
+    // Kept over the whole gesture: at its start there can be too little to scroll to hold it there.
+    const { point, held } = wheel && !moved ? wheel : { point: at, held: partAt(at) };
+    zoomAt(clampStageScale(scale * 2 ** (turned * -0.0125)), point, held);
+    win.clearTimeout(wheel?.end);
+    wheel = { end: win.setTimeout(endWheel, WHEEL_END_MS), point, held };
+  };
+
+  const handleTouch = (event: TouchEvent) => {
+    const [first, second] = event.touches;
+    if (!first || !second) {
+      if (event.type === "touchmove") pannedAt = win.performance.now();
+      if (event.type === "touchstart") takeOver();
+      if (pinch) endGesture(pinch.point, pinch.held);
+      return;
+    }
+    // Two fingers scroll otherwise, against the zoom.
+    if (event.type === "touchstart" && event.cancelable) event.preventDefault();
+    const point = {
+      x: (first.clientX + second.clientX) / 2,
+      y: (first.clientY + second.clientY) / 2,
+    };
+    const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
+    if (!pinch) {
+      endWheel();
+      takeOver();
+      pinch = { distance: Math.max(1, distance), scale, point, held: partAt(point) };
+      return;
+    }
+    pinch.point = point;
+    zoomAt(clampStageScale((pinch.scale * distance) / pinch.distance), point, pinch.held);
+  };
+
+  const handlePointerDown = (event: PointerEvent) => {
+    dragged = false;
+    const scrolls =
+      drawing()?.getClientRects().length &&
+      (view.scrollWidth > view.clientWidth || view.scrollHeight > view.clientHeight);
+    // The browser scrolls for a finger, with its own momentum.
+    if (event.pointerType === "touch" || event.button !== 0 || !scrolls) return;
+    takeOver();
+    drag = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      left: view.scrollLeft,
+      top: view.scrollTop,
+    };
+  };
+  const endDrag = () => {
+    drag = null;
+    view.removeAttribute("data-panning");
+  };
+  const handlePointerMove = (event: PointerEvent) => {
+    if (drag?.id !== event.pointerId) return;
+    if (event.buttons === 0) return endDrag();
+    const x = event.clientX - drag.x;
+    const y = event.clientY - drag.y;
+    if (!dragged) {
+      if (Math.hypot(x, y) < DRAG_PX) return;
+      dragged = true;
+      view.setPointerCapture(event.pointerId);
+      view.setAttribute("data-panning", "");
+    }
+    view.scrollTo({ left: drag.left - x, top: drag.top - y, behavior: "instant" });
+  };
+  const handleClick = (event: MouseEvent) => {
+    if (!dragged) return;
+    dragged = false;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  const { signal } = listening;
+  view.addEventListener("wheel", handleWheel, { signal, passive: false });
+  view.addEventListener("touchstart", handleTouch, { signal, passive: false });
+  view.addEventListener("touchmove", handleTouch, { signal, passive: true });
+  view.addEventListener("touchend", handleTouch, { signal });
+  view.addEventListener("touchcancel", handleTouch, { signal });
+  view.addEventListener("pointerdown", handlePointerDown, { signal });
+  view.addEventListener("pointermove", handlePointerMove, { signal });
+  view.addEventListener("pointerup", endDrag, { signal });
+  view.addEventListener("pointercancel", endDrag, { signal });
+  view.addEventListener("click", handleClick, { signal, capture: true });
+  view.addEventListener(
+    "scroll",
+    () => {
+      const now = win.performance.now();
+      if (now - pannedAt < PAN_END_MS) pannedAt = now;
+    },
+    { signal, passive: true },
+  );
+  /** Where to scroll to have these in view. Measured now, so before anything on them glides. */
+  const revealing = (parts: readonly Element[]) => {
+    const pane = view.getBoundingClientRect();
+    const boxes = parts
+      .map((part) => part.getBoundingClientRect())
+      .filter(({ width }) => width > 0);
+    if (boxes.length === 0) return null;
+    const { scrollLeft, scrollTop } = view;
+    const { paddingTop, paddingBottom } = win.getComputedStyle(view);
+    /** What floats over the end of the pane, which has more room below the drawing for it. */
+    const covered = Number.parseFloat(paddingBottom) - Number.parseFloat(paddingTop);
+    const x = scrollLeft - pane.left;
+    const y = scrollTop - pane.top;
+    return {
+      left: stageDiagramReveal(
+        { pane: view.clientWidth, content: view.scrollWidth, offset: scrollLeft },
+        x + Math.min(...boxes.map(({ left }) => left)),
+        x + Math.max(...boxes.map(({ right }) => right)),
+      ),
+      top: stageDiagramReveal(
+        {
+          pane: view.clientHeight - covered,
+          content: view.scrollHeight - covered,
+          offset: scrollTop,
+        },
+        y + Math.min(...boxes.map(({ top }) => top)),
+        y + Math.max(...boxes.map(({ bottom }) => bottom)),
+      ),
+    };
+  };
+
+  return {
+    /** Sizes a new drawing. Between it and the last one there was nothing to scroll. */
+    draw(scroll: { readonly left: number; readonly top: number } | undefined) {
+      setScale(scale);
+      if (scroll) view.scrollTo({ ...scroll, behavior: "instant" });
+    },
+    play,
+    revealing,
+    scrollTo: (target: { readonly left: number; readonly top: number }) =>
+      view.scrollTo({ ...target, behavior: "instant" }),
+    /** Whether the user has a hand on the drawing. */
+    isHeld: () =>
+      (drag !== null && dragged) ||
+      pinch !== null ||
+      wheel !== null ||
+      win.performance.now() - pannedAt < PAN_END_MS,
+    /**
+     * The Stage has another scale, from a button, a call, an agent or another client. Zooms around
+     * the middle of the pane, and further only for what is highlighted there to stay in view.
+     */
+    zoomTo(next: number, highlighted: readonly Element[]) {
+      shared = next;
+      if (pinch || wheel || next === scale) return;
+      const point = middle(view.getBoundingClientRect());
+      play(() => {
+        const { scrollLeft, scrollTop } = view;
+        const resting = revealing(highlighted);
+        zoomAt(next, point, partAt(point));
+        if (resting?.left !== scrollLeft || resting.top !== scrollTop) return;
+        const target = revealing(highlighted);
+        if (target) view.scrollTo({ ...target, behavior: "instant" });
+      }, ZOOM_MS);
+    },
+    dispose() {
+      endWheel();
+      listening.abort();
+    },
+  };
+}

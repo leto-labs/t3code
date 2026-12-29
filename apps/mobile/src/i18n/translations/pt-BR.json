@@ -7010,6 +7010,7 @@
   "a4c719dc1000e7a4": ["Subagente ", ["modelDescription"], ", ", ["statusLabel"], ". Ele roda por conta própria e não aceita mensagens."],
   "3c7d6219554ab7dc": "Anexos demais.",
   "7a107d22578ec4fd": ["Referência de ", ["label"], " em ", ["source"]],
+  "7109f67e68fdec36": ["Redefinir zoom (", ["percent"], "%)"],
   "e0c60793224ccc7d": "Diagrama",
   "6de8e51516a62beb": ["Parando o workflow ", ["label"]],
   "008cfd4cecc13fd4": ["Parar o workflow ", ["label"]],
