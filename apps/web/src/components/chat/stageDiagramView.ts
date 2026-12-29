@@ -257,8 +257,15 @@ export function connectStageDiagram(
     event.stopPropagation();
   };
 
+  /** Whether the user has a hand on the drawing. */
+  const isHeld = () =>
+    (drag !== null && dragged) ||
+    pinch !== null ||
+    wheel !== null ||
+    win.performance.now() - pannedAt < PAN_END_MS;
   const unobserve = observeResize(view, () => {
-    if (view.clientHeight !== height) keepingHighlight(() => {});
+    if (isHeld()) height = view.clientHeight;
+    else if (view.clientHeight !== height) keepingHighlight(() => {});
   });
   const { signal } = listening;
   view.addEventListener("wheel", handleWheel, { signal, passive: false });
@@ -289,12 +296,7 @@ export function connectStageDiagram(
     revealing,
     scrollTo: (target: { readonly left: number; readonly top: number }) =>
       view.scrollTo({ ...target, behavior: "instant" }),
-    /** Whether the user has a hand on the drawing. */
-    isHeld: () =>
-      (drag !== null && dragged) ||
-      pinch !== null ||
-      wheel !== null ||
-      win.performance.now() - pannedAt < PAN_END_MS,
+    isHeld,
     /** The Stage has another scale, from a button, a call, an agent or another client. */
     zoomTo(next: number) {
       shared = next;
