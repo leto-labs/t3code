@@ -371,8 +371,8 @@ it.effect("zooms and scrolls the focused file from what the user's screen shows"
       reveal: { line: 40, alignment: "bottom" },
     });
     expect((yield* act("zoom_in"))?.scale).toBe(1.25);
-    // One step out is the normal size, so a reset would be the same.
-    expect(yield* act("zoom_reset")).toBeNull();
+    expect((yield* act("zoom_reset"))?.scale).toBe(1);
+    expect((yield* act("zoom_in"))?.scale).toBe(1.25);
     expect((yield* act("zoom_out"))?.scale).toBe(1);
     expect(yield* act("zoom_reset")).toBeNull();
     for (const kind of ["file", "diagram"] as const) {

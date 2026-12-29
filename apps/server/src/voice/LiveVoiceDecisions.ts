@@ -383,13 +383,12 @@ const viewportChoices = (
   const smaller = stepStageScale(scale, "out");
   const zooms = file !== undefined ? screen.scalesCode : inView && focused?.kind === "diagram";
   const [size, sized] = file ? ["the code text", "The text"] : ["the diagram", "The diagram"];
-  const normal = (next: number) => (next === 1 ? ", back to its normal size" : "");
   const zoomTo = (next: number) => stage.setLayout(threadId, { scale: next, ...seen });
   const zooming: ReadonlyArray<StageChoice | false> = [
     zooms &&
       larger !== scale && {
         value: "zoom_in",
-        description: `Zoom in on ${size} to make it bigger${normal(larger)}`,
+        description: `Zoom in on ${size} to make it bigger`,
         confirmation: `${sized} is larger.`,
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(larger),
@@ -397,13 +396,13 @@ const viewportChoices = (
     zooms &&
       smaller !== scale && {
         value: "zoom_out",
-        description: `Zoom out of ${size} to make it smaller${normal(smaller)}`,
+        description: `Zoom out of ${size} to make it smaller`,
         confirmation: `${sized} is smaller.`,
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(smaller),
       },
     zooms &&
-      ![scale, larger, smaller].includes(1) && {
+      scale !== 1 && {
         value: "zoom_reset",
         description: "Back to normal size: reset the zoom to 100 percent",
         confirmation: `${sized} is at its normal size.`,
@@ -635,7 +634,7 @@ const decisionRequest = (
           // Not in the input, where it made the other questions worse.
           description: `Stay on this thread${current === undefined ? "" : `: ${nameThread(current)}`}`,
         },
-        "Which thread does the user ask to move this live call to? They name it by its title or its project, as speech recognition heard it. A project alone means its most recent thread. Choose none unless they ask to switch, move or go to a thread or project, or back to one. Never about showing the chat or something on the Stage.",
+        "Which thread does the user ask to move this live call to? They name it by its title or its project, as speech recognition heard it. A project alone means its most recent thread. Choose none unless they ask to switch, move or go to a thread or project, or back to one. Never about the AI model, or about showing the chat or something on the Stage.",
       ),
       ...choose(
         "model",
@@ -657,7 +656,7 @@ const decisionRequest = (
         name: "needs_coding_agent",
         instructions:
           // Names the actions: each question is answered without the others.
-          "Does the user ask for any work beyond just zooming, scrolling, hiding, showing, closing, resizing, or switching panes, opening the diff, switching the model, its speed or its reasoning effort, or moving the call to another thread, such as adding, renaming, removing, or highlighting diagram nodes, opening a file, explaining, summarizing, editing code, running commands, or answering a question?",
+          "Does the user ask for any work beyond just zooming, making the text or the diagram bigger or smaller, scrolling, hiding, showing, closing, resizing, or switching panes, opening the diff, switching the model, its speed or its reasoning effort, or moving the call to another thread, such as adding, renaming, removing, or highlighting diagram nodes, opening a file, explaining, summarizing, editing code, running commands, or answering a question?",
       },
     ],
   };
