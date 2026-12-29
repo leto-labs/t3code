@@ -280,6 +280,7 @@ Voice settings MUST offer OpenAI, ElevenLabs, and Automatic for Streaming speech
 The setting is unset by default. A project may override its environment's choice.
 Web and desktop MUST show the rows for the selected engine, or both sets for mixed engines.
 Mobile MUST keep the Codex rows with either engine.
+The server MUST send streaming call audio at most about ten seconds ahead of estimated playback while letting text and interruption events pass waiting audio.
 
 #### Scenario: Streaming is selected in settings
 

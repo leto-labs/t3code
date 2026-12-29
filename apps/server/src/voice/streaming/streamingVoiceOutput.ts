@@ -1,5 +1,8 @@
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
-import type { StreamingVoiceEvent } from "@t3tools/contracts/streamingVoice";
+import {
+  STREAMING_VOICE_REPLY_SAMPLE_RATE,
+  type StreamingVoiceEvent,
+} from "@t3tools/contracts/streamingVoice";
 import { isLiveVoiceBackchannel, mayBeLiveVoiceBackchannel } from "@t3tools/shared/liveVoiceText";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -26,6 +29,9 @@ import {
 
 /** About three minutes of audio. Past it, speech waits at the provider for a slow client. */
 const MAX_WAITING_BYTES = 8 * 1024 * 1024;
+const PCM_BYTES_PER_MS = (STREAMING_VOICE_REPLY_SAMPLE_RATE * 2) / 1_000;
+const MAX_AUDIO_AHEAD_MS = 10_000;
+const MAX_AUDIO_CHUNK_BYTES = PCM_BYTES_PER_MS * 1_000;
 /** Far more than a client that takes them ever leaves waiting. */
 const MAX_WAITING_EVENTS = 1_000;
 /** How long an interruption can take to arrive after the client got the words that cause it. */
@@ -66,6 +72,7 @@ interface Reply {
   startedAs: number;
   /** Since when the client had nothing to play before it. */
   nextSince: number | undefined;
+  audioUntil: number;
   readonly outcome: Deferred.Deferred<ReplyOutcome>;
   /** The same, once it is over. */
   ended: ReplyOutcome | undefined;
@@ -143,6 +150,8 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
   const connecting = yield* Semaphore.make(1);
   let waitingBytes = 0;
   let waitingTexts = 0;
+  /** Estimated end of all audio still at the client, including earlier queued replies. */
+  let audioUntil = 0;
   let begun = 0;
   /** The client ignores everything that comes before `ready`, so nothing may. */
   let isReady = false;
@@ -212,6 +221,10 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     replies = replies.filter((other) => other !== reply);
     held = held.filter((other) => other !== reply);
     playing.delete(reply.id);
+    if (reply.audioUntil === audioUntil) {
+      audioUntil = 0;
+      for (const other of playing.values()) audioUntil = Math.max(audioUntil, other.audioUntil);
+    }
     reply.ended ??= outcome;
     if (playing.size === 0) interruptExpected = undefined;
     wakes.push(() => Deferred.doneUnsafe(reply.outcome, Effect.succeed(outcome)));
@@ -240,7 +253,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     silence(presentation, reason);
   };
 
-  const next = (now: number): StreamingVoiceFrame | undefined => {
+  const next = (now: number): StreamingVoiceFrame | number | undefined => {
     if (!isReady && !ended) return undefined;
     const event = events.shift();
     if (event !== undefined) return event;
@@ -257,7 +270,19 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       (reply.step.answer ?? reply.owner).onStarted?.(now);
       return { type: "reply-started", replyId };
     }
-    const item = reply.items.shift();
+    let index = 0;
+    const first = reply.items[0];
+    if (first instanceof Uint8Array) {
+      const end = Math.max(now, audioUntil) + first.byteLength / PCM_BYTES_PER_MS;
+      const delay = Math.ceil(end - now - MAX_AUDIO_AHEAD_MS);
+      if (delay > 0) {
+        index = waitingTexts === 0 ? -1 : reply.items.findIndex((item) => typeof item === "string");
+        if (index < 0) return delay;
+      } else {
+        audioUntil = reply.audioUntil = end;
+      }
+    }
+    const item = index === 0 ? reply.items.shift() : reply.items.splice(index, 1)[0];
     if (typeof item === "string") {
       waitingTexts -= 1;
       const { messageId } = reply;
@@ -277,10 +302,16 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     Clock.currentTimeMillis,
     (now) => {
       const frame = change(() => next(now));
-      if (frame !== undefined) return Effect.succeed(frame);
+      if (frame !== undefined && typeof frame !== "number") return Effect.succeed(frame);
       if (ended) return Cause.done();
       sendable.closeUnsafe();
-      return Effect.andThen(sendable.await, take);
+      const wake =
+        frame === undefined
+          ? sendable.await
+          : sendable.await.pipe(
+              Effect.timeoutOrElse({ duration: frame, orElse: () => Effect.void }),
+            );
+      return Effect.andThen(wake, take);
     },
   );
 
@@ -289,11 +320,13 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     const { finished, reply } = speaking;
     if (!replies.includes(reply)) return Effect.void;
     if (event.type === "finished") return Deferred.succeed(finished, undefined);
-    reply.items.push(event.pcm);
+    const wake = !reply.hasAudio || reply.items.length === 0;
+    for (let offset = 0; offset < event.pcm.byteLength; offset += MAX_AUDIO_CHUNK_BYTES)
+      reply.items.push(event.pcm.subarray(offset, offset + MAX_AUDIO_CHUNK_BYTES));
     reply.hasAudio = true;
     waitingBytes += event.pcm.byteLength;
     if (waitingBytes >= MAX_WAITING_BYTES) room.closeUnsafe();
-    sendable.openUnsafe();
+    if (wake) sendable.openUnsafe();
     return room.await;
   };
 
@@ -442,6 +475,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       startedAt: undefined,
       startedAs: 0,
       nextSince: undefined,
+      audioUntil: 0,
       outcome: Deferred.makeUnsafe(),
       ended: undefined,
       step,

@@ -23,6 +23,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import {
   STREAMING_VOICE_MAX_MIC_CHUNK_BYTES,
   STREAMING_VOICE_PATH,
+  STREAMING_VOICE_REPLY_SAMPLE_RATE,
   StreamingVoiceEvent,
   type StreamingVoiceCommand,
 } from "@t3tools/contracts/streamingVoice";
@@ -2109,13 +2110,13 @@ it.effect("keeps only minutes of audio for a client that does not take it", () =
     const { script, voice, voices } = yield* makeHarness;
     const call = yield* voice.openStreaming(start);
     const { events } = yield* Queue.take(voices);
-    const second = 1024 * 1024;
+    const megabyte = 1024 * 1024;
     let offered = 0;
     const flowing = yield* Deferred.make<void>();
     script.audio = Queue.offer(events, {
       type: "audio",
       contextId: "context-1",
-      pcm: new Uint8Array(second),
+      pcm: new Uint8Array(megabyte),
       words: [],
     }).pipe(
       Effect.tap(() => {
@@ -2130,7 +2131,11 @@ it.effect("keeps only minutes of audio for a client that does not take it", () =
     // Eight megabytes wait for the client, one is being taken, and the fake provider keeps four.
     expect(offered).toBeLessThanOrEqual(13);
 
-    const bytes = yield* call.frames.pipe(
+    const firstAudio = yield* Deferred.make<void>();
+    const collecting = yield* call.frames.pipe(
+      Stream.tap((frame) =>
+        frame instanceof Uint8Array ? Deferred.succeed(firstAudio, undefined) : Effect.void,
+      ),
       Stream.takeUntil(
         (frame) => !(frame instanceof Uint8Array) && frame.type === "reply-audio-finished",
       ),
@@ -2138,8 +2143,57 @@ it.effect("keeps only minutes of audio for a client that does not take it", () =
         () => 0,
         (sum, frame) => sum + (frame instanceof Uint8Array ? frame.byteLength : 0),
       ),
+      Effect.forkScoped,
     );
-    expect(bytes).toBe(20 * second + "A long story.".length);
+    yield* Deferred.await(firstAudio);
+    yield* TestClock.adjust("8 minutes");
+    expect(yield* Fiber.join(collecting)).toBe(20 * megabyte + "A long story.".length);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("paces a long streaming reply and lets an interruption through immediately", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, script, voice, voices } = yield* makeHarness;
+    const call = yield* voice.openStreaming(start);
+    const { events } = yield* Queue.take(voices);
+    const pcm = new Uint8Array(STREAMING_VOICE_REPLY_SAMPLE_RATE * 2);
+    script.audio = Queue.offer(events, {
+      type: "audio",
+      contextId: "context-1",
+      pcm,
+      words: [],
+    }).pipe(Effect.repeat({ times: 19 }));
+
+    const sent: Array<StreamingVoiceEvent> = [];
+    const burst = yield* Deferred.make<void>();
+    let bytes = 0;
+    yield* call.frames.pipe(
+      Stream.runForEach((frame) =>
+        Effect.sync(() => {
+          if (frame instanceof Uint8Array) {
+            bytes += frame.byteLength;
+            if (bytes >= 10 * pcm.byteLength) Deferred.doneUnsafe(burst, Effect.void);
+          } else sent.push(frame);
+        }),
+      ),
+      Effect.forkScoped,
+    );
+    yield* call.present((say) => say("A long story.").pipe(Effect.asVoid)).pipe(Effect.forkScoped);
+    yield* Deferred.await(burst);
+    yield* TestClock.adjust(0);
+    const replyId = `${call.callId}:reply:1`;
+    expect.soft(bytes).toBe(10 * pcm.byteLength);
+
+    yield* TestClock.adjust("1 second");
+    expect.soft(bytes).toBe(11 * pcm.byteLength);
+
+    yield* hears(yield* Queue.take(hearing), "Tell me something else.", "partial");
+    yield* TestClock.adjust(0);
+    expect(sent.at(-1)).toMatchObject({ type: "transcript-partial" });
+    yield* call.handle({ type: "interrupt", replyId, playedMs: 1_000 });
+    yield* TestClock.adjust(0);
+    expect(sent.at(-1)).toEqual({ type: "reply-interrupted", replyId });
+    expect(bytes).toBe(11 * pcm.byteLength);
   }).pipe(Effect.scoped),
 );
 
