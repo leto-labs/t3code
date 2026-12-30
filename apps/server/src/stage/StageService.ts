@@ -296,7 +296,7 @@ export type StageShowInput = ShowOptions &
       }
     | {
         readonly kind: "diagram";
-        /** Mermaid. Without it, changes an open diagram: the titled, the focused or the only one. */
+        /** Mermaid. Without it, changes an open diagram: titled, in `pane`, focused or the only one. */
         readonly source?: string | undefined;
         readonly title?: string | undefined;
         /** As `sketch`, stays as it is on an open diagram when left out. None highlights nothing. */
@@ -400,14 +400,17 @@ const diagramsOf = ({ panes }: StageSnapshot) =>
 /** The open diagram a request means. One with `source` and no title is the diagram without one. */
 const openDiagram = (
   stage: StageSnapshot,
-  { source, title }: Extract<StageShowInput, { readonly kind: "diagram" }>,
+  { pane, source, title }: Extract<StageShowInput, { readonly kind: "diagram" }>,
 ) => {
   const diagrams = diagramsOf(stage);
   if (title !== undefined || source !== undefined)
     return diagrams.find((item) => item.title === title);
-  const focused = stage.panes[stage.activePane - 1]?.activeItemId;
+  const shownIn = (index: number) =>
+    diagrams.find(({ id }) => id === stage.panes[index - 1]?.activeItemId);
   return (
-    diagrams.find(({ id }) => id === focused) ?? (diagrams.length === 1 ? diagrams[0] : undefined)
+    (typeof pane === "number" ? shownIn(pane) : undefined) ??
+    shownIn(stage.activePane) ??
+    (diagrams.length === 1 ? diagrams[0] : undefined)
   );
 };
 

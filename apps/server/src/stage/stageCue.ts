@@ -4,12 +4,7 @@ import type { StageSnapshot } from "@t3tools/contracts/stage";
 import * as Effect from "effect/Effect";
 
 import type * as StageService from "./StageService.ts";
-import {
-  highlightsOf,
-  isSameHighlight,
-  type StageItemHighlight,
-  type StageItemHistory,
-} from "./stageState.ts";
+import { highlightsOf, type StageItemHighlight, type StageItemHistory } from "./stageState.ts";
 
 /** What an agent asked to show, or what its request lacks. */
 export function stageShowInput({
@@ -57,17 +52,17 @@ export interface StageCueHighlights {
 
 export const noHighlights = (): StageCueHighlights => ({ isShown: true, items: new Map() });
 
-/** Finds what a change has highlighted. */
+/** Finds what a change has highlighted, also if that was the highlight it had. */
 const noteHighlights = (
   { items }: StageCueHighlights,
   before: StageSnapshot,
   after: StageSnapshot,
   history: ReadonlyMap<string, StageItemHistory>,
 ) => {
-  const earlier = highlightsOf(before);
   for (const [id, own] of highlightsOf(after)) {
-    if (isSameHighlight(earlier.get(id) ?? {}, own)) continue;
-    items.set(id, { own, ...history.get(id)! });
+    const item = history.get(id)!;
+    if (item.highlightedAt > before.revision && Object.keys(own).length > 0)
+      items.set(id, { own, ...item });
   }
 };
 

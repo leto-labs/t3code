@@ -78,8 +78,8 @@ drawing MUST cancel unfinished motion, and screenshots MUST show the settled lay
 ### Requirement: changing an open diagram
 
 What a call leaves out of an open diagram MUST stay as it is. Without a source, a call MUST change the
-diagram it titles, else the focused one, else the only one open. It MUST fail when no diagram or more
-than one could be meant.
+diagram it titles, else the one shown in the pane it numbers, else the focused one, else the only one
+open. It MUST fail when no diagram or more than one could be meant.
 
 #### Scenario: two diagrams could be meant
 

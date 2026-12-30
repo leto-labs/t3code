@@ -1443,6 +1443,11 @@ but not on what was opened or drawn anew since.
 - **THEN** the highlight of the step that is said again is there while it is said
 - **AND** nothing is highlighted once the presentation is over
 
+#### Scenario: two steps about the same node
+
+- **WHEN** a step repeats the highlight of the step before it
+- **THEN** that highlight is gone too once the presentation is over
+
 ### Requirement: nothing of a stopped presentation comes late
 
 A change of the Stage that has not been made when a presentation stops MUST NOT be made, and none MUST be

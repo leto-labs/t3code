@@ -44,7 +44,7 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { applyStageStep, noHighlights, showCueHighlights } from "./stageCue.ts";
 import * as StageService from "./StageService.ts";
-import { highlightsOf } from "./stageState.ts";
+import { highlightsOf, type StageItemHighlight } from "./stageState.ts";
 
 const threadId = ThreadId.make("thread-stage");
 const otherThreadId = ThreadId.make("thread-stage-in-project");
@@ -967,7 +967,12 @@ it.effect("keeps one diagram per title and changes only what a call names", () =
 
     yield* show({ source, pane: "new" });
     expect(outline(yield* stage.get(own)).panes).toEqual(["*diagram:Flow", "*diagram"]);
-    // Without a title, the focused one is meant, and with neither focused, none is.
+    // Without a title, the one in the pane it names is meant, whatever has the focus.
+    const named = yield* show({ pane: 1, highlightNodes: ["B"] });
+    expect(outline(named).panes).toEqual(["*diagram:Flow", "*diagram"]);
+    expect(named.panes[0]?.items[0]).toMatchObject({ highlightNodes: ["B"] });
+    yield* stage.setLayout(own, { activePane: 2 });
+    // Without a pane, the focused one is meant, and with neither focused, none is.
     yield* show({ highlightNodes: ["A"] });
     expect((yield* stage.get(own)).panes[1]?.items[0]).toMatchObject({ highlightNodes: ["A"] });
     yield* stage.show(own, { ...file("a.ts"), pane: 2 });
@@ -1003,9 +1008,16 @@ it.effect("clears only what a presentation highlighted, and where nobody has sin
     const lines = { startLine: 3, endLine: 5 };
     yield* stage.show(own, { kind: "diagram", title: "Mine", source, highlightNodes: ["A"] });
     yield* cue({ kind: "diagram", title: "Mine", highlightNodes: ["B"] });
-    yield* cue({ kind: "diagram", title: "Mine", highlightNodes: ["A", "B"] });
+    // The second step still talks about the same, and has it as the one of the presentation.
+    for (let step = 0; step < 2; step += 1)
+      yield* cue({ kind: "diagram", title: "Mine", highlightNodes: ["A", "B"] });
     yield* cue({ ...file("a.ts"), ...lines, dimOthers: true, pane: "new" });
+    yield* cue(file("plain.ts"));
+    // Neither a layout that is there already nor another visual makes this one the presentation's.
+    const { layout } = yield* stage.show(own, { ...file("aside.ts"), startLine: 1 });
+    yield* applyStageStep(stage, own, { layout: { layout } }, { done: 0 }, highlights, 0);
     yield* cue({ kind: "diagram", title: "Theirs", source, highlightNodes: ["A"] });
+    const aside = ["file:aside.ts", { highlight: { startLine: 1, endLine: 1 } }] as const;
     const shown = yield* stage.get(own);
 
     // The agent answers a question about this one.
@@ -1013,21 +1025,27 @@ it.effect("clears only what a presentation highlighted, and where nobody has sin
     yield* showCueHighlights(stage, own, highlights, false);
     const without = yield* stage.get(own);
     expect(yield* lit).toEqual(
-      new Map([
+      new Map<string, StageItemHighlight>([
         ["diagram:Mine", {}],
         ["file:a.ts", {}],
         ["diagram:Theirs", { highlightNodes: ["B"] }],
+        ["file:plain.ts", {}],
+        aside,
       ]),
     );
     expect(outline(without)).toEqual(outline(shown));
     // This makes room for the presentation once it goes on.
     yield* stage.show(own, { kind: "diagram", title: "Mine", highlightNodes: ["B"] });
+    // The step opened this one without a highlight, so it has none to put in place of theirs.
+    yield* stage.show(own, { ...file("plain.ts"), ...lines });
     yield* showCueHighlights(stage, own, highlights, true);
     expect(yield* lit).toEqual(
-      new Map([
+      new Map<string, StageItemHighlight>([
         ["diagram:Mine", { highlightNodes: ["A", "B"] }],
         ["file:a.ts", { highlight: lines, dimOthers: true }],
         ["diagram:Theirs", { highlightNodes: ["B"] }],
+        ["file:plain.ts", { highlight: lines }],
+        aside,
       ]),
     );
     yield* showCueHighlights(stage, own, highlights, false);

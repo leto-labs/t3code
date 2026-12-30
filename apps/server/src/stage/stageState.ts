@@ -272,7 +272,7 @@ const StageItemHighlight = Schema.Struct({
 });
 /** All that leads the eye somewhere within an item. Empty when nothing does. */
 export type StageItemHighlight = typeof StageItemHighlight.Type;
-export const isSameHighlight = Schema.toEquivalence(StageItemHighlight);
+const isSameHighlight = Schema.toEquivalence(StageItemHighlight);
 
 /** What a snapshot does not tell of an open item, as revisions of the Stage. */
 export interface StageItemHistory {
