@@ -629,7 +629,8 @@ function subscribe(listener: () => void) {
 export const isStreamingCall = (view: LiveVoiceCallView) => view.takesText === false;
 
 /** Only native code can keep all of a muted moment on the phone, which an older app does not. */
-export const canMuteMicrophone = native?.setMicrophoneMuted !== undefined;
+export const canMuteMicrophone = (view: LiveVoiceCallView) =>
+  (isStreamingCall(view) ? native?.setMicrophoneSilent : native?.setMicrophoneMuted) !== undefined;
 
 export function useMobileLiveVoice() {
   return useSyncExternalStore(subscribe, () => snapshot);

@@ -46,6 +46,7 @@ internal class LiveVoicePeer(
     finishGathering()
   }
   private val muteRecovery = Runnable { applyMute(false) }
+  private val unmuteMicrophone = Runnable { applyMicrophoneMute(false) }
   private val reconnectTimeout = Runnable { emit("failed") }
 
   init {
@@ -279,8 +280,17 @@ internal class LiveVoicePeer(
     applyPlaybackGain()
   }
 
-  /** The other side hears silence. A hold keeps this as it is. */
+  /**
+   * The other side hears silence. A hold keeps this as it is. It ends a little later, for what the
+   * recorder still has of the time before, and here, as JavaScript has no timers behind a locked screen.
+   */
   fun setMicrophoneMuted(muted: Boolean) {
+    main.removeCallbacks(unmuteMicrophone)
+    if (muted) applyMicrophoneMute(true)
+    else if (microphoneMuted && !closed) main.postDelayed(unmuteMicrophone, 100)
+  }
+
+  private fun applyMicrophoneMute(muted: Boolean) {
     microphoneMuted = muted
     track?.setEnabled(!held && !muted)
   }
@@ -314,6 +324,7 @@ internal class LiveVoicePeer(
     main.removeCallbacks(gatheringTimeout)
     main.removeCallbacks(gatheringGrace)
     main.removeCallbacks(muteRecovery)
+    main.removeCallbacks(unmuteMicrophone)
     main.removeCallbacks(reconnectTimeout)
     gathering?.reject("ERR_LIVE_VOICE_ENDED", "The call ended.", null)
     negotiation?.reject("ERR_LIVE_VOICE_ENDED", "The call ended.", null)

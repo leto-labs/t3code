@@ -405,6 +405,33 @@ describe("streaming voice session", () => {
     expect(socket.sent().at(-1)).toMatchObject({ type: "interrupt", replyId: "next" });
   });
 
+  it("decides again about words that are final, unless they have interrupted already", async () => {
+    using harness = setup();
+    const { socket, audio, reply } = harness;
+    await harness.connect();
+    const interrupted = () =>
+      socket.sent().flatMap(({ replyId, type }) => (type === "interrupt" ? [replyId] : []));
+    reply("first");
+    // It could still have become "got it".
+    socket.event({ type: "transcript-partial", text: "go" });
+    expect(interrupted()).toEqual([]);
+    socket.event({ type: "transcript-final", text: "Go." });
+    expect(interrupted()).toEqual(["first"]);
+    socket.event({ type: "reply-interrupted", replyId: "first" });
+
+    reply("second");
+    audio.speech("sound");
+    socket.event({ type: "transcript-partial", text: "No, the" });
+    socket.event({ type: "transcript-partial", text: "No, the other one" });
+    socket.event({ type: "reply-interrupted", replyId: "second" });
+    reply("third");
+    socket.event({ type: "transcript-final", text: "No, the other one." });
+    expect(interrupted()).toEqual(["first", "second"]);
+    // The same said once more is meant for the one that is heard now.
+    socket.event({ type: "transcript-partial", text: "No, the other one" });
+    expect(interrupted()).toEqual(["first", "second", "third"]);
+  });
+
   it("takes nothing in the room for the user while the microphone is muted", async () => {
     using harness = setup();
     const { session, socket, audio, reply } = harness;

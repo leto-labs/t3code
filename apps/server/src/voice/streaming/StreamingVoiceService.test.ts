@@ -5094,13 +5094,18 @@ it.effect.each(["before it was asked for", "before its first step is spoken"] as
     }).pipe(Effect.scoped),
 );
 
-it.effect("begins a presentation that a noise fell into while it was being prepared", () =>
+it.effect.each([
+  "a noise is taken for a word",
+  "an interruption of an earlier reply comes late",
+] as const)("begins a presentation when %s while it is being prepared", (how) =>
   Effect.gen(function* () {
     const { delayPromptRead, hearing, hears, open, turns, voice } = yield* makeHarness;
     const client = yield* open();
     const ear = yield* Queue.take(hearing);
     yield* hears(ear, "Walk me through it.");
-    const { input } = yield* Queue.take(turns);
+    const { input, write } = yield* Queue.take(turns);
+    yield* write("a", "Let me look.", { done: true });
+    yield* client.until("reply-audio-finished 1");
     const reading = yield* Deferred.make<void>();
     const release = yield* Deferred.make<void>();
     delayPromptRead(
@@ -5110,9 +5115,15 @@ it.effect("begins a presentation that a noise fell into while it was being prepa
       .present({ threadId, runId: input.runId, steps: [{ say: "Step one." }] })
       .pipe(Effect.forkChild);
     yield* Deferred.await(reading);
-    yield* hears(ear, "Uh the", "partial");
-    yield* hears(ear, "", "partial");
-    yield* client.until("transcript-partial ");
+    if (how === "a noise is taken for a word") {
+      yield* client.played(1);
+      yield* hears(ear, "Uh the", "partial");
+      yield* hears(ear, "", "partial");
+      yield* client.until("transcript-partial ");
+    } else {
+      yield* client.interrupt(1);
+      yield* client.until("reply-interrupted 1");
+    }
     yield* Deferred.succeed(release, undefined);
     expect(yield* Fiber.join(presenting)).toMatchObject({ status: "presenting" });
     yield* client.until("audio Step one.");

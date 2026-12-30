@@ -311,9 +311,9 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let wordlessPauses = 0;
   /** Words can come after a pause has ended, and it was not without any then. */
   let pauseReport: Timer | undefined;
-  /** The words of the user that are not final yet, and since when there are any. */
-  let saying = "";
+  /** Since when there are words of the user that are not final, and those that have interrupted. */
   let sayingSince: number | undefined;
+  let interruptedBy = "";
   /** What was heard of the reply before this one. Its echo can be recognized late. */
   let lastHeard = "";
   let voiceEndedAt: number | undefined;
@@ -640,9 +640,10 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     const final = event.type === "transcript-final";
     const now = performance.now();
     const said = wordsOf(event.text);
-    // A provider can repeat words for as long as it hears a noise after them.
-    const isNew = said.join(" ") !== saying;
-    saying = final ? "" : said.join(" ");
+    const words = said.join(" ");
+    // A provider can repeat words for as long as it hears a noise after them. Once they are final,
+    // they are looked at again, unless they have interrupted a reply before this one.
+    const isDone = words === interruptedBy || (!final && event.text === snapshot.partialTranscript);
     if (event.text.trim() !== "") {
       read = "";
       clearTimeout(pauseReport);
@@ -661,8 +662,11 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       const isLoud = (hearing && !isMicrophoneMuted) || now - lastSpeechStopAt < WORDS_LATE_MS;
       if ((final ? isLiveVoiceBackchannel : mayBeLiveVoiceBackchannel)(event.text)) {
         if (final && !talking) resumeUnconfirmed();
-      } else if ((final && isLoud) || (isNew && (isLoud || !isEcho(said)))) interruptReply();
+      } else if (!isDone && (isLoud || !isEcho(said))) interruptReply();
     }
+    // Also those that follow while the interruption is on its way.
+    if (interrupt !== undefined) interruptedBy = words;
+    if (final || words === "") interruptedBy = "";
     if (snapshot.status !== "active") return;
     const requestId = final ? event.messageId : undefined;
     if (requestId !== undefined) {

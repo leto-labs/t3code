@@ -28,7 +28,10 @@ export interface LiveVoicePeer<Stream> {
   readonly setPlaybackMuted: (muted: boolean) => void;
   readonly hold: () => void;
   readonly resume: () => void;
-  /** For a peer that has the microphone itself, where the tracks only stand for it. */
+  /**
+   * For a peer that has the microphone itself, where the tracks only stand for it. Told at once, it
+   * keeps back by itself what it still holds of a muted moment.
+   */
   readonly setMicrophoneMuted?: (muted: boolean) => void;
   readonly close: () => void;
   readonly readPlaybackLevel?: () => Promise<number | null>;
@@ -67,10 +70,10 @@ export interface LiveVoiceCallDependencies<Stream> {
   readonly stop: (dropped: boolean) => Promise<void>;
 }
 
-/** What the device and the browser still hold of a muted moment is gone by then. */
+/** What the browser still holds of a muted moment is gone by then. */
 const UNMUTE_DELAY_MS = 100;
 
-/** Turns the microphone off at once, and on again only for what is said from then on. */
+/** Turns the browser's microphone off at once, and on again only for what is said from then on. */
 export class MicrophoneMute {
   isMuted = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -105,10 +108,8 @@ export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
   private serverRequest: Promise<unknown> | null = null;
   private readonly lifecycle = new AbortController();
   private held = false;
-  private readonly mute = new MicrophoneMute(() => {
-    this.applyMicrophone();
-    this.peer?.setMicrophoneMuted?.(this.mute.isMuted);
-  });
+  private readonly mute = new MicrophoneMute(() => this.applyMicrophone());
+  private microphoneMuted = false;
   private readonly dependencies: LiveVoiceCallDependencies<Stream>;
 
   constructor(dependencies: LiveVoiceCallDependencies<Stream>) {
@@ -166,7 +167,7 @@ export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
       this.peer = peer;
       peer.addMedia(media.stream);
       if (this.held) peer.hold();
-      if (this.mute.isMuted) peer.setMicrophoneMuted?.(true);
+      if (this.microphoneMuted) peer.setMicrophoneMuted?.(true);
       const offer = await peer.createOffer();
       signal.throwIfAborted();
       await peer.setLocalDescription(offer);
@@ -194,7 +195,9 @@ export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
   }
 
   setMicrophoneMuted(muted: boolean): void {
+    this.microphoneMuted = muted;
     this.mute.set(muted);
+    this.peer?.setMicrophoneMuted?.(muted);
   }
 
   hold(): void {

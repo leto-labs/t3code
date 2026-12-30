@@ -1092,7 +1092,7 @@ second of the sound, or after 2.5 seconds if that goes on, and the reply goes on
 
 #### Scenario: words are repeated
 
-- **WHEN** a provider sends the same words again, as it can while it hears a noise after them
+- **WHEN** a provider sends words that have interrupted a reply again, or as final ones
 - **THEN** they do not interrupt a reply that began since
 
 #### Scenario: a loud speaker beside the microphone

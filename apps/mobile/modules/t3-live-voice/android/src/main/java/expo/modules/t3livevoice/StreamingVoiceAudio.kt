@@ -49,7 +49,7 @@ internal class StreamingVoiceAudio(
   private var held = false
   private var microphoneMuted = false
 
-  /** How often the microphone was turned off, so that a chunk that spans one of them can be told. */
+  /** How often the microphone was turned off. */
   private var silences = 0
   private var closed = false
 
@@ -149,13 +149,15 @@ internal class StreamingVoiceAudio(
 
   private fun listen() {
     microphone.startRecording()
+    // Those that the recording began after. Any other can have come and gone since the last chunk.
+    var handled = 0
     while (!isClosed()) {
-      val before = synchronized(lock) { if (held || microphoneMuted) null else silences }
-      if (before == null) {
+      if (synchronized(lock) { held || microphoneMuted || silences != handled }) {
         microphone.stop()
         // Speech recognition hears a pause in the audio, not in its absence.
         while (waitWhileSilent(HELD_CHUNK_MS)) hear(ByteArray(HELD_CHUNK_BYTES))
-        // This drops what was recorded and not read yet.
+        // Before the start, which drops what was recorded and not read yet.
+        handled = synchronized(lock) { silences }
         if (!isClosed()) microphone.startRecording()
         continue
       }
@@ -166,7 +168,7 @@ internal class StreamingVoiceAudio(
         check(count > 0) { "The microphone stopped." }
         size += count
       }
-      if (synchronized(lock) { silences != before }) pcm.fill(0)
+      if (synchronized(lock) { silences != handled }) pcm.fill(0)
       hear(pcm)
     }
   }

@@ -672,12 +672,13 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
         interruptExpected = undefined;
         // It has failed, and nothing that began since is what the user talked over.
         if (known === undefined) return send({ type: "reply-interrupted", replyId });
-        onInterruption();
         const from = named?.order ?? 0;
         const cancelled = Array.from(playing.values()).filter(
           ({ order, startedAs }) => order >= from && startedAs <= known,
         );
-        // A presentation of which it names nothing is not what the user talked over.
+        // A presentation of which it names nothing is not what the user talked over, nor is one that
+        // is only being prepared.
+        if (cancelled.some(({ owner }) => owner === presentation)) onInterruption();
         for (const { owner } of cancelled) silence(owner, "barge_in");
         for (const reply of cancelled)
           settle(reply, "interrupted", reply.id === replyId && playedMs > 0);

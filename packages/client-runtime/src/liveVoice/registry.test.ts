@@ -36,6 +36,7 @@ function fakePeer() {
     setRemoteDescription: vi.fn(async () => undefined),
     sendRealtimeEvent: vi.fn((_message: string) => undefined),
     setPlaybackMuted: vi.fn((_muted: boolean) => undefined),
+    setMicrophoneMuted: vi.fn((_muted: boolean) => undefined),
     hold: vi.fn(),
     resume: vi.fn(),
     close: vi.fn(),
@@ -1007,6 +1008,8 @@ describe("createLiveVoiceRegistry", () => {
     expect(media.tracks[0]?.enabled).toBe(false);
     expect(view(environmentA, threadA)).toMatchObject({ state: "active", microphoneMuted: true });
     registry.setMicrophoneMuted(target, false);
+    // A phone that is locked now runs no timer here.
+    expect(peer.setMicrophoneMuted.mock.calls).toEqual([[true], [false]]);
     expect(media.tracks[0]?.enabled).toBe(false);
     await vi.waitFor(() => expect(media.tracks[0]?.enabled).toBe(true));
   });
