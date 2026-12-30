@@ -215,6 +215,8 @@ export const StageCueStep = Schema.Struct({
   layout: Schema.optional(
     Schema.Struct({
       layout: Schema.optional(StageLayout),
+      /** As in `t3_stage_layout`: the pane to focus, and with `scale` the only one to zoom. */
+      pane: Schema.optional(StagePaneIndex),
       chatWidthPct: Schema.optional(Schema.Finite),
       rows: Schema.optional(StageRows),
       columnRatios: Schema.optional(StageWeights),

@@ -3,6 +3,7 @@ import type { LiveVoiceThread } from "@t3tools/contracts/liveVoice";
 import {
   STAGE_MAX_PANES,
   stageRatios,
+  stageScale,
   stageTracks,
   stepStageScale,
   type StageItem,
@@ -286,7 +287,6 @@ const viewportChoices = (
   screen: Screen,
 ): ReadonlyArray<StageChoice> => {
   const { threadId, activePane, panes, revision, layout, chatWidthPct } = shown;
-  const { scale = 1 } = shown;
   // "The focused pane" means the one the user saw when they spoke.
   const seen = { expectedRevision: revision };
   // Without anything open there is nothing to arrange. The agent can find something to show.
@@ -408,6 +408,8 @@ const viewportChoices = (
     },
   ];
 
+  // Every pane gets the new size, and what the user looks at has to change the way they said.
+  const scale = stageScale(shown, panes[activePane - 1]);
   const larger = stepStageScale(scale, "in");
   const smaller = stepStageScale(scale, "out");
   const page = inView && focused?.kind === "html";
@@ -439,7 +441,7 @@ const viewportChoices = (
         apply: zoomTo(smaller),
       },
     zooms &&
-      scale !== 1 && {
+      panes.some((pane) => stageScale(shown, pane) !== 1) && {
         value: "zoom_reset",
         description: "Back to normal size: reset the zoom to 100 percent",
         confirmation: `${sized} is at its normal size.`,

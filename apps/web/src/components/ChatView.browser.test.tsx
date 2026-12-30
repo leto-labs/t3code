@@ -1743,7 +1743,7 @@ it("gives a Stage that fills the window to the diagram, not to its zoom buttons"
   await userEvent.keyboard(" ");
   await vi.waitFor(() => expect(diagram.scrollTop).toBeGreaterThan(100));
   await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
-  await expect.element(page.getByRole("button", { name: "Zoom in" })).toHaveFocus();
+  await expect.element(page.getByRole("button", { name: "Expand diagram" })).toHaveFocus();
 });
 
 it("keeps live call controls in reach while the Stage fills the workspace", async () => {

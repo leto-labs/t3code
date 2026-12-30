@@ -112,7 +112,7 @@ all nodes are named, nothing MUST fade or be lit.
 
 ### Requirement: zooming a diagram
 
-Every client that shows diagrams MUST draw them at the Stage's scale, sharp once still, and MUST look
+Every client that shows diagrams MUST draw them at their pane's scale, sharp once still, and MUST look
 at 1 as without a zoom. Zooming MUST keep the middle of the pane in place, or on web and desktop what is
 under the pointer or the fingers, and MUST keep a highlight in view that was in view. A diagram MUST have
 labeled controls to zoom out, reset and zoom in, which MUST NOT cover it on a phone. Without permission
@@ -133,15 +133,28 @@ to change the Stage, a client's zoom MUST stay its own.
 - **WHEN** the user has asked their system for reduced motion and zooms with a button
 - **THEN** the diagram has its new size at once
 
+### Requirement: fitting a diagram
+
+A diagram MUST have a labeled control that draws all of it as large as fits its pane, in its middle. It
+MUST stay so while the pane is resized or the diagram is redrawn, until the user moves it or anyone
+zooms. A fit, and the user's zoom from there, MUST stay in that window and change no shared scale. A
+reset or another shared scale MUST end both.
+
+#### Scenario: a fitted diagram in a pane that shrinks
+
+- **WHEN** the user fits a tall diagram and then drags the divider of its pane
+- **THEN** all of the diagram stays in view, in the middle of the pane
+
 ### Requirement: panning a diagram
 
-On web and desktop, a diagram larger than its pane MUST pan by scrolling, dragging and touch, and a drag
-MUST NOT expand it. The Android app MUST pan it by touch.
+On web and desktop, a mouse drag MUST move a diagram of any size, never fully out of its pane, and one
+larger than its pane MUST also pan by scrolling and touch. The Android app MUST pan it by touch. Only a
+labeled button MUST expand a diagram, on the Stage, in the chat and in a file.
 
 #### Scenario: a drag over a node
 
 - **WHEN** the user drags a zoomed diagram by one of its nodes
-- **THEN** it moves with the pointer, and no dialog opens
+- **THEN** it moves with the pointer, and no dialog opens, nor does it after a bare click
 
 #### Scenario: a screenshot of a zoomed diagram
 
@@ -242,6 +255,24 @@ order when available, excluding the file tree and gutter.
 
 - **WHEN** the agent doubles the code font while a folded file, or one past 64 MB, is open
 - **THEN** its lines, line numbers and fold rows grow together, and the line at the top stays there
+
+### Requirement: zooming one pane
+
+A pane MAY have a scale of its own, set by the agent, a presentation's step or the user, and shared like
+the Stage's. Everything in the pane MUST then be drawn at it. A change of the Stage's scale MUST give all
+panes that scale again. With several panes, the zoom controls MUST have a labeled toggle that makes them
+act on their pane alone, and that returns it to the Stage's scale. Zooming a pane MUST NOT stop a
+presentation or change the tab a client shows.
+
+#### Scenario: a diagram for the back row
+
+- **WHEN** the user turns on the toggle over one of two panes and presses the zoom control there
+- **THEN** only that pane is larger, on every client, and turning the toggle off gives both one size
+
+#### Scenario: a reset for all
+
+- **WHEN** a pane has its own scale and the user or a call sets the Stage's
+- **THEN** every pane has the Stage's scale
 
 ### Requirement: zooming an HTML page
 

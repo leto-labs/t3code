@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   STAGE_CHAT_WIDTH_PCT,
   stageRatios,
+  stageScale,
   stageTracks,
   stageViewportPending,
   type StageSnapshot,
@@ -23,10 +24,11 @@ const summarize = ({ layout, activePane, rows, panes }: StageSnapshot) => ({
   layout,
   activePane,
   rows,
-  panes: panes.map(({ paneIndex, activeItemId, items }) => ({
+  panes: panes.map(({ paneIndex, activeItemId, items, scale }) => ({
     pane: paneIndex,
     active: activeItemId,
     items: items.map(({ id }) => id),
+    ...(scale === undefined ? {} : { scale }),
   })),
 });
 
@@ -73,7 +75,8 @@ function layoutFeedback(snapshot: StageSnapshot, input: StageArrangement) {
     }
     return effective;
   };
-  if (input.scale !== undefined && input.scale !== snapshot.scale) notes.push("scale clamped.");
+  const scaled = input.scalePane === undefined ? snapshot : snapshot.panes[input.scalePane - 1];
+  if (input.scale !== undefined && input.scale !== scaled?.scale) notes.push("scale clamped.");
   if (input.chatWidthPct !== undefined && input.chatWidthPct !== snapshot.chatWidthPct)
     notes.push("chatWidthPct clamped.");
   return {
@@ -215,10 +218,11 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
           return yield* stage.setLayout(threadId, {
             ...arrangement,
             activePane: pane,
+            scalePane: pane,
             ...(first === undefined || second === undefined ? {} : { swapPanes: [first, second] }),
           });
         }),
-      { requested: arrangement },
+      { requested: { ...arrangement, scalePane: pane } },
     ),
   ),
   t3_stage_close: McpToolAccess.actsAsCaller(({ pane, path, all }) =>
@@ -266,9 +270,11 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
         ...(stageViewportPending(snapshot, viewport) && { viewportPending: true }),
         ...(viewport && {
           viewport,
-          charsPerPane: viewport.panes.map(({ widthPx, codeWidthPx }) =>
-            Math.floor((codeWidthPx ?? widthPx) / (fontSize * 0.6)),
-          ),
+          charsPerPane: viewport.panes.map(({ paneIndex, widthPx, codeWidthPx }) => {
+            const paneScale = stageScale(snapshot, panes[paneIndex - 1]);
+            const paneFontSize = Math.min(40, (fontSize / scale) * paneScale);
+            return Math.floor((codeWidthPx ?? widthPx) / (paneFontSize * 0.6));
+          }),
         }),
       };
     }),

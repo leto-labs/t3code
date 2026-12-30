@@ -160,14 +160,18 @@ export const applyStageStep = Effect.fn("stageCue.applyStageStep")(function* (
           focusedItemId: highlights.focused,
         }),
       );
-  if (layout !== undefined || focus !== undefined)
+  if (layout !== undefined || focus !== undefined) {
+    const { pane, ...arrangement } = layout ?? {};
+    const activePane = focus?.pane ?? pane;
     changes.push((guard) =>
       stage.setLayout(threadId, {
-        ...layout,
-        activePane: focus?.pane,
-        ...(focus === undefined ? guard : focusing(guard)),
+        ...arrangement,
+        scalePane: pane,
+        activePane,
+        ...(activePane === undefined ? guard : focusing(guard)),
       }),
     );
+  }
 
   while (progress.done < changes.length) {
     // Read before the user's last change, so one made in between shows up in either.

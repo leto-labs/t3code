@@ -859,7 +859,7 @@ const make = Effect.gen(function* () {
         threadId,
         (stage, requestedAt) => {
           const { panes } = stage;
-          const { activePane, itemId, layout, swapPanes, sidebarVisible } = input;
+          const { activePane, itemId, layout, scalePane, swapPanes, sidebarVisible } = input;
           const visible = sidebarVisible ?? input.sidebarRequest?.visible;
           const request = { ...input.sidebarRequest, revision: stage.revision + 1, requestedAt };
           const sidebar =
@@ -869,7 +869,7 @@ const make = Effect.gen(function* () {
                 ? { sidebarRequest: undefined, sidebarControls: request }
                 : {};
           const missing =
-            activePane !== undefined && activePane > panes.length
+            Math.max(activePane ?? 0, scalePane ?? 0) > panes.length
               ? "pane"
               : itemId !== undefined &&
                   !panes.some(({ items }) => items.some(({ id }) => id === itemId))

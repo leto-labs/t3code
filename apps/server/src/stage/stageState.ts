@@ -49,10 +49,11 @@ export const EMPTY_STAGE: StageState = {
 interface DraftPane {
   items: ReadonlyArray<StageItem>;
   activeItemId: string | null;
+  scale?: number | undefined;
 }
 
 const draftsOf = (panes: ReadonlyArray<StagePane>): Array<DraftPane> =>
-  panes.map(({ items, activeItemId }) => ({ items, activeItemId }));
+  panes.map(({ items, activeItemId, scale }) => ({ items, activeItemId, scale }));
 
 const paneIndexOf = (position: number) => (position + 1) as StagePaneIndex;
 
@@ -83,10 +84,11 @@ const settle = (
   focused: DraftPane | undefined,
 ): StageState => {
   const open = drafts.filter(({ items }) => items.length > 0);
-  const panes = open.map(({ items, activeItemId }, position) => ({
+  const panes = open.map(({ items, activeItemId, scale }, position) => ({
     paneIndex: paneIndexOf(position),
     activeItemId,
     items,
+    ...(scale === undefined ? {} : { scale }),
   }));
   const kept = focused === undefined ? -1 : open.indexOf(focused);
   // A pane that closed hands the focus to the one that takes its place, or the last one.
@@ -206,13 +208,18 @@ export interface StageArrangement {
   readonly columnRatios?: readonly number[] | undefined;
   readonly rowRatios?: readonly number[] | undefined;
   readonly scale?: number | undefined;
+  /** The only pane that `scale` is for. Without it, every pane gets that size. */
+  readonly scalePane?: StagePaneIndex | undefined;
   readonly equalize?: boolean | undefined;
   readonly rows?: StageRows | undefined;
 }
 
 function sizing(
   state: StageState,
-  change: Pick<StageArrangement, "rows" | "equalize" | "scale" | "columnRatios" | "rowRatios">,
+  change: Pick<
+    StageArrangement,
+    "rows" | "equalize" | "scale" | "scalePane" | "columnRatios" | "rowRatios"
+  >,
 ) {
   const tracks = stageTracks(state.panes.length, change.rows ?? state.rows);
   const ratios = (
@@ -228,13 +235,16 @@ function sizing(
   return {
     columnRatios: ratios(tracks.columns, change.columnRatios, state.columnRatios),
     rowRatios: ratios(tracks.rows, change.rowRatios, state.rowRatios),
-    scale: change.scale === undefined ? state.scale : clampStageScale(change.scale),
+    scale:
+      change.scale === undefined || change.scalePane !== undefined
+        ? state.scale
+        : clampStageScale(change.scale),
   };
 }
 
 /** Focus stays on what was focused when panes swap. Focusing something shows a hidden Stage. */
 export const arrange = (state: StageState, change: StageArrangement): StageState => {
-  const { layout, activePane, itemId, swapPanes, chatWidthPct, rows } = change;
+  const { layout, activePane, itemId, swapPanes, chatWidthPct, rows, scale, scalePane } = change;
   const drafts = draftsOf(state.panes);
   let focused = drafts[state.activePane - 1];
   if (swapPanes !== undefined) {
@@ -244,6 +254,11 @@ export const arrange = (state: StageState, change: StageArrangement): StageState
       drafts[swapPanes[1] - 1] = first;
     }
   }
+  if (scale !== undefined)
+    for (const [position, draft] of drafts.entries()) {
+      if (scalePane === undefined) draft.scale = undefined;
+      else if (position === scalePane - 1) draft.scale = clampStageScale(scale);
+    }
   if (activePane !== undefined) focused = drafts[activePane - 1] ?? focused;
   const openIn = drafts.find(({ items }) => items.some(({ id }) => id === itemId));
   if (openIn !== undefined && itemId !== undefined) {
@@ -448,7 +463,9 @@ const withClientPanes = (state: StageState, input: StageClientChange): StageStat
     (left, right) => left.paneIndex - right.paneIndex,
   );
   const seen = new Set<string>();
-  const drafts = panes.map(({ items, activeItemId }): DraftPane => {
+  // A client from before panes had a scale of their own says only that the Stage's has changed.
+  const keepsScales = input.scale === undefined || input.panes !== undefined;
+  const drafts = panes.map(({ items, activeItemId, scale }): DraftPane => {
     const kept = items.filter(({ id }) => {
       if (seen.has(id)) return false;
       seen.add(id);
@@ -459,6 +476,7 @@ const withClientPanes = (state: StageState, input: StageClientChange): StageStat
       activeItemId: kept.some(({ id }) => id === activeItemId)
         ? activeItemId
         : (kept[0]?.id ?? null),
+      scale: keepsScales ? scale : undefined,
     };
   });
   const focused =

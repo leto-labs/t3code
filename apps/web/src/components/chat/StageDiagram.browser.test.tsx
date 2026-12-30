@@ -16,14 +16,16 @@ const EXTENDED = FLOW.replace("LR", "TD") + "\n D --> E[New]";
 const pane = ({
   scale = 1,
   height = 320,
+  width = 700,
   onScale = () => undefined,
   ...item
 }: Pick<StageDiagramItem, "source" | "highlightNodes" | "sketch"> & {
   readonly scale?: number;
   readonly height?: number;
+  readonly width?: number;
   readonly onScale?: (scale: number) => void;
 }) => (
-  <div data-stage-pane="1" data-stage-item="diagram" style={{ width: 700, height }}>
+  <div data-stage-pane="1" data-stage-item="diagram" style={{ width, height }}>
     <div style={{ display: "flex", height: "100%" }}>
       <StageDiagram {...item} scale={scale} onScale={onScale} onDraw={() => undefined} />
     </div>
@@ -384,6 +386,84 @@ it("keeps a highlight in view when a call takes the end of the pane", async () =
   await expectInView();
   await screen.rerender(shown(260, 2.25));
   await expectInView();
+});
+
+it("fits all of a diagram until the user moves it, and moves one that fits", async () => {
+  const onScale = vi.fn();
+  const shown = (size: { height: number; width: number }, scale = 1) =>
+    pane({ source: ROWS, scale, onScale, ...size });
+  await using screen = await render(shown({ width: 700, height: 320 }));
+  await expect.element(screen.getByText("H", { exact: true })).toBeVisible();
+  const view = viewOf(screen.container);
+  const drawing = () => screen.container.querySelector("svg.pele")!.getBoundingClientRect();
+  const expectFitted = () =>
+    vi.waitFor(() => {
+      settle(screen.container);
+      const [box, frame] = [drawing(), view.getBoundingClientRect()];
+      expect(box.top).toBeGreaterThan(frame.top);
+      expect(box.bottom).toBeLessThan(frame.bottom);
+      expect(box.left).toBeGreaterThan(frame.left);
+      expect(box.right).toBeLessThan(frame.right);
+      // As large as fits.
+      expect(Math.min(box.left - frame.left, box.top - frame.top)).toBeLessThan(50);
+      expect(Math.abs(middleOf(box).x - middleOf(frame).x)).toBeLessThan(2);
+      expect(Math.abs(middleOf(box).y - middleOf(frame).y)).toBeLessThan(2);
+      expect(view.scrollHeight).toBe(view.clientHeight);
+      expect(view.scrollWidth).toBe(view.clientWidth);
+    });
+  expect(drawing().height).toBeGreaterThan(320);
+  await screen.getByRole("button", { name: "Fit diagram" }).click();
+  await expectFitted();
+  for (const size of [
+    { width: 700, height: 500 },
+    { width: 260, height: 500 },
+  ]) {
+    await screen.rerender(shown(size));
+    await expectFitted();
+  }
+
+  // Nothing of it is out of view, and it moves all the same, but never out of reach.
+  using _capture = vi.spyOn(view, "setPointerCapture").mockImplementation(() => {});
+  const drag = (x: number, y: number) => {
+    const press = { pointerId: 1, buttons: 1, bubbles: true };
+    const at = middleOf(view.getBoundingClientRect());
+    for (const [type, dx, dy] of [
+      ["pointerdown", 0, 0],
+      ["pointermove", x, y],
+      ["pointerup", x, y],
+    ] as const)
+      view.dispatchEvent(
+        new PointerEvent(type, { ...press, clientX: at.x + dx, clientY: at.y + dy }),
+      );
+  };
+  for (const [x, y] of [
+    [60, 90],
+    [-110, -130],
+  ] as const) {
+    const before = drawing();
+    drag(x, y);
+    expect(drawing().x - before.x).toBeCloseTo(x, 0);
+    expect(drawing().y - before.y).toBeCloseTo(y, 0);
+  }
+  drag(5_000, 5_000);
+  const frame = view.getBoundingClientRect();
+  expect(drawing().left).toBeLessThan(frame.right);
+  expect(drawing().top).toBeLessThan(frame.bottom);
+  const own = drawing().width;
+  await screen.rerender(shown({ width: 260, height: 400 }));
+  expect(drawing().width).toBeCloseTo(own, 0);
+
+  // A step from what fits here would shrink the rest of the Stage, so it is for this window alone.
+  await screen.getByRole("button", { name: "Zoom in" }).click();
+  settle(screen.container);
+  expect(drawing().width).toBeGreaterThan(own);
+  expect(onScale).not.toHaveBeenCalled();
+  await screen.rerender(shown({ width: 700, height: 320 }));
+  await screen.getByRole("button", { name: "Fit diagram" }).click();
+  await expectFitted();
+  await screen.rerender(shown({ width: 700, height: 320 }, 1.5));
+  settle(screen.container);
+  expect(drawing().height).toBeGreaterThan(320);
 });
 
 it("captures what a zoomed pane shows once it is still", async () => {

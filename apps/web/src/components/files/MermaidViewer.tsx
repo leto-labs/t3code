@@ -7,6 +7,7 @@ import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
 export default function MermaidViewer(props: { readonly text: string }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [expandHost, setExpandHost] = useState<HTMLElement | null>(null);
   // Mermaid lays out DOM before sanitizing its SVG. Refuse resource and config
   // syntax before that pass so standalone files cannot initiate requests. Node
   // metadata is YAML, whose escaped/aliased image keys cannot be checked lexically.
@@ -29,7 +30,8 @@ export default function MermaidViewer(props: { readonly text: string }) {
       aria-keyshortcuts="Space Shift+Space"
       className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto p-6 outline-none [&_*]:animate-none!"
     >
-      <MermaidDiagram source={props.text} onExpand={setExpanded} />
+      <div ref={setExpandHost} className="sticky top-0 z-10 -mt-4 -mr-4 flex h-6 justify-end" />
+      <MermaidDiagram source={props.text} onExpand={setExpanded} expandHost={expandHost} />
       {expanded ? (
         <ExpandedImageDialog
           preview={{ images: [{ src: expanded, name: gt`Mermaid diagram` }], index: 0 }}

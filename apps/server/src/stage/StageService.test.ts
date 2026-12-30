@@ -535,6 +535,33 @@ it.effect("keeps custom splits through row changes and fences late drags", () =>
       columnRatios: [0.7, 0.3],
       rowRatios: custom.rowRatios,
     });
+    // One pane alone, wherever it moves, until the Stage has another zoom.
+    const scales = ({ scale, panes }: StageSnapshot) => [scale, ...panes.map((pane) => pane.scale)];
+    const alone = yield* stage.setLayout(threadId, { scale: 1.5, scalePane: 2 });
+    expect(scales(alone)).toEqual([2.25, undefined, 1.5, undefined, undefined]);
+    expect(alone.activePane).toBe(4);
+    expect(scales(yield* stage.setLayout(threadId, { swapPanes: [2, 3] }))).toEqual([
+      2.25,
+      undefined,
+      undefined,
+      1.5,
+      undefined,
+    ]);
+    const mixed = yield* stage.syncFromClient(threadId, {
+      baseRevision: alone.revision + 1,
+      panes: alone.panes.map((pane) => (pane.paneIndex === 1 ? { ...pane, scale: 0.75 } : pane)),
+    });
+    expect(scales(mixed)).toEqual([2.25, 0.75, 1.5, undefined, undefined]);
+    // As from a client that knows of no scale but the Stage's.
+    const reset = yield* stage.syncFromClient(threadId, {
+      baseRevision: mixed.revision,
+      scale: 1,
+    });
+    expect(scales(reset)).toEqual([1, undefined, undefined, undefined, undefined]);
+    const missing = yield* stage
+      .setLayout(threadId, { scale: 1.5, scalePane: 5 })
+      .pipe(Effect.flip);
+    expect(missing._tag).toBe("StageTargetError");
     const equal = yield* stage.setLayout(threadId, { equalize: true, scale: 0 });
     expect(equal).toMatchObject({ columnRatios: [0.5, 0.5], rowRatios: [0.5, 0.5], scale: 0.75 });
     expect(
@@ -1023,7 +1050,14 @@ it.effect("a step leaves the Stage to the user only once they change what it sho
     ).toBe("applied");
     expect(yield* stage.get(threadId)).toMatchObject({ layout: "stage", activePane: 2 });
 
-    const open = (yield* stage.get(threadId)).panes;
+    const { panes: open } = yield* stage.get(threadId);
+    yield* byHand({ panes: open.map((pane) => ({ ...pane, scale: 1.5 })) });
+    expect(yield* cue({ layout: { scale: 1.25, pane: 1 }, focus: { pane: 2 } })).toBe("applied");
+    expect(yield* stage.get(threadId)).toMatchObject({
+      activePane: 2,
+      scale: 1.25,
+      panes: [{ scale: 1.25 }, { scale: 1.5 }],
+    });
     yield* byHand({ panes: [open[0]!, { ...open[1]!, activeItemId: "file:b.ts" }] });
     expect(yield* cue({ close: {} })).toBe("taken");
     // The changes of another turn are something else, under the same name.

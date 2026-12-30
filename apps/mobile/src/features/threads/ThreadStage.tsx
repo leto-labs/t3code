@@ -5,11 +5,12 @@ import {
   focusedStagePane,
   focusStageItem,
   loadedStageFile,
-  matchesStageArrangement,
+  onlySizesStage,
+  zoomStage,
 } from "@t3tools/client-runtime/stage";
 import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { StageItem, StageSnapshot } from "@t3tools/contracts/stage";
+import { stageScale, type StageItem, type StageSnapshot } from "@t3tools/contracts/stage";
 import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 import { useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
@@ -227,12 +228,8 @@ export function ThreadStage({
         open:
           initial || !previous || snapshot.panes.length === 0
             ? false
-            : // Lines selected or panes resized on a desktop are nothing new to look at here.
-              matchesStageArrangement(previous.snapshot, {
-                  layout: snapshot.layout,
-                  activePane: snapshot.activePane,
-                  panes: snapshot.panes,
-                })
+            : // Lines selected or panes resized or zoomed on a desktop are nothing new to look at here.
+              onlySizesStage(previous.snapshot, snapshot)
               ? previous.open
               : snapshot.layout === "chat"
                 ? previous.snapshot.layout === "chat" && previous.open
@@ -298,6 +295,9 @@ export function ThreadStage({
     setView((previous) => (previous ? { ...previous, open: next } : previous));
   };
   if (!item) return null;
+  const pane = snapshot.panes.find((entry) => entry.items.includes(item))!;
+  const isAlone = pane.scale !== undefined;
+  const zoom = (change: ReturnType<typeof zoomStage>) => channel.current?.update(change);
   const name = (entry: StageItem) =>
     entry.kind === "diff"
       ? (entry.path ?? gt`Diff`)
@@ -369,11 +369,25 @@ export function ThreadStage({
               <StageDiagram
                 key={item.id}
                 item={item}
-                scale={(!canEdit && localScale) || (snapshot.scale ?? 1)}
+                scale={(!canEdit && localScale) || stageScale(snapshot, pane)}
                 onScale={(scale) => {
-                  if (canEdit) channel.current?.update({ scale });
-                  else setLocalScale(scale);
+                  if (!canEdit) setLocalScale(scale);
+                  else if (isAlone) zoom(zoomStage(snapshot, scale, pane.paneIndex));
+                  else zoom(zoomStage(snapshot, scale));
                 }}
+                isAlone={isAlone}
+                onAlone={
+                  canEdit && (isAlone || snapshot.panes.length > 1)
+                    ? (alone) =>
+                        zoom(
+                          zoomStage(
+                            snapshot,
+                            alone ? stageScale(snapshot) : undefined,
+                            pane.paneIndex,
+                          ),
+                        )
+                    : undefined
+                }
               />
             ) : (
               <StageReview key={item.id} threadRef={threadRef} item={item} />

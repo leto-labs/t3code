@@ -13,11 +13,11 @@ import type {
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { arrangeStage, noteStageViewChange, stageEnvironment } from "../../state/stage";
+import { noteStageViewChange, stageEnvironment } from "../../state/stage";
 import { lazy, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
-import { useStageScale, useStageZoom } from "./StageZoom";
+import { useStagePaneZoom, useStageScale, useStageZoom } from "./StageZoom";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
 import type { ShortcutMatchContext } from "../../keybindings";
@@ -27,7 +27,6 @@ import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import {
   type FileTabMode,
   type RightPanelSurface,
-  selectThreadRightPanelState,
   useRightPanelStore,
 } from "../../rightPanelStore";
 import {
@@ -270,7 +269,7 @@ function FilePanel(
   );
 }
 
-/** Zooms with the Stage. A connection that may not change the Stage keeps a zoom of its own. */
+/** Zooms with its pane. A connection that may not change the Stage keeps a zoom of its own. */
 function ScaledStageDiagram({
   threadRef,
   surface,
@@ -279,9 +278,8 @@ function ScaledStageDiagram({
   readonly surface: Extract<RightPanelSurface, { kind: "diagram" }>;
 }) {
   const canEdit = useAtomValue(stageEnvironment.permissionAtom(threadRef.environmentId));
-  const shared = useRightPanelStore(
-    ({ byThreadKey }) => selectThreadRightPanelState(byThreadKey, threadRef).stage?.scale ?? 1,
-  );
+  const zoom = useStagePaneZoom(threadRef, surface.id);
+  const shared = zoom?.scale ?? 1;
   const [own, setOwn] = useState<{ readonly over: number; readonly scale: number } | null>(null);
   return (
     <StageDiagram
@@ -290,9 +288,11 @@ function ScaledStageDiagram({
       sketch={surface.sketch}
       scale={!canEdit && own?.over === shared ? own.scale : shared}
       onScale={(scale) => {
-        if (canEdit) arrangeStage(threadRef, { scale });
+        if (canEdit) zoom?.onScale(scale);
         else setOwn({ over: shared, scale });
       }}
+      isAlone={zoom?.isAlone}
+      onAlone={canEdit ? zoom?.onAlone : undefined}
       onDraw={() => noteStageViewChange(threadRef)}
     />
   );

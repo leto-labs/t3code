@@ -474,6 +474,14 @@ it.effect("reports measured sizing, text capacity and unavailable Labs filters",
       charsPerPane: [35],
       chatWidthPct: 24,
     });
+    const zoomed = yield* call("t3_stage_layout", { pane: 1, scale: 0.5 });
+    expect(zoomed).toMatchObject({
+      activePane: 1,
+      scale: 2.25,
+      notes: ["scale clamped."],
+    });
+    expect(zoomed).toHaveProperty("panes.0.scale", 0.75);
+    expect(zoomed).not.toHaveProperty("panes.1.scale");
     expect(yield* call("t3_stage_layout", { columnRatios: [99, 1] })).toMatchObject({
       columnRatios: [0.84, 0.16],
       notes: [expect.stringContaining("columnRatios clamped")],

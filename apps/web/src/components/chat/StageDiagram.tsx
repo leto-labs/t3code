@@ -7,12 +7,15 @@ import {
 } from "@t3tools/client-runtime/stage/diagram";
 import type { StageDiagramItem } from "@t3tools/contracts/stage";
 import { useGT } from "gt-react";
+import { ScanIcon } from "lucide-react";
 import type { DiagramType } from "pele/lazy";
 import { useDeferredValue, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 
+import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { connectStageDiagram } from "./stageDiagramView";
@@ -202,11 +205,15 @@ export default function StageDiagram({
   sketch,
   scale,
   onScale,
+  isAlone,
+  onAlone,
   onDraw,
 }: Pick<StageDiagramItem, "source" | "highlightNodes" | "sketch"> & {
   /** How much larger it is drawn than fits the pane. */
   readonly scale: number;
   readonly onScale: (scale: number) => void;
+  readonly isAlone?: boolean | undefined;
+  readonly onAlone?: ((alone: boolean) => void) | undefined;
   /** Called once the pane shows another drawing. */
   readonly onDraw: () => void;
 }) {
@@ -216,6 +223,9 @@ export default function StageDiagram({
   const edges = useRef<readonly StageDiagramEdge[]>([]);
   const lit = useRef<readonly SVGElement[]>([]);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [expandHost, setExpandHost] = useState<HTMLElement | null>(null);
+  /** Of this window alone, once the diagram was fitted to the pane. */
+  const [ownScale, setOwnScale] = useState<number | null>(null);
   // The last drawing stays while the parts another kind of diagram needs are loaded.
   const shownSource = useDeferredValue(source);
   const previous = useRef<{
@@ -241,10 +251,11 @@ export default function StageDiagram({
         canvas,
         scale,
         zoomed,
+        setOwnScale,
         () => lit.current,
       ));
-      shown.draw(before?.scroll);
       const redrawn = before?.source === shownSource;
+      shown.draw(before?.scroll, redrawn);
       const target = redrawn || shown.isHeld() ? null : shown.revealing(lit.current);
       if (!redrawn) revealed.current = highlight;
       if (before?.layout && before.type === type && !redrawn) animateDiagram(svg, before.layout);
@@ -294,12 +305,35 @@ export default function StageDiagram({
   );
   return (
     <div className="@container relative flex min-h-0 flex-1 flex-col">
-      <StageZoom
-        scale={scale}
-        onScale={onScale}
+      <div
         // In the corner of a pane with room for it, and otherwise above the diagram, which it would cover.
-        className="justify-end px-1 pt-1 pointer-coarse:px-2.5 pointer-coarse:pt-2.5 pointer-fine:@md:absolute pointer-fine:@md:top-1 pointer-fine:@md:right-3 pointer-fine:@md:z-10 pointer-fine:@md:rounded-md pointer-fine:@md:bg-background/80 pointer-fine:@md:p-0"
-      />
+        className="flex shrink-0 items-center justify-end px-1 pt-1 pointer-coarse:gap-4 pointer-coarse:px-2.5 pointer-coarse:pt-2.5 pointer-fine:@md:absolute pointer-fine:@md:top-1 pointer-fine:@md:right-3 pointer-fine:@md:z-10 pointer-fine:@md:rounded-md pointer-fine:@md:bg-background/80 pointer-fine:@md:p-0"
+      >
+        <StageZoom
+          scale={ownScale ?? scale}
+          onScale={(next) => {
+            if (ownScale === null) onScale(next);
+            else if (next === 1) viewer.current?.zoomTo(scale);
+            else viewer.current?.zoomOwn(next);
+          }}
+          isAlone={isAlone}
+          onAlone={onAlone}
+        />
+        <SharedTooltipTrigger
+          label={gt`Fit diagram`}
+          render={
+            <Button
+              variant="ghost-muted"
+              size="icon-xs"
+              aria-label={gt`Fit diagram`}
+              onClick={() => viewer.current?.fit()}
+            />
+          }
+        >
+          <ScanIcon />
+        </SharedTooltipTrigger>
+        <span ref={setExpandHost} className="contents" />
+      </div>
       <div
         ref={view}
         data-stage-diagram-view
@@ -312,13 +346,17 @@ export default function StageDiagram({
         <div
           data-stage-diagram-canvas
           className={cn(
-            "m-auto w-full shrink-0 [&_.chat-markdown-mermaid]:overflow-visible [&_svg.pele]:shrink-0 [&_svg.pele]:origin-top-left [&_svg.pele]:overflow-visible",
-            "group-data-zoomed/diagram:[&_button]:cursor-grab group-data-panning/diagram:[&_button]:cursor-grabbing!",
+            "box-content flex min-h-full self-start w-full shrink-0 flex-col justify-center has-[svg.pele]:cursor-grab group-data-panning/diagram:cursor-grabbing! [&_.chat-markdown-mermaid]:overflow-visible [&_svg.pele]:shrink-0 [&_svg.pele]:origin-top-left [&_svg.pele]:overflow-visible",
           )}
         >
           {/* As wide as at scale 1: some kinds of diagram are laid out for the width they get. */}
           <div className="w-[100cqi]">
-            <MermaidDiagram source={shownSource} onExpand={setExpanded} onDraw={handleDraw} />
+            <MermaidDiagram
+              source={shownSource}
+              onExpand={setExpanded}
+              expandHost={expandHost}
+              onDraw={handleDraw}
+            />
           </div>
         </div>
       </div>

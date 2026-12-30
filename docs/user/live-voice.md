@@ -97,7 +97,9 @@ Ask to maximize the Stage to give the open items the workspace. On web and deskt
 
 ### Zoom and move a diagram
 
-Use **−** and **+** at the top of a diagram, page, file or diff, or press the percentage to go back to the normal size. On a page they appear when you point at it. You can also say “make it bigger”. In a browser and on desktop, pinch a diagram, or hold Ctrl or Cmd and turn the mouse wheel. Drag or scroll to move around. When the call highlights a part you can't see, the diagram moves there, unless you are moving it yourself.
+Use **−** and **+** at the top of a diagram, page, file or diff, or press the percentage to go back to the normal size. On a page they appear when you point at it. You can also say “make it bigger”. In a browser and on desktop, pinch a diagram, or hold Ctrl or Cmd and turn the mouse wheel. Drag or scroll to move around. Press **Fit diagram** to see all of it. It keeps fitting when the pane changes size, until you move or zoom it. Zooming on from there changes only this diagram in this window, until you press the percentage. Press **Expand diagram** to see it in full screen. When the call highlights a part you can't see, the diagram moves there, unless you are moving it yourself.
+
+With several panes open, press **Zoom only this pane** to size one of them alone. Press it again to go back to the common size, or zoom from another pane to give all of them one size.
 
 The zoom is the same on all your devices, and on web and desktop it also sizes pages and the text of files and diffs on the Stage, with the label of what is highlighted. A larger page wraps to fit, and you scroll to its end as before.
 

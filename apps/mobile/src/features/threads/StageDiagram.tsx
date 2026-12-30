@@ -41,6 +41,9 @@ interface StageDiagramProps {
   readonly item: StageDiagramItem;
   readonly scale: number;
   readonly onScale: (scale: number) => void;
+  /** Whether the pane has a zoom of its own, which the controls then change. */
+  readonly isAlone: boolean;
+  readonly onAlone?: ((alone: boolean) => void) | undefined;
 }
 
 /**
@@ -48,9 +51,26 @@ interface StageDiagramProps {
  * filter that web roughens the lines with.
  */
 export function StageDiagram(props: StageDiagramProps) {
+  const { scale, onScale } = props;
+  /** Of this device alone, until someone else zooms: all of it in its pane, or zoomed on from there. */
+  const [own, setOwn] = useState<{
+    readonly over: number;
+    readonly scale: number;
+    readonly isFitted: boolean;
+  } | null>(null);
+  const ownScale = own?.over === scale ? own.scale : null;
+  const isFitted = ownScale !== null && own?.isFitted === true;
   return (
     <View className="min-h-0 flex-1">
-      <DiagramZoom scale={props.scale} onScale={props.onScale} />
+      <DiagramZoom
+        {...props}
+        scale={ownScale ?? scale}
+        onScale={(next) => {
+          if (ownScale === null) onScale(next);
+          else setOwn(next === 1 ? null : { over: scale, scale: next, isFitted: false });
+        }}
+        onFit={() => setOwn({ over: scale, scale: ownScale ?? scale, isFitted: true })}
+      />
       <Suspense
         fallback={
           <View className="flex-1 items-center justify-center">
@@ -58,18 +78,46 @@ export function StageDiagram(props: StageDiagramProps) {
           </View>
         }
       >
-        <DrawnDiagram {...props} />
+        <DrawnDiagram
+          {...props}
+          scale={ownScale ?? scale}
+          onFitted={
+            isFitted
+              ? (fitted) =>
+                  setOwn((previous) =>
+                    previous?.scale === fitted
+                      ? previous
+                      : { over: scale, scale: fitted, isFitted: true },
+                  )
+              : undefined
+          }
+        />
       </Suspense>
     </View>
   );
 }
 
 /** Above the diagram, which on a phone has no corner to spare. */
-function DiagramZoom({ scale, onScale }: Pick<StageDiagramProps, "scale" | "onScale">) {
+function DiagramZoom({
+  scale,
+  onScale,
+  isAlone,
+  onAlone,
+  onFit,
+}: StageDiagramProps & { readonly onFit: () => void }) {
   const gt = useGT();
   const percent = Math.round(scale * 100);
   return (
     <View className="shrink-0 flex-row items-center justify-end px-1">
+      {onAlone ? (
+        <IconButton
+          icon="pin"
+          accessibilityLabel={gt`Zoom only this pane`}
+          selected={isAlone}
+          tintColorClassName={isAlone ? "accent-primary" : "accent-icon-muted"}
+          onPress={() => onAlone(!isAlone)}
+        />
+      ) : null}
       <IconButton
         icon="minus"
         accessibilityLabel={gt`Zoom out`}
@@ -92,6 +140,11 @@ function DiagramZoom({ scale, onScale }: Pick<StageDiagramProps, "scale" | "onSc
         disabled={scale >= STAGE_SCALE.max}
         onPress={() => onScale(stepStageScale(scale, "in"))}
       />
+      <IconButton
+        icon="arrow.down.right.and.arrow.up.left"
+        accessibilityLabel={gt`Fit diagram`}
+        onPress={onFit}
+      />
     </View>
   );
 }
@@ -103,7 +156,14 @@ interface DiagramView {
 
 const NOWHERE = { pane: 0, content: 0, offset: 0, drawing: 0 };
 
-function DrawnDiagram({ item, scale }: StageDiagramProps) {
+function DrawnDiagram({
+  item,
+  scale,
+  onFitted,
+}: StageDiagramProps & {
+  /** Draws all of it into the pane instead of at `scale`, and is told what scale that is. */
+  readonly onFitted: ((scale: number) => void) | undefined;
+}) {
   const gt = useGT();
   const theme = useUniwindTheme();
   const { monoFontFamily } = useAppearanceCodeSurface();
@@ -125,8 +185,20 @@ function DrawnDiagram({ item, scale }: StageDiagramProps) {
     diagram.status === "ready"
       ? Math.min(diagram.width, Math.max(windowWidth - 2 * PADDING, diagram.width * SMALLEST_SCALE))
       : 0;
-  const width = fitted * scale;
+  const fitScale =
+    onFitted && pane && diagram.status === "ready"
+      ? Math.min(
+          STAGE_SCALE.max,
+          (pane.width - 2 * PADDING) / fitted,
+          ((pane.height - 2 * PADDING) * diagram.width) / diagram.height / fitted,
+        )
+      : null;
+  const width = fitted * (fitScale ?? scale);
   const height = diagram.status === "ready" ? (width * diagram.height) / diagram.width : 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the scale that fits comes from the measured pane, and the controls above it show it
+  useLayoutEffect(() => {
+    if (fitScale !== null) onFitted?.(fitScale);
+  }, [fitScale, onFitted]);
   const drawnSvg = diagram.status === "ready" ? diagram.svg : null;
   const accent = theme["--color-warning-foreground"];
   const focusedSvg =

@@ -24,6 +24,18 @@ const DIVIDER = {
 const tracks = (fractions: readonly number[]) =>
   fractions.map((fraction) => `minmax(0, ${fraction * 100}fr)`).join(" 0.25rem ");
 
+const codeLineHeight = (fontPx: number | undefined) =>
+  fontPx && fontPx > 18 ? Math.ceil(fontPx * 1.4) : 20;
+
+const codeFontStyle = (fontPx: number | undefined): Record<string, string> =>
+  fontPx === undefined
+    ? {}
+    : {
+        "--font-size-code": `${fontPx}px`,
+        "--diffs-font-size": `${fontPx}px`,
+        "--diffs-line-height": `${codeLineHeight(fontPx)}px`,
+      };
+
 /** Panes in a grid filled row by row. The last one takes what is left of its row. */
 export function StagePaneSplit({
   panes,
@@ -40,6 +52,8 @@ export function StagePaneSplit({
     key: number;
     paneIndex: number | undefined;
     itemId: string | null | undefined;
+    /** Where the pane has a zoom of its own. */
+    codeFontPx?: number | undefined;
     content: ReactNode;
   }[];
   readonly columnRatios: readonly number[];
@@ -82,7 +96,6 @@ export function StagePaneSplit({
       rowRatios: stageRatios(rowRatios.length),
     });
   };
-  const lineHeight = codeFontPx && codeFontPx > 18 ? Math.ceil(codeFontPx * 1.4) : 20;
   const fractions = { columns: columnRatios, rows: rowRatios, ...preview };
   const { cells, lengths } = stageGridCells(panes.length, rowRatios.length);
   const resize = (index: number, ratio: number, baseline: readonly number[]) => {
@@ -158,57 +171,50 @@ export function StagePaneSplit({
   };
 
   return (
-    <StageCodeLineHeight value={lineHeight}>
-      <StageCodeFontPx value={codeFontPx}>
-        <div
-          ref={setGrid}
-          className="grid min-h-0 min-w-0 flex-1"
-          style={{
-            ...(codeFontPx === undefined
-              ? {}
-              : {
-                  "--font-size-code": `${codeFontPx}px`,
-                  "--diffs-font-size": `${codeFontPx}px`,
-                  "--diffs-line-height": `${lineHeight}px`,
-                }),
-            gridTemplateColumns: tracks(fractions.columns),
-            gridTemplateRows: tracks(fractions.rows),
-          }}
-          data-stage-pane-split
-        >
-          {panes.map(({ key, paneIndex, itemId, content }, index) => {
-            const cell = cells[index]!;
-            const column = 2 * cell.column + 1;
-            return (
-              <section
-                key={key}
-                ref={observePane}
-                data-stage-pane={paneIndex}
-                data-stage-item={itemId}
-                data-stage-last-row={cell.row === rowRatios.length - 1 || undefined}
-                className="flex min-h-0 min-w-0 flex-col overflow-hidden"
-                style={{
-                  gridRow: 2 * cell.row + 1,
-                  gridColumn: cell.last ? `${column} / -1` : column,
-                }}
-              >
-                {content}
-              </section>
-            );
-          })}
-          {fractions.columns.slice(1).map((_, gap) =>
-            divider("columns", gap + 1, {
-              gridColumn: 2 * (gap + 1),
-              gridRow: `1 / ${2 * lengths.filter((length) => length > gap + 1).length}`,
-            }),
-          )}
-          {rowRatios
-            .slice(1)
-            .map((_, gap) =>
-              divider("rows", gap + 1, { gridColumn: "1 / -1", gridRow: 2 * (gap + 1) }),
-            )}
-        </div>
-      </StageCodeFontPx>
-    </StageCodeLineHeight>
+    <div
+      ref={setGrid}
+      className="grid min-h-0 min-w-0 flex-1"
+      style={{
+        ...codeFontStyle(codeFontPx),
+        gridTemplateColumns: tracks(fractions.columns),
+        gridTemplateRows: tracks(fractions.rows),
+      }}
+      data-stage-pane-split
+    >
+      {panes.map(({ key, paneIndex, itemId, codeFontPx: own = codeFontPx, content }, index) => {
+        const cell = cells[index]!;
+        const column = 2 * cell.column + 1;
+        return (
+          <section
+            key={key}
+            ref={observePane}
+            data-stage-pane={paneIndex}
+            data-stage-item={itemId}
+            data-stage-last-row={cell.row === rowRatios.length - 1 || undefined}
+            className="flex min-h-0 min-w-0 flex-col overflow-hidden"
+            style={{
+              ...(own === codeFontPx ? {} : codeFontStyle(own)),
+              gridRow: 2 * cell.row + 1,
+              gridColumn: cell.last ? `${column} / -1` : column,
+            }}
+          >
+            <StageCodeLineHeight value={codeLineHeight(own)}>
+              <StageCodeFontPx value={own}>{content}</StageCodeFontPx>
+            </StageCodeLineHeight>
+          </section>
+        );
+      })}
+      {fractions.columns.slice(1).map((_, gap) =>
+        divider("columns", gap + 1, {
+          gridColumn: 2 * (gap + 1),
+          gridRow: `1 / ${2 * lengths.filter((length) => length > gap + 1).length}`,
+        }),
+      )}
+      {rowRatios
+        .slice(1)
+        .map((_, gap) =>
+          divider("rows", gap + 1, { gridColumn: "1 / -1", gridRow: 2 * (gap + 1) }),
+        )}
+    </div>
   );
 }

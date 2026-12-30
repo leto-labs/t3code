@@ -70,6 +70,7 @@ const StageSummary = Schema.Struct({
       pane: StagePaneIndex,
       active: Schema.NullOr(Schema.String),
       items: Schema.Array(Schema.String),
+      scale: Schema.optional(Schema.Finite),
     }),
   ),
 });
@@ -221,7 +222,7 @@ const StageLayoutTool = Tool.make("t3_stage_layout", {
     ),
     scale: Schema.optional(
       Schema.Finite.annotate({
-        description: "Code and diagram zoom, 0.75–2.25.",
+        description: "Code and diagram zoom, 0.75–2.25. With pane, only there.",
       }),
     ),
     sidebarVisible: Schema.optional(Schema.Boolean),

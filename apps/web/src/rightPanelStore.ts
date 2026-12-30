@@ -1,4 +1,4 @@
-import { matchesStageArrangement, sameStageArrangement } from "@t3tools/client-runtime/stage";
+import { onlySizesStage, sameStageArrangement } from "@t3tools/client-runtime/stage";
 import type {
   StageDiagramItem,
   StageFileItem,
@@ -1966,9 +1966,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             const previous = current.stage;
             if (previous && sameStageArrangement(previous, stage)) return current;
             // A new size alone says nothing about which tab the user should look at.
-            const { layout, activePane, panes } = stage;
-            if (previous && matchesStageArrangement(previous, { layout, activePane, panes }))
-              return { ...current, stage };
+            if (previous && onlySizesStage(previous, stage)) return { ...current, stage };
             const oldItems = previous?.panes.flatMap(({ items }) => items) ?? [];
             const items = stage.panes.flatMap((pane) => pane.items);
             const stagedIds = new Set([...oldItems, ...items].map(({ id }) => id));

@@ -256,6 +256,8 @@ export const StagePane = Schema.Struct({
   activeItemId: Schema.NullOr(StageItemId),
   /** Its tabs, in order. */
   items: Schema.Array(StageItem).check(Schema.isMaxLength(STAGE_MAX_PANE_ITEMS)),
+  /** Its own zoom, until the Stage's changes. The Stage's without it. */
+  scale: Schema.optional(StageScale),
 });
 export type StagePane = typeof StagePane.Type;
 
@@ -327,6 +329,10 @@ export const StageSnapshot = Schema.Struct({
   sidebarRequestAgeMs: Schema.optional(NonNegativeInt),
 });
 export type StageSnapshot = typeof StageSnapshot.Type;
+
+/** How large a pane is drawn, or without one the Stage. */
+export const stageScale = (stage: Pick<StageSnapshot, "scale">, pane?: Pick<StagePane, "scale">) =>
+  pane?.scale ?? stage.scale ?? 1;
 
 export const stageSidebarRequest = (stage: StageSnapshot) =>
   stage.sidebarControls ?? stage.sidebarRequest;

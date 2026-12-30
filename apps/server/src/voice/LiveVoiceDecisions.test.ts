@@ -379,6 +379,14 @@ it.effect("zooms and scrolls the focused file from what the user's screen shows"
     expect((yield* act("zoom_in"))?.scale).toBe(1.25);
     expect((yield* act("zoom_out"))?.scale).toBe(1);
     expect(yield* act("zoom_reset")).toBeNull();
+    // Larger than what is looked at, which has a zoom of its own, and not than the rest.
+    yield* stage.setLayout(threadId, { scale: 1.8, scalePane: 1 });
+    const larger = yield* act("zoom_in");
+    expect(larger?.scale).toBe(2.25);
+    expect(larger?.panes[0]).not.toHaveProperty("scale");
+    yield* act("zoom_reset");
+    yield* stage.setLayout(threadId, { scale: 1.8, scalePane: 1 });
+    expect((yield* act("zoom_reset"))?.panes[0]).not.toHaveProperty("scale");
     for (const kind of ["file", "diagram", "html"] as const) {
       if (kind === "diagram")
         yield* stage.show(threadId, { kind, source: "flowchart LR\n A --> B" });

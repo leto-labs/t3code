@@ -2,10 +2,13 @@ import DOMPurify from "dompurify";
 import { stageDiagramEdges, type StageDiagramEdge } from "@t3tools/client-runtime/stage/diagram";
 import type { DiagramType, MathResolver } from "pele/lazy";
 import { T, useGT, Var } from "gt-react";
-import { use, useState } from "react";
+import { Maximize2Icon } from "lucide-react";
+import { use, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { serializeCodeBlockToMarkdown } from "@t3tools/shared/markdownClipboard";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 type Pele = typeof import("pele/lazy");
 type PeleLoad = { readonly status: "loaded"; readonly pele: Pele } | { readonly status: "failed" };
@@ -242,10 +245,13 @@ function diagramImageUrl(svg: SVGSVGElement): string {
 export function MermaidDiagram({
   source,
   onExpand,
+  expandHost,
   onDraw,
 }: {
   source: string;
   onExpand: (imageUrl: string) => void;
+  /** Among the caller's other controls, where the button that expands a drawn diagram goes. */
+  expandHost: HTMLElement | null;
   /**
    * Called with every new drawing before it is painted, and with the edges it has. A new function
    * draws the diagram again. Cleanup runs before a source change destroys the old drawing.
@@ -257,6 +263,7 @@ export function MermaidDiagram({
   ) => () => void;
 }) {
   const gt = useGT();
+  const drawing = useRef<HTMLSpanElement>(null);
   const [, setAttempt] = useState(0);
   const [renderError, setRenderError] = useState<string | null>(null);
   const trimmedSource = source.trim();
@@ -267,6 +274,7 @@ export function MermaidDiagram({
 
   // Re-created, and so remounted, whenever the renderer, math support or source changes.
   const mountDiagram = (container: HTMLSpanElement) => {
+    drawing.current = container;
     if (load.status !== "loaded") return;
     const { pele } = load;
     // One parse for every size it is drawn at. A source with an error is never drawn.
@@ -322,18 +330,33 @@ export function MermaidDiagram({
       data-markdown-copy={serializeCodeBlockToMarkdown(source, "mermaid")}
     >
       {renderError ? <DiagramError message={renderError} source={source} /> : null}
-      <button
-        type="button"
-        aria-label={gt`Expand diagram`}
+      <span
+        ref={mountDiagram}
         hidden={renderError !== null}
-        className="block w-full cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-ring"
-        onClick={(event) => {
-          const svg = event.currentTarget.querySelector("svg");
-          if (svg) onExpand(diagramImageUrl(svg));
-        }}
-      >
-        <span ref={mountDiagram} className="flex w-full justify-center-safe" />
-      </button>
+        className="flex w-full justify-center-safe select-none"
+      />
+      {expandHost && renderError === null
+        ? createPortal(
+            <SharedTooltipTrigger
+              label={gt`Expand diagram`}
+              render={
+                <Button
+                  type="button"
+                  variant="ghost-muted"
+                  size="icon-xs"
+                  aria-label={gt`Expand diagram`}
+                  onClick={() => {
+                    const svg = drawing.current?.querySelector("svg");
+                    if (svg) onExpand(diagramImageUrl(svg));
+                  }}
+                />
+              }
+            >
+              <Maximize2Icon className="size-3" />
+            </SharedTooltipTrigger>,
+            expandHost,
+          )
+        : null}
     </div>
   );
 }

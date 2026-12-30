@@ -8,6 +8,7 @@ import {
   STAGE_MAX_ROWS,
   STAGE_MAX_COLUMNS,
   stageRatios,
+  stageScale,
   stageTracks,
   type StageSnapshot,
 } from "@t3tools/contracts/stage";
@@ -134,7 +135,9 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
   const columnRatios = stageRatios(columns, ratios?.columnRatios);
   const rowRatios = stageRatios(grid?.rows ?? 1, ratios?.rowRatios);
   const baseFont = useClientSettings((settings) => settings.fontSizeCode);
-  const codeFontPx = stage?.panes.length ? Math.min(40, baseFont * (stage.scale ?? 1)) : undefined;
+  const codeFontOf = (pane?: StageSnapshot["panes"][number]) =>
+    stage?.panes.length ? Math.min(40, baseFont * stageScale(stage, pane)) : undefined;
+  const codeFontPx = codeFontOf();
   const visiblePanes = stage && grid ? rightPanelStagePanes(stage, grid.visible) : [];
   const secondary = visiblePanes.slice(1);
   const compact = secondary.length > 0;
@@ -256,6 +259,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
               key: 1,
               paneIndex: primary?.paneIndex,
               itemId: activePrimary?.id,
+              codeFontPx: codeFontOf(primary),
               content: contents,
             },
             ...secondary.map((pane, index) => {
@@ -270,6 +274,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
                 key: pane.paneIndex,
                 paneIndex: pane.paneIndex,
                 itemId: surface?.id,
+                codeFontPx: codeFontOf(pane),
                 content: (
                   <RightPanelTabs
                     {...sharedTabs}

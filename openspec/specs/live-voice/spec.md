@@ -2131,6 +2131,11 @@ in view, and scrolling a client that can do it.
 - **WHEN** the scale is one step above 1
 - **THEN** zooming out is offered as the way back to the normal size, and no separate reset
 
+#### Scenario: the focused pane has a zoom of its own
+
+- **WHEN** the focused pane alone is at 180 percent, the Stage at 100, and the user says "zoom in"
+- **THEN** every pane is at the next step above 180 percent, so what they look at is larger
+
 #### Scenario: the user wants another pane
 
 - **WHEN** a pane has two tabs and the user says "split the screen, open up another pane"

@@ -26,6 +26,7 @@ export function MarkdownMermaidCodeBlock({
 }) {
   const gt = useGT();
   const [showCode, setShowCode] = useState(false);
+  const [expandHost, setExpandHost] = useState<HTMLElement | null>(null);
   const searching = use(MarkdownFindContext);
   const revealSource = () => setShowCode(true);
   const sourceRevealRef = findRevealRef(revealSource);
@@ -43,20 +44,23 @@ export function MarkdownMermaidCodeBlock({
       diagram={showDiagram}
       viewToggle={
         canShowDiagram ? (
-          <SharedTooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost-muted"
-                size="icon-xs"
-                onClick={() => setShowCode((value) => !value)}
-                aria-label={toggleLabel}
-              />
-            }
-            label={toggleLabel}
-          >
-            {showCode ? <WorkflowIcon className="size-3" /> : <CodeIcon className="size-3" />}
-          </SharedTooltipTrigger>
+          <>
+            <span ref={setExpandHost} className="contents" />
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost-muted"
+                  size="icon-xs"
+                  onClick={() => setShowCode((value) => !value)}
+                  aria-label={toggleLabel}
+                />
+              }
+              label={toggleLabel}
+            >
+              {showCode ? <WorkflowIcon className="size-3" /> : <CodeIcon className="size-3" />}
+            </SharedTooltipTrigger>
+          </>
         ) : null
       }
     >
@@ -69,7 +73,7 @@ export function MarkdownMermaidCodeBlock({
               </pre>
             }
           >
-            <MermaidDiagram source={code} onExpand={onExpand} />
+            <MermaidDiagram source={code} onExpand={onExpand} expandHost={expandHost} />
           </Suspense>
           {searching ? (
             <pre ref={sourceRevealRef} hidden aria-hidden>

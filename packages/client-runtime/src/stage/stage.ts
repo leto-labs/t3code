@@ -59,6 +59,17 @@ export function sameStageArrangement(previous: StageSnapshot, next: StageSnapsho
   );
 }
 
+const unscaled = (panes: readonly StagePane[]) => panes.map(({ scale: _scale, ...pane }) => pane);
+
+/** Whether a change has only sized the Stage or its panes, which is nothing new to look at. */
+export function onlySizesStage(previous: StageSnapshot, next: StageSnapshot): boolean {
+  const { layout, activePane, panes } = next;
+  return matchesStageArrangement(
+    { ...previous, panes: unscaled(previous.panes) },
+    { layout, activePane, panes: unscaled(panes) },
+  );
+}
+
 export function isStageWorkspacePath(path: string): boolean {
   return (
     path.length > 0 &&
@@ -243,6 +254,33 @@ export function splitStageItem(
       ),
       { paneIndex, activeItemId: itemId, items: [item] },
     ],
+  };
+}
+
+/**
+ * Zooms the whole Stage, whose panes then all have one size again, or with `paneIndex` that pane
+ * alone. Without a scale the pane goes back to the Stage's.
+ */
+export function zoomStage(stage: StageSnapshot, scale: number): StageChange;
+export function zoomStage(
+  stage: StageSnapshot,
+  scale: number | undefined,
+  paneIndex: StagePaneIndex,
+): StageChange;
+export function zoomStage(
+  stage: StageSnapshot,
+  scale: number | undefined,
+  paneIndex?: StagePaneIndex,
+): StageChange {
+  if (paneIndex === undefined) {
+    const wasMixed = stage.panes.some((pane) => pane.scale !== undefined);
+    return { scale: scale ?? 1, ...(wasMixed ? { panes: unscaled(stage.panes) } : {}) };
+  }
+  return {
+    panes: stage.panes.flatMap((pane) => {
+      if (pane.paneIndex !== paneIndex) return [pane];
+      return unscaled([pane]).map((rest) => (scale === undefined ? rest : { ...rest, scale }));
+    }),
   };
 }
 
