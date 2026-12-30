@@ -135,7 +135,7 @@ function setup(overrides?: Partial<Parameters<typeof createStreamingVoiceSession
     ...overrides,
   });
 
-  const ready = () => socket.event({ type: "ready", callId: "call" });
+  const ready = () => socket.event({ type: "ready", callId: "call", keepsPicks: true });
   const reply = (replyId: string, sample = 1) => {
     socket.event({ type: "reply-started", replyId });
     socket.frame(new Uint8Array([sample, 0]).buffer);

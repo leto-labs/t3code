@@ -50,6 +50,7 @@ import {
   type StreamingVoiceFrame,
   type StreamingVoiceOutput,
 } from "./streamingVoiceOutput.ts";
+import type { StreamingVoicePicks } from "./streamingVoiceSettings.ts";
 import {
   makeStreamingVoiceTurns,
   type CallPosition,
@@ -214,6 +215,7 @@ const make = Effect.gen(function* () {
     {
       readonly threadId: ThreadId;
       readonly previousThreadId: ThreadId | undefined;
+      readonly picks: StreamingVoicePicks | undefined;
       readonly at: number;
     }
   >();
@@ -259,7 +261,7 @@ const make = Effect.gen(function* () {
     const last = { callId, sent: requests.finished };
     draining.set(threadId, [...(draining.get(threadId) ?? []), last]);
     const at = yield* Clock.currentTimeMillis;
-    past.set(callId, { threadId, previousThreadId, at });
+    past.set(callId, { threadId, previousThreadId, picks: call.legs()[0]?.turns.picks(), at });
     if (threads.length > 0) owed.set(threadId, { threads, at });
     call.output.end(how.error);
     // Delivery can outlive the media and the ownership lock.
@@ -324,9 +326,11 @@ const make = Effect.gen(function* () {
       legThreadId: ThreadId,
       {
         runConfig,
+        lastPicks,
         owed = [],
       }: {
         readonly runConfig?: LiveVoiceHandoffConfig | undefined;
+        readonly lastPicks?: StreamingVoicePicks | undefined;
         /** Only for the first turns there, since the call has dealt with these by the next time. */
         readonly owed?: ReadonlyArray<OwedRequest> | undefined;
       } = {},
@@ -341,6 +345,7 @@ const make = Effect.gen(function* () {
         afterSequence,
         pickedAfter,
         runConfig,
+        lastPicks,
         owed,
         forgottenCallId: rejoinOf === undefined || past.has(rejoinOf) ? undefined : rejoinOf,
         output,
@@ -362,9 +367,13 @@ const make = Effect.gen(function* () {
       onOverload,
     ).pipe(Scope.provide(scope), Effect.provide(callEngine));
     output.setMuted(start.repliesMuted === true);
+    const before = rejoinOf === undefined ? undefined : past.get(rejoinOf);
     let leg = yield* makeLeg(threadId, {
       // They were picked for the thread it named, and another one keeps its own.
       runConfig: threadId === start.threadId ? start.runConfig : undefined,
+      // Whoever presses Call picks all of them again.
+      lastPicks:
+        start.runConfig === undefined && before?.threadId === threadId ? before.picks : undefined,
       owed: left?.threads.find((owes) => owes.threadId === threadId)?.requests,
     }).pipe(
       Effect.mapError(readError(threadId)),
@@ -528,7 +537,7 @@ const make = Effect.gen(function* () {
       if (isReady) return;
       isReady = true;
       output.start(
-        { type: "ready", callId, mutesReplies: true },
+        { type: "ready", callId, mutesReplies: true, keepsPicks: true },
         ...(position.threadId === start.threadId
           ? []
           : [{ type: "switched", threadId: position.threadId } as const]),

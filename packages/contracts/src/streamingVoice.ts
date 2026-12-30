@@ -35,7 +35,11 @@ export const StreamingVoiceCommand = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("start"),
     ...LiveVoiceAttemptInput.fields,
-    /** Without them, the thread's own settings count. */
+    /**
+     * What the user picked, when they press Call. A client whose call comes back by itself leaves them
+     * out, only for a server whose `ready` has `keepsPicks`: those of the lost call go on to count
+     * from when they were picked, and the thread's own where it knows of none.
+     */
     runConfig: Schema.optionalKey(LiveVoiceHandoffConfig),
     /** Continues a dropped call on its latest thread, without replacing any other client's call. */
     rejoinOf: LiveVoiceStartInput.fields.rejoinOf,
@@ -87,6 +91,7 @@ export const StreamingVoiceEvent = Schema.Union([
     type: Schema.Literal("ready"),
     callId: TrimmedNonEmptyString,
     mutesReplies: Schema.optionalKey(Schema.Boolean),
+    keepsPicks: Schema.optionalKey(Schema.Boolean),
   }),
   /**
    * The same call continues on this thread. Also sent right after `ready` if a rejoined

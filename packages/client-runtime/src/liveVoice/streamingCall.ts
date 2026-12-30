@@ -61,6 +61,7 @@ export interface StreamingVoiceCallDependencies<Stream> {
   readonly onChange: () => void;
   readonly onModelPick?: SessionOptions["onModelPick"];
   readonly onTurnError: (message: string) => void;
+  readonly onSettingsLost: NonNullable<SessionOptions["onSettingsLost"]>;
   /** The connected call lost its connection and tries to come back, or is back with this id. */
   readonly onReconnecting: (callId: string | null) => void;
   /** The connected call is over. */
@@ -164,11 +165,13 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   private open(devices: StreamingVoiceDevices<Stream>, stream: Stream): Promise<string> {
     this.throwIfEnded();
     const { dependencies } = this;
-    if (dependencies.runConfig() === undefined) throw new Error("The call has no run settings.");
+    const runConfig = dependencies.runConfig();
+    if (runConfig === undefined) throw new Error("The call has no run settings.");
     const rejoinOf = dependencies.rejoinOf();
     const session = createStreamingVoiceSession({
       start: { ...dependencies.target, ...(rejoinOf === undefined ? {} : { rejoinOf }) },
-      getRunConfig: dependencies.runConfig,
+      getRunConfig: () => dependencies.runConfig() ?? runConfig,
+      onSettingsLost: dependencies.onSettingsLost,
       areRepliesMuted: dependencies.areRepliesMuted,
       getUrl: dependencies.getUrl,
       createSocket: dependencies.createSocket,

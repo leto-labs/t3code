@@ -1327,6 +1327,9 @@ export function createLiveVoiceRegistry<Stream>(
         onModelPick: ({ threadId, pick }) => takeModelPick(entry, threadId, pick),
         onTurnError: (message) =>
           engine.reportTurnError({ ...target, threadId: entry.threadId }, message),
+        onSettingsLost: () => {
+          entry.sentConfig = null;
+        },
         onReconnecting: (callId) => {
           entry.peerReconnecting = callId === null;
           if (callId !== null) {

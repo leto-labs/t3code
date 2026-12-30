@@ -93,11 +93,10 @@ interface StreamingVoiceSessionOptions {
     Extract<StreamingVoiceCommand, { readonly type: "start" }>,
     "type" | "runConfig" | "repliesMuted"
   >;
-  /**
-   * Asked whenever the call starts on the server, which can be long after it was requested. None
-   * are known of a thread that the call was moved to and nobody has opened here.
-   */
-  readonly getRunConfig: () => LiveVoiceHandoffConfig | undefined;
+  /** Asked when the call starts on the server, which can be long after it was requested. */
+  readonly getRunConfig: () => LiveVoiceHandoffConfig;
+  /** The connection was lost before anything told that the last `configure` had arrived. */
+  readonly onSettingsLost?: () => void;
   /** Whether the user reads the replies on this device rather than hearing them. */
   readonly areRepliesMuted: () => boolean;
   readonly onModelPick?: (event: Extract<StreamingVoiceEvent, { type: "model-pick" }>) => void;
@@ -191,6 +190,8 @@ const LONGEST_RETRY_MS = 4_000;
 const REOPEN_TIMEOUT_MS = 8_000;
 /** A server that is still there says something this often, if anyone talks. */
 const SILENT_MS = 2_000;
+/** How long a connection can be dead before T3's own one tells. */
+const UNNOTICED_MS = 20_000;
 const INTERRUPT_ACK_MS = 5_000;
 const STOP_ACK_MS = 5_000;
 
@@ -268,6 +269,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let connectTimer: Timer | undefined;
   let silenceTimer: Timer | undefined;
   let lastMessageAt = Number.NEGATIVE_INFINITY;
+  let configuredAt = Number.NEGATIVE_INFINITY;
+  let keepsPicks = false;
   let retryUntil = Number.NEGATIVE_INFINITY;
   let retries = 0;
   let stopTimer: Timer | undefined;
@@ -419,6 +422,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   const reconnect = (): boolean => {
     const now = performance.now();
     if (snapshot.status === "active") {
+      if (!keepsPicks) return false;
+      if (configuredAt >= Math.max(lastMessageAt, now - UNNOTICED_MS)) options.onSettingsLost?.();
       // One that is lost again and again must not come back without a pause.
       if (now >= retryUntil) retries = 0;
       retryUntil = now + RECONNECT_MS;
@@ -474,13 +479,12 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       clearTimeout(connectTimer);
       connectTimer = after(CONNECT_TIMEOUT_MS, () => fail("failed", "connect"));
     }
-    const runConfig = options.getRunConfig();
     send({
       ...options.start,
       type: "start",
       threadId,
-      ...(callId === null ? {} : { rejoinOf: callId }),
-      ...(runConfig === undefined ? {} : { runConfig }),
+      // Nobody has picked anything when a call comes back by itself.
+      ...(callId === null ? { runConfig: options.getRunConfig() } : { rejoinOf: callId }),
       repliesMuted: toldMuted,
     });
   }
@@ -597,6 +601,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     if (event.type === "ready" && snapshot.status === "connecting" && startSent) {
       clearTimeout(connectTimer);
       serverMutes = event.mutesReplies === true;
+      keepsPicks = event.keepsPicks === true;
       update({ status: "active", callId: event.callId });
       tellMuted();
       return;
@@ -722,10 +727,11 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   };
 
   /** Gives the call the settings picked on a thread, and tells whether they were sent. */
-  const configure = (threadId: ThreadId, runConfig: LiveVoiceHandoffConfig) =>
-    snapshot.status === "active" &&
-    threadId === snapshot.threadId &&
-    send({ type: "configure", threadId, runConfig });
+  const configure = (threadId: ThreadId, runConfig: LiveVoiceHandoffConfig) => {
+    if (snapshot.status !== "active" || threadId !== snapshot.threadId) return false;
+    configuredAt = performance.now();
+    return send({ type: "configure", threadId, runConfig });
+  };
 
   /** The reply up to about the word being heard. Its text arrives well before its voice. */
   const heardReply = (): string => {

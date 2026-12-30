@@ -239,7 +239,7 @@ function setup({ client = "web", chosen = () => true }: Partial<Setup> = {}) {
       const starting = registry.start(from);
       devices.at(-1)!.allow();
       const opened = await socket(index);
-      opened.event({ type: "ready", callId: `call-${index + 1}` });
+      opened.event({ type: "ready", callId: `call-${index + 1}`, keepsPicks: true });
       await starting;
       return { socket: opened, devices: devices.at(-1)! };
     },
@@ -1233,11 +1233,10 @@ describe("a streaming call that loses its connection", () => {
             type: "start",
             threadId: request.threadId,
             rejoinOf: lost,
-            runConfig: request.handoffConfig,
           }),
         ]);
         expect(view(request)?.reconnecting).toBe(true);
-        last.event({ type: "ready", callId: next });
+        last.event({ type: "ready", callId: next, keepsPicks: true });
         expect(view(request)).toMatchObject({ state: "active", reconnecting: false });
         events.onMicrophone(new Uint8Array([1, 0]));
         expect(last.sent().at(-1)).toEqual(new Uint8Array([1, 0]));
@@ -1255,6 +1254,57 @@ describe("a streaming call that loses its connection", () => {
     },
   );
 
+  it.each(["open", "closed"])(
+    "sends no settings that nobody picked, with the composer %s",
+    async (composer) => {
+      using call = setup();
+      const { registry } = call;
+      const { socket } = await call.connect();
+      const close = registry.configure(request, config("full-access"));
+      if (composer === "closed") close();
+      socket.disconnect();
+      await vi.advanceTimersByTimeAsync(500);
+      const again = await call.socket(1);
+      again.event({ type: "ready", callId: "call-2" });
+      // It is rendered again once T3 is back, and shows the same.
+      if (composer === "open") registry.configure(request, config("full-access"));
+      expect(again.sent()).toEqual([expect.not.objectContaining({ runConfig: expect.anything() })]);
+      expect(again.sent()[0]).toMatchObject({ type: "start", rejoinOf: "call-1" });
+      // This one is on an older server, which wants settings and would take them for a pick.
+      again.disconnect();
+      expect(registry.getSnapshot().size).toBe(0);
+      expect(call.platform.reportDropped).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("sends a pick again that a dead connection may have swallowed", async () => {
+    using call = setup();
+    const { registry } = call;
+    const { socket } = await call.connect();
+    const picks = (to: typeof socket) =>
+      to.sent().flatMap(({ type, runConfig }) => (type === "configure" ? [runConfig] : []));
+    const lose = async (from: typeof socket, callId: string) => {
+      from.disconnect();
+      await vi.advanceTimersByTimeAsync(4_000);
+      const next = await call.socket(call.sockets.length - 1);
+      next.event({ type: "ready", callId, keepsPicks: true });
+      return next;
+    };
+    registry.configure(request, config("approval-required"));
+    expect(picks(socket)).toEqual([config("approval-required")]);
+    await vi.advanceTimersByTimeAsync(12_000);
+    const second = await lose(socket, "call-2");
+    expect(picks(second)).toEqual([config("approval-required")]);
+    // The server has said something since, or has had it for long.
+    await vi.advanceTimersByTimeAsync(1_000);
+    second.event({ type: "transcript-partial", text: "Hello" });
+    const third = await lose(second, "call-3");
+    expect(picks(third)).toEqual([]);
+    registry.configure(request, config("auto"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(picks(await lose(third, "call-4"))).toEqual([]);
+  });
+
   it("stays held and muted, with the settings that were picked meanwhile", async () => {
     using call = setup();
     const { registry, streaming } = call;
@@ -1270,26 +1320,13 @@ describe("a streaming call that loses its connection", () => {
     registry.configure(request, config("approval-required"));
     again.event({ type: "ready", callId: "call-2" });
     expect(again.sent()).toMatchObject([
-      { type: "start", runConfig: config("auto"), repliesMuted: true },
+      { type: "start", repliesMuted: true },
       { type: "configure", runConfig: config("approval-required") },
     ]);
     events.onMicrophone(new Uint8Array([1, 0]));
     expect(again.sent().at(-1)).toEqual(new Uint8Array(2));
     expect([call.view(request)?.state, devices.isPaused()]).toEqual(["held", true]);
     expect(audio.setMuted).toHaveBeenLastCalledWith(true);
-  });
-
-  it("never takes one thread's settings to another", async () => {
-    using call = setup();
-    const { socket } = await call.connect();
-    // Nobody has opened this thread here, so nothing is known to be picked for it.
-    const markets = on("markets");
-    socket.event({ type: "switched", threadId: markets.threadId });
-    socket.disconnect();
-    await vi.advanceTimersByTimeAsync(500);
-    const [start] = (await call.socket(1)).sent();
-    expect(start).toMatchObject({ threadId: markets.threadId, rejoinOf: "call-1" });
-    expect(start).not.toHaveProperty("runConfig");
   });
 
   it.each(["by the user", "with its environment"])(

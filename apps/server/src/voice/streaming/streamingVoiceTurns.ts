@@ -37,7 +37,7 @@ import * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
 import type { PresentationNote } from "../liveVoicePresentation.ts";
 import { makeSpokenTextFilter, type SpokenTextFilter } from "./spokenText.ts";
 import { makeSessionFollower } from "./streamingVoiceSessions.ts";
-import { makeStreamingVoiceSettings } from "./streamingVoiceSettings.ts";
+import { makeStreamingVoiceSettings, type StreamingVoicePicks } from "./streamingVoiceSettings.ts";
 import type { ReplyOwner, ReplyWriter, StreamingVoiceOutput } from "./streamingVoiceOutput.ts";
 
 /** Adds what this engine needs to the note that every spoken request already carries. */
@@ -196,6 +196,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   readonly afterSequence: number;
   readonly pickedAfter: number;
   readonly runConfig: LiveVoiceHandoffConfig | undefined;
+  readonly lastPicks: StreamingVoicePicks | undefined;
   /** What the last call on the thread left. */
   readonly owed: ReadonlyArray<OwedRequest>;
   /** The call this one goes on with, if the server lost all it knew of it in a restart. */
@@ -1021,6 +1022,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
             : !turn.heard.has(confirmationId(turn))),
       ),
     configure: settings.configure,
+    picks: settings.picks,
     selectModel: settings.selectModel,
     /** The request that a run answers now, for a presentation that is its answer. */
     requestOf: Effect.fn("StreamingVoice.requestOf")(function* (runId: RunId) {

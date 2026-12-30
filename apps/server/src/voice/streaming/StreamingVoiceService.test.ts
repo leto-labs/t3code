@@ -1505,6 +1505,49 @@ it.effect("never loosens the permissions that the user tightened during the call
   }).pipe(Effect.scoped),
 );
 
+it.effect.each(["in the composer", "by voice"] as const)(
+  "comes back by itself with the thread's permissions and the model picked %s",
+  (how) =>
+    Effect.gen(function* () {
+      const { awaitRunEnd, hearing, hears, open, orchestrator, turns } = yield* makeHarness;
+      const picked = {
+        ...start.runConfig,
+        modelSelection: selection("claude"),
+        runtimeMode: "full-access",
+      } as const;
+      const client = yield* open(how === "by voice" ? start : { ...start, runConfig: picked });
+      const ear = yield* Queue.take(hearing);
+      if (how === "by voice") {
+        // While a turn runs, only the call knows of the model.
+        yield* hears(ear, "Run the tests.");
+        const turn = yield* Queue.take(turns);
+        yield* hears(ear, "Switch to Claude Sonnet.");
+        yield* client.until("audio Now on Claude Sonnet.");
+        yield* turn.end("completed");
+        yield* awaitRunEnd(turn);
+      }
+      const { thread } = yield* orchestrator.getThreadProjection(threadId);
+      expect([thread.modelSelection, thread.runtimeMode]).toEqual([
+        selection("codex"),
+        how === "by voice" ? "approval-required" : "full-access",
+      ]);
+      yield* Scope.close(client.scope, Exit.void);
+      yield* setRuntimeMode(orchestrator, "approval-required");
+
+      const { runConfig: _, ...back } = start;
+      const lostAgain = yield* open({ ...back, rejoinOf: client.call.callId });
+      yield* Queue.take(hearing);
+      yield* Scope.close(lostAgain.scope, Exit.void);
+      yield* open({ ...back, rejoinOf: lostAgain.call.callId }, true);
+      yield* hears(yield* Queue.take(hearing), "Clean up the branch.");
+      const { input } = yield* Queue.take(turns);
+      expect([input.modelSelection, input.runtimePolicy.runtimeMode]).toEqual([
+        selection("claude"),
+        "approval-required",
+      ]);
+    }).pipe(Effect.scoped),
+);
+
 it.effect("runs what a dropped call left over only with the permissions picked since", () =>
   Effect.gen(function* () {
     const { hearing, hears, open, script, turns } = yield* makeHarness;

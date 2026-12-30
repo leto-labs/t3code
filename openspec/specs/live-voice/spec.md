@@ -2466,9 +2466,8 @@ call is ended or refused. If the call does not come back, it MUST say that the c
 ### Requirement: noticing a lost streaming call
 
 A streaming call MUST NOT depend on T3's own connection to go on or to come back. When that one is lost and
-the server says nothing on the call either, the client MUST take the call's connection for lost too. A rejoin
-MUST NOT take the settings of one thread to another, and the server MUST take back a client that lost its
-connection again before it heard of the rejoined call.
+the server says nothing on the call either, the client MUST take the call's connection for lost too. The
+server MUST take back a client that lost its connection again before it heard of the rejoined call.
 
 #### Scenario: a network that is gone without a word
 
@@ -2479,6 +2478,23 @@ connection again before it heard of the rejoined call.
 
 - **WHEN** T3's connection is lost while the server still speaks on the call
 - **THEN** the call goes on
+
+### Requirement: settings of a call that comes back by itself
+
+A streaming call that comes back by itself MUST NOT count as a pick of run settings. What was set in the
+thread meanwhile MUST stay, and what was last picked for the call MUST go on to count from when it was
+picked. What the user changes in the composer meanwhile MUST reach the server once the call is back, also
+if they changed it before anyone noticed the loss.
+
+#### Scenario: permissions are tightened on another device while a call is away
+
+- **WHEN** the user makes the thread stricter on another device, and the call then comes back by itself
+- **THEN** the next spoken request runs with the stricter permissions, whatever this device's composer shows
+
+#### Scenario: a model that no thread knows of yet
+
+- **WHEN** a call is lost after a model was picked for it and before anything was asked
+- **THEN** the next spoken request on the call that came back runs on that model
 
 ### Requirement: recovering a call that moved
 

@@ -24,6 +24,12 @@ interface SettingsPick {
   modesAfter: number | null;
 }
 
+/** What was picked for a call and what the thread cannot tell of it. */
+export interface StreamingVoicePicks {
+  readonly pick: SettingsPick | undefined;
+  readonly spokenModel: ReturnType<typeof makeSpokenModelPick>;
+}
+
 /**
  * The run settings the user picked for a call. The modes go to the thread once, as soon as they are
  * picked: applied before every request, they would undo stricter ones set in the thread since.
@@ -36,6 +42,11 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
     readonly pickedAfter: number;
     /** Undefined leaves the thread's own settings alone. */
     readonly runConfig: LiveVoiceHandoffConfig | undefined;
+    /**
+     * Those of the lost call that comes back by itself. They count from when they were picked, so
+     * that nothing set in the thread meanwhile is undone.
+     */
+    readonly lastPicks: StreamingVoicePicks | undefined;
     /** Whether the call is on the thread. Once it has left, what it still sends can only tighten. */
     readonly isHere: () => boolean;
     readonly warn: (message: string) => (cause: Cause.Cause<unknown>) => Effect.Effect<void>;
@@ -54,8 +65,11 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
       modelAfter: afterSequence,
       modesAfter: afterSequence,
     });
-    const spokenModel = makeSpokenModelPick();
-    let pick = input.runConfig && makePick(input.runConfig, input.pickedAfter);
+    const spokenModel = input.lastPicks?.spokenModel ?? makeSpokenModelPick();
+    let pick =
+      input.runConfig === undefined
+        ? input.lastPicks?.pick
+        : makePick(input.runConfig, input.pickedAfter);
 
     const applyModes = Effect.fn("StreamingVoice.applyModes")(function* () {
       // The call can come back meanwhile, which clears `pick`.
@@ -91,6 +105,7 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
     );
 
     return {
+      picks: (): StreamingVoicePicks => ({ pick, spokenModel }),
       /** The call comes back. The thread's own settings count until some are picked for it again. */
       forget: () => {
         picked += 1;
