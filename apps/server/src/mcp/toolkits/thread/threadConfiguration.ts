@@ -78,12 +78,12 @@ export const makeThreadConfiguration = Effect.gen(function* () {
     const validate = Effect.fnUntraced(function* (selection?: ModelSelection) {
       const snapshot = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
       yield* requireOutsideAutoPool(snapshot.providerInstances, instanceId);
-      const provider = withWorkspaceModels(yield* registry.getProviders, cwd).find(
-        (candidate) => candidate.instanceId === instanceId,
-      );
+      const capable = yield* adapters.list();
+      const providers = withWorkspaceModels(yield* registry.getProviders, cwd);
+      const provider = providers.find((candidate) => candidate.instanceId === instanceId);
       if (
         !provider ||
-        providerConstraints(provider, (yield* adapters.list()).includes(instanceId)).length > 0 ||
+        providerConstraints(provider, capable.includes(instanceId)).length > 0 ||
         !resolveProjectProviderInstanceEnabled(snapshot, thread.projectId, instanceId)
       )
         return yield* new OrchestratorMcpFailure({
@@ -101,7 +101,12 @@ export const makeThreadConfiguration = Effect.gen(function* () {
         model,
         replacement ? replacement.options : [...(inherited ?? []), ...patch],
       );
-      if (!catalog) yield* requireAdvertisedModel(provider, model);
+      if (!catalog)
+        yield* requireAdvertisedModel(provider, model, {
+          providers: providers.filter((other) => capable.includes(other.instanceId)),
+          settings: snapshot,
+          projectId: thread.projectId,
+        });
       const descriptorModel = advertised ?? catalog;
       const descriptors = descriptorModel?.capabilities?.optionDescriptors;
       const picked = replacement

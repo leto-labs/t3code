@@ -536,9 +536,8 @@ const launchesThread = McpToolAccess.startsThreads(
         const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
           providers: ReadonlyArray<ServerProvider>,
         ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
-          const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
-            (candidate) => candidate.instanceId === instanceId,
-          );
+          const offered = OrchestrationMcp.withWorkspaceModels(providers, cwd);
+          const provider = offered.find((candidate) => candidate.instanceId === instanceId);
           // Checked with the same provider snapshot that validates the options below.
           yield* refuseAgentModePick({
             callerRuntimeMode: context.limits.runtimeMode,
@@ -556,7 +555,11 @@ const launchesThread = McpToolAccess.startsThreads(
             requestedSelection.options,
           );
           if (optionCatalogModel === undefined) {
-            yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
+            yield* OrchestrationMcp.requireAdvertisedModel(
+              provider,
+              model,
+              projectSettings && { providers: offered, settings: projectSettings, projectId },
+            );
           }
           // A task delegated over a link takes this environment's saved options, as a local one does.
           const savedOptions =

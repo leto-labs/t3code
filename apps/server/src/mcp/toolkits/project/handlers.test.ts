@@ -626,14 +626,14 @@ it.effect("a launch with a model its provider does not advertise creates no thre
           modelSelection: { instanceId: ProviderInstanceId.make(instanceId), model },
         }).pipe(Effect.map((result) => result.at(-1)?.result));
 
-      for (const [instanceId, model] of [
-        ["claudeAgent", "claude-unadvertised"],
-        ["codex", "opus"],
+      for (const [instanceId, model, hint] of [
+        ["claudeAgent", "claude-unadvertised", "Advertised models: "],
+        ["codex", "opus", "Other provider instances offer it: claudeAgent ("],
       ] as const) {
         expect(yield* launchWith(instanceId, model)).toMatchObject({
           code: "model_unavailable",
           message: expect.stringContaining(
-            `Model ${model} is not advertised by provider ${instanceId}. Advertised models: `,
+            `Model ${model} is not advertised by provider ${instanceId}. ${hint}`,
           ),
         });
       }

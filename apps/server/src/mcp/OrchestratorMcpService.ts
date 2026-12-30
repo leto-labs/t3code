@@ -449,17 +449,27 @@ function listCapabilityModels(input: {
   return { listed, omitted: visible.length - listed.length };
 }
 
-/** Names advertised slugs to retry with: same last `/` segment first, else a short list. */
-function advertisedModelsHint(models: ReadonlyArray<ServerProviderModel>, requested: string) {
+/** Models whose last `/` segment is the requested one's. */
+function closeModels(models: ReadonlyArray<ServerProviderModel>, requested: string) {
   const lastSegment = (slug: string) => slug.slice(slug.lastIndexOf("/") + 1).toLowerCase();
   const wanted = lastSegment(requested);
-  const close = models.filter((model) => lastSegment(model.slug) === wanted);
+  return models.filter((model) => lastSegment(model.slug) === wanted);
+}
+
+/** Names advertised slugs to retry with: close ones first, else `elsewhere` or a short list. */
+function advertisedModelsHint(
+  models: ReadonlyArray<ServerProviderModel>,
+  requested: string,
+  elsewhere: string | undefined,
+) {
+  const close = closeModels(models, requested);
   if (close.length > 0) {
     return `Did you mean ${close
       .slice(0, LISTED_MODEL_LIMIT)
       .map((model) => model.slug)
       .join(", ")}?`;
   }
+  if (elsewhere !== undefined) return elsewhere;
   const listed = models
     .toSorted((a, b) => Number(a.isLegacy ?? false) - Number(b.isLegacy ?? false))
     .slice(0, LISTED_MODEL_LIMIT);
@@ -556,8 +566,35 @@ export const modelCatalogSwitchedByOptions = (
   );
 };
 
+/** What an agent can pick for a project instead of a provider that lacks a model. */
+interface ProviderChoice {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly settings: Pick<ServerSettingsValues, "providerInstances" | "projectSettingsOverrides">;
+  readonly projectId: ProjectId;
+}
+
+function modelElsewhereHint({ projectId, providers, settings }: ProviderChoice, model: string) {
+  const offers = providers.flatMap((provider) => {
+    const { instanceId, models } = provider;
+    const offered = advertisedModel(provider, model) ?? closeModels(models, model)[0];
+    return offered !== undefined &&
+      providerConstraints(provider, true).length === 0 &&
+      autoPoolOwnerId(settings.providerInstances, instanceId) === undefined &&
+      resolveProjectProviderInstanceEnabled(settings, projectId, instanceId)
+      ? [`${instanceId} (${offered.slug})`]
+      : [];
+  });
+  return offers.length === 0
+    ? undefined
+    : `Other provider instances offer it: ${offers.slice(0, LISTED_MODEL_LIMIT).join(", ")}.`;
+}
+
 /** A provider that lists no models accepts any slug. */
-export const requireAdvertisedModel = (provider: ServerProvider, model: string) => {
+export const requireAdvertisedModel = (
+  provider: ServerProvider,
+  model: string,
+  choice?: ProviderChoice,
+) => {
   if (provider.models.length === 0 || advertisedModel(provider, model) !== undefined) {
     return Effect.void;
   }
@@ -569,7 +606,7 @@ export const requireAdvertisedModel = (provider: ServerProvider, model: string) 
     failure(
       "model_unavailable",
       updateRequired === undefined
-        ? `Model ${model} is not advertised by provider ${provider.instanceId}. ${advertisedModelsHint(provider.models, model)}`
+        ? `Model ${model} is not advertised by provider ${provider.instanceId}. ${advertisedModelsHint(provider.models, model, choice && modelElsewhereHint(choice, model))}`
         : `Model ${model} needs provider ${provider.instanceId} at ${withV(updateRequired.minVersion)} or newer, but the detected CLI is ${detectedVersion === null ? "an unknown version" : withV(detectedVersion)}. Ask the user to update it or point the provider's binary path at a newer install.`,
     ),
   );
@@ -2301,9 +2338,10 @@ const make = Effect.gen(function* () {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
-    const { providerInstances } = yield* serverSettings.getSettings.pipe(
+    const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
     );
+    const { providerInstances } = settings;
     let instanceId = requestedInstanceId;
 
     if (instanceId === undefined && requestedDriver !== undefined) {
@@ -2403,7 +2441,13 @@ const make = Effect.gen(function* () {
         ? undefined
         : modelCatalogSwitchedByOptions(provider, model, input.target?.options);
     if (requestedModel !== undefined && optionCatalogModel === undefined) {
-      yield* requireAdvertisedModel(provider, model);
+      yield* requireAdvertisedModel(provider, model, {
+        providers: input.providers.filter(({ instanceId }) =>
+          orchestrationCapableInstanceIds.has(instanceId),
+        ),
+        settings,
+        projectId: input.parent.thread.projectId,
+      });
     }
     const advertised = advertisedModel(provider, model);
     const descriptors = (advertised ?? optionCatalogModel)?.capabilities?.optionDescriptors;

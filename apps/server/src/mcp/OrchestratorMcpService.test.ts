@@ -2570,6 +2570,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         if (availability === "still unavailable") {
           const error = yield* delegation.pipe(Effect.flip);
           assert.equal(error.code, "model_unavailable");
+          assert.equal(
+            error.message,
+            `Model ${model} is not advertised by provider muse. Other provider instances offer it: claudeAgent (meta/${model}).`,
+          );
           assert.deepEqual(commands, []);
         } else {
           const result = yield* delegation;
@@ -2602,10 +2606,21 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                     refreshedInstances.push(instanceId);
                     return [
                       provider(availability === "still unavailable" ? "muse-spark-1.3" : model),
+                      // The second one cannot run now.
+                      ...["claudeAgent", "codex"].map((id) => ({
+                        ...providerSnapshot({
+                          instanceId: ProviderInstanceId.make(id),
+                          driver: ProviderDriverKind.make("pi"),
+                          model: `meta/${model}`,
+                        }),
+                        enabled: id === "claudeAgent",
+                      })),
                     ];
                   }),
               }),
-            adapterInstanceIds: [museInstanceId],
+            adapterInstanceIds: [museInstanceId, "claudeAgent", "codex"].map((id) =>
+              ProviderInstanceId.make(id),
+            ),
             wrapThreads: (real) =>
               ThreadManagementService.ThreadManagementService.of({
                 ...real,
