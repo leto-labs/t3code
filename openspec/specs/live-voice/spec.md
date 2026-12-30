@@ -525,12 +525,23 @@ note, and MUST NOT speak later progress notes.
 
 After about seven seconds in which nobody said anything, a Streaming call MUST say once per request that the
 agent still works on it. It MUST NOT do so with muted replies, or while an approval or a question waits for the
-user. A held call plays it once the user resumes. A reply that comes before this is heard MUST take its place.
+user. A held call plays it once the user resumes.
 
 #### Scenario: a long task
 
 - **WHEN** the user asks for a fix and the agent works for ten minutes without a word
 - **THEN** the call says "Still working." after seven seconds, and nothing more until the answer
+
+### Requirement: what a Streaming call says unasked gives way
+
+A task's result, and the word that the agent still works, MUST give way to the user's words, a reply and a
+presentation until they sound. The result then waits for the next silence, and the other is dropped. Once one
+sounds, a reply MUST wait for its end, and an interruption of it MUST NOT take the reply along.
+
+#### Scenario: the answer comes just before a result is heard
+
+- **WHEN** a result is being turned into speech and the answer to the user's request arrives
+- **THEN** the call says the answer first and the result afterwards
 
 ### Requirement: a Streaming call tells of finished tasks
 
@@ -2141,7 +2152,8 @@ answer was used and a change made early, when routing settles, without the spoke
 ### Requirement: Streaming turn diagnostics
 
 When a request on a Streaming call is over, the server MUST log one `streaming_voice.turn` with its thread, model,
-delivery and times, and the reason if none of the answer was spoken. It MUST NOT log words.
+delivery and times, and the reason if the user is not known to have heard any of the answer. It MUST NOT log
+words.
 
 #### Scenario: the user talks over an answer before it is heard
 

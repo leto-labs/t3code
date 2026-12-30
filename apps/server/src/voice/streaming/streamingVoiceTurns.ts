@@ -197,12 +197,13 @@ const isTaskReport = ({
   );
 };
 
-/** Why the user heard nothing of an answer. Null if they did. */
-const unspokenReason = (turn: StreamingVoiceTurn): string | null => {
+/** Why the user heard nothing of an answer, as far as the server knows. Null if they did. */
+const unheardReason = (turn: StreamingVoiceTurn): string | null => {
   const { end = "call_ended", firstAudioAt, firstSentenceAt, silenced, speechFailed } = turn;
-  if (firstAudioAt !== undefined) return null;
+  if (turn.wasHeard) return null;
   if (speechFailed) return "speech_failed";
   if (end === "interrupted") return silenced ? "talked_over" : "stopped";
+  if (firstAudioAt !== undefined) return "unconfirmed";
   if (end !== "completed") return end;
   return firstSentenceAt === undefined ? "no_text" : "no_audio";
 };
@@ -271,7 +272,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   /** The latest that waits for a silence. The thread has what it replaces. */
   let news: TaskNews | undefined;
   /** The last thing said into a silence, which nobody had asked for. */
-  let aside: { readonly reply: ReplyWriter; readonly isNews: boolean } | undefined;
+  let aside: ReplyWriter | undefined;
   // Causes can quote what was said, so logs name only the kind of failure.
   const warn = (message: string) => (cause: Cause.Cause<unknown>) => {
     const error = Cause.squash(cause);
@@ -304,7 +305,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
         model: Array.from(tracks.values()).findLast(({ taken }) => taken.has(turn))?.model ?? null,
         delivery: turn.delivery ?? null,
         end: turn.end ?? "call_ended",
-        unspokenReason: unspokenReason(turn),
+        unheardReason: unheardReason(turn),
         speechEndToSentMs: since(turn.sentAt),
         speechEndToFirstTextMs: since(turn.firstTextAt),
         speechEndToFirstSentenceMs: since(turn.firstSentenceAt),
@@ -349,18 +350,12 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     return added;
   };
 
-  /** Something better to say has come before the user heard that the agent still works. */
-  const dropWorking = () => {
-    if (aside?.isNews === false && aside.reply.state() === "waiting") aside.reply.cancel();
-  };
-
   /* A step of traced operations. */
   const announce = Effect.fnUntraced(function* (
     text: string,
     owner: ReplyOwner = { silenced: false },
     messageId?: MessageId,
   ) {
-    dropWorking();
     const reply = yield* output.begin(owner, messageId);
     reply.write(text);
     reply.end();
@@ -433,7 +428,6 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
 
   /* Runs for every spoken message of a turn. */
   const speakFor = Effect.fnUntraced(function* (turn: StreamingVoiceTurn, messageId: MessageId) {
-    dropWorking();
     // The client looks for the row on the thread the call is on.
     const reply = yield* output.begin(turn, isHere() ? messageId : undefined);
     openReplies.set(reply, turn);
@@ -573,12 +567,15 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     const filter = makeSpokenTextFilter();
     const said = filter.push(answer.text) + filter.end();
     if (said.trim() === "") return;
-    if (news !== undefined) yield* logNews(news, "replaced");
+    if (news !== undefined) logNews(news, "replaced");
     news = { runId: run.id, messageId: answer.id, text: boundSpeech(said) };
   });
 
   const logNews = ({ runId }: TaskNews, status: "spoken" | "replaced") =>
-    Effect.logInfo("streaming_voice.task_news", { callId, threadId, runId, status });
+    Queue.offerUnsafe(
+      jobs,
+      Effect.logInfo("streaming_voice.task_news", { callId, threadId, runId, status }),
+    );
 
   /** Says how a run ended to those of its requests that still wait for an answer. */
   const concludeRun = Effect.fn("StreamingVoice.concludeRun")(function* (
@@ -877,6 +874,30 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     warn,
   });
 
+  const sayNews = Effect.fn("StreamingVoice.sayNews")(function* (told: TaskNews) {
+    news = undefined;
+    const onStarted = () => logNews(told, "spoken");
+    const owner = { silenced: false, isAside: true, onStarted };
+    const reply = (aside = yield* announce(told.text, owner, told.messageId));
+    yield* Deferred.await(reply.outcome).pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          // It gave way to something else and waits for the next silence.
+          if (reply.state() === "unheard" && isHere()) news ??= told;
+        }),
+      ),
+      Effect.forkIn(scope),
+    );
+  });
+
+  /** Whether the agent is at work on something that was asked on this call. */
+  const isWorkedOn = (turn: StreamingVoiceTurn) => {
+    const track = Array.from(tracks.values()).findLast(({ taken }) => taken.has(turn));
+    // The user can have typed into the run since.
+    const isCurrent = track === undefined || (track.turn === turn && track.run === undefined);
+    return isCurrent && turn.end === undefined;
+  };
+
   /**
    * Runs each second that nobody has said anything. Task news waits for the answer that is due, but
    * not for a long one, and `isAwaited` tells of requests that are not turns yet.
@@ -886,24 +907,18 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
       readonly seconds: number;
       readonly isAwaited: boolean;
       readonly repliesMuted: boolean;
+      readonly isStillQuiet: () => boolean;
     }) {
-      const { isAwaited, repliesMuted, seconds } = silence;
+      const { isAwaited, isStillQuiet, repliesMuted, seconds } = silence;
       const turn = Array.from(turns.values()).findLast(({ end }) => end === undefined);
-      if (news !== undefined && (seconds >= LONG_SILENCE_S || !(isAwaited || turn !== undefined))) {
-        const spoken = news;
-        news = undefined;
-        const reply = yield* announce(spoken.text, undefined, spoken.messageId);
-        aside = { reply, isNews: true };
-        return yield* logNews(spoken, "spoken");
-      }
-      if (seconds < LONG_SILENCE_S || repliesMuted) return;
-      if (turn === undefined || turn.saidWorking) return;
-      const hasEnded = Array.from(tracks.values()).some(
-        ({ run, taken }) => run !== undefined && taken.has(turn),
-      );
-      if (hasEnded || (yield* openRequests).length > 0 || !isHere() || !output.isQuiet()) return;
+      const isLong = seconds >= LONG_SILENCE_S;
+      if (news !== undefined && (isLong || !(isAwaited || turn !== undefined)))
+        return yield* sayNews(news);
+      if (!isLong || repliesMuted || turn === undefined || turn.saidWorking) return;
+      if (!isWorkedOn(turn) || (yield* openRequests).length > 0) return;
+      if (!isWorkedOn(turn) || !isHere() || !isStillQuiet()) return;
       turn.saidWorking = true;
-      aside = { reply: yield* announce(WORKING), isNews: false };
+      aside = yield* announce(WORKING, { silenced: false, isAside: true });
     },
     Effect.catchCause(warn("Streaming voice could not fill a silence.")),
   );
@@ -979,7 +994,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   const leave = () => {
     settings.clearSpokenModel();
     news = undefined;
-    aside?.reply.cancel();
+    aside?.cancel();
     for (const { concluded, messages, taken } of tracks.values()) {
       for (const [messageId, message] of messages) {
         const { done, item, speech, turn, waiting } = message;
@@ -1146,7 +1161,6 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     selectModel: settings.selectModel,
     /** The request that a run answers now, for a presentation that is its answer. */
     requestOf: Effect.fn("StreamingVoice.requestOf")(function* (runId: RunId) {
-      dropWorking();
       const found = yield* Deferred.make<StreamingVoiceTurn | undefined>();
       yield* inOrder(
         trackOf(runId).pipe(

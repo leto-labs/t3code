@@ -57,6 +57,10 @@ export interface ReplyOwner {
   silenced: boolean;
   /** Set once the client reports hearing a cue that answers this request. */
   presented?: boolean;
+  /** The user has heard some of it, as far as the client or the time it took can tell. */
+  wasHeard?: boolean;
+  /** Nobody asked for it, so all else goes first until it sounds, and after it from then on. */
+  readonly isAside?: boolean;
   readonly onSilenced?: (reason?: PresentationStop) => void;
   readonly onStarted?: (at: number) => void;
   readonly onPlayed?: (messageId: MessageId) => void;
@@ -220,6 +224,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     if (isHeard) {
       const { answer, onHeard } = reply.step;
       onHeard?.(outcome === "played");
+      (answer ?? reply.owner).wasHeard = true;
       if (answer !== undefined) answer.presented = true;
     }
     for (const item of reply.items)
@@ -255,6 +260,11 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     settle(reply, "interrupted");
   };
 
+  const dropWaitingAsides = () => {
+    for (const reply of replies)
+      if (reply.owner.isAside && reply.startedAt === undefined) cancel(reply);
+  };
+
   /** Stops it without a word from the client. This is a step of a change too. */
   const stopPresentation = (reason: PresentationStop) => {
     for (const reply of playing.values()) if (reply.owner === presentation) cancel(reply);
@@ -270,6 +280,8 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     const replyId = reply.id;
     if (reply.startedAt === undefined) {
       if (!reply.hasAudio || interruptExpected !== undefined) return undefined;
+      // An interruption takes along all that the client knows of.
+      for (const { owner } of playing.values()) if (owner.isAside) return undefined;
       reply.startedAt = now;
       reply.startedAs = started += 1;
       if (playing.size === 0) reply.nextSince = now;
@@ -508,6 +520,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     messageId?: MessageId,
     step: SpokenStep = {},
   ): Effect.fn.Return<ReplyWriter> {
+    change(dropWaitingAsides);
     const sentences = yield* Queue.unbounded<string, Cause.Done>();
     const order = (begun += 1);
     const reply: Reply = {
@@ -574,6 +587,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     /** Passes on what the user says, and does what the client leaves to the server. */
     hearWords: (text: string, final: boolean, messageId?: MessageId): Effect.Effect<void> =>
       Effect.suspend(() => {
+        if (text.trim() !== "") change(dropWaitingAsides);
         const isBackchannel = (final ? isLiveVoiceBackchannel : mayBeLiveVoiceBackchannel)(text);
         // An "okay" need not become a request, so its row is not certain yet.
         const row = messageId === undefined || isBackchannel ? {} : { messageId };
@@ -657,7 +671,10 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     ): Effect.Effect<"finished" | "stopped", E, R> =>
       Effect.suspend(() => {
         if (ended) return Effect.succeed("stopped" as const);
-        change(() => silence(presentation, "replaced"));
+        change(() => {
+          silence(presentation, "replaced");
+          dropWaitingAsides();
+        });
         const stopped = Deferred.makeUnsafe<void>();
         const owner: ReplyOwner = {
           silenced: false,

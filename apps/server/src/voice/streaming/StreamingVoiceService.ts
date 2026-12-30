@@ -561,10 +561,14 @@ const make = Effect.gen(function* () {
           : [{ type: "switched", threadId: position.threadId } as const]),
       );
     });
+    /** For how long nobody has said anything, the call included. */
+    let quietSeconds = 0;
+    const isQuiet = () => isReady && lastWords.text === "" && output.isQuiet();
     /** When the words of the turn last changed, since the pause that ends it is no speech. */
     let lastWords = { text: "", at: 0 };
     const onEvent = Effect.fnUntraced(function* ({ text, type }: StreamingSttEvent) {
       const now = yield* Clock.currentTimeMillis;
+      if (text.trim() !== "") quietSeconds = 0;
       if (type !== "committed") {
         const isNew = text !== lastWords.text;
         if (isNew) lastWords = { text, at: now };
@@ -577,15 +581,15 @@ const make = Effect.gen(function* () {
       const messageId = yield* requests.hear(text, speechEndedAt);
       yield* output.hearWords(text, true, messageId);
     });
-    let quietSeconds = 0;
     yield* Effect.sleep("1 second").pipe(
       Effect.flatMap(() => {
-        quietSeconds = isReady && lastWords.text === "" && output.isQuiet() ? quietSeconds + 1 : 0;
+        quietSeconds = isQuiet() ? quietSeconds + 1 : 0;
         if (quietSeconds === 0) return Effect.void;
         return leg.turns.fillSilence({
           seconds: quietSeconds,
           isAwaited: requests.waiting().length > 0,
           repliesMuted,
+          isStillQuiet: () => quietSeconds > 0 && isQuiet(),
         });
       }),
       Effect.forever,
