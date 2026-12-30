@@ -25,6 +25,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { useAssetUrlState } from "../../state/assets";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
+import { snippetFileName } from "@t3tools/client-runtime/highlighting-extensions";
 import { SourceFileSurface } from "../files/SourceFileSurface";
 import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
 import { prepareSourceFileDocument } from "../files/source-file-document";
@@ -56,7 +57,7 @@ function StageFile({
 }) {
   const gt = useGT();
   const file = useEnvironmentQuery(
-    cwd === null
+    item.snippet || cwd === null
       ? null
       : projectEnvironment.readFile({
           environmentId: threadRef.environmentId,
@@ -69,11 +70,12 @@ function StageFile({
   // A file whose highlight goes away has nowhere else to start, and stays where the user reads it.
   if (start !== shown.start && (reveal || highlight || shown.path !== item.path))
     setShown({ path: item.path, start });
-  if (!file.data)
+  const data = item.snippet ? { contents: item.snippet.source, truncated: false } : file.data;
+  if (!data)
     return <StageNotice label={file.isPending ? gt`Loading file…` : gt`File unavailable`} />;
   const { marks, line, missing } = loadedStageFile(item, {
-    lines: prepareSourceFileDocument(file.data.contents).lines,
-    truncated: file.data.truncated,
+    lines: prepareSourceFileDocument(data.contents).lines,
+    truncated: data.truncated,
   });
   const selectedRowIds = marks.flatMap(({ startLine, endLine }) =>
     Array.from({ length: endLine - startLine + 1 }, (_, index) =>
@@ -99,8 +101,8 @@ function StageFile({
         key={shown.start}
         foldedRanges={item.foldedRanges}
         onExpandFold={onExpandFold}
-        path={item.path}
-        contents={file.data.contents}
+        path={item.snippet ? snippetFileName(item.snippet.language) : item.path}
+        contents={data.contents}
         initialLine={line}
         selectedRowIds={selectedRowIds}
         marks={marks}

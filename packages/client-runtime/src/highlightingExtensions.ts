@@ -55,3 +55,10 @@ for (const [extension, language] of Object.entries(knownExtensions)) {
   const upper = extension.toUpperCase();
   if (language && !Object.hasOwn(knownExtensions, upper)) setCustomExtension(upper, language);
 }
+
+/** Both Stage viewers choose their lexer from a filename. Accept a language or an extension. */
+export function snippetFileName(language: string) {
+  const hint = language.toLowerCase();
+  const extension = Object.keys(knownExtensions).find((key) => knownExtensions[key] === hint);
+  return `snippet.${extension ?? (hint === "shell" ? "sh" : hint)}`;
+}

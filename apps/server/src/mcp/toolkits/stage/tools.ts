@@ -6,7 +6,7 @@ import {
   StageActionResult,
   StageCaptureTarget,
   StageDiagramNodes,
-  StageDiagramSource,
+  StageSource,
   StageDirection,
   StageMessageId,
   StageScrollPages,
@@ -80,9 +80,9 @@ const StageSummary = Schema.Struct({
 const StageShowTool = Tool.make("t3_stage_show", {
   ...shared,
   description:
-    "Show or update a file, diff, html_render page or Mermaid diagram beside chat. The same pane keeps other tabs in the background. Use t3_stage_close only when asked to close.",
+    "Show or update a file, snippet, diff, html_render page or Mermaid diagram beside chat. The same pane keeps other tabs in the background. Use t3_stage_close only when asked to close.",
   parameters: Schema.Struct({
-    kind: Schema.Literals(["file", "diff", "html", "diagram"]),
+    kind: Schema.Literals(["file", "diff", "html", "diagram", "snippet"]),
     observe: Schema.optional(
       Schema.Boolean.annotate({
         description: "Wait for visible lines and missed or partial highlights.",
@@ -143,9 +143,12 @@ const StageShowTool = Tool.make("t3_stage_show", {
       StageArtifactId.pipe(described("html: this thread's attachmentId from html_render.")),
     ),
     source: Schema.optional(
-      StageDiagramSource.pipe(
-        described("diagram: Mermaid. Leave it out to change only the highlight of an open one."),
-      ),
+      StageSource.annotate({
+        description: "diagram: Mermaid. Leave it out to change only the highlight of an open one.",
+      }),
+    ),
+    language: Schema.optional(
+      StageText.pipe(described("snippet: give language, title and source. File highlights apply.")),
     ),
     highlightNodes: Schema.optional(
       StageDiagramNodes.pipe(

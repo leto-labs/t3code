@@ -1,3 +1,4 @@
+import { snippetFileName } from "@t3tools/client-runtime/highlighting-extensions";
 import { stageFileRanges } from "@t3tools/client-runtime/stage";
 import {
   mergeStageFolds,
@@ -211,7 +212,7 @@ const NO_FILE_REVISION_ATOM = Atom.make(null);
 
 interface FilePreviewPanelProps extends Pick<
   StageFileItem,
-  "highlight" | "highlights" | "dimOthers" | "foldedRanges" | "reveal"
+  "snippet" | "highlight" | "highlights" | "dimOthers" | "foldedRanges" | "reveal"
 > {
   environmentId: EnvironmentId;
   cwd: string;
@@ -1687,7 +1688,79 @@ function initialExplorerOpen(): boolean {
   }
 }
 
+function StageHighlightLabel({ label }: { label: string | undefined }) {
+  return label ? (
+    <div className="shrink-0 border-b border-primary/20 bg-primary/5 px-3 py-1.5 text-foreground">
+      <div
+        className="line-clamp-2 leading-snug wrap-anywhere"
+        // As large as the Stage's code, and never smaller than the panel's own text.
+        style={{ fontSize: "max(var(--text-xs), var(--font-size-code, 0px))" }}
+        dir="auto"
+      >
+        {label}
+      </div>
+    </div>
+  ) : null;
+}
+
+function SnippetPreview({
+  snippet,
+  relativePath,
+  threadRef,
+  zoom,
+  highlight,
+  highlights,
+  foldedRanges,
+  dimOthers,
+  reveal,
+  revealRequestId,
+}: FilePreviewPanelProps & {
+  snippet: NonNullable<StageFileItem["snippet"]>;
+  relativePath: string;
+}) {
+  const revealLines = useFileLineReveal(
+    relativePath,
+    null,
+    reveal?.line ?? highlight?.startLine ?? null,
+    revealRequestId,
+    stageFileRanges({ highlight, highlights }),
+    dimOthers ?? false,
+    reveal?.alignment ?? "upper",
+  )("codeView");
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+      <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+          {snippet.language}
+        </span>
+        {zoom}
+      </div>
+      <StageHighlightLabel label={highlight?.label} />
+      <SourceFilePreview
+        name={snippetFileName(snippet.language)}
+        text={snippet.source}
+        foldedRanges={foldedRanges}
+        onExpandFold={(line) => expandFileFold(threadRef, relativePath, line)}
+        onRangeChange={(range) => selectStageLines(threadRef, relativePath, range)}
+        onPostRender={(container, instance, phase) => {
+          revealLines(container, instance, phase);
+          noteStageViewChange(threadRef);
+        }}
+      />
+    </div>
+  );
+}
+
 export default function FilePreviewPanel(props: FilePreviewPanelProps) {
+  if (props.snippet && props.relativePath)
+    return (
+      <SnippetPreview
+        {...props}
+        key={props.relativePath}
+        relativePath={props.relativePath}
+        snippet={props.snippet}
+      />
+    );
   const relativePath =
     props.attachment === undefined
       ? resolveFilePreviewPath(props.relativePath, props.cwd)
@@ -2377,18 +2450,7 @@ function FilePreviewPanelContent({
           ) : null}
         </div>
       ) : null}
-      {highlight?.label ? (
-        <div className="shrink-0 border-b border-primary/20 bg-primary/5 px-3 py-1.5 text-foreground">
-          <div
-            className="line-clamp-2 leading-snug wrap-anywhere"
-            // As large as the Stage's code, and never smaller than the panel's own text.
-            style={{ fontSize: "max(var(--text-xs), var(--font-size-code, 0px))" }}
-            dir="auto"
-          >
-            {highlight.label}
-          </div>
-        </div>
-      ) : null}
+      <StageHighlightLabel label={highlight?.label} />
       {relativePath && !attachment && !isHostFile && !canWriteFiles && !fileAccess.isPending ? (
         <div className="shrink-0 border-b px-3 py-1.5 text-2xs text-muted-foreground">
           <T>Read-only connection. Unsaved edits are kept until write access returns.</T>

@@ -19,8 +19,12 @@ export const STAGE_MAX_COLUMNS = 4;
 export const STAGE_MAX_PANE_ITEMS = 12;
 /** Ranges one file can have marked. */
 export const STAGE_MAX_HIGHLIGHTS = 20;
-/** Mermaid source. A diagram past this is too dense to read in a pane. */
-const STAGE_DIAGRAM_MAX_SOURCE = 8_000;
+const STAGE_MAX_SOURCE = 8_000;
+/** Source for diagrams and snippets. Preserve the indentation of the first line. */
+export const StageSource = Schema.NonEmptyString.check(
+  Schema.makeFilter((source) => source.trim().length > 0, { expected: "non-blank source" }),
+  Schema.isMaxLength(STAGE_MAX_SOURCE),
+);
 const STAGE_DIAGRAM_MAX_HIGHLIGHT_NODES = 40;
 export const STAGE_CHAT_WIDTH_PCT = { min: 20, max: 80, multiplePanes: 35 } as const;
 const STAGE_PATH_MAX_LENGTH = 4096;
@@ -174,6 +178,8 @@ export const StageFileItem = Schema.Struct({
   id: StageItemId,
   kind: Schema.Literal("file"),
   path: StagePath,
+  /** A virtual file. Older clients still understand the pane and its other tabs. */
+  snippet: Schema.optional(Schema.Struct({ source: StageSource, language: StageText })),
   /** The first mark, with the label of them all. */
   highlight: Schema.optional(StageHighlight),
   /** Every mark from the top down, `highlight` included, once there is more than one. */
@@ -203,9 +209,7 @@ export const StageHtmlItem = Schema.Struct({
   title: Schema.optional(StageText),
 });
 
-export const StageDiagramSource = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(STAGE_DIAGRAM_MAX_SOURCE),
-);
+export const StageDiagramSource = TrimmedNonEmptyString.check(Schema.isMaxLength(STAGE_MAX_SOURCE));
 export const StageDiagramNodes = Schema.Array(StageText).check(
   Schema.isMaxLength(STAGE_DIAGRAM_MAX_HIGHLIGHT_NODES),
 );

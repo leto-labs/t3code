@@ -337,7 +337,12 @@ export const followItems = (
         if (previous === undefined || history === undefined)
           return [item.id, { openedAt: revision, highlightedAt: revision }] as const;
         const isRedrawn =
-          item.kind === "diagram" && previous.kind === "diagram" && item.source !== previous.source;
+          (item.kind === "diagram" &&
+            previous.kind === "diagram" &&
+            item.source !== previous.source) ||
+          (item.kind === "file" &&
+            previous.kind === "file" &&
+            item.snippet?.source !== previous.snippet?.source);
         const isChosen =
           item.id === chosen || !isSameHighlight(was.get(item.id)!, is.get(item.id)!);
         return [
@@ -531,7 +536,10 @@ export const describeStageItem = (item: StageItem): string => {
       const marks = highlights ?? (highlight === undefined ? [] : [highlight]);
       const lines = [...new Set(marks.map(describeLines))];
       const label = highlight?.label === undefined ? "" : ` "${inline(highlight.label)}"`;
-      return `${inline(item.path, "end")}${lines.length === 0 ? "" : ` ${lines.join(", ")}${label}`}`;
+      const name = item.snippet
+        ? `the ${inline(item.snippet.language)} snippet "${inline(item.title ?? item.path)}"`
+        : inline(item.path, "end");
+      return `${name}${lines.length === 0 ? "" : ` ${lines.join(", ")}${label}`}`;
     }
     case "diff":
       return item.path === undefined ? "the diff" : `the diff of ${inline(item.path, "end")}`;

@@ -62,6 +62,7 @@ function toStageItem(surface: RightPanelSurface): StageItem | undefined {
         id: surface.id,
         kind: "file",
         path: surface.relativePath,
+        ...(surface.snippet ? { snippet: surface.snippet } : {}),
         ...(highlight ? { highlight } : {}),
         ...(surface.highlights ? { highlights: surface.highlights } : {}),
         ...(surface.dimOthers ? { dimOthers: true } : {}),

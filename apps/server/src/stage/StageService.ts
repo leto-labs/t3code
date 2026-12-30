@@ -9,6 +9,7 @@ import {
   stageSidebarRequest,
   stageViewportPending,
   type StageAlignment,
+  type StageFileItem,
   type StageItem,
   type StageLayout,
   type StageMark,
@@ -268,6 +269,7 @@ export type StageShowInput = ShowOptions &
   (
     | {
         readonly kind: "file";
+        readonly snippet?: StageFileItem["snippet"];
         readonly path: string;
         readonly startLine?: number | undefined;
         /** `startLine` without it. */
@@ -628,10 +630,11 @@ const make = Effect.gen(function* () {
     root: string,
     relativePath: string,
     requests: ReadonlyArray<StageQuoteRequest>,
+    source?: string,
   ) {
     if (requests.some(({ startLine = 1, endLine = startLine }) => endLine < startLine))
       return yield* new StageLinesError({ threadId, reason: "end-before-start" });
-    const file = indexFile(yield* readForQuote(threadId, root, relativePath));
+    const file = indexFile(source ?? (yield* readForQuote(threadId, root, relativePath)));
     return yield* Effect.forEach(requests, (request) => {
       const match = findQuote(file, request);
       if (match._tag === "Found") return Effect.succeed(match.mark);
@@ -796,6 +799,7 @@ const make = Effect.gen(function* () {
       id,
       kind,
       path: shown,
+      ...(input.snippet ? { snippet: input.snippet } : {}),
       ...(activeFolds.length ? { foldedRanges: activeFolds } : {}),
       ...(first === undefined
         ? {
@@ -828,11 +832,23 @@ const make = Effect.gen(function* () {
       const filePath =
         "path" in input && input.path !== undefined ? yield* fromRoot(input.path) : undefined;
       if (input.kind === "html") yield* requireOwnPage(threadId, input.artifactId);
+      const existing =
+        input.kind === "file" && filePath?.startsWith(".t3-snippets/")
+          ? findItem(current(threadId), stageItemId({ kind: "file", path: filePath }))
+          : undefined;
+      if (input.kind === "file" && !input.snippet && existing?.kind === "file" && existing.snippet)
+        input = { ...input, snippet: existing.snippet, title: existing.title };
       const quoted = input.kind === "file" ? requestedMarks(input).filter(isQuoteRequest) : [];
       const quotes =
         quoted.length === 0 || filePath === undefined
           ? []
-          : yield* quotedMarks(threadId, yield* root, filePath, quoted);
+          : yield* quotedMarks(
+              threadId,
+              yield* root,
+              filePath,
+              quoted,
+              input.kind === "file" ? input.snippet?.source : undefined,
+            );
       return yield* commit(
         threadId,
         (before) => {
@@ -967,6 +983,12 @@ const make = Effect.gen(function* () {
             : item;
         const id = stageItemId(named);
         ids.set(item.id, id);
+        // Old clients drop unknown fields when they rearrange tabs.
+        if (named.kind === "file" && !named.snippet && named.path.startsWith(".t3-snippets/")) {
+          const open = findItem(current(threadId), id);
+          if (open?.kind === "file" && open.snippet)
+            return { ...named, id, snippet: open.snippet, title: open.title };
+        }
         return named.kind === "file" && named.foldedRanges
           ? { ...named, id, foldedRanges: mergeStageFolds(named.foldedRanges) }
           : { ...named, id };

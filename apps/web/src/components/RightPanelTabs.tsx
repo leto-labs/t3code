@@ -1558,7 +1558,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     }
     if (surface.kind === "device" && props.onRenameDevice)
       items.push({ id: "rename", label: gt`Rename` });
-    if (surface.kind === "file" && surface.attachment === undefined) {
+    if (surface.kind === "file" && surface.attachment === undefined && !surface.snippet) {
       items.push({ id: "copy-path", label: gt`Copy path` });
     }
     const menuPreviewTabId = previewTabIdOf(surface, props.previewSessions);

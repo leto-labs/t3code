@@ -3,7 +3,7 @@
 ## Purpose
 
 The Stage is the view beside a thread's chat that the user and the thread's agent share: up
-to sixteen panes, in up to four rows, with files, diffs, HTML pages and diagrams. The server owns what it shows, so an agent, a
+to sixteen panes, in up to four rows, with files, snippets, diffs, HTML pages and diagrams. The server owns what it shows, so an agent, a
 voice call and every client change one Stage and see the same one.
 
 ## Requirements
@@ -23,7 +23,7 @@ layout MUST NOT hide the chat while no pane is open.
 
 ### Requirement: showing an item
 
-Showing a file, a diff, an HTML page or a diagram MUST focus it, and MUST open a hidden Stage beside the
+Showing a file, a snippet, a diff, an HTML page or a diagram MUST focus it, and MUST open a hidden Stage beside the
 chat. A Stage that fills the screen MUST stay that way. An item MUST be open at most once: one that
 is open already is replaced in place, or moves to the pane that was asked for. "New" MUST
 open the next free pane, or use the sixteenth when all are open. A pane that is full MUST drop its
@@ -48,6 +48,17 @@ that touched it. When no turn did, it MUST show the branch's changes to that fil
 
 - **WHEN** the branch changed a file, no turn of the thread did, and the agent shows its diff
 - **THEN** the branch's changes to it are shown, not an empty diff
+
+### Requirement: code snippets
+
+An agent MUST be able to show up to 8,000 characters of code with a title and language, including
+in a presentation. A snippet MUST use the file viewer's syntax colours, zoom, scrolling and highlights.
+The same title MUST update it in place. Its source MUST stay in memory only while the item is open.
+
+#### Scenario: a proposal without a file
+
+- **WHEN** a presentation shows a Python snippet and highlights its second line
+- **THEN** the Stage marks that line without creating a workspace file
 
 ### Requirement: diagrams
 

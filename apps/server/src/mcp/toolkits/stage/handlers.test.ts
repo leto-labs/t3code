@@ -400,6 +400,28 @@ it.effect("shows a client each change before the call that made it returns", () 
       sidebarVisible: true,
     });
     yield* renders("t3_stage_close", { all: true });
+    const source = "  const x = 1;\n  return x;";
+    yield* renders("t3_stage_show", {
+      kind: "snippet",
+      title: "Example",
+      language: "typescript",
+      source,
+      text: "return x;",
+    });
+    const snapshot = yield* stage.get(threadId);
+    const item = snapshot.panes[0]!.items[0]!;
+    if (item.kind !== "file") throw new Error("Expected a file viewer.");
+    expect(item.highlight).toMatchObject({ startLine: 2, startColumn: 3 });
+    // An older client can move the tab without knowing its inline source.
+    const { snippet: _source, ...legacy } = item;
+    const moved = yield* stage.syncFromClient(threadId, {
+      baseRevision: snapshot.revision,
+      panes: [{ paneIndex: 1, activeItemId: item.id, items: [legacy] }],
+      layout: "stage",
+    });
+    expect(moved.panes[0]!.items[0]).toMatchObject({ snippet: { source, language: "typescript" } });
+    yield* shown;
+    yield* renders("t3_stage_close", { all: true });
     // Nothing is on the Stage, and the sidebar is as open as it was.
     expect(yield* call("t3_stage_read")).toMatchObject({ panes: [], sidebarVisible: true });
   }).pipe(Effect.scoped, Effect.provide(layer)),

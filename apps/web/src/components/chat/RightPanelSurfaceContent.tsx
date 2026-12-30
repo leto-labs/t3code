@@ -241,6 +241,7 @@ function FilePanel(
       keptDocumentPaths={props.keptDocumentPaths}
       {...(surface.kind === "file"
         ? {
+            snippet: surface.snippet,
             highlight: surface.highlight,
             highlights: surface.highlights,
             dimOthers: surface.dimOthers,

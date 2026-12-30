@@ -13,6 +13,7 @@ export function stageShowInput({
   turnId,
   artifactId,
   source,
+  language,
   highlightNodes,
   sketch,
   title,
@@ -27,6 +28,17 @@ export function stageShowInput({
       return path === undefined
         ? "A file needs a `path`."
         : { kind, path, title, ...lines, ...where };
+    case "snippet":
+      return source === undefined || title === undefined || language === undefined
+        ? "A snippet needs `source`, `language` and `title`."
+        : {
+            kind: "file",
+            path: `.t3-snippets/code-${encodeURIComponent(title.toWellFormed())}`,
+            title,
+            snippet: { source, language },
+            ...lines,
+            ...where,
+          };
     case "diff":
       return { kind, path, turnId, ...where };
     case "html":
@@ -34,7 +46,7 @@ export function stageShowInput({
         ? "An html page needs the `artifactId` html_render returned."
         : { kind, artifactId, title, ...where };
     case "diagram":
-      return { kind, source, title, highlightNodes, sketch, ...where };
+      return { kind, source: source?.trim(), title, highlightNodes, sketch, ...where };
   }
 }
 

@@ -17,7 +17,7 @@ import {
   StageAlignment,
   StageArtifactId,
   StageDiagramNodes,
-  StageDiagramSource,
+  StageSource,
   StageFoldedRanges,
   StageLayout,
   StagePaneIndex,
@@ -161,7 +161,7 @@ const LIVE_VOICE_CUE_MAX_CHARS = 4_000;
 
 /** What `t3_stage_show` takes, for a change that belongs to something said. */
 export const StageCueShow = Schema.Struct({
-  kind: Schema.Literals(["file", "diff", "html", "diagram"]),
+  kind: Schema.Literals(["file", "diff", "html", "diagram", "snippet"]),
   path: Schema.optional(StagePath),
   startLine: Schema.optional(PositiveInt),
   endLine: Schema.optional(PositiveInt),
@@ -183,7 +183,8 @@ export const StageCueShow = Schema.Struct({
   revealAlignment: Schema.optional(StageAlignment),
   turnId: Schema.optional(StageTurnId),
   artifactId: Schema.optional(StageArtifactId),
-  source: Schema.optional(StageDiagramSource),
+  source: Schema.optional(StageSource),
+  language: Schema.optional(StageText),
   highlightNodes: Schema.optional(StageDiagramNodes),
   sketch: Schema.optional(Schema.Boolean),
   title: Schema.optional(StageText),
@@ -192,9 +193,15 @@ export const StageCueShow = Schema.Struct({
   layout: Schema.optional(Schema.Literals(["split", "stage"])),
 }).check(
   Schema.makeFilter(
-    ({ artifactId, kind, path }) =>
-      !(kind === "file" && path === undefined) && !(kind === "html" && artifactId === undefined),
-    { expected: "a `path` for a file and an `artifactId` for html" },
+    ({ artifactId, kind, path, source, language, title }) =>
+      !(kind === "file" && path === undefined) &&
+      !(kind === "html" && artifactId === undefined) &&
+      (kind !== "snippet" ||
+        (source !== undefined && language !== undefined && title !== undefined)),
+    {
+      expected:
+        "`path` for a file, `artifactId` for html, `source`, `language` and `title` for a snippet",
+    },
   ),
 );
 export type StageCueShow = typeof StageCueShow.Type;

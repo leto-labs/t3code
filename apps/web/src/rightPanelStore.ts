@@ -83,7 +83,10 @@ export type RightPanelSurface =
       /** Set when breadcrumbs moved a folder browser up to the workspace root. */
       folderTrail?: string;
     }
-  | (Pick<StageFileItem, "highlight" | "highlights" | "dimOthers" | "foldedRanges" | "reveal"> & {
+  | (Pick<
+      StageFileItem,
+      "snippet" | "highlight" | "highlights" | "dimOthers" | "foldedRanges" | "reveal"
+    > & {
       id: `file:${string}` | `attachment:${string}`;
       kind: "file";
       relativePath: string;
@@ -454,6 +457,7 @@ function stageSurface(item: StageItem, existing: RightPanelSurface | undefined):
       const unchanged = current && marks(current) === marks(item);
       const revealRequestId = unchanged ? current.revealRequestId : nextFileRevealRequestId();
       const {
+        snippet: _snippet,
         highlight: _highlight,
         highlights: _highlights,
         dimOthers: _dimOthers,
@@ -469,6 +473,7 @@ function stageSurface(item: StageItem, existing: RightPanelSurface | undefined):
         ...surface,
         revealLine: item.highlight?.startLine ?? null,
         revealRequestId,
+        ...(item.snippet ? { snippet: item.snippet } : {}),
         ...(item.highlight ? { highlight: item.highlight } : {}),
         ...(item.highlights ? { highlights: item.highlights } : {}),
         ...(item.dimOthers ? { dimOthers: true } : {}),
@@ -2148,6 +2153,7 @@ useRightPanelStore.subscribe((next, previous) => {
     ];
     for (const surface of closedInOrder.map(withoutReveal)) {
       if (
+        (surface.kind === "file" && surface.snippet) ||
         surface.kind === "terminal" ||
         (surface.kind === "preview" && surface.resourceId !== null)
       )
