@@ -1367,13 +1367,28 @@ of the call's client, it MUST be asked to draw diagrams top to bottom.
 An agent MUST be able to present one to twelve steps on the call that asked for its turn, each with words to
 say and optionally a change of the Stage: anything it can show, arrange, focus or close there. For each step
 the Stage MUST change first, then the call says the words. What is said MUST fit one frame and end with a
-sentence or a word. The request MUST return once the presentation has begun. A step whose Stage change fails
-MUST still be said.
+sentence or a word. The request MUST return once the presentation has begun.
 
 #### Scenario: the agent explains a flow
 
 - **WHEN** a turn presents a diagram, then some of its nodes, then lines of a file
 - **THEN** each visual appears as the call begins to speak about it
+
+### Requirement: a step the Stage cannot show
+
+A step whose Stage change fails MUST still be said, without the changes that follow the failed one. Closing a
+pane that is not there MUST count as done. The next spoken request MUST tell the agent which steps the user
+did not see in full and why, once. If the steps wait for a call instead, the agent MUST be told at once.
+
+#### Scenario: the pane to close is gone
+
+- **WHEN** a step closes pane 3 and shows a file, and only two panes are open
+- **THEN** the file is shown before the step is said, and the agent is told of no failure
+
+#### Scenario: a quote is not in its file
+
+- **WHEN** the first step quotes code that its file lacks, and the user later asks something
+- **THEN** that request tells the agent why step 1 was not shown, and the request after it does not
 
 ### Requirement: one step shows several things
 
@@ -1433,7 +1448,7 @@ presentation MUST stop at that step and keep it to be resumed.
 ### Requirement: interrupting a presentation
 
 A presentation MUST stop at once when the user talks over it with more than an acknowledgement, asks for or
-types something, or arranges the Stage by hand, and when the call moves, ends, or begins another
+types something, or changes what the Stage shows, and when the call moves, ends, or begins another
 presentation. On Codex Live it MUST also stop when the call is held. Clients MUST tell the server of an
 interruption they are sure of and, on Codex Live, of a hold and its end.
 
@@ -1446,6 +1461,17 @@ interruption they are sure of and, on Codex Live, of a hold and its end.
 
 - **WHEN** the provider reports "Hold on, what is that?" without its parts
 - **THEN** the presentation stops, but not when it reports the request that began it that late
+
+### Requirement: looking closer does not stop a presentation
+
+Only opening, closing or moving an item by hand, bringing another tab to the front, or changing the layout
+between split, Stage and chat MUST count as the user changing what the Stage shows. Focusing a pane, zooming,
+resizing panes or the chat, changing the rows, selecting, and unfolding lines MUST NOT stop a presentation.
+
+#### Scenario: the user clicks another pane
+
+- **WHEN** the user clicks pane 2 and zooms in during a step, and the next step shows a file in pane 1
+- **THEN** the presentation goes on, and the file opens in pane 1
 
 ### Requirement: the thread keeps what was heard of a presentation
 
@@ -1534,9 +1560,9 @@ but not on what was opened or drawn anew since.
 ### Requirement: nothing of a stopped presentation comes late
 
 A change of the Stage that has not been made when a presentation stops MUST NOT be made, and none MUST be
-made over what the user has arranged since. Taking back its highlights is not such a change. Of several presentations asked for at once, the last MUST be the
-one that is played. None MUST begin over what the user said or arranged since the agent asked for it, however
-long it takes to find its call.
+made over what the user has shown there since. Taking back its highlights is not such a change. Of several
+presentations asked for at once, the last MUST be the one that is played. None MUST begin over what the user
+said or showed since the agent asked for it, however long it takes to find its call.
 
 #### Scenario: the user holds the call while a file is read
 
@@ -1545,10 +1571,10 @@ long it takes to find its call.
 
 ### Requirement: resuming a presentation
 
-The call MUST keep the steps that were not said to their end until it moves, ends or begins another
-presentation. The agent MUST be able to resume them as they are, without giving them again. The step that was
-cut off MUST be said from its beginning, and none before it. What it has already changed on the Stage MUST NOT
-be repeated, not even to bring back what it showed, apart from its highlights.
+The call MUST keep the steps that were not said to their end until it moves or begins another presentation.
+The agent MUST be able to resume them as they are, without giving them again. The step that was cut off MUST be
+said from its beginning, and none before it. What it has already changed on the Stage MUST NOT be repeated, not
+even to bring back what it showed, apart from its highlights.
 
 #### Scenario: the user says keep going
 
@@ -1564,6 +1590,17 @@ be repeated, not even to bring back what it showed, apart from its highlights.
 
 - **WHEN** a step that closes the first pane is cut off and resumed
 - **THEN** the pane that is first by then stays open
+
+### Requirement: a presentation outlives its call
+
+When a call ends, however it ends, the steps of its presentation that were not said to their end MUST wait for
+the next call on the thread, as those of a presentation without a call. A later presentation that waits there
+already MUST stay instead. Resumed, they MUST keep their rows in the thread.
+
+#### Scenario: the user hangs up in the middle
+
+- **WHEN** the user hangs up during the second of three steps, calls again and says "Go on"
+- **THEN** the call says the second and third steps, and the thread shows each step once
 
 ### Requirement: telling the agent of a stopped presentation
 

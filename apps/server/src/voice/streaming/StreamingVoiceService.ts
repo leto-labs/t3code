@@ -107,6 +107,8 @@ interface CallHooks {
   ) => Effect.Effect<PresentationNote | undefined>;
   readonly resume: (call: StreamingVoiceCall, now: number) => Effect.Effect<boolean> | undefined;
   readonly onInterruption: (call: StreamingVoiceCall) => void;
+  /** Called once, when the call says nothing more. */
+  readonly onEnd: (call: StreamingVoiceCall) => Effect.Effect<void>;
 }
 
 export interface StreamingVoiceCall {
@@ -172,6 +174,7 @@ interface Leg {
 
 interface ActiveCall extends StreamingVoiceCall {
   readonly rejoinOf: string | undefined;
+  readonly onEnd: Effect.Effect<void>;
   readonly scope: Scope.Closeable;
   readonly output: StreamingVoiceOutput;
   readonly requests: StreamingVoiceRequests;
@@ -270,6 +273,7 @@ const make = Effect.gen(function* () {
     past.set(callId, { threadId, previousThreadId, picks: call.legs()[0]?.turns.picks(), at });
     if (threads.length > 0) owed.set(threadId, { threads, at });
     call.output.end(how.error);
+    yield* call.onEnd;
     // Delivery can outlive the media and the ownership lock.
     yield* last.sent.pipe(
       Effect.ensuring(
@@ -473,6 +477,7 @@ const make = Effect.gen(function* () {
     const call: ActiveCall = {
       callId,
       rejoinOf,
+      onEnd: Effect.suspend(() => hooks.onEnd(call)),
       get threadId() {
         return position.threadId;
       },

@@ -367,7 +367,7 @@ interface Handoff {
     /** For a request that does not reach the agent. */
     readonly giveBack: Effect.Effect<void>;
   };
-  /** Where a presentation has stopped, for this request to tell its agent and no other one. */
+  /** Where a presentation has stopped and what it could not show, for this request alone to tell. */
   readonly stopNote?: PresentationNote | undefined;
   /** An earlier call asked for it and ended before anyone could hear the result. */
   readonly owed?: true;
@@ -618,12 +618,14 @@ const make = Effect.gen(function* () {
   ) {
     const now = yield* Clock.currentTimeMillis;
     const { sheet, viewport } = yield* stage.shown(threadId);
-    const waiting = waitingPresentations.get(threadId, now).steps.length;
+    const waiting = waitingPresentations.get(threadId, now);
     // A narrow window hides the chat as well. Until it is measured, a phone is likelier.
     const isPhone = sheet && (viewport?.viewportWidth ?? 0) <= PHONE_MAX_WIDTH;
     return [
       // Going on would play the steps that are left first.
-      ...(waiting > 0 && stepsLeft(deck).length === 0 ? [describeWaiting(waiting)] : []),
+      ...(stepsLeft(waiting).length > 0 && stepsLeft(deck).length === 0
+        ? [describeWaiting(waiting)]
+        : []),
       ...(isPhone ? [TALL_SCREEN_NOTE] : []),
     ];
   });
@@ -645,6 +647,20 @@ const make = Effect.gen(function* () {
         Effect.andThen(refuseRest(owners)),
       );
     });
+
+  /** Has what an ended call left of its latest presentation, asked for at `askedAt`, wait for the next. */
+  const keepForNextCall = Effect.fnUntraced(function* (
+    deck: PresentationDeck | undefined,
+    askedAt: number,
+  ) {
+    if (deck === undefined) return;
+    // Only then has it saved where it stopped, which the thread is not to show once it goes on.
+    if (deck.fiber !== undefined) yield* Fiber.await(deck.fiber);
+    const now = yield* Clock.currentTimeMillis;
+    const { highlights, next, progress, steps, threadId } = deck;
+    if (stepsLeft(deck).length > 0 && waitingPresentations.get(threadId, now).askedAt < askedAt)
+      waitingPresentations.put(threadId, { steps, next, progress, highlights, askedAt }, now);
+  });
 
   /** Whether the call took the words of any of these. Waits for those that are about to begin. */
   const tookAny = Effect.fnUntraced(function* (
@@ -972,6 +988,7 @@ const make = Effect.gen(function* () {
     const voice = voices.get(threadId);
     if (voice?.call === call) voices.delete(threadId);
     yield* Scope.close(call.scope, Exit.void);
+    yield* keepForNextCall(call.deck, call.presentedAt);
     const now = yield* Clock.currentTimeMillis;
     const unheard = Array.from(call.requests.values()).filter(({ handoffId }) => {
       const update = call.handoffs.get(handoffId);
@@ -3023,7 +3040,7 @@ const make = Effect.gen(function* () {
     { added, threadId }: PresentRequest,
     before: PreparedSteps,
   ): Effect.Effect<PreparedSteps, LiveVoiceRpcError> => {
-    const { length } = before.steps;
+    const { length } = stepsLeft(before);
     if (length + added.length > LIVE_VOICE_MAX_CUES)
       return Effect.fail(
         voiceError(
@@ -3066,7 +3083,7 @@ const make = Effect.gen(function* () {
         return Effect.succeed(
           deck.playing ? { deck, accepted: deck.steps[deck.next]?.accepted } : undefined,
         );
-      return joinSteps(request, { ...deck, steps: stepsLeft(deck) }).pipe(
+      return joinSteps(request, deck).pipe(
         Effect.map(() => {
           call.presentedAt = Math.max(call.presentedAt, askedAt);
           deck.steps = [...deck.steps, ...added];
@@ -3111,16 +3128,16 @@ const make = Effect.gen(function* () {
           );
         const kept = goesOn ? waitingPresentations.get(threadId, now) : noSteps();
         return joinSteps(request, kept).pipe(
-          Effect.map(({ highlights, progress, steps }) => {
+          Effect.map(({ highlights, next, progress, steps }) => {
             waitingPresentations.take(threadId, now);
             return begin({
               steps: resume ? steps.map((step) => ({ ...step, accepted })) : steps,
+              next,
               progress,
               highlights,
               presentationId,
               threadId,
               saving: Semaphore.makeUnsafe(1),
-              next: 0,
               playing,
               owners: new Set([accepted]),
               stageSince,
@@ -3144,9 +3161,11 @@ const make = Effect.gen(function* () {
     const goesOn = resume || mode === "append";
     if (!goesOn && before.askedAt > askedAt) return yield* outdated(threadId);
     const waiting = goesOn ? before : noSteps();
-    const { highlights, progress, steps } = yield* joinSteps(request, waiting);
+    const joined = yield* joinSteps(request, waiting);
+    const { highlights, progress, steps } = joined;
     const [first] = steps;
     let appliedFirstStage = false;
+    let unshown = "";
     // Another call on the thread can be showing something else.
     if (
       waiting.steps.length === 0 &&
@@ -3162,26 +3181,26 @@ const make = Effect.gen(function* () {
         highlights,
         stageSince,
       ).pipe(
-        Effect.catch((error) =>
+        Effect.catch((error) => {
           // Asked for again, what it has already closed would be gone twice.
-          progress.done > 0
-            ? Effect.succeed("failed" as const)
-            : Effect.fail(voiceError(threadId, error.message)),
-        ),
+          if (progress.done === 0) return Effect.fail(voiceError(threadId, error.message));
+          unshown = ` The first step could not show all of its visuals: ${error.message}`;
+          return Effect.succeed("failed" as const);
+        }),
       );
       appliedFirstStage = applied === "applied";
     }
     if (!resume)
       waitingPresentations.put(
         threadId,
-        { steps, progress, highlights, askedAt: Math.max(before.askedAt, askedAt) },
+        { ...joined, askedAt: Math.max(before.askedAt, askedAt) },
         now,
       );
     return {
       status: "queued_for_call",
-      totalSteps: steps.length,
+      totalSteps: stepsLeft(joined).length,
       appliedFirstStage,
-      note: "No live call of this turn is on the thread. The steps wait 15 minutes for one, and nothing has been said yet: reply as usual.",
+      note: `No live call of this turn is on the thread. The steps wait 15 minutes for one, and nothing has been said yet: reply as usual.${unshown}`,
     };
   });
 
@@ -3199,22 +3218,22 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const before =
       goesOn && previous !== undefined && remaining.length > 0
-        ? { ...previous, steps: remaining }
+        ? previous
         : goesOn
           ? waitingPresentations.get(threadId, now)
           : noSteps();
-    const { highlights, progress, steps } = yield* joinSteps(request, before);
+    const { highlights, next, progress, steps } = yield* joinSteps(request, before);
     const extendsDeck =
       previous !== undefined && goesOn && remaining.length > 0 && (previous.playing || !resume);
     const answer = runId === null ? undefined : yield* call.answerFor(runId);
     // Resuming paused or queued steps answers the request that starts them again.
     const spoken = resume && !extendsDeck ? steps.map((step) => ({ ...step })) : steps;
     if (answer !== undefined)
-      for (const step of resume && !extendsDeck ? spoken : request.added)
+      for (const step of resume && !extendsDeck ? spoken.slice(next) : request.added)
         streamingAnswers.set(step, answer);
     const result = (playing: boolean): LiveVoicePresentResult => ({
       status: playing ? "presenting" : "paused",
-      totalSteps: steps.length,
+      totalSteps: steps.length - next,
       note: playing
         ? PRESENTING_NOTE
         : "The presentation is paused, so these steps are not being said. Reply as usual.",
@@ -3230,8 +3249,6 @@ const make = Effect.gen(function* () {
       if (previous.playing) previous.stoppedBy = "replaced";
       yield* Fiber.interrupt(previous.fiber);
     }
-    // They count too, so that the chat tells where it is in the whole of it.
-    const said = goesOn && remaining.length > 0 ? previous!.steps.slice(0, previous!.next) : [];
     waitingPresentations.take(threadId, now);
     const presentationId = yield* random.uuidV4();
     const userRevision = yield* stage.userRevision(threadId);
@@ -3240,10 +3257,10 @@ const make = Effect.gen(function* () {
       presentationId,
       threadId,
       saving: Semaphore.makeUnsafe(1),
-      steps: [...said, ...spoken],
+      steps: spoken,
+      next,
       progress,
       highlights,
-      next: said.length,
       playing,
       stageSince,
       owners: new Set(),
@@ -3421,6 +3438,13 @@ const make = Effect.gen(function* () {
       }),
       onInterruption: (call) => {
         streamingPresentation(call).stoppedAt = ticks += 1;
+      },
+      onEnd: (call) => {
+        const { deck, presentedAt } = streamingPresentation(call);
+        return keepForNextCall(deck, presentedAt).pipe(
+          Effect.forkIn(serviceScope, { startImmediately: true }),
+          Effect.asVoid,
+        );
       },
     });
   });

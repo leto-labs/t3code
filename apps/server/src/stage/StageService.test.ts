@@ -9,13 +9,14 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type { StageCueShow } from "@t3tools/contracts/liveVoice";
+import type { StageCueShow, StageCueStep } from "@t3tools/contracts/liveVoice";
 import {
   StageDiffItem,
   StageHighlight,
   StageUserSelection,
   StageViewport,
   type StageSnapshot,
+  type StageSyncInput,
   type StageActionRequest,
 } from "@t3tools/contracts/stage";
 import * as DateTime from "effect/DateTime";
@@ -990,6 +991,41 @@ it.effect("keeps one diagram per title and changes only what a call names", () =
       panes: panes.slice(0, 1),
     });
     expect(closed.panes[0]?.items).toEqual(panes[0]?.items);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a step leaves the Stage to the user only once they change what it shows", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    yield* stage.show(threadId, { ...file("a.ts"), foldedRanges: [{ startLine: 2, endLine: 9 }] });
+    yield* stage.show(threadId, { ...file("b.ts"), pane: "new" });
+    const { panes, revision: since } = yield* stage.show(threadId, { ...file("c.ts"), pane: 2 });
+    const byHand = (change: Omit<StageSyncInput, "threadId">) =>
+      Effect.flatMap(stage.get(threadId), ({ revision }) =>
+        stage.syncFromClient(threadId, { baseRevision: revision, ...change }),
+      );
+    const cue = (step: StageCueStep) =>
+      applyStageStep(stage, threadId, step, { done: 0 }, noHighlights(), since);
+    yield* byHand({ activePane: 1, scale: 1.25, columnRatios: [0.7, 0.3], chatWidthPct: 30 });
+    // A click names the panes too, and one on folded lines unfolds them.
+    yield* byHand({
+      activePane: 2,
+      panes: [{ ...panes[0]!, items: [{ id: "file:a.ts", ...file("a.ts") }] }, panes[1]!],
+    });
+    expect(yield* cue({ show: { ...file("d.ts"), pane: 1 } })).toBe("applied");
+    expect(outline(yield* stage.get(threadId)).panes).toEqual([
+      "file:a.ts *file:d.ts",
+      "file:b.ts *file:c.ts",
+    ]);
+    // A pane that is gone already is closed, so the rest of the step still has to be made.
+    expect(
+      yield* cue({ close: { pane: 3 }, layout: { layout: "stage" }, focus: { pane: 2 } }),
+    ).toBe("applied");
+    expect(yield* stage.get(threadId)).toMatchObject({ layout: "stage", activePane: 2 });
+
+    const open = (yield* stage.get(threadId)).panes;
+    yield* byHand({ panes: [open[0]!, { ...open[1]!, activeItemId: "file:b.ts" }] });
+    expect(yield* cue({ close: {} })).toBe("taken");
   }).pipe(Effect.provide(layer)),
 );
 

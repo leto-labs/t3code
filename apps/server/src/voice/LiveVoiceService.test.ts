@@ -4894,7 +4894,7 @@ const makePresentation = Effect.fnUntraced(function* (withCall = true) {
 
 it.effect("a presentation shows and says each step only once the one before it was said", () =>
   Effect.gen(function* () {
-    const { appended, begins, events, present, shown, speak, steps, told } =
+    const { appended, begins, events, present, shown, speak, stage, steps, thread, told } =
       yield* makePresentation();
     assert.deepInclude(yield* present({ steps: walkthrough }), {
       status: "presenting",
@@ -4946,6 +4946,9 @@ it.effect("a presentation shows and says each step only once the one before it w
       path: "src/secret-check.ts",
       highlight: { startLine: 4, endLine: 9 },
     });
+    // The user looks closer at the other pane, which takes nothing away from the presentation.
+    const { revision } = yield* stage.get(thread);
+    yield* stage.syncFromClient(thread, { baseRevision: revision, activePane: 2, scale: 1.75 });
     yield* speak("assistant", walkthrough[2]!.say);
     assert.deepInclude(yield* Queue.take(steps), { stepIndex: 2, outcome: "completed" });
     yield* Effect.flip(present({ resume: true }));
@@ -5013,10 +5016,15 @@ it.effect.each([
     assert.include(yield* chat, `${heard}\n\n*Stopped after step 1 of 3.*`);
     assert.deepEqual(yield* lit, []);
     const { revision } = yield* stage.get(thread);
-    if (reason === "call_ended" || reason === "thread_switched") {
-      // It was for that call on that thread.
-      const next = reason === "thread_switched" ? threadId : thread;
-      yield* Effect.flip(present({ resume: true, threadId: next }));
+    if (reason === "thread_switched") {
+      // It was for the other thread.
+      yield* Effect.flip(present({ resume: true, threadId }));
+      return;
+    }
+    if (reason === "call_ended") {
+      // The next call can go on with it.
+      const waiting = yield* present({ resume: true });
+      assert.deepInclude(waiting, { status: "queued_for_call", totalSteps: 2 });
       return;
     }
     if (reason === "replaced") {
@@ -5327,6 +5335,28 @@ it.effect("resumes waiting steps directly and sends a later continue to the agen
   }).pipe(Effect.scoped),
 );
 
+it.effect("tells one request what the steps of a presentation could not show", () =>
+  Effect.gen(function* () {
+    const { askAgent, events, present, sent, speak, steps, told } = yield* makePresentation();
+    const [first, second] = walkthrough;
+    // There is no diagram yet whose nodes could light up.
+    yield* present({ steps: [second!, first!] });
+    for (const { say } of [second!, first!]) {
+      assert.equal(yield* told, say);
+      yield* speak("assistant", say);
+      yield* Queue.take(steps);
+    }
+    for (const isTold of [true, false]) {
+      yield* askAgent(`ask-${isTold}`, "What is next?");
+      yield* handoffResult(events);
+      const { text } = sent.at(-1)!.message;
+      assert.equal(/Step 1: A diagram needs `source`/.test(text), isTold);
+      assert.notInclude(text, "Step 2");
+      assert.notInclude(text, "Your presentation stopped");
+    }
+  }).pipe(Effect.scoped),
+);
+
 it.effect("keeps a presentation made without a call for the next one on its thread", () =>
   Effect.gen(function* () {
     const { appended, ask, connect, events, present, sent, shown, speak, told } =
@@ -5470,7 +5500,7 @@ it.effect.each(["the call is held", "the user arranges the Stage"] as const)(
       if (how === "the call is held") yield* service.reportTiming({ attemptId, listening: "held" });
       else {
         const { revision } = yield* stage.get(thread);
-        yield* stage.syncFromClient(thread, { baseRevision: revision, chatWidthPct: 70 });
+        yield* stage.syncFromClient(thread, { baseRevision: revision, layout: "stage" });
       }
       const mine = yield* stage.get(thread);
       yield* held.release;
@@ -5686,7 +5716,7 @@ it.effect("a presentation leaves what the user arranged while it replaced anothe
     );
     yield* held.stopping;
     const { revision } = yield* stage.get(thread);
-    yield* stage.syncFromClient(thread, { baseRevision: revision, chatWidthPct: 70 });
+    yield* stage.syncFromClient(thread, { baseRevision: revision, layout: "stage" });
     const mine = yield* stage.get(thread);
     yield* held.release;
     assert.deepInclude(yield* Fiber.join(next), { status: "paused", totalSteps: 1 });

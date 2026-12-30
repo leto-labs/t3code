@@ -54,6 +54,7 @@ import {
   mergeMarks,
   mergeRanges,
   showItem,
+  showsSame,
   syncState,
   type StageArrangement,
   type StageItemHighlight,
@@ -347,7 +348,7 @@ export class StageService extends Context.Service<
       input: Omit<StageSyncInput, "threadId">,
       client?: StageClient,
     ) => Mutation;
-    /** Each arrangement the user makes by hand, from now on. */
+    /** Each time the user changes by hand what the Stage shows, from now on. */
     readonly userChanges: (threadId: ThreadId) => Stream.Stream<StageSnapshot>;
     /** The revision of the last one, or 0. */
     readonly userRevision: (threadId: ThreadId) => Effect.Effect<number>;
@@ -508,7 +509,7 @@ const make = Effect.gen(function* () {
       );
       histories.set(threadId, history);
       PubSub.publishUnsafe(changes, committed);
-      if (byHand && moves) {
+      if (byHand && !showsSame(before, committed)) {
         userRevisions.set(threadId, committed.revision);
         PubSub.publishUnsafe(changesByHand, committed);
       }

@@ -274,6 +274,22 @@ const StageItemHighlight = Schema.Struct({
 export type StageItemHighlight = typeof StageItemHighlight.Type;
 const isSameHighlight = Schema.toEquivalence(StageItemHighlight);
 
+/** Whether each pane has the same tabs with the same one in front, however focused, sized or folded. */
+export const showsSame = (
+  left: Pick<StageState, "layout" | "panes">,
+  right: Pick<StageState, "layout" | "panes">,
+): boolean =>
+  left.layout === right.layout &&
+  left.panes.length === right.panes.length &&
+  left.panes.every(({ activeItemId, items }, index) => {
+    const other = right.panes[index]!;
+    return (
+      activeItemId === other.activeItemId &&
+      items.length === other.items.length &&
+      items.every(({ id }, tab) => id === other.items[tab]!.id)
+    );
+  });
+
 /** What a snapshot does not tell of an open item, as revisions of the Stage. */
 export interface StageItemHistory {
   /** When it was opened, or drawn from another source. */

@@ -106,7 +106,7 @@ export const showCueHighlights = Effect.fn("stageCue.showCueHighlights")(functio
 });
 
 /**
- * Makes the changes of a step that `progress` lacks, unless the user arranges the Stage after
+ * Makes the changes of a step that `progress` lacks, unless the user changes what the Stage shows after
  * `since`: then it is theirs. Reading files for a change can take time, so each is made only on the
  * revision it was prepared for. None is made twice, not even to bring back what the step has shown: that
  * could push out what the user has opened since.
@@ -120,14 +120,23 @@ export const applyStageStep = Effect.fn("stageCue.applyStageStep")(function* (
   since: number,
 ): Effect.fn.Return<"applied" | "taken", StageService.StageError> {
   type Guard = Pick<StageService.StageShowInput, "expectedRevision" | "onCommit">;
-  const changes: Array<(guard: Guard) => Effect.Effect<StageSnapshot, StageService.StageError>> =
-    [];
+  const changes: Array<(guard: Guard) => Effect.Effect<unknown, StageService.StageError>> = [];
   if (close !== undefined)
     changes.push((guard) =>
-      stage.close(
-        threadId,
-        close.pane === undefined ? { all: true, ...guard } : { paneIndex: close.pane, ...guard },
-      ),
+      stage
+        .close(
+          threadId,
+          close.pane === undefined ? { all: true, ...guard } : { paneIndex: close.pane, ...guard },
+        )
+        .pipe(
+          // It is gone already, which is all that was wanted.
+          Effect.catchTags({
+            StageTargetError: () =>
+              Effect.sync(() => {
+                progress.done += 1;
+              }),
+          }),
+        ),
     );
   for (const input of [show ?? []].flat().map(stageShowInput))
     // The contract refuses a request that lacks something.

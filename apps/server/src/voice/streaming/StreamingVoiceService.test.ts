@@ -5140,6 +5140,65 @@ it.effect.each([
   }).pipe(Effect.scoped),
 );
 
+it.effect.each([
+  "the user hangs up",
+  "the connection drops",
+  "the user interrupts it and then hangs up",
+] as const)("goes on with a presentation on the next call after %s", (how) =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, orchestrator, presentViaTool, turns } =
+      yield* makeHarness;
+    const client = yield* open();
+    const say = Effect.fnUntraced(function* ({ until }: typeof client, words: string) {
+      const frames = yield* until(`audio ${words}`);
+      const started = frames.findLast((line) => line.startsWith("reply-started "));
+      const reply = Number(started?.split(" ").at(-1));
+      yield* until(`reply-audio-finished ${reply}`);
+      return reply;
+    });
+    yield* hears(yield* Queue.take(hearing), "Walk me through it.");
+    const walk = yield* Queue.take(turns);
+    const steps = ["Step one.", "Step two.", "Step three."].map((words) => ({ say: words }));
+    yield* presentViaTool({ steps });
+    yield* walk.end("completed");
+    yield* awaitRunEnd(walk);
+    yield* client.played(yield* say(client, "Step one."));
+    const second = yield* say(client, "Step two.");
+    yield* TestClock.adjust("1 second");
+    const cut = "Step two.\n\n*Stopped during step 2 of 3.*";
+    if (how.includes("interrupts")) {
+      yield* client.interrupt(second);
+      yield* awaitRow(orchestrator, threadId, cut);
+    }
+    yield* how === "the connection drops"
+      ? Scope.close(client.scope, Exit.void)
+      : client.call.handle({ type: "stop" });
+    yield* awaitRow(orchestrator, threadId, cut);
+
+    const next = yield* open(
+      how === "the connection drops" ? { ...start, rejoinOf: client.call.callId } : start,
+    );
+    yield* hears(yield* Queue.take(hearing), "Go on.");
+    const goOn = yield* Queue.take(turns);
+    expect(goOn.input.message.text).toContain("[2 presentation steps left ");
+    expect((yield* presentViaTool({ resume: true })).structuredContent).toMatchObject({
+      status: "presenting",
+      totalSteps: 2,
+    });
+    // It begins with the one that was cut off, and says none that was heard.
+    yield* next.played(yield* say(next, "Step two."));
+    yield* next.played(yield* say(next, "Step three."));
+    yield* awaitRow(orchestrator, threadId, "Step three.");
+    expect(yield* chatOn(orchestrator, threadId)).toEqual([
+      "Walk me through it.",
+      "Step one.",
+      "Step two.",
+      "Go on.",
+      "Step three.",
+    ]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("speaks the final reply when the tool's first cue is interrupted before playback", () =>
   Effect.gen(function* () {
     const { awaitRunEnd, hearing, hears, open, orchestrator, turns, presentViaTool } =
