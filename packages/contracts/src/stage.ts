@@ -478,7 +478,12 @@ export const StageScrollPages = Schema.Finite.check(
 );
 export const StageMessageId = Schema.NonEmptyString.check(Schema.isMaxLength(4096));
 export const StageNavigation = Schema.Union([
-  Schema.Struct({ direction: StageDirection, pages: StageScrollPages }),
+  Schema.Struct({
+    direction: StageDirection,
+    pages: StageScrollPages,
+    /** Scrolls what this Stage pane shows. The chat without it. */
+    pane: Schema.optional(StagePaneIndex),
+  }),
   Schema.Struct({ messageId: StageMessageId }),
 ]);
 export type StageNavigation = typeof StageNavigation.Type;
@@ -503,7 +508,12 @@ const RequestId = Schema.NonEmptyString.check(Schema.isMaxLength(64));
 export const StageActionRequest = Schema.Struct({ requestId: RequestId, action: StageAction });
 export type StageActionRequest = typeof StageActionRequest.Type;
 export const StageActionResult = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("scroll"), direction: StageDirection }),
+  Schema.Struct({
+    kind: Schema.Literal("scroll"),
+    direction: StageDirection,
+    /** The pane that moved. A client that knows of none leaves it out, and has scrolled the chat. */
+    pane: Schema.optional(StagePaneIndex),
+  }),
   Schema.Struct({
     kind: Schema.Literal("jump"),
     messageId: StageMessageId,
@@ -517,7 +527,13 @@ export const StageActionResult = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("error"),
-    reason: Schema.Literals(["unavailable", "missing-message", "missing-pane", "capture-failed"]),
+    reason: Schema.Literals([
+      "unavailable",
+      "missing-message",
+      "missing-pane",
+      "at-end",
+      "capture-failed",
+    ]),
   }),
 ]);
 export type StageActionResult = typeof StageActionResult.Type;

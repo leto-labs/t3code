@@ -254,7 +254,7 @@ const popoutPosters = new WeakMap<Window, (target: Window, message: unknown) => 
  * message's source is the window whose code sent it. A pop-out runs no code of its own, so it gets a
  * one-line script that posts for this page.
  */
-function postMessageFrom(view: Window, target: Window, message: unknown) {
+export function postMessageFrom(view: Window, target: Window, message: unknown) {
   let post = view === window ? undefined : popoutPosters.get(view);
   if (view !== window && post === undefined) {
     const script = view.document.createElement("script");

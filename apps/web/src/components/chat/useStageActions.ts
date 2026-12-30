@@ -6,6 +6,7 @@ import { stageEnvironment } from "../../state/stage";
 import type { TimelineTurnNavigation } from "./MessagesTimeline";
 
 const loadStageScreenshot = () => import("./stageScreenshot");
+const loadStageScroll = () => import("./stageScroll");
 
 export function useStageActions({
   active,
@@ -35,6 +36,10 @@ export function useStageActions({
         }
         const { target } = action;
         if ("direction" in target) {
+          if (target.pane !== undefined) {
+            const { scrollStagePane } = await loadStageScroll();
+            return scrollStagePane(view, target.pane, target);
+          }
           turnNavigationRef.current?.clearJump();
           return (await scrollChat(target))
             ? { kind: "scroll", direction: target.direction }

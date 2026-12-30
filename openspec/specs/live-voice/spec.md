@@ -1872,7 +1872,7 @@ The server MUST offer Decisions only actions that would change what the user see
 two that would end in the same, because Decisions divides its confidence between those. A Stage out of
 view MUST NOT be offered to be hidden or closed. Giving the chat and the Stage half the width each and
 moving a background tab into a new Stage pane MUST be separate actions. Zooming needs a file, page or diagram
-in view, and scrolling a client's word on which lines are.
+in view, and scrolling a client that can do it.
 
 #### Scenario: the user wants to switch back on a hidden Stage
 
@@ -1899,6 +1899,13 @@ in view, and scrolling a client's word on which lines are.
 
 - **WHEN** lines 1 to 40 of a file are in view and the user says "scroll down"
 - **THEN** line 40 becomes the first line in view, and the highlight stays
+
+#### Scenario: the user scrolls a diff, a table, a page or a diagram by voice
+
+- **WHEN** one is in view on web or desktop and the user says "scroll down"
+- **THEN** it moves by about nine tenths of what is in view, once, also when that was before the final text
+- **AND** if it has nothing more to scroll that way, the call claims nothing and the agent gets the request
+- **AND** neither is offered while the user is on the Android app, whose Stage cannot do it
 
 ### Requirement: hiding and closing by voice
 

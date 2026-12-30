@@ -295,11 +295,14 @@ const StageReadTool = Tool.make("t3_stage_read", {
 const ChatNavigateTool = Tool.make("t3_chat_navigate", {
   ...shared,
   description:
-    "Scroll chat messages or jump to one. To show, hide or filter the left thread sidebar use t3_stage_layout. Give one direction, messageId or case-insensitive query (first match by default).",
+    "Scroll the chat or a Stage pane, or jump to a message. To show, hide or filter the left thread sidebar use t3_stage_layout. Give one direction, messageId or case-insensitive query (first match by default).",
   parameters: Schema.Struct({
     direction: Schema.optional(StageDirection),
     pages: Schema.optional(
       StageScrollPages.annotate({ description: "Up/down distance in pages. Default 1." }),
+    ),
+    pane: Schema.optional(
+      StagePaneIndex.annotate({ description: "Scroll this Stage pane, not the chat." }),
     ),
     messageId: Schema.optional(StageMessageId),
     query: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(512))),

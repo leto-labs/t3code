@@ -1229,6 +1229,9 @@ it.effect(
         expect(yield* Effect.flip(actions.navigate(forkId, { direction, pages: 1 }))).toMatchObject(
           { reason: "unsupported" },
         );
+      expect(
+        yield* Effect.flip(actions.navigate(forkId, { direction: "top", pages: 1, pane: 1 })),
+      ).toMatchObject({ reason: "unsupported" });
       expect(received).toHaveLength(0);
       for (const direction of ["top", "bottom"] as const)
         expect(yield* actions.navigate(forkId, { direction, pages: 1 })).toEqual({

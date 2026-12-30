@@ -153,7 +153,7 @@ export const layerScreenshot = McpToolAccess.toLayer(StageScreenshotToolkit, {
 });
 
 export const layer = McpToolAccess.toLayer(StageToolkit, {
-  t3_chat_navigate: McpToolAccess.actsAsCaller(({ direction, messageId, query, match, pages }) =>
+  t3_chat_navigate: McpToolAccess.actsAsCaller(({ direction, messageId, query, match, ...by }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_chat_navigate");
@@ -161,17 +161,18 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
         [direction, messageId, query].filter((value) => value !== undefined).length !== 1 ||
         query?.trim() === "" ||
         (match && !query) ||
-        (pages !== undefined && direction !== "up" && direction !== "down")
+        (by.pages !== undefined && direction !== "up" && direction !== "down") ||
+        (by.pane !== undefined && !direction)
       )
         return yield* invalid(
-          "Give exactly one of direction, messageId or query. Use pages with up/down and match with query.",
+          "Give exactly one of direction, messageId or query. Use pages with up/down, pane with direction and match with query.",
         );
       const stage = yield* StageService.StageService;
       return yield* stage.actions
         .navigate(
           thread.threadId,
           direction
-            ? { direction, pages: pages ?? 1 }
+            ? { ...by, direction, pages: by.pages ?? 1 }
             : messageId
               ? { messageId }
               : { query: query!, match },

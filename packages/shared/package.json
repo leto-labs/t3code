@@ -66,6 +66,7 @@
     "./toolOutput": "./src/toolOutput.ts",
     "./appLinks": "./src/appLinks.ts",
     "./htmlRender": "./src/htmlRender.ts",
+    "./scrollPages": "./src/scrollPages.ts",
     "./favicon": "./src/favicon.ts",
     "./Struct": "./src/Struct.ts",
     "./serverSettings": "./src/serverSettings.ts",

@@ -53,6 +53,7 @@ import {
   decodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { htmlRenderScrollMessage, injectHtmlRenderBootstrap } from "@t3tools/shared/htmlRender";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -959,6 +960,144 @@ it("shows an agent's Stage panes in a grid, folding the overflow into tabs on a 
   await expect
     .element(page.getByRole("button", { name: "Stage page 3", exact: true }))
     .toBeVisible();
+});
+
+it("scrolls what each Stage pane shows by a page, and says when there is no more", async () => {
+  using _style = installAppStyles();
+  const thread = threadWithHistory("stage-pane-scroll", 12);
+  using _environment = installFakeEnvironment([thread]);
+  let actions: Queue.Enqueue<StageActionRequest> | undefined;
+  const replies = new Map<string, StageActionReply["result"]>();
+  using _actions = answerRpc(WS_METHODS.subscribeStageActions, () =>
+    Stream.callback<StageActionRequest>((queue) =>
+      Effect.sync(() => {
+        actions = queue;
+      }),
+    ),
+  );
+  using _reply = answerRpc(WS_METHODS.stageReply, ({ requestId, result }: StageActionReply) => {
+    replies.set(requestId, result);
+    return Effect.void;
+  });
+  // Cells of several lines, so a row is taller than the table counts it.
+  const contents = Array.from({ length: 400 }, (_, i) => `row ${i},"a\nb\nc"`).join("\n");
+  using _file = answerRpc(WS_METHODS.projectsReadFile, () =>
+    Effect.succeed({
+      relativePath: "wall.csv",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    }),
+  );
+  const added = Array.from({ length: 40 }, (_, i) => `+line ${i}\n`).join("");
+  const patch = Array.from({ length: 12 }, (_, i) => `file-${i}.txt`).map(
+    (path) =>
+      `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,40 @@\n${added}`,
+  );
+  const source: ReviewDiffPreviewSource = {
+    id: "branch",
+    kind: "branch-range",
+    title: "Changes",
+    baseRef: "main",
+    headRef: "HEAD",
+    diff: patch.join(""),
+    diffHash: "diff",
+    truncated: false,
+  };
+  using _diff = answerRpc(WS_METHODS.reviewGetDiffPreview, () =>
+    Effect.succeed({ cwd: "/project", generatedAt: DateTime.makeUnsafe(0), sources: [source] }),
+  );
+  const html = injectHtmlRenderBootstrap(`<!doctype html><html><body>
+    <div style="height:3000px">Long page</div>
+    <script>
+      addEventListener("scroll", () => parent.postMessage({ pageAt: scrollY }, "*"));
+      // Not from the app around it, so nothing may come of it.
+      postMessage(${JSON.stringify(htmlRenderScrollMessage("own", { direction: "down", pages: 1 }))}, "*");
+    </script>
+  </body></html><!--`);
+  // Not a blob, whose URL takes no parameters. Here they end up in the comment.
+  const relativeUrl = `data:text/html,${encodeURIComponent(html)}`;
+  using _asset = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+    Effect.succeed({ relativeUrl, expiresAt: 4_102_444_800_000 }),
+  );
+  const pageAt = vi.fn();
+  using _listener = (() => {
+    const listen = ({ data }: MessageEvent) => data?.pageAt !== undefined && pageAt(data.pageAt);
+    window.addEventListener("message", listen);
+    return { [Symbol.dispose]: () => window.removeEventListener("message", listen) };
+  })();
+  const flow = Array.from({ length: 24 }, (_, i) => `N${i} --> N${i + 1}`).join("\n");
+  const items = [
+    { id: "file:wall.csv", kind: "file", path: "wall.csv" },
+    { id: "diff", kind: "diff" },
+    { id: "diagram", kind: "diagram", source: `flowchart TD\n${flow}` },
+    { id: "html:page", kind: "html", artifactId: "page", title: "Page" },
+  ] as const;
+  using server = serveStage({
+    threadId: thread.id,
+    activePane: 1,
+    panes: items.map((item, index) => ({
+      paneIndex: (index + 1) as StageSnapshot["activePane"],
+      activeItemId: item.id,
+      items: [item],
+    })),
+  });
+  await using _viewport = restoredViewport();
+  await page.viewport(1600, 1000);
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await vi.waitFor(() => expect(document.querySelector("[data-stage-pane]")).not.toBeNull());
+  server.agent({ layout: "stage", rows: 2 });
+  await app.getByRole("button", { name: "Expand all files" }).click();
+  let asked = 0;
+  const scroll = async (pane: StageSnapshot["activePane"], direction: "up" | "down") => {
+    const requestId = `scroll-${++asked}`;
+    const target = { direction, pages: 1, pane };
+    Queue.offerUnsafe(actions!, { requestId, action: { kind: "navigate", target } });
+    return await vi.waitFor(() => {
+      const result = replies.get(requestId);
+      expect(result).toBeDefined();
+      return result;
+    });
+  };
+  const scrollerOf = (pane: number, selector: string) =>
+    document.querySelector<HTMLElement>(`[data-stage-pane="${pane}"] ${selector}`)!;
+  const scrollers = [
+    () => scrollerOf(1, '[data-preview-row="1"]')?.closest<HTMLElement>("[tabindex]"),
+    () => scrollerOf(2, ".diff-render-surface"),
+    () => scrollerOf(3, "[data-stage-diagram-view]"),
+  ];
+  await vi.waitFor(
+    () => {
+      for (const scroller of scrollers) {
+        const { clientHeight = 0, scrollHeight = 0 } = scroller() ?? {};
+        expect(scrollHeight).toBeGreaterThan(clientHeight * 2);
+      }
+      expect(scrollerOf(4, "[data-html-render-loaded]")).not.toBeNull();
+      expect(actions).toBeDefined();
+    },
+    { timeout: 10_000 },
+  );
+  const chat = document.querySelector<HTMLElement>(".messages-timeline-scroll");
+  const chatAt = chat?.scrollTop;
+  for (const [index, scroller] of scrollers.entries()) {
+    const pane = (index + 1) as 1 | 2 | 3;
+    const { clientHeight } = scroller()!;
+    expect(await scroll(pane, "up")).toEqual({ kind: "error", reason: "at-end" });
+    expect(await scroll(pane, "down")).toEqual({ kind: "scroll", direction: "down", pane });
+    // The table moves by fewer pixels, since its rows are taller than those it counts.
+    const [least, most] = pane === 1 ? [40, 150] : [clientHeight - 74, clientHeight - 70];
+    await vi.waitFor(() => {
+      expect(scroller()!.scrollTop).toBeGreaterThan(least!);
+      expect(scroller()!.scrollTop).toBeLessThan(most!);
+    });
+  }
+  const pageHeight = scrollerOf(4, "iframe").clientHeight;
+  expect(await scroll(4, "up")).toEqual({ kind: "error", reason: "at-end" });
+  expect(await scroll(4, "down")).toEqual({ kind: "scroll", direction: "down", pane: 4 });
+  await vi.waitFor(() =>
+    expect(Math.abs(pageAt.mock.lastCall?.[0] - (pageHeight - 72))).toBeLessThan(2),
+  );
+  expect(chat?.scrollTop).toBe(chatAt);
 });
 
 it("shares Stage drags, double-click equalization and projector font measurements", async () => {

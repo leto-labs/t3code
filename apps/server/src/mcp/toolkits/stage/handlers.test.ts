@@ -526,6 +526,7 @@ it.effect("says what was wrong with a call and leaves the Stage alone", () =>
     for (const [name, args, message] of [
       ["t3_chat_navigate", { query: "checklist", direction: "up" }, "exactly one"],
       ["t3_chat_navigate", { direction: "up" }, "No active client"],
+      ["t3_chat_navigate", { query: "checklist", pane: 1 }, "pane with direction"],
       ["t3_stage_show", { kind: "file" }, "needs a `path`"],
       ["t3_stage_show", { kind: "html" }, "needs the `artifactId`"],
       ["t3_stage_show", { kind: "diagram", highlightNodes: ["A"] }, "needs `source`"],

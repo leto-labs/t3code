@@ -25,6 +25,7 @@ const failures = {
   timeout: "The active client did not respond within eight seconds.",
   "missing-message": "No matching message could be shown in this thread.",
   "missing-pane": "That Stage pane is not visible.",
+  "at-end": "That Stage pane has nothing more to scroll that way.",
   "capture-failed": "The client could not capture this view within the image limits.",
   search: "Could not search this thread.",
   invalid: "The client did not confirm the requested action.",
@@ -39,6 +40,7 @@ export class StageActionError extends Schema.TaggedError<StageActionError>()("St
     "timeout",
     "missing-message",
     "missing-pane",
+    "at-end",
     "capture-failed",
     "search",
     "invalid",
@@ -105,7 +107,8 @@ export const make = Effect.gen(function* () {
           (capabilities === "navigation" ||
             "messageId" in action.target ||
             action.target.direction === "top" ||
-            action.target.direction === "bottom")),
+            action.target.direction === "bottom") &&
+          !("pane" in action.target)),
     );
     if (!viewer)
       return yield* new StageActionError({
@@ -161,7 +164,12 @@ export const make = Effect.gen(function* () {
     const result = yield* request(threadId, { kind: "navigate", target });
     if (result.kind === "jump" && "messageId" in target && result.messageId === target.messageId)
       return result;
-    if (result.kind === "scroll" && "direction" in target && result.direction === target.direction)
+    if (
+      result.kind === "scroll" &&
+      "direction" in target &&
+      result.direction === target.direction &&
+      result.pane === target.pane
+    )
       return result;
     return yield* new StageActionError({ threadId, reason: "invalid" });
   });

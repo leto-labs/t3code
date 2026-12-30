@@ -9,6 +9,7 @@ import {
   HOST_CONTEXT_CHANGED_METHOD,
   OPEN_LINK_METHOD,
   SIZE_CHANGED_METHOD,
+  SCROLL_PAGES_METHOD,
   SHORTCUTS_METHOD,
   KEY_DOWN_METHOD,
   OPEN_IMAGE_METHOD,
@@ -28,6 +29,7 @@ import {
   selection,
   filePreviewScroll,
 } from "./htmlRender/assets.generated.ts";
+import type { PageScroll } from "./scrollPages.ts";
 import { graphemeCutIndex } from "./String.ts";
 
 export const HTML_RENDER_TOOL_NAME = "html_render";
@@ -476,6 +478,11 @@ export function htmlRenderShortcutsMessage(
   blocked: ReadonlyArray<HtmlRenderShortcut>,
 ) {
   return { jsonrpc: "2.0", method: SHORTCUTS_METHOD, params: { shortcuts, blocked } } as const;
+}
+
+/** A page answers with whether it `moved`. It hears only the window that holds its frame. */
+export function htmlRenderScrollMessage(id: string, { direction, pages }: PageScroll) {
+  return { jsonrpc: "2.0", id, method: SCROLL_PAGES_METHOD, params: { direction, pages } } as const;
 }
 
 export function htmlRenderResult(id: string | number) {

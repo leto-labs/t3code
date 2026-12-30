@@ -24,6 +24,7 @@ import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "../speech/CloudSpeech.ts";
+import type { StageActionError } from "../stage/StageActions.ts";
 import * as StageService from "../stage/StageService.ts";
 import { describeStage, describeStageItem } from "../stage/stageState.ts";
 import type { ModelChoice, SpokenModel } from "./liveVoiceModels.ts";
@@ -72,7 +73,7 @@ export interface StageDecision {
   /** Which change it is. It can hold the path of a file, so it is not for logs. */
   readonly action: string;
   readonly isUndoable: boolean;
-  readonly apply: Effect.Effect<number | undefined, StageService.StageError>;
+  readonly apply: Effect.Effect<number | undefined, StageService.StageError | StageActionError>;
   readonly confirmation: string;
   readonly needsAgent: boolean;
 }
@@ -149,7 +150,7 @@ interface Choice {
 
 interface StageChoice extends Choice {
   readonly confirmation: string;
-  readonly apply: Effect.Effect<StageSnapshot, StageService.StageError>;
+  readonly apply: Effect.Effect<StageSnapshot, StageService.StageError | StageActionError>;
 }
 
 const ROW_LAYOUTS = [
@@ -249,6 +250,8 @@ interface Screen extends StageService.StageShown {
   readonly sidebarMoves: boolean;
   /** The lines of the focused file. */
   readonly visibleLines: StageLineRange | undefined;
+  /** Whether a client can scroll whatever a pane shows. */
+  readonly scrollsPanes: boolean;
 }
 
 const KIND = {
@@ -257,6 +260,8 @@ const KIND = {
   html: "the page",
   diagram: "the diagram",
 } as const;
+
+const SCROLLED = { file: "Stage file", diff: "diff", html: "HTML page", diagram: "diagram" };
 
 /**
  * What the request may choose. Each changes what the user sees on this screen, because a model that
@@ -511,6 +516,25 @@ const viewportChoices = (
             ),
         ];
 
+  const scrollPane = (direction: "down" | "up"): StageChoice | false =>
+    screen.scrollsPanes &&
+    inView &&
+    focused !== undefined &&
+    (file === undefined || visibleLines === undefined) && {
+      value: `stage_scroll_${direction}`,
+      description: `Scroll the focused ${SCROLLED[focused.kind]} ${direction} by one page (only a simple scroll, not to a specific line or symbol)`,
+      confirmation: "Scrolled.",
+      minConfidence: UNDOABLE_CONFIDENCE,
+      // Only the client scrolls. The layout stays, and is asked for to check that nothing has changed.
+      apply: stage
+        .setLayout(threadId, seen)
+        .pipe(
+          Effect.tap(() =>
+            stage.actions.navigate(threadId, { direction, pages: 1, pane: activePane }),
+          ),
+        ),
+    };
+
   const showItem = (value: string, item: StageItem, where: string) => ({
     value,
     description: `Switch to ${describeStageItem(item)}${where}`,
@@ -540,6 +564,8 @@ const viewportChoices = (
     ),
     ...grid,
     ...reading,
+    scrollPane("down"),
+    scrollPane("up"),
     !panes.some(({ items }) => items.some(({ id }) => id === "diff")) && {
       value: "open_diff",
       description: "Open the git diff view",
@@ -842,6 +868,8 @@ const make = Effect.gen(function* () {
           ({ paneIndex, itemId }) =>
             paneIndex === shown.activePane && itemId === focused?.activeItemId,
         )?.visibleLines,
+        // The Android app cannot, and it alone draws code at a size of its own.
+        scrollsPanes: window.scalesCode && stage.actions.hasWorkspaceViewer(threadId),
       };
       const started = yield* Clock.currentTimeMillis;
       const response = yield* Effect.gen(function* () {

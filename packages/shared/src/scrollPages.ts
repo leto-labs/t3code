@@ -1,0 +1,43 @@
+export interface PageScroll {
+  readonly direction: "top" | "bottom" | "up" | "down";
+  readonly pages: number;
+}
+
+/**
+ * Scrolls the largest part of `root` that has more than it shows. False if it is at its end, and
+ * undefined without one. `turn` can move it itself, and then returns true.
+ */
+export function scrollPages(
+  root: Element,
+  { direction, pages }: PageScroll,
+  turn?: (element: Element, distance: number) => boolean,
+): boolean | undefined {
+  const { body, defaultView, documentElement, scrollingElement } = root.ownerDocument;
+  const view = defaultView!;
+  const overflow = (element: Element) => view.getComputedStyle(element).overflowY;
+  const area = (element: Element) => element.clientWidth * element.clientHeight;
+  const [main] = [root, ...root.querySelectorAll("*:not([inert], [inert] *)")]
+    .filter(
+      (element) =>
+        element.scrollHeight - element.clientHeight > 1 &&
+        // Not a list beside it, such as a file tree.
+        element.clientWidth * 2 > root.clientWidth &&
+        (element === scrollingElement
+          ? !/hidden|clip/.test(overflow(documentElement) + overflow(body))
+          : /auto|scroll/.test(overflow(element))),
+    )
+    .sort((a, b) => area(b) - area(a));
+  if (main === undefined) return undefined;
+  const height =
+    main.clientHeight - (Number.parseFloat(view.getComputedStyle(main).scrollPaddingBottom) || 0);
+  // In a low pane, a tenth is less than a sticky header and the line that is to stay in view.
+  const page = Math.max(height / 2, Math.min(height * 0.9, height - 72)) * pages;
+  const end = main.scrollHeight - main.clientHeight;
+  const distance = { top: -end, up: -page, down: page, bottom: end }[direction];
+  const top = Math.min(end, Math.max(0, main.scrollTop + distance));
+  if (Math.abs(top - main.scrollTop) < 2) return false;
+  if (turn?.(main, distance)) return true;
+  const isStill = view.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  main.scrollTo({ top, behavior: isStill ? "instant" : "smooth" });
+  return true;
+}

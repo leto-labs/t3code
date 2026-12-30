@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { StageAction, StageActionResult } from "@t3tools/contracts/stage";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as DateTime from "effect/DateTime";
@@ -12,6 +13,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Logger from "effect/Logger";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
@@ -403,6 +405,65 @@ it.effect("zooms and scrolls the focused file from what the user's screen shows"
       });
       expect(yield* act("zoom_in")).toBeNull();
     }
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  ["Stage file", { kind: "file", path: "a.csv" }],
+  ["diff", { kind: "diff" }],
+  ["HTML page", { kind: "html", artifactId: "page" }],
+  ["diagram", { kind: "diagram", source: "flowchart LR\n A-->B" }],
+] as const)("scrolls a focused %s only where it moves, and not on a phone", ([name, item]) =>
+  Effect.gen(function* () {
+    const { stage, decide, means, body } = yield* makeHarness({});
+    const scroll = Effect.fnUntraced(function* (direction: "up" | "down") {
+      means({ viewport_action: `stage_scroll_${direction}`, confidence: 0.9, work: 0 });
+      const { decision } = yield* decide("Scroll");
+      return decision?.kind === "stage" ? decision : undefined;
+    });
+    yield* stage.show(threadId, { kind: "file", path: "b.ts" });
+    const shown = yield* stage.show(threadId, { ...item, pane: "new" });
+    // Nobody is there to scroll it.
+    expect(yield* scroll("down")).toBeUndefined();
+    const asked: Array<StageAction> = [];
+    let answer: (action: StageAction) => StageActionResult;
+    yield* stage.actions.subscribe(threadId).pipe(
+      Stream.runForEach(({ action, requestId }) => {
+        asked.push(action);
+        return stage.actions.reply({ threadId, requestId, result: answer(action) });
+      }),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    for (const direction of ["up", "down"] as const) {
+      answer = () => ({ kind: "scroll", direction, pane: 2 });
+      const decision = (yield* scroll(direction))!;
+      expect(decision).toMatchObject({ isUndoable: true, confirmation: "Scrolled." });
+      expect(yield* decision.apply).toBeUndefined();
+      expect(asked.at(-1)).toEqual({ kind: "navigate", target: { direction, pages: 1, pane: 2 } });
+      expect(body().questions[0]!.choices).toContainEqual({
+        value: `stage_scroll_${direction}`,
+        description: `Scroll the focused ${name} ${direction} by one page (only a simple scroll, not to a specific line or symbol)`,
+      });
+    }
+    expect(yield* stage.get(threadId)).toEqual(shown);
+
+    const down = (yield* scroll("down"))!;
+    answer = () => ({ kind: "error", reason: "at-end" });
+    expect(yield* Effect.flip(down.apply)).toMatchObject({ reason: "at-end" });
+    // A client that knows nothing of panes has scrolled the chat.
+    answer = () => ({ kind: "scroll", direction: "down" });
+    expect(yield* Effect.flip(down.apply)).toMatchObject({ reason: "invalid" });
+    const { length } = asked;
+    const { revision } = yield* stage.setLayout(threadId, { activePane: 1 });
+    expect((yield* Effect.flip(down.apply))._tag).toBe("StageChangedError");
+    expect(asked).toHaveLength(length);
+
+    yield* stage.syncFromClient(threadId, {
+      baseRevision: revision,
+      activePane: 2,
+      window: { sheet: "open", scalesCode: false },
+    });
+    expect(yield* scroll("down")).toBeUndefined();
   }).pipe(Effect.scoped),
 );
 

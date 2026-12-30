@@ -867,6 +867,22 @@ revision or replay when another viewer opens the thread.
 - **THEN** it supports the top, bottom and message jumps
 - **AND** a relative scroll returns `unsupported`
 
+### Requirement: scroll a Stage pane by a page
+
+On web and desktop, an agent and a live call MUST be able to scroll what a visible Stage pane shows, by
+pages or to either end. The client MUST say when it did not move. An HTML page MUST scroll itself, only at
+the request of the window that holds its frame, and MUST answer with no more than whether it moved.
+
+#### Scenario: a page at its end
+
+- **WHEN** an agent scrolls a pane down that shows the end of an HTML page
+- **THEN** the agent is told that there is nothing more that way, and neither the page nor the chat moves
+
+#### Scenario: another frame asks a page to scroll
+
+- **WHEN** a script or a frame inside the page sends it the same message
+- **THEN** the page stays where it is
+
 ### Requirement: capture a visible workspace on demand
 
 Only an explicit screenshot request by a full-access agent in the thread MAY return an image of
