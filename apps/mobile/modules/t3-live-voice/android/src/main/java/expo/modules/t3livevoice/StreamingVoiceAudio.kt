@@ -24,7 +24,8 @@ import kotlin.math.roundToInt
  */
 internal class StreamingVoiceAudio(
   private val report: (Map<String, Any>) -> Unit,
-  private val onFailed: () -> Unit
+  private val onFailed: () -> Unit,
+  private val onClosed: () -> Unit
 ) : AutoCloseable {
   private class Reply(val id: String) {
     val chunks = ArrayDeque<ShortArray>()
@@ -305,10 +306,13 @@ internal class StreamingVoiceAudio(
   }
 
   /** The threads then release what they use, within one chunk. */
-  override fun close() = synchronized(lock) {
-    closed = true
-    replies.clear()
-    lock.notifyAll()
+  override fun close() {
+    synchronized(lock) {
+      closed = true
+      replies.clear()
+      lock.notifyAll()
+    }
+    onClosed()
   }
 
   private companion object {

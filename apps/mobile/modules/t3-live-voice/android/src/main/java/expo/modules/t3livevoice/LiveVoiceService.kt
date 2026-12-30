@@ -83,11 +83,14 @@ class LiveVoiceService : Service() {
   }
 
   /** A call on the streaming engine has this in place of a peer. */
-  internal fun openStreaming(report: (Map<String, Any>) -> Unit): StreamingVoiceAudio {
+  internal fun openStreaming(
+    report: (Map<String, Any>) -> Unit,
+    onClosed: () -> Unit,
+  ): StreamingVoiceAudio {
     check(streaming == null)
     val main = Handler(mainLooper)
-    return StreamingVoiceAudio(report) { main.post { if (streaming != null) onPeerEvent("failed") } }
-      .also { streaming = it }
+    val onFailed: () -> Unit = { main.post { if (streaming != null) onPeerEvent("failed") } }
+    return StreamingVoiceAudio(report, onFailed, onClosed).also { streaming = it }
   }
 
   internal fun setLocalDescription(sdp: String, promise: Promise) =

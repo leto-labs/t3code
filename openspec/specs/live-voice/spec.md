@@ -271,14 +271,15 @@ desktop and the Android app.
 Voice settings MUST offer OpenAI, ElevenLabs, and Automatic for Streaming speech.
 The setting is unset by default. A project may override its environment's choice.
 Clients MUST show the rows for the selected engine, or both sets for mixed engines.
-An app that cannot stream MUST keep the Codex rows with either engine.
+The mobile app MUST keep the Codex rows while its calls run on Codex Live.
 The server MUST send streaming call audio at most about ten seconds ahead of estimated playback while letting text and interruption events pass waiting audio.
 
 #### Scenario: Streaming is selected in settings
 
 - **WHEN** the settings scope uses only Streaming
 - **THEN** clients show Streaming speech and Fast viewport routing and hide Account, Account voice, and Requested model
-- **AND** an app that cannot stream shows Streaming speech alongside those rows and says that its calls use Codex Live
+- **AND** a mobile app that cannot stream, or whose server cannot, shows Streaming speech alongside those rows
+  and says that its calls use Codex Live
 
 #### Scenario: a call chooses its speech provider
 
@@ -2479,6 +2480,11 @@ its timers too.
 
 - **WHEN** a noise pauses a reply behind a locked screen, and no words follow it
 - **THEN** the reply goes on by itself, as it does with the screen on
+
+#### Scenario: a call ends behind a locked screen
+
+- **WHEN** the user ends a streaming call from the lock screen and the server does not confirm it
+- **THEN** the app closes the connection within a few seconds, and then runs no timers for the call anymore
 
 #### Scenario: a streaming call is held on Android
 

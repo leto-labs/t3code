@@ -3,6 +3,7 @@ import type {
   StreamingVoiceAudioEvents,
 } from "@t3tools/client-runtime/live-voice-streaming";
 import { StreamingReplyTracker } from "@t3tools/client-runtime/live-voice-streaming-audio";
+import { STREAMING_VOICE_REPLY_SAMPLE_RATE } from "@t3tools/contracts/streamingVoice";
 
 import type {
   StreamingVoiceAudioCommand,
@@ -52,6 +53,7 @@ export function prepareStreamingVoiceOutput(): StreamingVoiceOutput {
   };
 }
 
+const REPLY_BYTES_PER_MS = (STREAMING_VOICE_REPLY_SAMPLE_RATE * 2) / 1_000;
 /** A smaller change of latency makes no difference to what counts as an echo. */
 const LATENCY_STEP_SECONDS = 0.02;
 
@@ -192,7 +194,7 @@ export function createStreamingVoiceAudio(
   return {
     play: (replyId, pcm) => {
       if (!replies.accepts(replyId) || pcm.length === 0) return;
-      replies.queue(replyId);
+      replies.queue(replyId, pcm.length / REPLY_BYTES_PER_MS);
       const half = halves.get(replyId);
       const bytes = new Uint8Array(pcm.length + (half === undefined ? 0 : 1));
       if (half !== undefined) bytes[0] = half;

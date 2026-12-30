@@ -685,6 +685,38 @@ describe("streaming voice session", () => {
     expect(shownAt(1_000)).toBeLessThan(45);
   });
 
+  it("shows a path, a URL and a number piece by piece, also without a segmenter", async () => {
+    using harness = setup();
+    const { session, socket, audio } = harness;
+    await harness.connect();
+    const text =
+      "Open src/live-voice/audio.ts (it's 1,234.5 KB), or see https://example.com/v1.2/a_b?q=1.";
+    const shown = (replyId: string) => {
+      socket.event({ type: "reply-started", replyId });
+      socket.event({ type: "reply-text", replyId, delta: text });
+      socket.frame(new ArrayBuffer(text.length * 40 * 48));
+      const pieces = new Set<string>();
+      for (let ms = 0; ms <= text.length * 40; ms += 20) {
+        audio.setPlayedMs(ms);
+        pieces.add(session.heardReply());
+      }
+      socket.event({ type: "reply-audio-finished", replyId });
+      audio.heard(replyId);
+      return [...pieces];
+    };
+    const expected = shown("web");
+    expect(expected.slice(0, 4)).toEqual([
+      "Open src/",
+      "Open src/live-",
+      "Open src/live-voice/",
+      "Open src/live-voice/audio.ts",
+    ]);
+    using globals = new DisposableStack();
+    globals.defer(() => vi.unstubAllGlobals());
+    vi.stubGlobal("Intl", { ...Intl, Segmenter: undefined });
+    expect(shown("hermes")).toEqual(expected);
+  });
+
   it("drops an unresponsive socket instead of resuming after an unacknowledged interrupt", async () => {
     using harness = setup();
     const { session, socket, audio, reply } = harness;

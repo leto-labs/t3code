@@ -82,7 +82,7 @@ export async function openStreamingAudio(
   return {
     play: (replyId, pcm) => {
       if (!replies.accepts(replyId)) return;
-      replies.queue(replyId);
+      replies.queue(replyId, (pcm.length * 1_000) / (STREAMING_VOICE_REPLY_SAMPLE_RATE * 2));
       native.playReply(replyId, pcm);
     },
     finish: (replyId) => {

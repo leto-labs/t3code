@@ -15,6 +15,8 @@ export type StreamingReplyReport =
   | { readonly type: "ended"; readonly replyId: string; readonly frame: number };
 
 interface QueuedReply {
+  /** How long the audio is that has arrived of it. */
+  receivedMs: number;
   /** When it sounded, each time with how much of it had before, and `until` once it fell silent. */
   readonly soundings: { readonly from: number; readonly rendered: number; until?: number }[];
   /** Where its audio ended. It is over once that has been heard. */
@@ -50,8 +52,10 @@ export class StreamingReplyTracker {
     return !this.closed && !this.ended.has(replyId);
   }
 
-  queue(replyId: string): void {
-    if (!this.replies.has(replyId)) this.replies.set(replyId, { soundings: [] });
+  queue(replyId: string, milliseconds = 0): void {
+    const reply = this.replies.get(replyId);
+    if (reply === undefined) this.replies.set(replyId, { receivedMs: milliseconds, soundings: [] });
+    else reply.receivedMs += milliseconds;
   }
 
   finish(replyId: string): void {
@@ -118,13 +122,15 @@ export class StreamingReplyTracker {
     this.settle();
     const [current] = this.replies;
     if (current === undefined) return null;
-    const [replyId] = current;
+    const [replyId, { receivedMs }] = current;
     const heard = this.heardUntil();
     const latest = this.soundingAt(heard);
     if (latest === undefined) return { replyId, playedMs: 0 };
     const { from, rendered, until = Math.max(from, this.engine.renderedFrame()) } = latest;
     const samples = Math.round(rendered + Math.min(heard, until) - from);
-    return { replyId, playedMs: Math.floor((samples * 1_000) / this.engine.sampleRate) };
+    // The report that it fell silent can be late, and silence is none of it.
+    const playedMs = Math.min(receivedMs, (samples * 1_000) / this.engine.sampleRate);
+    return { replyId, playedMs: Math.floor(playedMs) };
   }
 
   drop(replyIds: ReadonlyArray<string>): void {

@@ -14,7 +14,6 @@ import expo.modules.kotlin.modules.ModuleDefinition
 class T3LiveVoiceModule : Module() {
   private var callId: String? = null
   @Volatile private var streaming: StreamingVoiceAudio? = null
-  private var timersTask: Int? = null
 
   override fun definition() = ModuleDefinition {
     Name("T3LiveVoice")
@@ -78,9 +77,15 @@ class T3LiveVoiceModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("startStreaming") { id: String ->
-      val call = LiveVoiceService.requireCall(id)
-      streaming = call.openStreaming { sendEvent("onStreamingAudio", it) }
-      keepTimersRunning()
+      var endTimers = {}
+      streaming = LiveVoiceService.requireCall(id).openStreaming(
+        report = { sendEvent("onStreamingAudio", it) },
+        onClosed = {
+          streaming = null
+          endTimers()
+        },
+      )
+      endTimers = keepTimersRunning()
     }.runOnQueue(Queues.MAIN)
 
     // These run on the JavaScript thread, as audio must not wait for the main one.
@@ -101,32 +106,22 @@ class T3LiveVoiceModule : Module() {
 
     AsyncFunction("stop") { id: String ->
       LiveVoiceService.stop(id)
-      if (id == callId) endStreaming()
     }.runOnQueue(Queues.MAIN)
 
     OnDestroy {
-      Handler(Looper.getMainLooper()).post {
-        callId?.let(LiveVoiceService::stop)
-        endStreaming()
-      }
+      Handler(Looper.getMainLooper()).post { callId?.let(LiveVoiceService::stop) }
     }
   }
 
   /**
    * React Native runs no JavaScript timers behind a locked screen, except for such a task. The app
-   * registers it, and only `endStreaming` ends it.
+   * ends it with its session. What this returns ends it if the app is gone, once no session can
+   * still wait for its server.
    */
-  private fun keepTimersRunning() {
-    val context = appContext.reactContext as? ReactContext ?: return
-    timersTask = HeadlessJsTaskContext.getInstance(context)
-      .startTask(HeadlessJsTaskConfig("T3LiveVoiceTimers", Arguments.createMap(), 0, true))
-  }
-
-  private fun endStreaming() {
-    streaming = null
-    val task = timersTask ?: return
-    timersTask = null
-    val context = appContext.reactContext as? ReactContext ?: return
-    HeadlessJsTaskContext.getInstance(context).finishTask(task)
+  private fun keepTimersRunning(): () -> Unit {
+    val context = appContext.reactContext as? ReactContext ?: return {}
+    val tasks = HeadlessJsTaskContext.getInstance(context)
+    val task = tasks.startTask(HeadlessJsTaskConfig("T3LiveVoiceTimers", Arguments.createMap(), 0, true))
+    return { Handler(Looper.getMainLooper()).postDelayed({ tasks.finishTask(task) }, 10_000) }
   }
 }

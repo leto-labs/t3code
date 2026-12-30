@@ -36,7 +36,7 @@ import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSelectRow } from "../settings/components/SettingsSelectRow";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { VoiceStatusRow } from "../settings/VoiceModelSection";
-import { liveVoiceAccountVoices, supportsStreamingVoice, useMobileLiveVoice } from "./liveVoice";
+import { liveVoiceAccountVoices, liveVoiceEngine, useMobileLiveVoice } from "./liveVoice";
 
 const DEFAULT_MODEL = "__codex_default__";
 const CUSTOM_MODEL = "__custom__";
@@ -174,6 +174,7 @@ function ViewportRoutingRows(props: {
 
 function StreamingSpeechRows(props: {
   readonly environment: EnvironmentPresentation;
+  readonly isUsed: boolean;
   readonly chosen: LiveVoiceStreamingSpeechProvider | null;
   readonly canWrite: boolean;
   readonly onSelect: (provider: LiveVoiceStreamingSpeechProvider | null) => void;
@@ -224,7 +225,7 @@ function StreamingSpeechRows(props: {
           : provider !== null && name !== null && keys?.[provider] === false
             ? `${gt`An API key is required for ${{ name }}.`} `
             : null}
-        {supportsStreamingVoice
+        {props.isUsed
           ? gt`Transcribes and speaks during Streaming calls. Automatic prefers ElevenLabs when both keys are saved.`
           : gt`Calls from this device use Codex Live.`}
       </AppText>
@@ -260,7 +261,8 @@ function EnvironmentLiveVoiceSettings(props: {
   const automatic = pool ? gt`Automatic (${{ pool: pool.displayName }})` : gt`Automatic`;
   const codexDefault = gt`Codex default`;
   const customLabel = gt({ context: "option to type a model name" })`Custom`;
-  const showCodex = settings.liveVoiceEngine === "codex_live" || !supportsStreamingVoice;
+  // Calls can run on it although Streaming is set, on an older app or server.
+  const showCodex = liveVoiceEngine(props.config) === "codex_live";
   const engineLabels = {
     codex_live: gt`Codex Live`,
     streaming: gt`Streaming (experimental)`,
@@ -305,6 +307,7 @@ function EnvironmentLiveVoiceSettings(props: {
           {settings.liveVoiceEngine === "streaming" ? (
             <StreamingSpeechRows
               environment={props.environment}
+              isUsed={!showCodex}
               chosen={settings.liveVoiceStreamingSpeechProvider ?? null}
               canWrite={enabled("liveVoiceStreamingSpeechProvider")}
               onSelect={(liveVoiceStreamingSpeechProvider) =>

@@ -126,14 +126,19 @@ const canStream = (
   module: NativeLiveVoice | null,
 ): module is NativeLiveVoice & NativeStreamingAudio => module?.startStreaming !== undefined;
 /** False on an app that is older than its JavaScript, whose calls all run on Codex Live. */
-export const supportsStreamingVoice = canStream(native);
+const supportsStreamingVoice = canStream(native);
 
-// Its native code starts this for a streaming call and ends it afterwards.
+/** Settles once the latest streaming session is over. */
+let streamingSession = Promise.resolve();
+// Native code starts this with each streaming call, to keep its timers running.
 if (supportsStreamingVoice)
-  AppRegistry.registerHeadlessTask("T3LiveVoiceTimers", () => () => new Promise(() => {}));
+  AppRegistry.registerHeadlessTask("T3LiveVoiceTimers", () => () => streamingSession);
 
 /** The engine the next call in this environment runs on. */
-export const liveVoiceEngine = ({ environment, settings }: ServerConfig) =>
+export const liveVoiceEngine = ({
+  environment,
+  settings,
+}: Pick<ServerConfig, "environment" | "settings">) =>
   supportsStreamingVoice ? chosenLiveVoiceEngine(settings, environment.capabilities) : "codex_live";
 
 const repliesMutedAtom = Atom.make((get) => {
@@ -256,6 +261,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
   };
   let leg: NativeCall | null = null;
   let connecting = false;
+  const sessionOver = Promise.withResolvers<void>();
 
   const platform: LiveVoicePlatform<string> = {
     selectModel: ({ environmentId, threadId }, modelSelection) => {
@@ -319,6 +325,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
                   const call = leg;
                   if (call?.id !== id) throw new Error("The call ended.");
                   call.peerEvents = { onFailed, onReconnecting: () => {} };
+                  streamingSession = sessionOver.promise;
                   return openStreamingAudio(module, id, events, (level) => {
                     call.level = level;
                   });
@@ -328,6 +335,8 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
               };
             },
             getUrl: (environmentId, signal) => {
+              // The session can outlast its audio, while it waits for the server to confirm the end.
+              signal.addEventListener("abort", () => sessionOver.resolve(), { once: true });
               const prepared = Option.getOrNull(
                 appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
               );

@@ -56,7 +56,7 @@ async function open() {
 
 it("tells how much of a reply was heard, not how much was played", async () => {
   const call = await open();
-  call.audio.play("a", new Uint8Array(960));
+  call.audio.play("a", new Uint8Array(4_800));
   call.audio.finish("a");
   call.report({ type: "sounding", replyId: "a", frame: 960, rendered: 0 });
   call.report({ type: "silent", replyId: "a", frame: 3_360 });
@@ -74,6 +74,17 @@ it("tells how much of a reply was heard, not how much was played", async () => {
   expect(call.native.playReply).toHaveBeenCalledOnce();
   call.audio.close();
   expect(call.isListening()).toBe(false);
+});
+
+it("counts no silence as heard while the report of it is late", async () => {
+  const call = await open();
+  call.audio.play("a", new Uint8Array(4_800));
+  call.report({ type: "sounding", replyId: "a", frame: 0, rendered: 0 });
+  call.listen(1_000, 0);
+  expect(call.audio.position()).toEqual({ replyId: "a", playedMs: 100 });
+  call.audio.play("a", new Uint8Array(4_800));
+  call.report({ type: "silent", replyId: "a", frame: 2_400 });
+  expect(call.audio.position()).toEqual({ replyId: "a", playedMs: 100 });
 });
 
 it("takes a quiet sound for a voice only while no reply could have left it", async () => {
