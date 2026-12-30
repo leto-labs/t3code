@@ -492,6 +492,7 @@ export const layerProduction = Layer.mergeAll(
       Layer.mergeAll(
         layerThreadManagementProvided,
         layerProviderSessionManagerProvided,
+        layerEventSink,
         LiveVoiceHandoffContext.layer,
         StageService.layer,
       ),

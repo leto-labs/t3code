@@ -21,9 +21,7 @@ import {
   type DecisionResult,
   type LiveVoiceDecision,
   type StageDecision,
-  type VoiceSwitch,
 } from "../LiveVoiceDecisions.ts";
-import type { SpokenModel } from "../liveVoiceModels.ts";
 import { MOVE_REFUSALS, MOVE_WORDS } from "../liveVoiceMove.ts";
 import { takesVoiceContext } from "../liveVoiceContext.ts";
 import { makeLiveVoiceRouter, switchedNote, type VoiceActions } from "../liveVoiceRouter.ts";
@@ -52,8 +50,8 @@ export type MoveAsker =
 type Answer =
   | {
       readonly words: string;
-      /** What it asks for besides. */
-      readonly left?: VoiceSwitch | undefined;
+      /** Whether the agent has something to do besides. */
+      readonly needsAgent?: boolean;
     }
   | "handled"
   | "agent";
@@ -76,12 +74,6 @@ interface ComingRequest {
 }
 
 const hasWords = (said: string) => /[\p{L}\p{N}]/u.test(said.replace(/\[[^\]]*\]?/gu, ""));
-
-/** What a request still asks for once this part of it is done. */
-const leftOf = (decision: VoiceSwitch, done: "toThreadId" | "model"): VoiceSwitch | undefined => {
-  const left = { ...decision, [done]: undefined };
-  return left.model !== undefined || left.needsAgent ? left : undefined;
-};
 
 /**
  * What the user says on a call, one request after the other. Each goes to the thread the call is on
@@ -132,9 +124,8 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
       return { number, messageId, text, speechEndedAt, note, direct: {} };
     };
     /** The same words again, for what they ask for besides the switch that `words` told of. */
-    const makeRest = ({ note, speechEndedAt, text }: SpokenRequest, words: string) => {
-      const notes = [note, switchedNote(words)].filter((note) => note !== undefined);
-      const rest = makeRequest(text, speechEndedAt, notes.join("\n"));
+    const makeRest = ({ speechEndedAt, text }: SpokenRequest, words: string) => {
+      const rest = makeRequest(text, speechEndedAt, switchedNote(words));
       waiting.add(rest);
       return rest;
     };
@@ -165,7 +156,7 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
     const switchThread = Effect.fn("StreamingVoice.switchThread")(function* (
       request: SpokenRequest,
       toThreadId: ThreadId,
-      left: VoiceSwitch | undefined,
+      needsAgent: boolean,
       log: Route["log"],
     ): Effect.fn.Return<Answer> {
       const from = position.threadId;
@@ -177,10 +168,10 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
             type: "spoken",
             accept: (words, threadId) => {
               movedTo = threadId;
-              if (!left?.needsAgent) input.actions().record(words);
+              if (!needsAgent) input.actions().record(words);
               request.direct.confirmation = words;
               waiting.delete(request);
-              rest = left && makeRest(request, words);
+              rest = needsAgent ? makeRest(request, words) : undefined;
               return request;
             },
           })
@@ -188,12 +179,11 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
         Deferred.await(ending),
       );
       if (movedTo !== undefined) {
-        yield* log(left === undefined ? "thread_only" : "both", "moved");
+        yield* log(needsAgent ? "both" : "thread_only", "moved");
         yield* saveRow(from, request.messageId, "user", request.text);
         const words = request.direct.confirmation ?? "";
         yield* saveRow(movedTo, confirmationId(request), "assistant", words);
-        if (rest !== undefined && left !== undefined)
-          yield* act(rest, left, { threadId: movedTo, log });
+        if (rest !== undefined) yield* send(rest);
         return "handled";
       }
       yield* log("thread_only", stopped() ? "stopped" : "stayed");
@@ -205,35 +195,8 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
       if (switched._tag === "Failure") return { words: switched.failure.message };
       const { status, thread } = switched.success;
       return status === "already-there" && thread !== undefined
-        ? { words: MOVE_WORDS.alreadyThere(thread.title), left }
+        ? { words: MOVE_WORDS.alreadyThere(thread.title), needsAgent }
         : { words: MOVE_REFUSALS.gone };
-    });
-
-    const switchModel = Effect.fn("StreamingVoice.switchModel")(function* (
-      { number }: SpokenRequest,
-      model: SpokenModel,
-      left: VoiceSwitch | undefined,
-      { log, threadId }: Route,
-    ): Effect.fn.Return<Answer> {
-      const turns = input.turns();
-      const isHere = () => !stopped() && position.threadId === threadId;
-      const commandId = CommandId.make(`live-voice:model:${threadId}:${callId}:${number}`);
-      const switched = yield* turns.betweenWrites(
-        Effect.gen(function* () {
-          if (!isHere()) return undefined;
-          const result = yield* router.applyModel(threadId, model, commandId, isHere);
-          if (result.pick && isHere()) {
-            turns.selectModel(result.pick);
-            const { selection } = result.pick;
-            output.send({ type: "model-pick", threadId, pick: { commandId, selection } });
-          }
-          return result;
-        }),
-      );
-      if (switched === undefined) return "agent";
-      const { pick, words } = switched;
-      yield* log(pick && left ? "both" : "model_only", pick ? "applied" : "refused");
-      return { words, left: pick && left };
     });
 
     /** Does what the call can do itself. */
@@ -243,14 +206,8 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
       route: Route,
     ): Effect.fn.Return<Answer> {
       const { log, threadId } = route;
-      if (decision.kind === "switch") {
-        const { model, toThreadId } = decision;
-        if (toThreadId !== undefined)
-          return yield* switchThread(request, toThreadId, leftOf(decision, "toThreadId"), log);
-        return model === undefined
-          ? "agent"
-          : yield* switchModel(request, model, leftOf(decision, "model"), route);
-      }
+      if (decision.kind === "switch")
+        return yield* switchThread(request, decision.toThreadId, decision.needsAgent, log);
       // A decision about the Stage of a thread that the call has left meanwhile is out of date.
       if (stopped() || position.threadId !== threadId) {
         yield* log("agent_only", stopped() ? "stopped" : "moved");
@@ -317,11 +274,11 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
     });
 
     /** Does what the call can do itself, and leaves the rest to the agent of the thread it is on then. */
-    const act: (
+    const act = Effect.fnUntraced(function* (
       request: SpokenRequest,
       decision: LiveVoiceDecision | null,
       route: Route,
-    ) => Effect.Effect<void> = Effect.fnUntraced(function* (request, decision, route) {
+    ) {
       const { threadId } = route;
       const answered =
         decision === null
@@ -333,16 +290,15 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
             );
       if (answered === "handled") return;
       if (answered === "agent") return yield* send(request);
-      const { left, words } = answered;
-      const rest = left && makeRest(request, words);
+      const { needsAgent, words } = answered;
+      const rest = needsAgent ? makeRest(request, words) : undefined;
       request.direct.confirmation = words;
-      // The agent's prompt shows it too, and so does the thread that the call has left for it.
-      if (request.note === undefined && left?.needsAgent !== true)
-        yield* saveRow(threadId, request.messageId, "user", request.text);
+      // The agent's prompt shows it too.
+      if (rest === undefined) yield* saveRow(threadId, request.messageId, "user", request.text);
       yield* saveRow(threadId, confirmationId(request), "assistant", words);
       waiting.delete(request);
       if (position.threadId === threadId) yield* input.turns().confirm(request);
-      if (rest !== undefined && left !== undefined) yield* act(rest, left, route);
+      if (rest !== undefined) yield* send(rest);
     });
 
     const route = (request: string) =>

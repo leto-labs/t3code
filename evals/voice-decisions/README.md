@@ -1,6 +1,6 @@
 # Voice decisions
 
-This eval sends synthetic speech recognition results through the server’s Decisions request builder and response thresholds. The Stage shows one file, the sidebar is open and two other threads are available. An empty model catalog leaves out model, speed and effort questions.
+This eval sends synthetic speech recognition results through the server’s Decisions request builder and response thresholds. The Stage shows one file, the sidebar is open and two other threads are available.
 
 Run from `evals/` with `OPENAI_API_KEY` in the environment. The default uses the production Decisions model.
 

@@ -34,6 +34,7 @@ import type * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import type * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import type * as LiveVoiceDecisions from "../LiveVoiceDecisions.ts";
 import type * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
+import { makeLiveVoiceModels } from "../liveVoiceModels.ts";
 import { VoiceActions } from "../liveVoiceRouter.ts";
 import { MOVE_REFUSALS, MOVE_WORDS, withBothThreads } from "../liveVoiceMove.ts";
 import type { PresentationNote, PresentationStop } from "../liveVoicePresentation.ts";
@@ -196,6 +197,7 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;
   const speech = yield* StreamingSpeech.StreamingSpeech;
+  const models = yield* makeLiveVoiceModels;
   const engine = yield* Effect.context<
     | ThreadManagementService.ThreadManagementService
     | ProviderSessionManager.ProviderSessionManagerV2
@@ -329,13 +331,26 @@ const make = Effect.gen(function* () {
       movedBy: undefined,
     };
     const legs = new Map<ThreadId, Leg>();
+    const callModel = yield* models.forCall({
+      callId,
+      rejoinOf,
+      threadId,
+      shown: threadId === start.threadId ? start.runConfig?.modelSelection : undefined,
+    });
+    /** With what the next request there runs on, so that no session is opened for another model. */
     const prepare = ({ scope, threadId }: Leg, picked?: LiveVoiceHandoffConfig) =>
-      prepareSession({
-        callId,
-        threadId,
-        picked: picked?.modelSelection,
-        background: serviceScope,
-      }).pipe(Scope.provide(scope), Effect.provide(engine));
+      callModel.next(threadId).pipe(
+        Effect.flatMap((chosen) =>
+          prepareSession({
+            callId,
+            threadId,
+            picked: chosen ?? picked?.modelSelection,
+            background: serviceScope,
+          }),
+        ),
+        Scope.provide(scope),
+        Effect.provide(engine),
+      );
     /** Held while the call moves or lets go of a thread that it has left. */
     const moving = yield* Semaphore.make(1);
     const idleLegs = yield* Queue.unbounded<ThreadId>();
@@ -363,6 +378,7 @@ const make = Effect.gen(function* () {
         pickedAfter,
         runConfig,
         lastPicks,
+        callModel,
         owed,
         forgottenCallId: rejoinOf === undefined || past.has(rejoinOf) ? undefined : rejoinOf,
         output,
@@ -404,7 +420,8 @@ const make = Effect.gen(function* () {
       Effect.mapError(readError(threadId)),
       Effect.onError(() => Scope.close(scope, Exit.void)),
     );
-    legs.set(threadId, leg);
+    const first = leg;
+    legs.set(threadId, first);
     const requests = yield* makeStreamingVoiceRequests({
       callId,
       output,
@@ -570,8 +587,15 @@ const make = Effect.gen(function* () {
       provider,
     });
 
+    /** Only on a call that works. Its agent's session is opened ahead once the model is known. */
+    const giveModel = Effect.gen(function* () {
+      const pick = yield* callModel.give(threadId);
+      if (pick !== undefined) output.send({ type: "model-pick", threadId, pick });
+      yield* prepare(first, runConfig);
+    });
+    const chosen = rejoinOf === undefined ? yield* callModel.next(threadId) : undefined;
     let isReady = false;
-    const onConnected = Effect.sync(() => {
+    const onConnected = Effect.gen(function* () {
       if (isReady) return;
       isReady = true;
       output.start(
@@ -580,6 +604,7 @@ const make = Effect.gen(function* () {
           ? []
           : [{ type: "switched", threadId: position.threadId } as const]),
       );
+      if (chosen !== undefined) yield* Effect.forkIn(giveModel, scope);
     });
     /** For how long nobody has said anything, the call included. */
     let quietSeconds = 0;
@@ -616,7 +641,7 @@ const make = Effect.gen(function* () {
       Effect.forkIn(scope),
     );
     yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
-    yield* prepare(leg, runConfig ?? lastPicks?.pick?.settings);
+    if (chosen === undefined) yield* prepare(first, runConfig ?? lastPicks?.settings);
     yield* listen({
       callId,
       microphone: microphone.take,

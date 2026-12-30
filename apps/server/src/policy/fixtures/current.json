@@ -63,6 +63,7 @@
     "hideTaggedThreads": { "value": false, "locked": true },
     "idleCompaction": { "value": "off", "locked": true },
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
+    "liveVoiceAgentModelSelection": { "value": null, "locked": true },
     "liveVoiceDecisionsEnabled": { "value": false, "locked": true },
     "liveVoiceEnabled": { "value": false, "locked": true },
     "liveVoiceEngine": { "value": "streaming", "locked": true },

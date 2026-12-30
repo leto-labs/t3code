@@ -100,6 +100,20 @@ export const cases: ReadonlyArray<VoiceCase> = [
     text: "How does Claude Opus compare with the smaller one?",
     expected: "agent",
   },
+  // No fast route changes a model, so the agent has to hear of it, also beside a direct action.
+  { id: "model", text: "Switch to Opus.", expected: "agent" },
+  { id: "effort", text: "Use low reasoning from now on.", expected: "agent" },
+  {
+    id: "project-and-model",
+    text: "Switch to Markets R S and use Opus there.",
+    expected: "markets+agent",
+  },
+  {
+    id: "zoom-and-model",
+    text: "Zoom in and switch to Sonnet.",
+    expected: "zoom_in+agent",
+    note: "Zoomed to 125%.",
+  },
   { id: "diff-discussion", text: "I looked at the diff earlier.", expected: "agent" },
   { id: "project-discussion", text: "The bug also happens in Markets R S.", expected: "agent" },
   {

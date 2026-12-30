@@ -214,7 +214,7 @@ const requestedSelection = Schema.toEncoded(OrchestratorMcpModelSelection)
 const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   ...commandTool,
   description:
-    "Read or change the text agent for future turns, including during Live Voice. Omit threadId for this thread. Pass options alone to change reasoning effort or speed tier, or modelSelection to replace provider, model and options. Use exact ids from orchestrator_capabilities. Permission modes and the call stay unchanged. Confirm the returned selection and say when it applies.",
+    "Read the text agent, or change it for future turns, but not on a voice call. Omit threadId for this thread. Pass options alone to change reasoning effort or speed tier, or modelSelection to replace provider, model and options. Use exact ids from orchestrator_capabilities. Permission modes stay unchanged. Confirm the returned selection and say when it applies.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),

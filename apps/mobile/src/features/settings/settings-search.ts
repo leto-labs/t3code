@@ -109,6 +109,7 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsVoice: [
     msg("Streaming speech"),
+    msg("Call coding agent"),
     msg("Model memory"),
     msg("Unload now"),
     msg("Raw audio"),

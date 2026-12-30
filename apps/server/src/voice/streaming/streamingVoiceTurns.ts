@@ -35,6 +35,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { boundSpeech, describeElsewhere, finalAnswer, nameAloud } from "../liveVoiceContext.ts";
 import { liveVoiceLimitOutcome, MODEL_RATE_LIMIT_NOTICE } from "../liveVoiceFailure.ts";
 import * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
+import type { LiveVoiceCallModel } from "../liveVoiceModels.ts";
 import type { PresentationNote } from "../liveVoicePresentation.ts";
 import { makeSpokenTextFilter, type SpokenTextFilter } from "./spokenText.ts";
 import { makeSessionFollower } from "./streamingVoiceSessions.ts";
@@ -238,6 +239,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
   readonly pickedAfter: number;
   readonly runConfig: LiveVoiceHandoffConfig | undefined;
   readonly lastPicks: StreamingVoicePicks | undefined;
+  readonly callModel: LiveVoiceCallModel;
   /** What the last call on the thread left. */
   readonly owed: ReadonlyArray<OwedRequest>;
   /** The call this one goes on with, if the server lost all it knew of it in a restart. */
@@ -939,6 +941,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
           messageId,
           text,
           attachments: [],
+          mode: "auto",
           createdBy: "user",
           creationSource: "web",
         }),
@@ -992,7 +995,6 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
    * when they are over, also if the user talked over their progress to ask for the move.
    */
   const leave = () => {
-    settings.clearSpokenModel();
     news = undefined;
     aside?.cancel();
     for (const { concluded, messages, taken } of tracks.values()) {
@@ -1158,7 +1160,6 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
       ),
     configure: settings.configure,
     picks: settings.picks,
-    selectModel: settings.selectModel,
     /** The request that a run answers now, for a presentation that is its answer. */
     requestOf: Effect.fn("StreamingVoice.requestOf")(function* (runId: RunId) {
       const found = yield* Deferred.make<StreamingVoiceTurn | undefined>();

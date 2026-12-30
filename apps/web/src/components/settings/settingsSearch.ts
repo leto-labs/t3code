@@ -741,6 +741,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("live voice streaming OpenAI ElevenLabs transcription synthesis API key")],
   },
   {
+    id: "live-voice-coding-agent",
+    title: msg("Call coding agent"),
+    to: "/settings/voice",
+    scope: "project-defaults",
+    searchTerms: [msg("live voice call thread model provider reasoning effort service tier")],
+  },
+  {
     id: "live-voice-account-voice",
     title: msg("Account voice"),
     to: "/settings/voice",

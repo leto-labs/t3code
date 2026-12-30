@@ -28,7 +28,6 @@ import * as CloudSpeech from "../speech/CloudSpeech.ts";
 import type { StageActionError } from "../stage/StageActions.ts";
 import * as StageService from "../stage/StageService.ts";
 import { describeStage, describeStageItem } from "../stage/stageState.ts";
-import type { ModelChoice, SpokenModel } from "./liveVoiceModels.ts";
 
 const DECISIONS_URL = "https://api.openai.com/v1/decisions";
 const DECISIONS_MODEL = "gpt-6-luna";
@@ -41,8 +40,6 @@ const MIN_ACTION_CONFIDENCE = 0.7;
 const UNDOABLE_CONFIDENCE = 0.5;
 /** Well below even odds: an agent that was not needed costs less than work that never ran. */
 const AGENT_PROBABILITY = 0.25;
-/** A wrong model is announced and quickly changed. */
-const MIN_MODEL_CONFIDENCE = 0.55;
 /** All answers take a few kilobytes. */
 const MAX_ANSWER_BYTES = 64 * 1024;
 const MAX_ITEM_CHOICES = 8;
@@ -65,8 +62,7 @@ class LiveVoiceDecisionError extends Schema.TaggedError<LiveVoiceDecisionError>(
 export interface VoiceSwitch {
   readonly kind: "switch";
   /** The thread the call moves to, before anything else happens. */
-  readonly toThreadId?: ThreadId | undefined;
-  readonly model?: SpokenModel | undefined;
+  readonly toThreadId: ThreadId;
   /** Whether anything is left for the agent of the thread the call is on by then. */
   readonly needsAgent: boolean;
 }
@@ -101,7 +97,6 @@ interface SwitchChoices {
   /** The thread the call is on, which is none of `threads`. */
   readonly current: ThreadChoice | undefined;
   readonly threads: ReadonlyArray<ThreadChoice>;
-  readonly models: ReadonlyArray<ModelChoice>;
   readonly resume?: Effect.Effect<boolean> | undefined;
 }
 
@@ -638,39 +633,9 @@ const threadChoices = (threads: SwitchChoices["threads"]) =>
     };
   });
 
-/** By slug, since Decisions scores the value too: a made-up one costs up to 0.43 of confidence. */
-const modelChoices = (models: SwitchChoices["models"]) =>
-  models.map((model) => {
-    const { instanceId, name, provider, slug } = model;
-    const isShared = models.filter((other) => other.slug === slug).length > 1;
-    return {
-      value: isShared ? `${slug}:${instanceId}` : slug,
-      description: `${name}, from ${provider}`,
-      minConfidence: MIN_MODEL_CONFIDENCE,
-      model,
-    };
-  });
-
-/** Every speed or effort that one of the models offers. */
-const optionChoices = (models: SwitchChoices["models"], kind: "speed" | "effort") =>
-  Array.from(
-    new Set(
-      models
-        .flatMap(({ options }) => options.filter((option) => option.kind === kind))
-        .map(({ label }) => label),
-    ),
-    (label, index) => ({
-      value: `${kind[0]}${index + 1}`,
-      description: label,
-      minConfidence: MIN_MODEL_CONFIDENCE,
-      label,
-    }),
-  );
-
 const NONE = "none";
-const UNCHANGED = "unchanged";
 
-type ChoiceName = "viewport_action" | "thread" | "model" | "speed" | "effort";
+type ChoiceName = "viewport_action" | "thread";
 
 const decisionRequest = (
   stage: StageSnapshot,
@@ -715,28 +680,13 @@ const decisionRequest = (
         },
         "Which thread does the user ask to move this live call to? They name it by its title or its project, as speech recognition heard it. A project alone means its most recent thread. Choose none unless they ask to switch, move or go to a thread or project, or back to one. Never about the AI model, or about showing the chat or something on the Stage.",
       ),
-      ...choose(
-        "model",
-        { value: UNCHANGED, description: "Keep the model" },
-        "Which AI model does the user ask to switch this thread to? They name it as speech recognition heard it (names may have phonetic typos). A name without a version means the newest one. Choose unchanged for a question about models or a code/data model edit.",
-      ),
-      ...choose(
-        "speed",
-        { value: UNCHANGED, description: "No speed named" },
-        "Which speed does the user ask the AI model to run at? Choose unchanged unless they name one.",
-      ),
-      ...choose(
-        "effort",
-        { value: UNCHANGED, description: "No reasoning effort named" },
-        "Which reasoning effort does the user ask the AI model to use? Choose unchanged unless they name one.",
-      ),
       {
         type: "predicate",
         name: "needs_coding_agent",
         // Names the actions: each question is answered without the others.
         instructions: resume
           ? "Does the request need an agent to answer or do work? A simple command to resume the paused presentation, adjust the view, open the diff or switch threads needs no agent. Any additional work needs one."
-          : "Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, unfolding, hiding, showing, closing, resizing, or switching open panes, opening the diff, switching the model, speed or reasoning effort, or moving to another thread, such as opening a file, config, or anything not already open, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?",
+          : "Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, unfolding, hiding, showing, closing, resizing, or switching open panes, opening the diff, or moving to another thread, such as opening a file, config, or anything not already open, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?",
       },
     ],
   };
@@ -773,7 +723,7 @@ const readChoice = <A extends Choice>(
       ? confidence < (named.minConfidence ?? MIN_ACTION_CONFIDENCE)
         ? "below_threshold"
         : null
-      : choice === NONE || choice === UNCHANGED
+      : choice === NONE
         ? "no_action"
         : "unknown_action";
   return {
@@ -900,7 +850,7 @@ const make = Effect.gen(function* () {
       const started = yield* Clock.currentTimeMillis;
       const response = yield* Effect.gen(function* () {
         const available = yield* choices;
-        const { models, threads, resume } = available;
+        const { threads, resume } = available;
         const offered = {
           viewport_action: [
             ...viewportChoices(stage, shown, screen),
@@ -917,9 +867,6 @@ const make = Effect.gen(function* () {
               : []),
           ],
           thread: threadChoices(threads),
-          model: modelChoices(models),
-          speed: optionChoices(models, "speed"),
-          effort: optionChoices(models, "effort"),
         };
         const body = decisionRequest(shown, screen, offered, available, request);
         const answers = yield* ask(threadId, body);
@@ -940,28 +887,13 @@ const make = Effect.gen(function* () {
       const { probability } = answers;
       const action = readChoice(answers.choices.get("viewport_action"), offered.viewport_action);
       const thread = readChoice(answers.choices.get("thread"), offered.thread);
-      const model = readChoice(answers.choices.get("model"), offered.model);
-      const speed = readChoice(answers.choices.get("speed"), offered.speed).picked?.label;
-      const effort = readChoice(answers.choices.get("effort"), offered.effort).picked?.label;
-      // A model can be meant for the thread that is not clear.
-      const pickedModel = thread.isUnclear ? undefined : model.picked?.model;
-      const switched = thread.picked ? thread : pickedModel && model;
       const needsAgent = probability >= AGENT_PROBABILITY;
-      const decision: LiveVoiceDecision | null = switched
+      const decision: LiveVoiceDecision | null = thread.picked
         ? {
             kind: "switch",
-            toThreadId: thread.picked?.threadId,
-            model: pickedModel && {
-              instanceId: pickedModel.instanceId,
-              slug: pickedModel.slug,
-              speed,
-              effort,
-            },
+            toThreadId: thread.picked.threadId,
             // The agent there also gets what was understood and is not done here.
-            needsAgent:
-              needsAgent ||
-              action.picked !== undefined ||
-              (pickedModel === undefined && (model.isUnclear || Boolean(speed ?? effort))),
+            needsAgent: needsAgent || action.picked !== undefined,
           }
         : action.picked && "resume" in action.picked
           ? needsAgent
@@ -981,18 +913,12 @@ const make = Effect.gen(function* () {
                 ),
               }
             : null;
-      const read =
-        switched ??
-        (action.picked
-          ? action
-          : ([thread, model, action].find(({ isUnclear }) => isUnclear) ?? action));
+      const read = thread.picked || (!action.picked && thread.isUnclear) ? thread : action;
       // Item ids contain paths, and an unrecognized answer can hold anything. Neither is logged.
       const kind =
         read === thread
           ? "switch_thread"
-          : read === model
-            ? "switch_model"
-            : action.named?.value.replace(/^focus_item:.*$/su, "focus_item");
+          : action.named?.value.replace(/^focus_item:.*$/su, "focus_item");
       return {
         decision,
         details: {

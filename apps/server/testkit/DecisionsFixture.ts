@@ -11,7 +11,7 @@ interface DecisionsBody {
   }>;
 }
 
-type ChoiceName = "viewport_action" | "thread" | "model" | "speed" | "effort";
+type ChoiceName = "viewport_action" | "thread";
 
 /** What a request asks for: a choice by its value, or by words of its description. */
 export interface SpokenMeaning extends Partial<

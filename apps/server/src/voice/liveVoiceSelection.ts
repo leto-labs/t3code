@@ -1,21 +1,15 @@
-import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isLiveVoiceMessageId,
   type LiveVoiceHandoffConfig,
   LiveVoiceRpcError,
 } from "@t3tools/contracts/liveVoice";
-import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestrationV2";
 import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
-import { draftModelPickMatchesThread } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
-import {
-  ACTIVE_RUN_STATUSES,
-  type ThreadManagementServiceShape,
-} from "../orchestration-v2/ThreadManagementService.ts";
+import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 import { VOICE_SETTINGS_COMMAND_PREFIX } from "../orchestration-v2/ThreadModes.ts";
 import { BACKGROUND_WORK_REFUSALS } from "../orchestration-v2/UserFacingErrors.ts";
 
@@ -102,68 +96,3 @@ export const selectionChangedSince = Effect.fnUntraced(function* (
   }
   return { throughSequence, changed: false };
 });
-
-export interface SpokenModelPick {
-  readonly commandId: CommandId;
-  readonly selection: ModelSelection;
-  readonly previous: ModelSelection;
-  readonly after: number;
-  readonly check: Effect.Effect<string | undefined>;
-}
-
-const isUserQuestion = (request: OrchestrationV2RuntimeRequest) => request.kind === "user_input";
-
-export function makeSpokenModelPick() {
-  let current: SpokenModelPick | undefined;
-  return {
-    set(pick: SpokenModelPick) {
-      current = pick;
-    },
-    clear() {
-      current = undefined;
-    },
-    configure(selection: ModelSelection, last: ModelSelection | undefined) {
-      if (
-        current &&
-        !draftModelPickMatchesThread(selection, current.selection) &&
-        !draftModelPickMatchesThread(selection, last ?? current.previous)
-      )
-        current = undefined;
-    },
-    settings: Effect.fn("LiveVoice.spokenModelSettings")(function* (
-      threads: ThreadManagementServiceShape,
-      threadId: ThreadId,
-    ) {
-      const pick = current;
-      if (!pick) return undefined;
-      const { changed } = yield* selectionChangedSince(threads, threadId, pick.after);
-      if (changed) {
-        if (current === pick) current = undefined;
-        return undefined;
-      }
-      const { runs, runtimeRequests } = yield* threads.getThreadRecords(
-        threadId,
-        ["runs", "runtimeRequests"],
-        { runStatuses: ACTIVE_RUN_STATUSES, runtimeRequestStatuses: ["pending"] },
-      );
-      const questions = runtimeRequests.filter(isUserQuestion);
-      if (runs.length > 0 && questions.length > 0) {
-        const { nodes } = yield* threads.getThreadRecords(threadId, ["nodes"], {
-          nodeIds: questions.map(({ nodeId }) => nodeId),
-        });
-        const asking = runs.findLast(({ id }) => nodes.some(({ runId }) => runId === id));
-        if (asking) return { modelSelection: asking.modelSelection, mode: "auto" as const };
-      }
-      const problem = yield* pick.check;
-      if (problem) return yield* new LiveVoiceRpcError({ threadId, message: problem });
-      return {
-        modelSelection: pick.selection,
-        mode: runs.some(
-          ({ modelSelection }) => !draftModelPickMatchesThread(pick.selection, modelSelection),
-        )
-          ? ("queue" as const)
-          : undefined,
-      };
-    }),
-  };
-}

@@ -9,25 +9,17 @@ import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import {
-  applyVoiceModes,
-  selectionChangedSince,
-  makeSpokenModelPick,
-  type SpokenModelPick,
-} from "../liveVoiceSelection.ts";
+import type { LiveVoiceCallModel } from "../liveVoiceModels.ts";
+import { applyVoiceModes, selectionChangedSince } from "../liveVoiceSelection.ts";
+import type { StreamingVoiceOutput } from "./streamingVoiceOutput.ts";
 
-interface SettingsPick {
+/** What was picked for a call and what the thread cannot tell of it. */
+export interface StreamingVoicePicks {
   readonly settings: LiveVoiceHandoffConfig;
   /** The last thread event seen before the model pick, or null once the thread supersedes it. */
   modelAfter: number | null;
   /** The same for the permission and interaction modes, or null once they were applied. */
   modesAfter: number | null;
-}
-
-/** What was picked for a call and what the thread cannot tell of it. */
-export interface StreamingVoicePicks {
-  readonly pick: SettingsPick | undefined;
-  readonly spokenModel: ReturnType<typeof makeSpokenModelPick>;
 }
 
 /**
@@ -47,11 +39,13 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
      * that nothing set in the thread meanwhile is undone.
      */
     readonly lastPicks: StreamingVoicePicks | undefined;
+    readonly callModel: LiveVoiceCallModel;
+    readonly output: Pick<StreamingVoiceOutput, "send">;
     /** Whether the call is on the thread. Once it has left, what it still sends can only tighten. */
     readonly isHere: () => boolean;
     readonly warn: (message: string) => (cause: Cause.Cause<unknown>) => Effect.Effect<void>;
   }) {
-    const { callId, isHere, threadId, warn } = input;
+    const { callId, callModel, isHere, output, threadId, warn } = input;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const random = yield* SecureRandom.SecureRandom;
     const scope = yield* Effect.scope;
@@ -60,15 +54,17 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
     /** Held while modes are written, so that the call leaves the thread before or after it. */
     const writing = yield* Semaphore.make(1);
     let picked = 0;
-    const makePick = (settings: LiveVoiceHandoffConfig, afterSequence: number): SettingsPick => ({
+    const makePick = (
+      settings: LiveVoiceHandoffConfig,
+      afterSequence: number,
+    ): StreamingVoicePicks => ({
       settings,
       modelAfter: afterSequence,
       modesAfter: afterSequence,
     });
-    const spokenModel = input.lastPicks?.spokenModel ?? makeSpokenModelPick();
     let pick =
       input.runConfig === undefined
-        ? input.lastPicks?.pick
+        ? input.lastPicks
         : makePick(input.runConfig, input.pickedAfter);
 
     const applyModes = Effect.fn("StreamingVoice.applyModes")(function* () {
@@ -105,17 +101,14 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
     );
 
     return {
-      picks: (): StreamingVoicePicks => ({ pick, spokenModel }),
+      picks: () => pick,
       /** The call comes back. The thread's own settings count until some are picked for it again. */
       forget: () => {
         picked += 1;
         pick = undefined;
-        spokenModel.clear();
       },
       /** Runs while no modes are being written. */
       betweenWrites: writing.withPermit,
-      selectModel: (selection: SpokenModelPick) => spokenModel.set(selection),
-      clearSpokenModel: spokenModel.clear,
       /** Tries again what a running turn held up. */
       retryModes: applyModes().pipe(
         settling.withPermit,
@@ -133,7 +126,11 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
               if (number !== picked) return;
               // Without that read, the thread's own settings are the safe ones.
               const previous = pick;
-              spokenModel.configure(settings.modelSelection, previous?.settings.modelSelection);
+              yield* callModel.configure(
+                threadId,
+                settings.modelSelection,
+                previous?.settings.modelSelection,
+              );
               pick = Option.isSome(pickedAfter) ? makePick(settings, pickedAfter.value) : undefined;
               if (pick && previous) {
                 const sameModel = modelSelectionsEqual(
@@ -161,18 +158,13 @@ export const makeStreamingVoiceSettings = Effect.fn("StreamingVoice.makeSettings
        * only if that has the thread's modes, and otherwise gives it a turn of its own.
        */
       sendWith: Effect.fn("StreamingVoice.sendWith")(function* <A, E, R>(
-        send: (options: {
-          readonly modelSelection?: ModelSelection;
-          readonly mode: "auto" | "queue";
-        }) => Effect.Effect<A, E, R>,
+        send: (options: { readonly modelSelection?: ModelSelection }) => Effect.Effect<A, E, R>,
       ) {
         yield* applyModes();
-        const spoken = yield* spokenModel.settings(threads, threadId);
-        const modelSelection = spoken?.modelSelection ?? (yield* pickModel());
-        return yield* send({
-          ...(modelSelection === undefined ? {} : { modelSelection }),
-          mode: spoken?.mode ?? "auto",
-        });
+        const given = yield* callModel.give(threadId);
+        if (given !== undefined) output.send({ type: "model-pick", threadId, pick: given });
+        const modelSelection = (yield* callModel.selectionFor(threadId)) ?? (yield* pickModel());
+        return yield* send(modelSelection === undefined ? {} : { modelSelection });
       }, settling.withPermit),
     };
   },

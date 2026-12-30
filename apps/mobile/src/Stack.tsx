@@ -160,6 +160,7 @@ import {
   SettingsVoiceRouteScreen,
 } from "./features/settings/SettingsVoiceRouteScreen";
 import { SettingsVoiceModelsRouteScreen } from "./features/settings/SettingsVoiceModelsRouteScreen";
+import { SettingsCallAgentRouteScreen } from "./features/live-voice/LiveVoiceSettings";
 import {
   SettingsOpenSourceLicenseRouteScreen,
   SettingsOpenSourceLicensesRouteScreen,
@@ -465,6 +466,10 @@ const SETTINGS_SCREENS = {
   SettingsVoiceModels: createNativeStackScreen({
     screen: SettingsVoiceModelsRouteScreen,
     options: SEARCH_SHEET_ROUTE,
+  }),
+  SettingsCallAgent: createNativeStackScreen({
+    screen: SettingsCallAgentRouteScreen,
+    options: THREAD_SETTINGS_ROUTE,
   }),
   SettingsFollowUp: createNativeStackScreen({
     screen: SettingsFollowUpRouteScreen,

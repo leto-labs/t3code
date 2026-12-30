@@ -619,13 +619,6 @@ const makeHarnessWith = Effect.fnUntraced(function* (options: HarnessOptions) {
                 ? [
                     { slug: "gpt-6-sol", name: "Sol", isCustom: false, capabilities: null },
                     { slug: "gpt-6-inkling", name: "Inkling", isCustom: false, capabilities: null },
-                    {
-                      slug: "gpt-5-inkling",
-                      name: "Inkling",
-                      isCustom: false,
-                      isLegacy: true,
-                      capabilities: null,
-                    },
                   ]
                 : [],
           })),
@@ -1608,11 +1601,9 @@ it.effect("moves to a thread that OpenAI picks, and back, and leaves the rest to
       threadId: yield* addThread("Markets RS demo", "markets-rs"),
     });
     const { events } = yield* collect(service);
-    const mixed = "Switch to Markets RS, use Inkling there and check the fees";
+    const mixed = "Switch to Markets RS and check the fees";
     yield* means((said) =>
-      said === mixed
-        ? { thread: "Markets RS", model: "Inkling", work: 1 }
-        : { thread: "previous", confidence: 0.7 },
+      said === mixed ? { thread: "Markets RS", work: 1 } : { thread: "previous", confidence: 0.7 },
     );
     const { callId } = yield* service.start({ ...attempt, offerSdp });
     yield* harness.speak("user", "Good morning");
@@ -1633,22 +1624,19 @@ it.effect("moves to a thread that OpenAI picks, and back, and leaves the rest to
     ]);
     assert.deepInclude(there.find(switchedTo(markets)), { callId, fromThreadId: threadId });
     assert.deepInclude(there.at(-1), { text: "The tests pass.", threadId: markets });
-    const done = "You're now on Markets RS. Now on Inkling.";
+    const done = "You're now on Markets RS.";
     const speech = (yield* Queue.clear(appended)).filter(({ lane }) => lane === "speech");
     assert.deepEqual(
       speech.map(({ text }) => text),
       [done, `About the user's request “${mixed}”: The tests pass.`],
     );
     assert.lengthOf(sent, 1);
-    assert.deepEqual(
-      [sent[0]!.threadId, sent[0]!.modelSelection.model],
-      [markets, "gpt-6-inkling"],
-    );
+    assert.equal(sent[0]!.threadId, markets);
     // All that was said, with what of it is done, and what that thread has not heard yet.
     for (const part of [mixed, done, "Good morning"]) assert.include(sent[0]!.message.text, part);
     assert.lengthOf(sent[0]!.message.text.split(mixed), 2);
     assert.deepEqual(yield* harness.spokenOn(threadId), ["Good morning", "Good morning.", mixed]);
-    assert.deepEqual(yield* harness.spokenOn(markets), ["Now on Inkling."]);
+    assert.deepEqual(yield* harness.spokenOn(markets), []);
 
     const back = yield* asks("back", "Alright, switch back");
     assert.include(openai.threads, 'Stay on this thread: "Markets RS" (most recent in markets-rs)');
@@ -1658,8 +1646,6 @@ it.effect("moves to a thread that OpenAI picks, and back, and leaves the rest to
     const last = back.at(-1);
     assert.deepInclude(last, { text: "You're now on Voice call." });
     assert.equal(last?.type === "handoff" && last.timing?.switchedThreadId, threadId);
-    const { thread } = yield* orchestrator.getThreadProjection(threadId);
-    assert.notEqual(thread.modelSelection.model, "gpt-6-inkling");
 
     // A thread that is gone is no place to go back to, so the agent hears what the user wants.
     yield* orchestrator.dispatch({
@@ -1677,7 +1663,7 @@ it.effect("says why it can't move, and sends no work that was meant for the othe
   Effect.gen(function* () {
     const { service, addThread, appended, ask, means, sent } = yield* makeHarness;
     const markets = yield* addThread("Markets RS", "markets-rs");
-    yield* means(() => ({ thread: "Markets RS", model: "Inkling", work: 1 }));
+    yield* means(() => ({ thread: "Markets RS", work: 1 }));
     yield* service.start({ ...secondAttempt, threadId: markets, offerSdp });
     const { events } = yield* collect(service);
     yield* service.start({ ...attempt, offerSdp });
@@ -1930,62 +1916,73 @@ it.effect(
     }).pipe(Effect.scoped),
 );
 
-it.effect("applies a spoken model switch over a stale composer", () =>
+it.effect("runs a call on the coding agent for calls until the user picks another", () =>
   Effect.gen(function* () {
-    const { service, ask, appended, means, sent, script, orchestrator } = yield* makeHarness;
-    yield* means((said) => (said === "Switch to Inkling." ? { model: "Inkling" } : { work: 1 }));
+    const { service, addThread, ask, orchestrator, sent, settings, speak } = yield* makeHarness;
+    const markets = yield* addThread("Markets RS", "markets-rs");
+    const forCalls = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-inkling" };
+    yield* settings.updateSettings({ liveVoiceAgentModelSelection: forCalls });
     const old = handoffConfig("codex", "approval-required");
+    const modelOn = (id: ThreadId) =>
+      Effect.map(orchestrator.getThreadProjection(id), ({ thread }) => thread.modelSelection.model);
     const { events } = yield* collect(service);
-    yield* service.start({
-      ...attempt,
-      offerSdp,
-      handoffConfig: old,
-    });
-    script.endings.set("Check the branch.", "failed");
-    yield* ask("failed-work", "Check the branch.");
-    yield* handoffResult(events);
-    yield* Queue.take(appended);
-    yield* ask("model-switch", "Switch to Inkling.");
-    assert.equal(yield* handoffResult(events), "Now on Inkling.");
-    assert.equal((yield* Queue.take(appended)).text, "Now on Inkling.");
+    const { callId } = yield* service.start({ ...attempt, offerSdp, handoffConfig: old });
+    // Codex answered, but nobody knows yet whether the client gets through.
+    yield* takeUntil(events, (event) => event.type === "status" && event.status === "active");
+    assert.equal(yield* modelOn(threadId), old.modelSelection.model);
+    yield* speak("user", "Good morning");
+    const told = yield* takeUntil(events, (event) => event.type === "status");
+    assert.deepNestedInclude(told.at(-1), { "modelPick.selection": forCalls });
+    assert.equal(yield* modelOn(threadId), forCalls.model);
+
+    // A composer that does not show it yet takes nothing back.
     yield* service.configure({ threadId, handoffConfig: old });
-    yield* ask("next-work", "Run the tests.");
+    yield* ask("first", "Run the tests.");
     yield* handoffResult(events);
-    assert.equal(sent.at(-1)?.modelSelection.model, "gpt-6-inkling");
-    const { thread } = yield* orchestrator.getThreadProjection(threadId);
-    assert.equal(thread.runtimeMode, "approval-required");
-    assert.equal(thread.interactionMode, "default");
-    yield* service.configure({
-      threadId,
-      handoffConfig: { ...old, modelSelection: thread.modelSelection },
-    });
+    assert.deepEqual(sent.at(-1)?.modelSelection, forCalls);
+
+    yield* service.switchThread({ threadId, callId, toThreadId: markets });
+    assert.equal(yield* modelOn(markets), old.modelSelection.model);
+    yield* ask("second", "Check the fees.");
+    yield* handoffResult(events);
+    assert.deepEqual([sent.at(-1)?.threadId, sent.at(-1)?.modelSelection], [markets, forCalls]);
+
+    yield* service.switchThread({ threadId: markets, callId, toThreadId: threadId });
+    yield* service.configure({ threadId, handoffConfig: { ...old, modelSelection: forCalls } });
     yield* service.configure({ threadId, handoffConfig: old });
-    yield* ask("later-work", "Check the linter.");
+    yield* ask("third", "Check the linter.");
     yield* handoffResult(events);
     assert.deepEqual(sent.at(-1)?.modelSelection, old.modelSelection);
+    yield* service.start({ ...secondAttempt, offerSdp, rejoinOf: callId, handoffConfig: old });
+    assert.equal(yield* modelOn(threadId), old.modelSelection.model);
+    yield* ask("fourth", "Check the docs.");
+    yield* handoffResult(events);
+    assert.deepEqual(sent.at(-1)?.modelSelection, old.modelSelection);
+    yield* service.stop(secondAttempt);
+    assert.equal(yield* modelOn(threadId), old.modelSelection.model);
   }).pipe(Effect.scoped),
 );
 
-it.effect("does not reuse a model command when Codex repeats a handoff id in a new call", () =>
+it.effect("joins the turn at work before it brings the coding agent for calls", () =>
   Effect.gen(function* () {
-    const { service, emit, means, orchestrator } = yield* makeHarness;
-    yield* means((said) => ({ model: said.includes("Sol") ? "Sol" : "Inkling" }));
-    const askBeforeTranscript = (phrase: string) =>
-      emit({
-        type: "item",
-        threadId: nativeThreadId,
-        item: { type: "handoff_request", handoff_id: "first-handoff", input_transcript: phrase },
-      });
+    const { service, ask, holdTurns, sent, settings, steered, type } = yield* makeHarness;
+    const forCalls = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-inkling" };
+    const release = yield* holdTurns;
+    yield* type("Run the tests", "running");
+    yield* settings.updateSettings({ liveVoiceAgentModelSelection: forCalls });
     const { events } = yield* collect(service);
-    yield* service.start({ ...attempt, offerSdp });
-    yield* askBeforeTranscript("Switch to Inkling.");
-    assert.equal(yield* handoffResult(events), "Now on Inkling.");
-    yield* service.stop(attempt);
-    yield* service.start({ ...secondAttempt, offerSdp });
-    yield* askBeforeTranscript("Switch to Sol.");
-    assert.equal(yield* handoffResult(events), "Now on Sol.");
-    const { thread } = yield* orchestrator.getThreadProjection(threadId);
-    assert.equal(thread.modelSelection.model, "gpt-6-sol");
+    const old = handoffConfig("codex", "approval-required");
+    yield* service.start({ ...attempt, offerSdp, handoffConfig: old });
+    yield* ask("during", "How is it going?");
+    assert.equal(yield* Queue.take(steered), "How is it going?");
+    yield* release;
+    yield* handoffResult(events);
+    yield* ask("after", "Then deploy it.");
+    yield* handoffResult(events);
+    assert.deepEqual(
+      sent.map(({ modelSelection }) => modelSelection.model),
+      [old.modelSelection.model, forCalls.model],
+    );
   }).pipe(Effect.scoped),
 );
 

@@ -40,6 +40,8 @@ export const makeThreadConfiguration = Effect.gen(function* () {
     yield* Effect.serviceOption(LiveVoiceService.LiveVoiceService),
   );
 
+  const isOnCall = (threadId: ThreadId) => voice?.hasCall(threadId) ?? Effect.succeed(false);
+
   const configure = Effect.fn("ThreadConfiguration.configure")(function* (input: Input) {
     const {
       threads,
@@ -62,6 +64,13 @@ export const makeThreadConfiguration = Effect.gen(function* () {
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
         message: "Pass options alone or include them inside modelSelection.",
+      });
+
+    if (yield* isOnCall(threadId))
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message:
+          "This thread is on a voice call, where only the user picks the model: in the composer, or for all calls in Settings, Voice.",
       });
 
     const composer = voice?.composerRevision(threadId);
@@ -195,6 +204,7 @@ export const makeThreadConfiguration = Effect.gen(function* () {
             const revision = voice?.composerRevision(threadId);
             if (changed || (revision !== undefined && revision !== composer))
               return yield* drop("selection_changed");
+            if (yield* isOnCall(threadId)) return yield* drop("voice_call");
             if (yield* dispatch(selection, latest.providerInstanceId)) return;
             const active = (yield* threads.getThreadShell(threadId))?.activeRunId;
             if (!active) return yield* drop("busy");

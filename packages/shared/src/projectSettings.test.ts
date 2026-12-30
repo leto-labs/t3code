@@ -99,10 +99,13 @@ describe("resolveProjectSettings", () => {
           defaultModelSelection: disabledSelection,
           sourceControlWriterModelSelection: disabledSelection,
           reviewGuideModelSelection: disabledSelection,
+          liveVoiceAgentModelSelection: disabledSelection,
         },
       },
     });
     const resolved = resolveProjectSettings(settings, projectId);
+    // A call says that it cannot use it, and goes on with the thread's own model.
+    expect(resolved.settings.liveVoiceAgentModelSelection).toEqual(disabledSelection);
     expect(resolved.settings.defaultModelSelection).toBeNull();
     expect(resolved.sources.defaultModelSelection).toBe("environment");
     expect(resolved.settings.sourceControlWriterModelSelection).toEqual(envSelection);

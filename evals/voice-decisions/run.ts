@@ -194,6 +194,7 @@ const command = Command.make(
                   isPrevious: false,
                 },
                 threads,
+                // A revision that still asks about models needs a catalog, to compare it with this one.
                 models: [],
                 resume: fixture.waiting ? Effect.succeed(true) : undefined,
               }),

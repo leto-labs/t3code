@@ -20,13 +20,18 @@ import {
   LiveVoiceStreamingSpeechProvider,
   resolveStreamingSpeechProvider,
 } from "@t3tools/contracts/speech";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
+import { getCustomModelOptionsByInstance } from "../../modelSelection";
+import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useEnvironmentProvidersIgnoringCheckedAt } from "../../state/environments";
 import { liveVoiceEnvironment, useLiveVoiceCalls } from "../../state/liveVoice";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { TraitsPicker } from "../chat/TraitsPicker";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -38,7 +43,14 @@ import { Switch } from "../ui/switch";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { scopedSettingsAreMixed } from "./scopedSettings";
 import { useSearchableSetting } from "./settingsSearch";
-import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { resolveDefaultModelSettingsPresentation } from "./ProjectDefaultsSettings.logic";
+import {
+  SETTINGS_PICKER_TRIGGER_CLASSNAME,
+  SettingResetButton,
+  SettingsRow,
+  SettingsSection,
+} from "./settingsLayout";
+import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import {
   useScopedSettings,
   useScopedSettingsMixed,
@@ -85,6 +97,111 @@ function EngineRow() {
             ))}
           </SelectPopup>
         </Select>
+      }
+    />
+  );
+}
+
+/** The thread's agent, which does the work. The model that talks is the engine's own. */
+function CodingAgentRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const { environment, target } = useSettingsScope();
+  const settings = useScopedSettings();
+  const mixed = useScopedSettingsMixed(["liveVoiceAgentModelSelection"]);
+  const updateSettings = useUpdateScopedSettings();
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
+  const environmentId = environment?.environmentId ?? null;
+  const providers =
+    (environmentId === null ? undefined : providersByEnvironment.get(environmentId)) ??
+    EMPTY_SERVER_PROVIDERS;
+  const projectId = target?.projectId ?? null;
+  const entries = providerInstanceEntriesFor(providers, settings, projectId);
+  const chosen = settings.liveVoiceAgentModelSelection;
+  // The picker opens on the default model while none is chosen.
+  const shown =
+    chosen ??
+    resolveDefaultModelSettingsPresentation({ entries, providers, settings, projectId }).selection;
+  const entry = entries.find(({ instanceId }) => instanceId === shown?.instanceId);
+  const disabledReason = useScopedModelDisabledReason(
+    "liveVoiceAgentModelSelection",
+    settings,
+    entries,
+  );
+  const label = gt`Call coding agent`;
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["liveVoiceAgentModelSelection"]}
+      mixed={mixed}
+      {...setting("live-voice-coding-agent")}
+      description={gt`The model that does the work you ask for on a call. The call sets it on its thread. It isn't the voice you talk to.`}
+      resetAction={
+        mixed || chosen !== null ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset call coding agent to the thread's own model`}
+            onClick={() => updateSettings({ liveVoiceAgentModelSelection: null })}
+          />
+        ) : null
+      }
+      control={
+        shown === null ? (
+          <span className="text-sm text-muted-foreground">
+            <T>No providers available</T>
+          </span>
+        ) : (
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+            <ProviderModelPicker
+              environmentId={environmentId}
+              activeInstanceId={shown.instanceId}
+              model={shown.model}
+              lockedProvider={null}
+              instanceEntries={entries}
+              modelOptionsByInstance={getCustomModelOptionsByInstance(
+                settings,
+                providers,
+                shown.instanceId,
+                shown.model,
+              )}
+              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+              triggerAriaLabel={label}
+              {...(mixed
+                ? { triggerLabel: gt({ context: "values differ across targets" })`Mixed` }
+                : chosen === null
+                  ? { triggerLabel: gt`Same as the thread` }
+                  : {})}
+              getModelDisabledReason={disabledReason}
+              onInstanceModelChange={(instanceId, model) =>
+                updateSettings({
+                  liveVoiceAgentModelSelection: pickModelSelection(
+                    mixed ? null : chosen,
+                    instanceId,
+                    model,
+                  ),
+                })
+              }
+            />
+            {chosen !== null && entry && !mixed ? (
+              <TraitsPicker
+                provider={entry.driverKind}
+                models={entry.models}
+                model={chosen.model}
+                modelOptions={chosen.options ?? []}
+                allowPromptInjectedEffort={false}
+                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                onModelOptionsChange={(options) =>
+                  updateSettings({
+                    liveVoiceAgentModelSelection: createModelSelection(
+                      chosen.instanceId,
+                      chosen.model,
+                      options,
+                    ),
+                  })
+                }
+              />
+            ) : null}
+          </div>
+        )
       }
     />
   );
@@ -493,7 +610,7 @@ function ViewportRoutingRow() {
       serverScoped
       settingKeys={["liveVoiceDecisionsEnabled"]}
       {...setting("live-voice-viewport-routing")}
-      description={gt`Send spoken requests, Stage context and the names of recent threads, projects and models to OpenAI so simple changes can happen without an agent turn.`}
+      description={gt`Send spoken requests, Stage context and the names of recent threads and projects to OpenAI so simple changes can happen without an agent turn.`}
       control={
         <Switch
           aria-label={gt`Fast viewport routing (gpt-6-luna)`}
@@ -555,6 +672,7 @@ export function LiveVoiceSettingsSection() {
         }
       />
       {enabled ? <EngineRow /> : null}
+      {enabled ? <CodingAgentRow /> : null}
       {showStreaming ? <StreamingSpeechRow /> : null}
       {showCodex ? (
         <>

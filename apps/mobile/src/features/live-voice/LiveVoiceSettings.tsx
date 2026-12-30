@@ -3,12 +3,16 @@ import { CloudVoiceSheet } from "../settings/CloudVoiceSection";
 import { ProviderStatusDot } from "../settings/components/ProviderStatusDot";
 import { cloudVoiceKeysAtom } from "../voice-input/voiceDestination";
 import { useAtomValue } from "@effect/atom-react";
+import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   isCustomLiveVoiceModel,
   LIVE_VOICE_MODELS,
   type LiveVoiceAccountVoice,
 } from "@t3tools/contracts/liveVoice";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { DEFAULT_RUNTIME_MODE } from "@t3tools/contracts/providerPolicy";
 import { LiveVoiceEngine, type ServerSettingsPatch } from "@t3tools/contracts/settings";
 import {
   CLOUD_SPEECH_PROVIDER_NAMES,
@@ -22,12 +26,15 @@ import {
   liveVoiceSavedVoiceLabel,
   type LiveVoiceAccountOption,
 } from "@t3tools/client-runtime/live-voice-accounts";
+import { createModelSelection } from "@t3tools/shared/model";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
 import { AppText, AppTextInput } from "../../components/ui/AppText";
 import { ListActionRow } from "../../components/ui/ListActionRow";
+import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
+import { useEnvironmentServerConfig } from "../../state/entities";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -36,10 +43,12 @@ import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSelectRow } from "../settings/components/SettingsSelectRow";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { VoiceStatusRow } from "../settings/VoiceModelSection";
+import { ThreadSettingsPickerScreen } from "../threads/ThreadSettingsSheet";
 import { liveVoiceAccountVoices, liveVoiceEngine, useMobileLiveVoice } from "./liveVoice";
 
 const DEFAULT_MODEL = "__codex_default__";
 const CUSTOM_MODEL = "__custom__";
+const SAME_MODEL = "__same__";
 const AUTOMATIC = "__automatic__";
 const NO_ACCOUNTS: ReadonlyArray<LiveVoiceAccountVoice> = [];
 
@@ -136,7 +145,7 @@ function ViewportRoutingRows(props: {
     <>
       <SettingsSwitchRow
         label={gt`Fast viewport routing (gpt-6-luna)`}
-        subtitle={gt`Send spoken requests, Stage context and the names of recent threads, projects and models to OpenAI so simple changes can happen without an agent turn.`}
+        subtitle={gt`Send spoken requests, Stage context and the names of recent threads and projects to OpenAI so simple changes can happen without an agent turn.`}
         value={props.enabled}
         disabled={!props.canToggle}
         onValueChange={props.onToggle}
@@ -233,6 +242,92 @@ function StreamingSpeechRows(props: {
   );
 }
 
+const useWriteSettings = (environmentId: EnvironmentId) => {
+  const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: true });
+  return (patch: ServerSettingsPatch) => void update({ environmentId, input: { patch } });
+};
+
+/** The thread's agent, which does the work. The model that talks is the engine's own. */
+function CodingAgentRows(props: {
+  readonly environmentId: EnvironmentId;
+  readonly chosen: ModelSelection | null;
+  readonly canWrite: boolean;
+  readonly onReset: () => void;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const { chosen } = props;
+  const config = useEnvironmentServerConfig(props.environmentId);
+  const same = gt`Same as the thread`;
+  const option = buildModelOptions(config, chosen, undefined, null).find(
+    ({ selection }) =>
+      selection.instanceId === chosen?.instanceId && selection.model === chosen.model,
+  );
+  return (
+    <>
+      <SettingsSelectRow
+        borderTop
+        label={gt`Call coding agent`}
+        value={chosen === null ? same : (option?.label ?? chosen.model)}
+        actions={
+          props.canWrite
+            ? [
+                { id: SAME_MODEL, title: same, state: chosen === null ? "on" : "off" },
+                {
+                  id: CUSTOM_MODEL,
+                  title: gt`Choose a model`,
+                  state: chosen === null ? "off" : "on",
+                },
+              ]
+            : []
+        }
+        onSelect={(id) => {
+          if (id === SAME_MODEL) props.onReset();
+          else navigation.navigate("SettingsCallAgent", { environmentId: props.environmentId });
+        }}
+      />
+      <AppText textRole="footnote" className="px-4 pb-3 text-foreground-muted">
+        {gt`The model that does the work you ask for on a call. The call sets it on its thread. It isn't the voice you talk to.`}
+      </AppText>
+    </>
+  );
+}
+
+/** The composer's model picker, for the coding agent of calls. */
+export function SettingsCallAgentRouteScreen({
+  route,
+}: StaticScreenProps<{ readonly environmentId: EnvironmentId }>) {
+  const { environmentId } = route.params;
+  const navigation = useNavigation();
+  const config = useEnvironmentServerConfig(environmentId);
+  const write = useWriteSettings(environmentId);
+  const chosen = config?.settings.liveVoiceAgentModelSelection ?? null;
+  return (
+    <ThreadSettingsPickerScreen
+      environmentId={environmentId}
+      projectId={null}
+      cwd={null}
+      providerGroups={groupByProvider(buildModelOptions(config, chosen, undefined, null))}
+      selectedModel={chosen}
+      prompt=""
+      onPromptChange={() => {}}
+      onSelectModel={({ selection }) => write({ liveVoiceAgentModelSelection: selection })}
+      onUpdateOptionSelections={(options) => {
+        if (chosen !== null)
+          write({
+            liveVoiceAgentModelSelection: createModelSelection(
+              chosen.instanceId,
+              chosen.model,
+              options,
+            ),
+          });
+      }}
+      runtimeMode={DEFAULT_RUNTIME_MODE}
+      onClose={() => navigation.goBack()}
+    />
+  );
+}
+
 function EnvironmentLiveVoiceSettings(props: {
   readonly environment: EnvironmentPresentation;
   readonly config: EnvironmentServerConfig;
@@ -243,11 +338,8 @@ function EnvironmentLiveVoiceSettings(props: {
   const { settings, managedPolicy } = props.config;
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? [];
   const canWrite = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
-  const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: true });
   const [editing, setEditing] = useState(false);
-  const write = (patch: ServerSettingsPatch) => {
-    void update({ environmentId, input: { patch } });
-  };
+  const write = useWriteSettings(environmentId);
   const enabled = (key: keyof ServerSettingsPatch | "cloudSpeechCredentials.openai") =>
     canWrite &&
     props.environment.connection.phase === "connected" &&
@@ -303,6 +395,12 @@ function EnvironmentLiveVoiceSettings(props: {
               const liveVoiceEngine = LiveVoiceEngine.literals.find((value) => value === id);
               if (liveVoiceEngine !== undefined) write({ liveVoiceEngine });
             }}
+          />
+          <CodingAgentRows
+            environmentId={environmentId}
+            chosen={settings.liveVoiceAgentModelSelection ?? null}
+            canWrite={enabled("liveVoiceAgentModelSelection")}
+            onReset={() => write({ liveVoiceAgentModelSelection: null })}
           />
           {settings.liveVoiceEngine === "streaming" ? (
             <StreamingSpeechRows

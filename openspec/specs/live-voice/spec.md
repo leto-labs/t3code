@@ -133,20 +133,30 @@ ephemeral, so the turns T3 interrupts leave no history.
 - **THEN** it has T3's instructions and delegates without filler
 - **AND** the Codex thread behind it is ephemeral
 
-### Requirement: changing the text agent by voice
+### Requirement: only the user picks the model during a call
 
-The thread agent MUST be able to use `t3_thread_configure` to change the provider, model,
-reasoning effort or speed tier for subsequent turns. Selections MUST respect project and
-caller permissions and the provider's available catalog. An options-only change MUST keep
-unrelated supported selections. The result MUST name the resolved selection and identify the current
-turn when the change waits for it to finish. The call and the current turn MUST continue.
+While a call is live on a thread, `t3_thread_configure` MUST refuse to change the provider, model or options
+of that thread, whoever calls the tool, and MUST say where the user picks them. It MUST still read them, and
+change other threads. A pick in the composer MUST NOT pass through this. No other part of a call may take a
+spoken request as a change of the model.
 
-#### Scenario: a spoken request changes reasoning effort
+#### Scenario: the user asks for another model
 
-- **WHEN** the user asks for low reasoning on a model that supports it
-- **THEN** the agent can confirm the requested preset and when it takes effect
-- **AND** after the turn completes the composer and subsequent handoffs use low reasoning
-- **AND** handoffs use the change even while the call's client is suspended
+- **WHEN** the user says "Switch to Opus" during a call
+- **THEN** the thread's agent gets the request like any other, and its tool refuses the change
+- **AND** the user hears where to pick the model
+
+#### Scenario: a change was queued before the call
+
+- **WHEN** an agent queued a change for the end of its turn, and a call is on the thread by then
+- **THEN** the change is dropped
+
+### Requirement: changing a thread's model with the agent's tool
+
+Outside a call, the thread agent MUST be able to use `t3_thread_configure` to change the provider, model,
+reasoning effort or speed tier for subsequent turns. Selections MUST respect project and caller permissions
+and the provider's available catalog. An options-only change MUST keep unrelated supported selections. The
+result MUST name the resolved selection, and the current turn when the change waits for it to finish.
 
 #### Scenario: the agent changes provider before a turn fails
 
@@ -163,63 +173,72 @@ turn when the change waits for it to finish. The call and the current turn MUST 
 
 - **WHEN** a queued agent change would overwrite a newer selection made in the composer
 - **THEN** the newer selection wins
-- **AND** a handoff still awaiting Decisions uses the newer selection
 
-### Requirement: the call can switch the thread model
+### Requirement: a coding agent for calls
 
-With fast routing on, both engines MUST take a request for another model from Decisions, which picks among the
-models of the project's picker catalog under managed policy, from a pool rather than from its members. Any
-other request that mentions a model MUST take the ordinary route.
+Voice settings on web, desktop and Android MUST offer Call coding agent, a model with its options that is
+unset by default, that a project can override, and that is not the model a call talks with. When a call
+starts on an idle thread, T3 MUST select it there as the composer does, and the calling composer MUST show it.
+The thread MUST keep it after the call. Unset, a call MUST NOT change any model.
 
-#### Scenario: a model that cannot be used
+#### Scenario: a call that does not connect
 
-- **WHEN** Decisions names a model that is not offered, or is not sure enough of one
-- **THEN** the thread keeps its model and its agent gets the request
+- **WHEN** a call fails before the server knows that it is connected, which on Codex Live only the user's first words tell
+- **THEN** the thread keeps its model
 
-### Requirement: model settings during a switch
+#### Scenario: a call starts on another provider
 
-Unspecified effort and speed MUST use picker defaults. A named setting MUST use a value the model
-advertises, and Decisions MUST NOT be told the current one, since its answer repeats it. T3 MUST use a paid
-speed tier only when requested. A request to change only these settings goes to the agent.
+- **WHEN** a call starts on an idle thread that ran on Codex, and Claude is chosen for calls
+- **THEN** the composer shows Claude, and the first spoken request runs on it with the thread's history
 
-#### Scenario: the model cannot use a named setting
+#### Scenario: a session is opened ahead
 
-- **WHEN** the user chooses an eligible model and names an unsupported effort or speed
-- **THEN** the call switches the model and says that the setting is unavailable
+- **WHEN** a Streaming call opens the agent's session before the first question
+- **THEN** it opens the one for the chosen model, or none, and never one that the first question cannot use
 
-#### Scenario: a provider still has older versions
+### Requirement: when a thread gets the coding agent for calls
 
-- **WHEN** the user says "Opus" and the provider also lists legacy versions of it
-- **THEN** only the versions that are not legacy are offered
+A spoken request MUST NOT wait for a turn because of the choice: while one runs, it is sent as without it,
+to join that turn on its model. When the agent works as the call starts, or the call moves, it MUST go with the
+first spoken request that finds the thread idle. Moving to a thread MUST NOT change it. Each thread gets the
+choice once per call, also across a reconnect. A model that the user picks there during the call MUST win.
 
-### Requirement: a voice model switch persists
+#### Scenario: the composer of the next thread shows a pick that is not saved
 
-A switch MUST confirm in speech and the transcript, preserve both thread modes, and save through
-the ordinary thread command when available. While a run is active, the pick MUST apply to the next
-request that starts a turn. T3 MUST refuse models that cannot run with the current permissions. The
-calling composer MUST adopt the pick, and a later user pick MUST take precedence.
+- **WHEN** the user picks another provider in a thread's composer, sends nothing, and moves the call there
+- **THEN** the spoken requests in that thread run on what the composer shows
 
-#### Scenario: a composer has an older pick
+#### Scenario: the user asks a thread at work how it is going
 
-- **WHEN** a voice switch succeeds while the composer has an older selection
-- **THEN** the composer shows the new model and uses it on the next spoken and typed request
-- **AND** a later model pick from the composer takes precedence
+- **WHEN** the call moves to a thread whose agent works on another model, and the user asks "How is it going?"
+- **THEN** the running turn gets the question at once and goes on, on its own model
+- **AND** the first request after that turn runs on the chosen one
 
-#### Scenario: a model switch leaves an open question
+#### Scenario: the call moves to a thread and back
 
-- **WHEN** the user switches models and then answers an open message-based question from a running turn
-- **THEN** the answer MUST reach the model that asked
+- **WHEN** the call moves to another thread and returns before anything was asked there
+- **THEN** that thread keeps its model
 
-#### Scenario: a correction after a model switch
+#### Scenario: the user picks another model
 
-- **WHEN** the user speaks a correction while a turn is already running on the voice pick
-- **THEN** the call MUST use the usual delivery rules for a correction to that turn
+- **WHEN** the user picks a model in the composer during the call and goes on talking
+- **THEN** the spoken requests in that thread run on that model until the call ends
 
-#### Scenario: a call moves after a model switch
+#### Scenario: the call reconnects
 
-- **WHEN** a caller picks a model by voice and moves the call to another thread
-- **THEN** the destination uses its own model selection
-- **AND** a pick that could not yet be saved on the source thread expires when the call leaves
+- **WHEN** a call comes back after a lost connection, and the user had picked another model in the thread
+- **THEN** the thread keeps that model
+
+### Requirement: a coding agent that cannot be used
+
+When the chosen provider is off, the model is gone, or it cannot run with the thread's permissions, the call
+MUST go on with the thread's own model, and never with another choice, such as the environment's for a project
+that has its own. Each such thread MUST show one short notice of it per call.
+
+#### Scenario: the provider was turned off
+
+- **WHEN** a call starts and the provider of the chosen model is turned off
+- **THEN** the thread says so once, and spoken requests run on the thread's own model
 
 ### Requirement: a rate-limited voice request
 
@@ -642,8 +661,8 @@ if one exists. A client MUST name its call by id.
 Decisions MUST be offered the latest threads that can take a call, about 40 from all projects and always the
 latest of each project, which is marked, by title and project. The call's own thread MUST NOT be among them,
 but MUST be named, with the same mark, as the one to stay on. A thread MUST be picked with a confidence of
-0.7 and a model with 0.55. An answer below 0.25 MUST count as none, so that it costs no agent turn. An agent
-MUST name a thread by its id.
+0.7. An answer below 0.25 MUST count as none, so that it costs no agent turn. An agent MUST name a thread by
+its id.
 
 #### Scenario: a settled thread has a similar title
 
@@ -678,17 +697,15 @@ no thread MUST move the call there.
 
 ### Requirement: a switch that asks for more
 
-When one request asks for a thread, a model and work, both engines MUST move the call, then switch the model
-of the thread it is on by then, and then give that thread's agent the whole request with a note of what is
-done. What was understood but not done MUST be left to that agent too. When a switch is refused, the call
-MUST say why and send no work.
+When one request asks for a thread and work, both engines MUST move the call, and then give that thread's
+agent the whole request with a note of what is done. What was understood but not done MUST be left to that
+agent too. When a switch is refused, the call MUST say why and send no work.
 
-#### Scenario: a thread, a model and work in one sentence
+#### Scenario: a thread and work in one sentence
 
-- **WHEN** the user says "Switch to Markets RS, use Sonnet there and check the fees"
-- **THEN** the call says that it is on Markets RS and that the thread is on Sonnet
+- **WHEN** the user says "Switch to Markets RS and check the fees"
+- **THEN** the call says that it is on Markets RS
 - **AND** the agent of Markets RS gets all of the sentence and is told to do only the rest
-- **AND** a turn that was running there continues on its original model
 
 ### Requirement: a switch is announced once it is true
 
@@ -2082,8 +2099,7 @@ request was never sent. The check-in is then published unmarked.
 ### Requirement: asking OpenAI about Stage and call actions is opt-in
 
 With the setting on and an OpenAI key saved for speech, the server MUST ask OpenAI's Decisions API which change
-a spoken request wants to the Stage, the sidebar, the call's thread, or the thread's model, speed or effort,
-and whether it asks for more. No rule or word list MAY decide what a user means. The setting MUST be off by
+a spoken request wants to the Stage, the sidebar or the call's thread, and whether it asks for more. No rule or word list MAY decide what a user means. The setting MUST be off by
 default. Codex Live waits 1,500 ms and Streaming 600 ms before the agent gets the request.
 
 #### Scenario: the setting is off
@@ -2152,7 +2168,7 @@ sheet for itself alone. With several tabs in a pane, closing what is in view MUS
 ### Requirement: commands without fast routing
 
 With Decisions off or without an API key, every spoken request MUST go to the thread's agent without a delay,
-also one to switch the thread or the model. The agent has tools for both.
+also one to switch the thread, for which the agent has a tool.
 
 #### Scenario: a switch while fast routing is off
 

@@ -4,7 +4,6 @@ import * as Effect from "effect/Effect";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
-import { makeLiveVoiceModels } from "./liveVoiceModels.ts";
 
 /** More would slow every request down, and nobody names a thread that old. */
 const MAX_CHOICES = 40;
@@ -38,7 +37,6 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const decisions = yield* LiveVoiceDecisions.LiveVoiceDecisions;
-  const models = yield* makeLiveVoiceModels;
 
   /**
    * The thread a call is on, and the latest ones that it can move to, in all projects. Settled ones
@@ -90,17 +88,10 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
         threadId: input.threadId,
         request: input.request,
         timeoutMs: input.timeoutMs,
-        choices: Effect.all(
-          [listThreads(input.threadId, input.previousThreadId), models.list(input.threadId)],
-          { concurrency: 2 },
-        ).pipe(
-          Effect.map(([listed, all]) => ({
-            ...listed,
-            models: all.slice(0, MAX_CHOICES),
-            resume: input.resume,
-          })),
-        ),
+        choices: Effect.map(listThreads(input.threadId, input.previousThreadId), (listed) => ({
+          ...listed,
+          resume: input.resume,
+        })),
       }),
-    applyModel: models.apply,
   };
 });

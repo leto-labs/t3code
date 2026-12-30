@@ -110,11 +110,8 @@ import {
   type LiveVoiceThreadSnapshot,
   type SpeechSlice,
 } from "./liveVoiceContext.ts";
-import {
-  applyVoiceModes,
-  selectionChangedSince,
-  makeSpokenModelPick,
-} from "./liveVoiceSelection.ts";
+import { makeLiveVoiceModels, type LiveVoiceCallModel } from "./liveVoiceModels.ts";
+import { applyVoiceModes, selectionChangedSince } from "./liveVoiceSelection.ts";
 import type * as LiveVoiceDecisions from "./LiveVoiceDecisions.ts";
 import * as LiveVoiceHandoffContext from "./LiveVoiceHandoffContext.ts";
 import { MOVE_REFUSALS, MOVE_WORDS, withBothThreads } from "./liveVoiceMove.ts";
@@ -167,6 +164,8 @@ export interface LiveVoiceServiceShape {
   ) => Effect.Effect<{ readonly prepared: boolean }, LiveVoiceRpcError>;
   /** A draft provider choice need not have a thread event yet. */
   readonly composerRevision: (threadId: ThreadId) => symbol | undefined;
+  /** Whether a call of either engine is on the thread. */
+  readonly hasCall: (threadId: ThreadId) => Effect.Effect<boolean>;
   /** Updates the settings for work that has not been dispatched yet. */
   readonly configure: (
     input: LiveVoiceConfigureInput,
@@ -269,7 +268,6 @@ interface Destination {
   readonly transcript: LiveVoiceTranscript;
   readonly sending: Set<Deferred.Deferred<void>>;
   handoffConfig: HandoffConfig | undefined;
-  readonly spokenModel: ReturnType<typeof makeSpokenModelPick>;
   readonly actions: VoiceActions;
   modelPick?: LiveVoiceModelPick;
 }
@@ -282,7 +280,10 @@ interface Call {
   /** The account the server chose for it. */
   readonly providerInstanceId: ProviderInstanceId;
   readonly scope: Scope.Closeable;
+  readonly callModel: LiveVoiceCallModel;
   destination: Destination;
+  /** Whether its client got through. The first words of the user are the first sign of that. */
+  isConnected: boolean;
   /** Replaced when the start is retried. */
   answer: Deferred.Deferred<string, LiveVoiceRpcError>;
   readonly handoffs: Map<string, HandoffUpdate>;
@@ -384,7 +385,7 @@ interface Handoff {
     turnId?: RunId;
     readonly handoffToStageApplyMs: number | null;
     readonly confirmation: string | null;
-    readonly directAction?: "thread" | "model" | "resume_presentation";
+    readonly directAction?: "thread" | "resume_presentation";
     /** Whether the thread's agent gets the request too, after what `confirmation` says. */
     readonly needsAgent: boolean;
     /** Where the confirmation says the call is. It is said only while that is so. */
@@ -509,6 +510,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const runtimePolicies = yield* RuntimePolicy.RuntimePolicyV2;
   const router = yield* makeLiveVoiceRouter;
+  const models = yield* makeLiveVoiceModels;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const stage = yield* StageService.StageService;
   const handoffContext = yield* LiveVoiceHandoffContext.LiveVoiceHandoffContext;
@@ -1370,10 +1372,10 @@ const make = Effect.gen(function* () {
       details.decisionsLatencyMs === null ? null : decisionsEndedAt - receivedAt;
     const isHere = call.destination === handoff.destination;
     const switching = isHere && decision?.kind === "switch" ? decision : undefined;
-    const words: Array<string> = [];
+    let words: string | undefined;
     let confirmsThreadId = threadId;
     let isRefused = false;
-    if (switching?.toThreadId !== undefined) {
+    if (switching !== undefined) {
       const { toThreadId } = switching;
       const { status, thread } = yield* switchThread({
         threadId,
@@ -1384,7 +1386,7 @@ const make = Effect.gen(function* () {
       );
       if (thread === undefined) {
         isRefused = true;
-        words.push(status === "not-found" ? MOVE_REFUSALS.gone : status);
+        words = status === "not-found" ? MOVE_REFUSALS.gone : status;
       } else {
         // It moved, also when a newer request has moved it on since. That one says where it is.
         confirmsThreadId = thread.threadId;
@@ -1393,11 +1395,10 @@ const make = Effect.gen(function* () {
             call.destination.actions.record(MOVE_WORDS.switched(thread.title));
           yield* addTiming(call, handoff, { switchedThreadId: confirmsThreadId });
         }
-        words.push(
+        words =
           status === "already-there"
             ? MOVE_WORDS.alreadyThere(thread.title)
-            : MOVE_WORDS.switched(thread.title),
-        );
+            : MOVE_WORDS.switched(thread.title);
       }
     }
     // Like a move, resume can wait for the thread lock held by stop while it cancels this handoff.
@@ -1410,25 +1411,6 @@ const make = Effect.gen(function* () {
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
         const to = call.destination;
-        const model =
-          switching?.model !== undefined && !isRefused && to.threadId === confirmsThreadId
-            ? yield* router.applyModel(
-                to.threadId,
-                switching.model,
-                CommandId.make(`live-voice:model:${to.threadId}:${handoff.telemetryId}`),
-                () => call.destination === to && isCurrent(call),
-              )
-            : undefined;
-        if (model !== undefined) {
-          words.push(model.words);
-          isRefused = model.pick === undefined;
-          if (model.pick && call.destination === to && isCurrent(call)) {
-            const { commandId, selection } = model.pick;
-            to.spokenModel.set(model.pick);
-            to.modelPick = { commandId, selection };
-            yield* publishStatus(call, call.status);
-          }
-        }
         const applied =
           decision?.kind === "stage" ? yield* Effect.result(decision.apply) : undefined;
         const moved = applied?._tag === "Success";
@@ -1449,13 +1431,10 @@ const make = Effect.gen(function* () {
             : details.skipReason;
         // A switch that is refused takes the work with it, which was meant for after that.
         const needsAgent =
-          !isRefused && (decision?.needsAgent || !(resumed || moved || words.length > 0));
+          !isRefused && (decision?.needsAgent || !(resumed || moved || words !== undefined));
         const confirmation =
-          words.length > 0
-            ? words.join(" ")
-            : moved && decision?.kind === "stage" && !needsAgent
-              ? decision.confirmation
-              : null;
+          words ??
+          (moved && decision?.kind === "stage" && !needsAgent ? decision.confirmation : null);
         handoff.routing = {
           details: { ...details, skipReason },
           handoffToDecisionsMs,
@@ -1464,12 +1443,9 @@ const make = Effect.gen(function* () {
           needsAgent,
           ...(resumed
             ? { directAction: "resume_presentation" as const }
-            : words.length === 0
+            : words === undefined
               ? {}
-              : {
-                  directAction: switching?.toThreadId === undefined ? "model" : "thread",
-                  confirmsThreadId,
-                }),
+              : { directAction: "thread" as const, confirmsThreadId }),
         };
         if (moved && applied.success !== undefined)
           yield* addTiming(call, handoff, {
@@ -1491,12 +1467,6 @@ const make = Effect.gen(function* () {
         // The agent's prompt shows the request on the thread that gets it.
         if (resumed || (confirmation !== null && (!needsAgent || handoff.movedOn !== undefined)))
           yield* saveRow(threadId, call, { messageId, role: "user", text: request });
-        if (model !== undefined)
-          yield* saveRow(to.threadId, call, {
-            messageId: MessageId.make(`${messageId}:confirmation`),
-            role: "assistant",
-            text: model.words,
-          });
         return handoff.routing;
       }),
     );
@@ -1526,6 +1496,18 @@ const make = Effect.gen(function* () {
       config.modesAfter = null;
   });
 
+  /** Gives a thread the model chosen for calls. The composer of the call's client shows it. */
+  const giveCallModel = Effect.fn("LiveVoiceService.giveCallModel")(function* (
+    call: Call,
+    destination: Destination,
+  ) {
+    const pick = yield* call.callModel.give(destination.threadId);
+    if (pick === undefined) return;
+    destination.modelPick = pick;
+    if (isCurrent(call) && call.destination === destination)
+      yield* publishStatus(call, call.status);
+  });
+
   const dispatchHandoff = Effect.fn("LiveVoiceService.dispatchHandoff")(function* (
     call: Call,
     handoff: Handoff,
@@ -1536,10 +1518,11 @@ const make = Effect.gen(function* () {
     const commandId = liveVoiceHandoffMessageId(threadId, handoff.handoffId);
     const sent = yield* Deferred.make<void>();
     return yield* Effect.gen(function* () {
-      const { modelSelection, spoken } = yield* handoffSettings.withLock(
+      const modelSelection = yield* handoffSettings.withLock(
         threadId,
         Effect.gen(function* () {
           yield* applyHandoffModes(call, destination);
+          if (handoff.owed !== true) yield* giveCallModel(call, destination);
           const pick = destination.handoffConfig;
           let selected: ModelSelection | undefined;
           if (pick !== undefined && pick.checkedThrough !== null) {
@@ -1551,9 +1534,9 @@ const make = Effect.gen(function* () {
             pick.checkedThrough = changed ? null : throughSequence;
             if (!changed) selected = pick.modelSelection;
           }
-          const spoken = yield* destination.spokenModel.settings(threads, threadId);
+          const chosen = yield* call.callModel.selectionFor(threadId);
           destination.sending.add(sent);
-          return { modelSelection: spoken?.modelSelection ?? selected, spoken };
+          return chosen ?? selected;
         }),
       );
       const actions = takesVoiceContext(handoff.request) ? destination.actions.take() : undefined;
@@ -1578,7 +1561,7 @@ const make = Effect.gen(function* () {
           text: handoff.request,
           attachments: [],
           ...(modelSelection === undefined ? {} : { modelSelection }),
-          mode: spoken?.mode ?? "auto",
+          mode: "auto",
           // The user's own words, whether a row of theirs moves into the run or this adds one.
           createdBy: "user",
           creationSource: "web",
@@ -1858,6 +1841,13 @@ const make = Effect.gen(function* () {
         return Deferred.succeed(call.answer, event.answerSdp).pipe(Effect.asVoid);
       case "transcript": {
         const { role, text, done } = event;
+        if (role === "user" && !call.isConnected) {
+          call.isConnected = true;
+          return giveCallModel(call, call.destination).pipe(
+            Effect.forkIn(call.scope),
+            Effect.andThen(handleRealtimeEvent(call, binding, event)),
+          );
+        }
         return Clock.currentTimeMillis.pipe(
           Effect.flatMap((at) => {
             const { threadId, transcript } = call.destination;
@@ -2043,7 +2033,11 @@ const make = Effect.gen(function* () {
           const sameModel =
             previous !== undefined &&
             modelSelectionsEqual(previous.modelSelection, config.modelSelection);
-          destination.spokenModel.configure(config.modelSelection, previous?.modelSelection);
+          yield* call.callModel.configure(
+            input.threadId,
+            config.modelSelection,
+            previous?.modelSelection,
+          );
           destination.handoffConfig = {
             ...config,
             checkedThrough: sameModel ? previous.checkedThrough : modesAfter,
@@ -2494,7 +2488,6 @@ const make = Effect.gen(function* () {
             followers: yield* Scope.fork(scope),
             transcript: new LiveVoiceTranscript(() => liveVoiceMessageId(callId, (said += 1))),
             sending: new Set(),
-            spokenModel: makeSpokenModelPick(),
             actions: new VoiceActions(),
             handoffConfig: handoffConfig && {
               ...handoffConfig,
@@ -2508,7 +2501,14 @@ const make = Effect.gen(function* () {
             rejoinOf,
             providerInstanceId: binding.seat.modelSelection.instanceId,
             scope,
+            callModel: yield* models.forCall({
+              callId,
+              rejoinOf,
+              threadId,
+              shown: handoffConfig?.modelSelection,
+            }),
             destination,
+            isConnected: rejoinOf !== undefined,
             answer: yield* Deferred.make<string, LiveVoiceRpcError>(),
             handoffs: new Map(),
             knownMessages: new Set(),
@@ -2750,10 +2750,13 @@ const make = Effect.gen(function* () {
         ),
       );
 
+  const hasCall = Effect.fnUntraced(function* (threadId: ThreadId) {
+    return voices.get(threadId)?.call != null || Option.isSome(yield* streaming.find(threadId));
+  });
+
   /** Fails if no call can move there. Caller holds the thread. */
   const checkMayMoveTo = Effect.fnUntraced(function* (threadId: ThreadId) {
-    if (voices.get(threadId)?.call != null || Option.isSome(yield* streaming.find(threadId)))
-      return yield* voiceError(threadId, MOVE_REFUSALS.occupied);
+    if (yield* hasCall(threadId)) return yield* voiceError(threadId, MOVE_REFUSALS.occupied);
     // It can have been archived since it was found.
     const isOpen = yield* takesCalls(threadId).pipe(
       Effect.mapError((cause) => voiceError(threadId, "Could not read the thread.", cause)),
@@ -2780,7 +2783,6 @@ const make = Effect.gen(function* () {
       const followers = yield* Scope.fork(call.scope);
       yield* Scope.close(from.followers, Exit.void);
       const { rows, next } = from.transcript.leave(at);
-      from.spokenModel.clear();
       const said = rows.map(
         (row) => [row, row.role === "assistant" ? stepOf(call, row) : undefined] as const,
       );
@@ -2794,7 +2796,6 @@ const make = Effect.gen(function* () {
         followers,
         transcript: next,
         sending: new Set(),
-        spokenModel: makeSpokenModelPick(),
         actions: new VoiceActions(),
         handoffConfig: undefined,
       };
@@ -3549,6 +3550,7 @@ const make = Effect.gen(function* () {
     }),
     subscribe,
     composerRevision: (threadId) => composerRevisions.get(threadId),
+    hasCall,
   });
 });
 

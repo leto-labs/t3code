@@ -223,6 +223,7 @@ function OptionMenu(props: {
   }>;
   readonly isLast?: boolean;
 }) {
+  if (props.choices.length === 0) return null;
   return (
     <Menu
       accessible
@@ -301,7 +302,8 @@ type ThreadSettingsSessionProps = {
   readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
   readonly runtimeMode: RuntimeMode;
-  readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  /** Without it, the sheet is for a model alone. */
+  readonly onUpdateRuntimeMode?: (mode: RuntimeMode) => void;
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
@@ -564,7 +566,7 @@ function ThreadSettingsSessionProvider(
         props.runtimeMode,
         runtimeModeChoicesForSupportedModes(selection.supportedRuntimeModes),
       );
-      if (mode !== props.runtimeMode) props.onUpdateRuntimeMode(mode);
+      if (mode !== props.runtimeMode) props.onUpdateRuntimeMode?.(mode);
     }
     props.onClose();
   };
@@ -582,8 +584,8 @@ function ThreadSettingsSessionProvider(
     ...(providerInstanceId ? { providerInstanceId } : {}),
     providerGroups,
     runtimeMode: compatibleRuntimeMode,
-    runtimeModeChoices,
-    onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    runtimeModeChoices: props.onUpdateRuntimeMode ? runtimeModeChoices : [],
+    onUpdateRuntimeMode: props.onUpdateRuntimeMode ?? (() => {}),
     displayedDescriptors,
     promptTraits,
     displayedModelSelection: props.selectedModel,

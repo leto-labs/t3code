@@ -1,7 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { StageAction, StageActionResult } from "@t3tools/contracts/stage";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -37,7 +36,6 @@ const vaultKey = { provider: SecretProviderId.make("work"), reference: "op://Wor
 const NO_SWITCH: Omit<typeof SWITCHES, "current"> & { readonly current: undefined } = {
   current: undefined,
   threads: [],
-  models: [],
 };
 
 const makeHarness = Effect.fnUntraced(function* (options: {
@@ -543,12 +541,6 @@ const offered = (
   project: string | null,
   { isLatest = false, isPrevious = false } = {},
 ): LiveVoiceDecisions.ThreadChoice => ({ threadId: id, title, project, isLatest, isPrevious });
-const effort = (id: string, value: string, label: string) =>
-  ({ kind: "effort", id, value, label }) as const;
-const speed = (id: string, value: string | boolean, label: string) =>
-  ({ kind: "speed", id, value, label }) as const;
-const codex = { instanceId: ProviderInstanceId.make("codex-auto"), provider: "Codex Auto" };
-const claude = { instanceId: ProviderInstanceId.make("claude-auto"), provider: "Claude Auto" };
 const SWITCHES = {
   current: offered(threadId, "Fee audit", "markets-rs"),
   threads: [
@@ -556,31 +548,6 @@ const SWITCHES = {
     offered(before, "Order book rewrite", "core", { isLatest: true, isPrevious: true }),
     offered(venues, "Compare venues", "markets-rs"),
     offered(voice, "Voice notes", null, { isLatest: true }),
-  ],
-  models: [
-    {
-      ...codex,
-      slug: "gpt-6.2-sol",
-      name: "GPT-6.2-Sol",
-      options: [
-        effort("reasoningEffort", "low", "low"),
-        effort("reasoningEffort", "xhigh", "extra high"),
-        speed("serviceTier", "default", "standard"),
-        speed("serviceTier", "ultrafast", "ultrafast"),
-      ],
-    },
-    {
-      ...claude,
-      slug: "claude-opus-5-6",
-      name: "Claude Opus 5.6",
-      options: [
-        effort("effort", "low", "low"),
-        speed("fastMode", false, "standard"),
-        speed("fastMode", true, "fast"),
-      ],
-    },
-    { ...claude, slug: "sonnet", name: "Claude Sonnet", options: [] },
-    { ...codex, slug: "sonnet", name: "Claude Sonnet", options: [] },
   ],
 };
 
@@ -609,86 +576,25 @@ it.effect("asks everything in one request", () =>
           ["t4", '"Voice notes"'],
         ],
       ],
-      [
-        "model",
-        [
-          ["unchanged", "Keep the model"],
-          ["gpt-6.2-sol", "GPT-6.2-Sol, from Codex Auto"],
-          ["claude-opus-5-6", "Claude Opus 5.6, from Claude Auto"],
-          ["sonnet:claude-auto", "Claude Sonnet, from Claude Auto"],
-          ["sonnet:codex-auto", "Claude Sonnet, from Codex Auto"],
-        ],
-      ],
-      [
-        "speed",
-        [
-          ["unchanged", "No speed named"],
-          ["s1", "standard"],
-          ["s2", "ultrafast"],
-          ["s3", "fast"],
-        ],
-      ],
-      [
-        "effort",
-        [
-          ["unchanged", "No reasoning effort named"],
-          ["e1", "low"],
-          ["e2", "extra high"],
-        ],
-      ],
       ["needs_coding_agent", undefined],
     ]);
   }).pipe(Effect.scoped),
 );
 
-const sol = { instanceId: codex.instanceId, slug: "gpt-6.2-sol" };
 it.effect.each<readonly [SpokenMeaning, object | null, string | null]>([
   [{ thread: "t1", confidence: 0.7 }, { toThreadId: fees, needsAgent: false }, "switch_thread"],
   [{ thread: "previous" }, { toThreadId: before, needsAgent: false }, "switch_thread"],
-  [{ model: "gpt-6.2-sol", confidence: 0.55 }, { model: sol, needsAgent: false }, "switch_model"],
-  [
-    { model: "sonnet:codex-auto" },
-    { model: { instanceId: codex.instanceId, slug: "sonnet" }, needsAgent: false },
-    "switch_model",
-  ],
-  // What is hardly likely says nothing, and what may be meant is for the agent.
-  [
-    { thread: ["t1", 0.83], model: ["sonnet:codex-auto", 0.16] },
-    { toThreadId: fees, needsAgent: false },
-    "switch_thread",
-  ],
-  [
-    { thread: ["t1", 0.83], model: ["claude-opus-5-6", 0.46] },
-    { toThreadId: fees, needsAgent: true },
-    "switch_thread",
-  ],
-  [
-    { thread: ["t1", 0.24], model: "gpt-6.2-sol" },
-    { toThreadId: undefined, model: sol, needsAgent: false },
-    "switch_model",
-  ],
-  [{ thread: ["t1", 0.25], model: "gpt-6.2-sol" }, null, "switch_thread"],
-  [
-    { thread: "t3", model: "gpt-6.2-sol", speed: "ultrafast", effort: "extra high", work: 0.25 },
-    {
-      toThreadId: venues,
-      model: { ...sol, speed: "ultrafast", effort: "extra high" },
-      needsAgent: true,
-    },
-    "switch_thread",
-  ],
+  [{ thread: "t3", work: 0.25 }, { toThreadId: venues, needsAgent: true }, "switch_thread"],
   // What the call can't do on the other thread is left for the agent there.
   [
     { thread: "t1", viewport_action: "open_diff" },
     { toThreadId: fees, needsAgent: true },
     "switch_thread",
   ],
-  [{ thread: "t1", effort: "low" }, { toThreadId: fees, needsAgent: true }, "switch_thread"],
   [{ thread: "t1", confidence: 0.69 }, null, "switch_thread"],
-  [{ model: "gpt-6.2-sol", confidence: 0.54 }, null, "switch_model"],
-  [{ thread: "t9", model: "gpt-6.2-sol" }, null, null],
-  [{ model: "gpt-secret" }, null, null],
-  [{ effort: "low" }, null, "none"],
+  [{ thread: "t9" }, null, null],
+  // Below that, the answer is noise.
+  [{ thread: ["t1", 0.24] }, null, "none"],
 ])("switches only to what it offered and is sure enough of (%#)", ([meaning, switched, action]) =>
   Effect.gen(function* () {
     const { means, decide } = yield* makeHarness({});

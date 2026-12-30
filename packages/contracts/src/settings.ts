@@ -1442,6 +1442,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "responseStreamingMode",
   "speechProjectCustomWords",
   "liveVoiceStreamingSpeechProvider",
+  "liveVoiceAgentModelSelection",
   "mcpServers",
   "disabledSkills",
 ] as const;
@@ -1485,6 +1486,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   liveVoiceStreamingSpeechProvider: Schema.optionalKey(
     Schema.NullOr(LiveVoiceStreamingSpeechProvider),
   ),
+  liveVoiceAgentModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   providerInstances: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, ProjectProviderInstanceOverride),
   ),
@@ -1519,6 +1521,7 @@ const NULLABLE_PROJECT_SETTINGS_OVERRIDES: ReadonlySet<ProjectScopedServerSettin
   "pullRequestMergeMethod",
   "sidebarAutoSettleAfterDays",
   "liveVoiceStreamingSpeechProvider",
+  "liveVoiceAgentModelSelection",
 ]);
 
 /** Free bytes from which a database is worth reclaiming, offline or by faster automatic shrinking. */
@@ -1737,6 +1740,10 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("codex_live" as const)),
   ),
   liveVoiceStreamingSpeechProvider: Schema.NullOr(LiveVoiceStreamingSpeechProvider).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** What a thread's agent runs on for calls, not the model that talks. Null keeps the thread's own. */
+  liveVoiceAgentModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   /** The Codex account or pool calls use. Null picks one, a Codex Auto pool first. */
@@ -2559,6 +2566,7 @@ export const ServerSettingsPatch = Schema.Struct({
   liveVoiceStreamingSpeechProvider: Schema.optionalKey(
     Schema.NullOr(LiveVoiceStreamingSpeechProvider),
   ),
+  liveVoiceAgentModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   liveVoiceProviderInstanceId: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
   liveVoiceModel: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   liveVoiceDecisionsEnabled: Schema.optionalKey(Schema.Boolean),

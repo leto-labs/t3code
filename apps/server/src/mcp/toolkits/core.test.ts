@@ -1002,10 +1002,6 @@ it.effect.each(["options", "failed", "interrupted", "cancelled", "completed", "h
         runtimeMode: shell.runtimeMode,
         interactionMode: shell.interactionMode,
       };
-      if (change === "hangup") {
-        yield* voice.start({ ...attempt, offerSdp: "v=0\r\n", handoffConfig });
-        expect(voice.composerRevision(threadId)).toBeDefined();
-      }
       const options = { reasoningEffort: "low", serviceTier: "priority" };
       expect(
         declaredFailure(yield* configure({ threadId, options }, clientScope("read-only"))),
@@ -1067,6 +1063,19 @@ it.effect.each(["options", "failed", "interrupted", "cancelled", "completed", "h
         });
       }
       if (change === "hangup") {
+        yield* voice.start({ ...attempt, offerSdp: "v=0\r\n", handoffConfig });
+        // Only the user picks the model of a thread that is on a call.
+        for (const refused of [
+          { options: { reasoningEffort: "low" } },
+          { modelSelection: { instanceId: "codex", model: "gpt-5" } },
+        ])
+          expect(declaredFailure(yield* configure({ threadId, ...refused }))).toMatchObject({
+            code: "invalid_request",
+            message: expect.stringContaining("voice call"),
+          });
+        expect((yield* configure({})).structuredContent).toMatchObject({
+          modelSelection: expected,
+        });
         yield* voice.configure({
           threadId,
           handoffConfig: {
