@@ -36,7 +36,7 @@ import { SettingsSection } from "../settings/components/SettingsSection";
 import { SettingsSelectRow } from "../settings/components/SettingsSelectRow";
 import { SettingsSwitchRow } from "../settings/components/SettingsSwitchRow";
 import { VoiceStatusRow } from "../settings/VoiceModelSection";
-import { liveVoiceAccountVoices, useMobileLiveVoice } from "./liveVoice";
+import { liveVoiceAccountVoices, supportsStreamingVoice, useMobileLiveVoice } from "./liveVoice";
 
 const DEFAULT_MODEL = "__codex_default__";
 const CUSTOM_MODEL = "__custom__";
@@ -224,7 +224,9 @@ function StreamingSpeechRows(props: {
           : provider !== null && name !== null && keys?.[provider] === false
             ? `${gt`An API key is required for ${{ name }}.`} `
             : null}
-        {gt`Calls from this device use Codex Live.`}
+        {supportsStreamingVoice
+          ? gt`Transcribes and speaks during Streaming calls. Automatic prefers ElevenLabs when both keys are saved.`
+          : gt`Calls from this device use Codex Live.`}
       </AppText>
     </>
   );
@@ -258,6 +260,7 @@ function EnvironmentLiveVoiceSettings(props: {
   const automatic = pool ? gt`Automatic (${{ pool: pool.displayName }})` : gt`Automatic`;
   const codexDefault = gt`Codex default`;
   const customLabel = gt({ context: "option to type a model name" })`Custom`;
+  const showCodex = settings.liveVoiceEngine === "codex_live" || !supportsStreamingVoice;
   const engineLabels = {
     codex_live: gt`Codex Live`,
     streaming: gt`Streaming (experimental)`,
@@ -267,7 +270,7 @@ function EnvironmentLiveVoiceSettings(props: {
     <SettingsSection
       title={props.title}
       footer={
-        settings.liveVoiceEnabled
+        settings.liveVoiceEnabled && showCodex
           ? gt`The model T3 asks Codex to talk with. Codex does not report which one it uses. Work the call hands over runs on the thread's own model.`
           : undefined
       }
@@ -309,39 +312,43 @@ function EnvironmentLiveVoiceSettings(props: {
               }
             />
           ) : null}
-          <SettingsSelectRow
-            borderTop
-            label={gt({ context: "a provider sign-in" })`Account`}
-            value={
-              account === null
-                ? automatic
-                : (chosen?.displayName ?? gt`${{ account }} (unavailable)`)
-            }
-            actions={
-              enabled("liveVoiceProviderInstanceId")
-                ? [
-                    { id: AUTOMATIC, title: automatic, state: account === null ? "on" : "off" },
-                    ...accounts.map(({ instanceId, displayName }) => ({
-                      id: instanceId,
-                      title: displayName,
-                      state: instanceId === account ? ("on" as const) : ("off" as const),
-                    })),
-                  ]
-                : []
-            }
-            onSelect={(id) => {
-              if (id === AUTOMATIC) write({ liveVoiceProviderInstanceId: null });
-              else {
-                const option = accounts.find(({ instanceId }) => instanceId === id);
-                if (option) write({ liveVoiceProviderInstanceId: option.instanceId });
-              }
-            }}
-          />
-          <AccountVoiceRows
-            environment={props.environment}
-            settings={settings}
-            options={accounts}
-          />
+          {showCodex ? (
+            <>
+              <SettingsSelectRow
+                borderTop
+                label={gt({ context: "a provider sign-in" })`Account`}
+                value={
+                  account === null
+                    ? automatic
+                    : (chosen?.displayName ?? gt`${{ account }} (unavailable)`)
+                }
+                actions={
+                  enabled("liveVoiceProviderInstanceId")
+                    ? [
+                        { id: AUTOMATIC, title: automatic, state: account === null ? "on" : "off" },
+                        ...accounts.map(({ instanceId, displayName }) => ({
+                          id: instanceId,
+                          title: displayName,
+                          state: instanceId === account ? ("on" as const) : ("off" as const),
+                        })),
+                      ]
+                    : []
+                }
+                onSelect={(id) => {
+                  if (id === AUTOMATIC) write({ liveVoiceProviderInstanceId: null });
+                  else {
+                    const option = accounts.find(({ instanceId }) => instanceId === id);
+                    if (option) write({ liveVoiceProviderInstanceId: option.instanceId });
+                  }
+                }}
+              />
+              <AccountVoiceRows
+                environment={props.environment}
+                settings={settings}
+                options={accounts}
+              />
+            </>
+          ) : null}
           <ViewportRoutingRows
             environment={props.environment}
             enabled={settings.liveVoiceDecisionsEnabled}
@@ -349,52 +356,57 @@ function EnvironmentLiveVoiceSettings(props: {
             canManageKey={enabled("cloudSpeechCredentials.openai")}
             onToggle={(value) => write({ liveVoiceDecisionsEnabled: value })}
           />
-          <SettingsSelectRow
-            borderTop
-            label={gt`Requested model`}
-            value={custom ? customLabel : (model ?? codexDefault)}
-            actions={
-              enabled("liveVoiceModel")
-                ? [
-                    {
-                      id: DEFAULT_MODEL,
-                      title: codexDefault,
-                      state: !custom && model === null ? "on" : "off",
-                    },
-                    ...LIVE_VOICE_MODELS.map((preset) => ({
-                      id: preset,
-                      title: preset,
-                      state: !custom && model === preset ? ("on" as const) : ("off" as const),
-                    })),
-                    { id: CUSTOM_MODEL, title: customLabel, state: custom ? "on" : "off" },
-                  ]
-                : []
-            }
-            onSelect={(id) => {
-              setEditing(id === CUSTOM_MODEL);
-              if (id !== CUSTOM_MODEL) write({ liveVoiceModel: id === DEFAULT_MODEL ? null : id });
-            }}
-          />
-          {custom ? (
-            <View className="px-4 pb-2">
-              <AppTextInput
-                key={model}
-                className="min-h-10 rounded-xl px-3 py-2 text-base text-foreground"
-                accessibilityLabel={gt`Custom requested model`}
-                placeholder={gt`Model name`}
-                defaultValue={isCustomLiveVoiceModel(model) ? (model ?? "") : ""}
-                editable={enabled("liveVoiceModel")}
-                maxLength={200}
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoFocus={editing}
-                onEndEditing={({ nativeEvent }) => {
-                  setEditing(false);
-                  const text = nativeEvent.text.trim() || null;
-                  if (text !== model) write({ liveVoiceModel: text });
+          {showCodex ? (
+            <>
+              <SettingsSelectRow
+                borderTop
+                label={gt`Requested model`}
+                value={custom ? customLabel : (model ?? codexDefault)}
+                actions={
+                  enabled("liveVoiceModel")
+                    ? [
+                        {
+                          id: DEFAULT_MODEL,
+                          title: codexDefault,
+                          state: !custom && model === null ? "on" : "off",
+                        },
+                        ...LIVE_VOICE_MODELS.map((preset) => ({
+                          id: preset,
+                          title: preset,
+                          state: !custom && model === preset ? ("on" as const) : ("off" as const),
+                        })),
+                        { id: CUSTOM_MODEL, title: customLabel, state: custom ? "on" : "off" },
+                      ]
+                    : []
+                }
+                onSelect={(id) => {
+                  setEditing(id === CUSTOM_MODEL);
+                  if (id !== CUSTOM_MODEL)
+                    write({ liveVoiceModel: id === DEFAULT_MODEL ? null : id });
                 }}
               />
-            </View>
+              {custom ? (
+                <View className="px-4 pb-2">
+                  <AppTextInput
+                    key={model}
+                    className="min-h-10 rounded-xl px-3 py-2 text-base text-foreground"
+                    accessibilityLabel={gt`Custom requested model`}
+                    placeholder={gt`Model name`}
+                    defaultValue={isCustomLiveVoiceModel(model) ? (model ?? "") : ""}
+                    editable={enabled("liveVoiceModel")}
+                    maxLength={200}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoFocus={editing}
+                    onEndEditing={({ nativeEvent }) => {
+                      setEditing(false);
+                      const text = nativeEvent.text.trim() || null;
+                      if (text !== model) write({ liveVoiceModel: text });
+                    }}
+                  />
+                </View>
+              ) : null}
+            </>
           ) : null}
         </>
       ) : null}

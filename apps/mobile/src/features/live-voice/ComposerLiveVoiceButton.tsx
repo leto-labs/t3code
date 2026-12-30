@@ -9,7 +9,12 @@ import { Pressable } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
-import { liveVoiceStartPermission, startCall, useMobileLiveVoice } from "./liveVoice";
+import {
+  liveVoiceEngine,
+  liveVoiceStartPermission,
+  startCall,
+  useMobileLiveVoice,
+} from "./liveVoice";
 
 export function ComposerLiveVoiceButton(props: {
   readonly environmentId: EnvironmentId;
@@ -18,6 +23,8 @@ export function ComposerLiveVoiceButton(props: {
   readonly title: string;
   readonly config: ServerConfig;
   readonly handoffConfig: LiveVoiceHandoffConfig;
+  /** The mode the composer shows, for streaming calls. */
+  readonly shownRuntimeMode: LiveVoiceHandoffConfig["runtimeMode"];
   readonly disabled: boolean;
   readonly large: boolean;
 }) {
@@ -27,7 +34,8 @@ export function ComposerLiveVoiceButton(props: {
   const { scale } = useAndroidControlSizing();
   if (call !== null) return null;
   const { settings, providers } = props.config;
-  const account = liveVoiceAccountAvailability(providers, settings, props.projectId);
+  const engine = liveVoiceEngine(props.config);
+  const account = liveVoiceAccountAvailability(providers, settings, props.projectId, engine);
   if (account === "unavailable") return null;
 
   const label = gt`Start a voice call`;
@@ -52,7 +60,10 @@ export function ComposerLiveVoiceButton(props: {
           environmentId: props.environmentId,
           threadId: props.threadId,
           title: props.title,
-          handoffConfig: props.handoffConfig,
+          handoffConfig:
+            engine === "streaming"
+              ? { ...props.handoffConfig, runtimeMode: props.shownRuntimeMode }
+              : props.handoffConfig,
         });
       }}
     >

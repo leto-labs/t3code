@@ -154,6 +154,10 @@ import {
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { rawAudioChoiceAtom } from "../voice-input/VoiceInputProvider";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
+import {
+  compatibleRuntimeModeForChoices,
+  runtimeModeChoicesForSupportedModes,
+} from "./thread-settings-options";
 import { ComposerLiveVoiceButton } from "../live-voice/ComposerLiveVoiceButton";
 import {
   liveVoiceBlocksDictation,
@@ -398,10 +402,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     runtimeMode: props.selectedThread.runtimeMode,
     interactionMode: props.selectedThread.interactionMode,
   };
-  useMobileLiveVoiceHandoffConfig(
-    { environmentId: props.environmentId, threadId: props.selectedThread.id },
-    liveVoiceHandoffConfig,
-  );
   const workspaceConfig = serverConfigForCwd(props.serverConfig, props.projectCwd);
   const modelUnavailable =
     props.connectionState === "connected" &&
@@ -413,6 +413,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const selectedProviderStatus =
     workspaceConfig?.providers.find((p) => p.instanceId === currentModelSelection.instanceId) ??
     null;
+  const shownRuntimeMode = compatibleRuntimeModeForChoices(
+    props.selectedThread.runtimeMode,
+    runtimeModeChoicesForSupportedModes(selectedProviderStatus?.supportedRuntimeModes),
+  );
+  useMobileLiveVoiceHandoffConfig(
+    { environmentId: props.environmentId, threadId: props.selectedThread.id },
+    liveVoiceHandoffConfig,
+    shownRuntimeMode,
+  );
   const openDraftDocument = (attachment: ComposerDocumentAttachment) => {
     Keyboard.dismiss();
     navigation.navigate("ThreadAttachment", {
@@ -1394,6 +1403,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     title={props.selectedThread.title}
                     config={props.serverConfig}
                     handoffConfig={liveVoiceHandoffConfig}
+                    shownRuntimeMode={shownRuntimeMode}
                     disabled={
                       composerLocked ||
                       !props.canOperateThread ||

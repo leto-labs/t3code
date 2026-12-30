@@ -1,6 +1,6 @@
 # Live voice
 
-Talk about a thread and hear replies aloud. Codex Live is available on web, desktop and Android. The experimental Streaming engine is available on web and desktop.
+Talk about a thread and hear replies aloud. Codex Live and the experimental Streaming engine are both available on web, desktop and Android.
 
 ## Start a call
 
@@ -12,7 +12,7 @@ What you both say is saved in the thread once. When you ask for work, your words
 
 **Mute replies** turns the voice of the replies off and on during a Streaming call. The call still hears you, and its answers appear in the thread and in the [captions over the Stage](#use-the-stage-during-a-call) as fast as the agent writes them. A long answer goes on at a pace you can read, and the last one stays until you speak again. No speech is made of them, so they cost nothing. The voice is back with the next reply after you turn it on. T3 Code keeps your choice on this device. Codex Live calls always speak.
 
-The status above the composer shows what the call is doing. While it listens, it shows how loud your microphone is. It says **Thinking** while T3 works on what you asked and **Speaking** while you hear a reply, or **Answering** while a muted one goes on. On Android, the bar at the top shows the same with an icon.
+The status above the composer shows what the call is doing. While it listens, it shows how loud your microphone is. It says **Thinking** while T3 works on what you asked and **Speaking** while you hear a reply, or **Answering** while a muted one goes on. On Android, the bar at the top shows the same with an icon, and has the buttons for the call.
 
 To interrupt the call, just start talking. It goes silent right away and stays silent for the rest of that reply. You hear it again with its next one. Saying “okay” or “mm-hmm” doesn't interrupt it, though the sound can drop for a moment.
 
@@ -95,7 +95,7 @@ The zoom is the same on all your devices, and on web and desktop it also sizes p
 
 Open **Settings → Voice → Live voice** to turn calls off or choose:
 
-- **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** on web or desktop to hear the thread’s selected model reply as it writes. Save an ElevenLabs or OpenAI API key in **Settings → Voice** on that environment first. The mobile app uses Codex Live for calls started on the device.
+- **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** to hear the thread’s selected model reply as it writes. Save an ElevenLabs or OpenAI API key in **Settings → Voice** on that environment first. The choice applies to calls from every device. An Android app that is too old for it uses Codex Live and says so there.
 - **Streaming speech** sets which provider transcribes you and speaks replies. **Automatic** uses the provider with a saved key and picks ElevenLabs when both keys are saved. Choose **OpenAI** or **ElevenLabs** to use that provider for the entire call. On web and desktop, use the key button on the row to add or replace its key. Provider changes apply when you start a call.
 - **Fast viewport routing (gpt-6-luna)** lets both engines change the Stage, the sidebar, the thread or the model without starting an agent turn. It sends the request, Stage context and the names of recent threads, projects and models to OpenAI’s Decisions API and uses the environment’s saved OpenAI API key, even when ElevenLabs handles Streaming speech. If the route is unclear or you ask for other work too, the thread’s agent gets your request.
 

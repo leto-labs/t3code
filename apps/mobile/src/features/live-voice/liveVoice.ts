@@ -8,6 +8,7 @@ import {
   createLiveVoiceRegistry,
   followLiveVoiceActivity,
   liveVoiceKey,
+  messagesAtWork,
   type LiveVoiceActivity,
   type LiveVoiceCallView,
   type LiveVoicePeerEvents,
@@ -15,11 +16,16 @@ import {
   type LiveVoiceStartRequest,
   type LiveVoiceTarget,
 } from "@t3tools/client-runtime/live-voice";
+import { chosenLiveVoiceEngine } from "@t3tools/client-runtime/live-voice-accounts";
 import {
   createLiveVoiceCaptions,
   type LiveVoiceCaptions,
 } from "@t3tools/client-runtime/live-voice-captions";
+import { getEnvironmentStreamingVoiceUrl } from "@t3tools/client-runtime/live-voice-streaming";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { createLiveVoiceEnvironmentAtoms } from "@t3tools/client-runtime/state/live-voice";
 import {
   runAtomCommand,
@@ -30,9 +36,11 @@ import { requireOptionalNativeModule } from "expo";
 import * as Updates from "expo-updates";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { getMessages, msg } from "gt-react-native";
+import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { AppState, PermissionsAndroid, Platform } from "react-native";
+import { AppRegistry, AppState, PermissionsAndroid, Platform } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { environmentCatalog } from "../../connection/catalog";
@@ -45,10 +53,15 @@ import {
 import { uuidv4 } from "../../lib/uuid";
 import { loadPreferences } from "../../persistence/imperative";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { saveMobilePreferences } from "../../state/preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
+import { serverEnvironment } from "../../state/server";
+import { environmentSession } from "../../state/session";
+import { useThreadStructureValue } from "../../state/use-thread-detail";
+import { runSpeech } from "../voice-input/voiceDestination";
 import { createVoiceRecordingPermission } from "../voice-input/voiceRecordingPermission";
 import { createNativeCrashReport, parseNativeCrash } from "./nativeCrash";
+import { type NativeStreamingAudio, openStreamingAudio } from "./streamingAudio";
 
 async function notificationLabels() {
   const m = await getMessages();
@@ -81,8 +94,9 @@ type NativeEvents = {
   onCallEvent: (event: { readonly id: string; readonly event: NativeEvent }) => void;
 };
 
-interface NativeLiveVoice {
+interface NativeLiveVoice extends Partial<Omit<NativeStreamingAudio, "addListener">> {
   addListener(event: "onCallEvent", listener: NativeEvents["onCallEvent"]): { remove(): void };
+  addListener(...listener: Parameters<NativeStreamingAudio["addListener"]>): { remove(): void };
   start(id: string, labels: Awaited<ReturnType<typeof notificationLabels>>): Promise<void>;
   createOffer(id: string): Promise<string>;
   setLocalDescription(id: string, sdp: string): Promise<void>;
@@ -107,6 +121,30 @@ const rpc = createLiveVoiceEnvironmentAtoms(connectionAtomRuntime);
 export const liveVoiceStartPermission = rpc.start.permissionAtom;
 export const liveVoiceAccountVoices = rpc.accountVoices;
 export const supportsLiveVoice = native !== null;
+
+const canStream = (
+  module: NativeLiveVoice | null,
+): module is NativeLiveVoice & NativeStreamingAudio => module?.startStreaming !== undefined;
+/** False on an app that is older than its JavaScript, whose calls all run on Codex Live. */
+export const supportsStreamingVoice = canStream(native);
+
+// Its native code starts this for a streaming call and ends it afterwards.
+if (supportsStreamingVoice)
+  AppRegistry.registerHeadlessTask("T3LiveVoiceTimers", () => () => new Promise(() => {}));
+
+/** The engine the next call in this environment runs on. */
+export const liveVoiceEngine = ({ environment, settings }: ServerConfig) =>
+  supportsStreamingVoice ? chosenLiveVoiceEngine(settings, environment.capabilities) : "codex_live";
+
+const repliesMutedAtom = Atom.make((get) => {
+  const preferences = get(mobilePreferencesAtom);
+  return AsyncResult.isSuccess(preferences) && preferences.value.liveVoiceRepliesMuted === true;
+});
+
+/** Whether this device shows the replies of streaming calls without their voice. */
+export const useLiveVoiceRepliesMuted = () => useAtomValue(repliesMutedAtom);
+export const setLiveVoiceRepliesMuted = (liveVoiceRepliesMuted: boolean) =>
+  void run(saveMobilePreferences, { liveVoiceRepliesMuted }).catch(() => undefined);
 
 async function run<W, A, E>(command: AtomCommand<W, A, E>, value: W): Promise<A> {
   const result = await runAtomCommand(appAtomRegistry, command, value, { reportFailure: false });
@@ -190,6 +228,8 @@ interface NativeCall {
   releaseMedia?: () => void;
   /** Another app took call audio before this call was live. */
   interrupted?: boolean;
+  /** On a streaming call, how loud the microphone is. */
+  level?: number;
 }
 
 function endNativeCall(call: NativeCall | null) {
@@ -202,6 +242,10 @@ const CALL_METER_INTERVAL_MS = 125;
 const MUTE_RENEWAL_MS = 1_000;
 
 const droppedCalls = new Map<string, string>();
+const droppedStreams = new Map<string, string>();
+
+const reportDropped = (error: string | undefined) =>
+  void getMessages().then((m) => Dialog.alert(m(msg("The voice call dropped")), error));
 
 /** One call controller for the native audio session. */
 function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
@@ -259,6 +303,49 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
         tracks: [{ enabled: true, stop }],
       };
     },
+    ...(canStream(module)
+      ? {
+          streaming: {
+            isChosen: (environmentId) => {
+              const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+              return config !== null && liveVoiceEngine(config) === "streaming";
+            },
+            areRepliesMuted: () => appAtomRegistry.get(repliesMutedAtom),
+            openDevices: () => {
+              const lifecycle = new AbortController();
+              return {
+                microphone: platform.acquireMedia(lifecycle.signal),
+                createAudio: (id, events, onFailed) => {
+                  const call = leg;
+                  if (call?.id !== id) throw new Error("The call ended.");
+                  call.peerEvents = { onFailed, onReconnecting: () => {} };
+                  return openStreamingAudio(module, id, events, (level) => {
+                    call.level = level;
+                  });
+                },
+                onConnected: () => {},
+                close: () => lifecycle.abort(),
+              };
+            },
+            getUrl: (environmentId, signal) => {
+              const prepared = Option.getOrNull(
+                appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
+              );
+              if (prepared === null) throw new Error("The environment is not connected.");
+              return runSpeech(getEnvironmentStreamingVoiceUrl(prepared), signal);
+            },
+            createSocket: (url) => new WebSocket(url),
+            reportTurnError: (_target, message) =>
+              void getMessages().then((m) =>
+                Dialog.alert(m(msg("The call goes on, but your last request failed")), message),
+              ),
+            reportFailed: (_target, error) =>
+              void getMessages().then((m) =>
+                reportDropped(errorDisplayMessage(error, m) ?? undefined),
+              ),
+          },
+        }
+      : {}),
     createPeer: (events) => {
       if (leg === null) throw new Error("The call ended.");
       const call = leg;
@@ -301,14 +388,15 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
     },
     startMeter: (id, onLevel) => {
       if (!module.getMicrophoneLevel) return () => {};
+      const call = leg;
       let active = true;
       let reading = false;
       let smoothed = 0;
       const timer = setInterval(() => {
         if (reading || AppState.currentState !== "active" || !module.getMicrophoneLevel) return;
         reading = true;
-        void module
-          .getMicrophoneLevel(id)
+        const { level } = call ?? {};
+        void (level === undefined ? module.getMicrophoneLevel(id) : Promise.resolve(level))
           .then((level) => {
             if (!active) return;
             const loudness = Math.min(1, level * 4);
@@ -378,12 +466,11 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
         stopCatalog();
       };
     },
-    reportDropped: (_target, error) => {
-      void getMessages().then((m) => Dialog.alert(m(msg("The voice call dropped")), error));
-    },
+    reportDropped: (_target, error) => reportDropped(error),
   };
 
-  const registry = createLiveVoiceRegistry(platform, droppedCalls);
+  const registry = createLiveVoiceRegistry(platform, droppedCalls, droppedStreams);
+  const stopMuting = appAtomRegistry.subscribe(repliesMutedAtom, registry.syncRepliesMuted);
   const getView = () =>
     registry.getSnapshot().get(liveVoiceKey(target.environmentId, target.threadId)) ?? null;
   registry.subscribeMoves(({ show, ...moved }) => {
@@ -453,7 +540,8 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
     subscribeLevel: (on: LiveVoiceTarget, listener: () => void) =>
       registry.subscribeLevel(on, listener),
     subscribe: registry.subscribe,
-    getActivity: () => registry.getActivity(target),
+    getActivity: (_on: LiveVoiceTarget, atWork: ReadonlyArray<MessageId>) =>
+      registry.getActivity(target, atWork),
     captionsFor: (on: LiveVoiceTarget) => createLiveVoiceCaptions(registry, on),
     reportStagePaint: registry.reportStagePaint,
     reportThreadShown: registry.reportThreadShown,
@@ -467,6 +555,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
     start: () => connect(() => registry.start(request)),
     stop: () => {
       subscription.remove();
+      stopMuting();
       endNativeCall(leg);
       return registry.stop(target);
     },
@@ -515,13 +604,29 @@ function subscribe(listener: () => void) {
   };
 }
 
+/** Codex makes the voice of the other calls, so those cannot mute their replies. */
+export const isStreamingCall = (view: LiveVoiceCallView) => view.takesText === false;
+
 export function useMobileLiveVoice() {
   return useSyncExternalStore(subscribe, () => snapshot);
 }
 
+const NO_MESSAGES: ReadonlyArray<MessageId> = [];
+
 /** Apart from the call's view, so that only what shows it renders with each turn. */
-export function useMobileLiveVoiceActivity(call: Call): LiveVoiceActivity {
-  const activity = useMemo(() => followLiveVoiceActivity(call, call.getTarget()), [call]);
+export function useMobileLiveVoiceActivity({
+  call,
+  target,
+  view,
+}: NonNullable<typeof snapshot>): LiveVoiceActivity {
+  const isStreaming = isStreamingCall(view);
+  // Only a streaming call has to look at the thread for what it works on.
+  const answered = useThreadStructureValue(isStreaming ? target : null, messagesAtWork);
+  const atWork = isStreaming ? answered : NO_MESSAGES;
+  const activity = useMemo(
+    () => followLiveVoiceActivity(call, target, atWork),
+    [call, target, atWork],
+  );
   return useSyncExternalStore(activity.subscribe, activity.getSnapshot);
 }
 
@@ -586,6 +691,8 @@ export function installLiveVoiceNavigation(navigate: (path: string) => void): ()
 export function useMobileLiveVoiceHandoffConfig(
   { environmentId, threadId }: LiveVoiceTarget,
   { modelSelection, runtimeMode, interactionMode }: LiveVoiceHandoffConfig,
+  /** The mode the composer shows, for streaming calls. The provider can lack the one picked. */
+  shownRuntimeMode: LiveVoiceHandoffConfig["runtimeMode"],
 ) {
   const call = useSyncExternalStore(subscribe, () =>
     current?.getTarget().environmentId === environmentId ? current : null,
@@ -595,8 +702,17 @@ export function useMobileLiveVoiceHandoffConfig(
     return call?.configure(
       { environmentId, threadId },
       { modelSelection, runtimeMode, interactionMode },
+      { modelSelection, runtimeMode: shownRuntimeMode, interactionMode },
     );
-  }, [call, environmentId, threadId, modelSelection, runtimeMode, interactionMode]);
+  }, [
+    call,
+    environmentId,
+    threadId,
+    modelSelection,
+    runtimeMode,
+    shownRuntimeMode,
+    interactionMode,
+  ]);
 }
 
 async function connect(call: Call, begin: () => Promise<void>) {
@@ -610,7 +726,7 @@ async function connect(call: Call, begin: () => Promise<void>) {
     const m = await getMessages();
     Dialog.alert(
       m(msg("Live voice could not start.")),
-      error instanceof Error ? error.message : String(error),
+      errorDisplayMessage(error, m) ?? String(error),
     );
   }
 }

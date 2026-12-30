@@ -28,9 +28,11 @@ import { SourceFileSurface } from "../files/SourceFileSurface";
 import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
 import { prepareSourceFileDocument } from "../files/source-file-document";
 import {
+  isStreamingCall,
   liveVoiceBlocksDictation,
   reportMobileLiveVoiceStagePaint,
   reportMobileLiveVoiceThreadShown,
+  useLiveVoiceRepliesMuted,
   useMobileLiveVoice,
   useMobileLiveVoiceCaptions,
 } from "../live-voice/liveVoice";
@@ -146,8 +148,13 @@ function StageNotice({ label }: { readonly label: string }) {
   );
 }
 
-/** The last two lines of what is being said, which the Stage would hide with the thread. */
+/**
+ * The last two lines of what is being said, which the Stage would hide with the thread. A muted reply
+ * gets four, as on the web in a narrow window.
+ */
 function StageCaptions({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const view = useMobileLiveVoice()?.view;
+  const isMuted = useLiveVoiceRepliesMuted() && view !== undefined && isStreamingCall(view);
   const captions = useMobileLiveVoiceCaptions(threadRef);
   const { bottom } = useSafeAreaInsets();
   const [userLines, setUserLines] = useState(1);
@@ -159,9 +166,10 @@ function StageCaptions({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
       className="absolute inset-x-3 rounded-xl border border-border bg-sheet px-3 py-1.5"
       style={{ bottom: bottom + 12 }}
     >
-      <View className="max-h-12 justify-end overflow-hidden">
+      <View className={cn("justify-end overflow-hidden", isMuted ? "max-h-24" : "max-h-12")}>
         {/* Above a reply, the user's words stay only where both fit whole. */}
-        {captions.user === "" || (captions.reply !== "" && userLines + replyLines > 2) ? null : (
+        {captions.user === "" ||
+        (captions.reply !== "" && userLines + replyLines > (isMuted ? 4 : 2)) ? null : (
           <Text
             className="shrink-0 text-base leading-6 text-foreground-muted"
             onTextLayout={({ nativeEvent }) => setUserLines(nativeEvent.lines.length)}

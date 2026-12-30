@@ -14,7 +14,10 @@ import { VOICE_WAVEFORM_SAMPLE_COUNT } from "../voice-input/voiceInputMetering";
 import { CompactVoiceWaveform } from "../voice-input/ComposerDictationControl";
 import {
   endCall,
+  isStreamingCall,
+  setLiveVoiceRepliesMuted,
   supportsLiveVoice,
+  useLiveVoiceRepliesMuted,
   useMobileLiveVoice,
   useMobileLiveVoiceActivity,
 } from "./liveVoice";
@@ -23,12 +26,15 @@ function CallAction(props: {
   readonly label: string;
   readonly icon: AppSymbolName;
   readonly end?: boolean;
+  /** Only for a button that stays on until it is pressed again. */
+  readonly pressed?: boolean;
   readonly onPress: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
+      accessibilityState={props.pressed === undefined ? undefined : { checked: props.pressed }}
       className="size-11 shrink-0 items-center justify-center rounded-full active:bg-subtle-strong"
       onPress={props.onPress}
     >
@@ -63,14 +69,15 @@ function CallWaveform({
 }
 
 /** All three are equally wide, so the title beside them stays where it is. */
-function CallActivity(
-  props: Pick<NonNullable<ReturnType<typeof useMobileLiveVoice>>, "call" | "target">,
-) {
+function CallActivity(props: NonNullable<ReturnType<typeof useMobileLiveVoice>>) {
   const gt = useGT();
-  const activity = useMobileLiveVoiceActivity(props.call);
+  const activity = useMobileLiveVoiceActivity(props);
+  const isMuted = useLiveVoiceRepliesMuted() && isStreamingCall(props.view);
   const status =
     activity === "speaking"
-      ? gt({ context: "voice call status" })`Speaking`
+      ? isMuted
+        ? gt({ context: "voice call status" })`Answering`
+        : gt({ context: "voice call status" })`Speaking`
       : activity === "thinking"
         ? gt({ context: "voice call status" })`Thinking`
         : gt({ context: "voice call status" })`Listening`;
@@ -82,7 +89,7 @@ function CallActivity(
       className="w-10 items-center"
     >
       {activity === "listening" ? (
-        <CallWaveform {...props} />
+        <CallWaveform call={props.call} target={props.target} />
       ) : activity === "thinking" ? (
         <SymbolView
           name="ellipsis"
@@ -92,7 +99,7 @@ function CallActivity(
         />
       ) : (
         <SymbolView
-          name="speaker.wave.2"
+          name={isMuted ? "speaker.slash" : "speaker.wave.2"}
           size={18}
           tintColorClassName="accent-primary-text"
           type="monochrome"
@@ -108,6 +115,7 @@ function LiveVoicePill({
   readonly active: NonNullable<ReturnType<typeof useMobileLiveVoice>>;
 }) {
   const gt = useGT();
+  const isMuted = useLiveVoiceRepliesMuted();
   const { top } = useSafeAreaInsets();
   const providers = useAtomValue(serverEnvironment.providersValueAtom(target.environmentId));
   const account = providers?.find(({ instanceId }) => instanceId === view?.providerInstanceId);
@@ -138,7 +146,7 @@ function LiveVoicePill({
             <AppText className="text-sm font-t3-medium text-foreground">{gt`On hold`}</AppText>
           </Pressable>
         ) : status === null ? (
-          <CallActivity call={call} target={target} />
+          <CallActivity call={call} target={target} view={view} />
         ) : (
           <SymbolView name="phone" size={18} tintColorClassName="accent-icon" type="monochrome" />
         )}
@@ -153,6 +161,14 @@ function LiveVoicePill({
             {account === undefined ? null : ` · ${resolveProviderInstanceDisplayName(account)}`}
           </AppText>
         </View>
+        {isStreamingCall(view) && view.state !== "stopping" ? (
+          <CallAction
+            icon={isMuted ? "speaker.slash" : "speaker.wave.2"}
+            label={gt`Mute replies`}
+            pressed={isMuted}
+            onPress={() => setLiveVoiceRepliesMuted(!isMuted)}
+          />
+        ) : null}
         {view.state === "active" ? (
           <CallAction
             icon="pause.fill"

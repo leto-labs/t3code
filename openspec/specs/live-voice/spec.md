@@ -24,21 +24,21 @@ workspace, worktree, and setup preparation, without a placeholder text turn.
 
 ### Requirement: the engine a call runs on
 
-A call from web or desktop MUST run on the streaming engine when the environment is set to it and its
-server says that it supports it. Any other call MUST run on Codex Live, and so MUST every call from
-Android. A client MUST keep the calls of both engines in one list, with the same controls, focus, and
-live phrases. A streaming call needs no Codex account. A dropped call MUST only be rejoined on
-the engine it ran on.
+A call from web, desktop or Android MUST run on the streaming engine when the environment is set to it
+and its server says that it supports it. Any other call MUST run on Codex Live, and so MUST one from an
+Android app whose native part cannot stream. A client MUST keep the calls of both engines in one list, with
+the same controls, focus, and live phrases. A streaming call needs no Codex account. A dropped call MUST only
+be rejoined on the engine it ran on.
 
 #### Scenario: the server cannot stream yet
 
 - **WHEN** the call engine is Streaming and the server does not say that it supports it
 - **THEN** the call runs on Codex Live as if nothing had been set
 
-#### Scenario: a call from Android
+#### Scenario: an Android app older than its JavaScript
 
-- **WHEN** the call engine is Streaming and the user calls from the Android app
-- **THEN** the call runs on Codex Live
+- **WHEN** the call engine is Streaming and the app's native part has no audio for it
+- **THEN** the call runs on Codex Live, and the app's settings say so
 
 ### Requirement: the account a call runs on
 
@@ -254,12 +254,12 @@ The setting MUST be named as a request, because Codex does not report the model 
 
 ### Requirement: call engine setting
 
-Voice settings MUST offer a call engine choice with Codex Live as the default. On web
-and desktop, the experimental Streaming engine MUST use the thread's selected model
-and require an ElevenLabs or OpenAI API key in Voice settings. Calls started in the
-mobile app MUST use Codex Live.
+Voice settings MUST offer a call engine choice with Codex Live as the default. The
+experimental Streaming engine MUST use the thread's selected model and require an
+ElevenLabs or OpenAI API key in Voice settings. The choice applies to calls from web,
+desktop and the Android app.
 
-#### Scenario: a web or desktop user chooses Streaming
+#### Scenario: a user chooses Streaming
 
 - **WHEN** the user starts a call with Streaming selected and a speech API key configured
 - **THEN** spoken requests go to the thread's selected model
@@ -270,15 +270,15 @@ mobile app MUST use Codex Live.
 
 Voice settings MUST offer OpenAI, ElevenLabs, and Automatic for Streaming speech.
 The setting is unset by default. A project may override its environment's choice.
-Web and desktop MUST show the rows for the selected engine, or both sets for mixed engines.
-Mobile MUST keep the Codex rows with either engine.
+Clients MUST show the rows for the selected engine, or both sets for mixed engines.
+An app that cannot stream MUST keep the Codex rows with either engine.
 The server MUST send streaming call audio at most about ten seconds ahead of estimated playback while letting text and interruption events pass waiting audio.
 
 #### Scenario: Streaming is selected in settings
 
 - **WHEN** the settings scope uses only Streaming
-- **THEN** web and desktop show Streaming speech and Fast viewport routing and hide Account, Account voice, and Requested model
-- **AND** mobile shows Streaming speech alongside those rows and says that phone calls use Codex Live
+- **THEN** clients show Streaming speech and Fast viewport routing and hide Account, Account voice, and Requested model
+- **AND** an app that cannot stream shows Streaming speech alongside those rows and says that its calls use Codex Live
 
 #### Scenario: a call chooses its speech provider
 
@@ -841,8 +841,8 @@ step being said, rather than stopping.
 A Streaming call MUST offer Mute replies. While muted, the server MUST make no speech and need no connection
 for it. It MUST send silence instead, for as long as reading takes, so that words, steps, interruptions and
 what the user has heard go on as with a voice. The microphone stays on. The device MUST keep the choice, for
-this call wherever it goes and for later ones. Codex makes the voice of a Codex Live call, also of every call
-from a phone, so that one MUST NOT offer it.
+this call wherever it goes and for later ones. Codex makes the voice of a Codex Live call, so that one MUST NOT
+offer it.
 
 #### Scenario: a muted presentation
 
@@ -871,7 +871,7 @@ from a phone, so that one MUST NOT offer it.
 - **WHEN** all text of a long answer arrives at once on a muted call
 - **THEN** its first 120 letters appear at once, which is about what the captions hold
 - **AND** the rest follows at about 28 letters a second, so that no line goes before it could be read
-- **AND** in a narrow window, where a line holds few letters, both sizes of captions have four lines for it
+- **AND** in a narrow window or on a phone, where a line holds few letters, captions of any size have four lines
 - **AND** another reply takes its place no sooner than reading all of it takes
 
 #### Scenario: a short muted answer
@@ -2467,6 +2467,28 @@ The app MUST show the call with the same controls, and name its account, above e
 
 - **WHEN** the user swipes the app away during a call
 - **THEN** the call ends as one the user ended
+
+### Requirement: streaming calls on Android
+
+A Streaming call from the Android app MUST use the same service, notification, audio focus and headsets as
+one on Codex Live. The app MUST record, play and time the audio in native code, and MUST tell voices and
+heard replies by the same rules as the web. What follows the call MUST go on while the phone is locked,
+its timers too.
+
+#### Scenario: a noise while the phone is locked
+
+- **WHEN** a noise pauses a reply behind a locked screen, and no words follow it
+- **THEN** the reply goes on by itself, as it does with the screen on
+
+#### Scenario: a streaming call is held on Android
+
+- **WHEN** the user or another app puts a streaming call on hold
+- **THEN** the phone's microphone is released, and the server hears silence until the call resumes
+
+#### Scenario: the microphone or the speaker stops working
+
+- **WHEN** the phone's audio fails during a streaming call
+- **THEN** the call ends, and the app says that the microphone or speaker stopped working
 
 ### Requirement: Android media that fails
 
