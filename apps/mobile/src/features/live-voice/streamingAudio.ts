@@ -3,6 +3,7 @@ import type {
   StreamingVoiceAudioEvents,
 } from "@t3tools/client-runtime/live-voice-streaming";
 import {
+  LOWERED_VOLUME,
   type StreamingReplyReport,
   StreamingReplyTracker,
   StreamingVoiceDetector,
@@ -35,6 +36,8 @@ export interface NativeStreamingAudio {
   dropReplies(replyIds: ReadonlyArray<string>): void;
   setRepliesPaused(paused: boolean): void;
   setRepliesMuted(muted: boolean): void;
+  /** Newer than the rest. Without it, a short noise changes nothing. */
+  setRepliesVolume?(volume: number): void;
   getHeardFrame(): number;
 }
 
@@ -66,7 +69,7 @@ export async function openStreamingAudio(
       report.isSounding,
     );
     onLevel(detector.level);
-    if (speech !== undefined) events.onSpeech(speech);
+    if (speech !== undefined) events.onSpeech(speech, detector.loudness);
     replies.settle();
   });
   const close = () => {
@@ -92,6 +95,7 @@ export async function openStreamingAudio(
     },
     setPaused: (paused) => native.setRepliesPaused(paused),
     setMuted: (muted) => native.setRepliesMuted(muted),
+    setLowered: (lowered) => native.setRepliesVolume?.(lowered ? LOWERED_VOLUME : 1),
     position: () => replies.position(),
     drop: (replyIds) => {
       native.dropReplies(replyIds);

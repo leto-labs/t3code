@@ -1,6 +1,9 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
+import type {
+  LiveVoiceHandoffConfig,
+  LiveVoiceStreamingMeasure,
+} from "@t3tools/contracts/liveVoice";
 import {
   STREAMING_VOICE_PATH,
   STREAMING_VOICE_REPLY_SAMPLE_RATE,
@@ -24,12 +27,17 @@ import type { PreparedConnection } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import { executeAuthenticatedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";
 import { sessionDeniesScope } from "../state/session.ts";
+import { VOICE_END_MS } from "./streamingAudio.ts";
 
 export interface StreamingVoiceAudioEvents {
   /** 16 kHz mono little-endian PCM16, at most one second. */
   readonly onMicrophone: (pcm: Uint8Array) => void;
-  /** The user's voice, detected on this device. */
-  readonly onSpeech: (event: "started" | "stopped") => void;
+  /**
+   * What this device takes for the user: any loud "sound", which has "started" to be a voice once it
+   * lasts, and that either has "stopped". `loudness` is how many times louder it is than the least
+   * that counts as one.
+   */
+  readonly onSpeech: (event: "sound" | "started" | "stopped", loudness?: number) => void;
   /** The reply that sounds, or null. None does while its next audio is late, nor on pause. */
   readonly onSounding: (replyId: string | null) => void;
   /** All audio of a reply has been heard. Never called for a dropped reply. */
@@ -45,6 +53,8 @@ export interface StreamingVoiceAudio {
   readonly setPaused: (paused: boolean) => void;
   /** Plays on without a sound, which leaves no echo for the microphone. */
   readonly setMuted: (muted: boolean) => void;
+  /** Plays on more quietly, from one moment to the next. */
+  readonly setLowered: (lowered: boolean) => void;
   /** The reply being heard and how much of it was, or null when nothing is queued or playing. */
   readonly position: () => { readonly replyId: string; readonly playedMs: number } | null;
   /** Drops these replies' audio, playing or queued. */
@@ -99,6 +109,7 @@ interface StreamingVoiceSessionOptions {
   readonly onSettingsLost?: () => void;
   /** Whether the user reads the replies on this device rather than hearing them. */
   readonly areRepliesMuted: () => boolean;
+  readonly onMeasure?: (measure: LiveVoiceStreamingMeasure) => void;
   readonly onModelPick?: (event: Extract<StreamingVoiceEvent, { type: "model-pick" }>) => void;
   /** The signal aborts once the session is over. */
   readonly getUrl: (signal: AbortSignal) => string | Promise<string>;
@@ -136,8 +147,11 @@ export interface StreamingVoiceSnapshot {
   readonly isTalkedOver: boolean;
   /** The server just took a request and has said nothing since. */
   readonly isAsked: boolean;
-  /** The latest requests, by the message that starts a run or joins one. Not all of them need one. */
-  readonly requestIds: ReadonlyArray<MessageId>;
+  /**
+   * The latest requests, by the message that starts a run or joins one, and when the server took
+   * them. Not all of them need a run.
+   */
+  readonly requests: ReadonlyArray<{ readonly messageId: MessageId; readonly at: number }>;
   readonly turnError: string | null;
   readonly error:
     | { readonly source: "server"; readonly message: string }
@@ -148,8 +162,11 @@ export interface StreamingVoiceSnapshot {
 
 type Timer = ReturnType<typeof setTimeout>;
 interface SpeechPause {
+  readonly since: number;
   readonly deadline: Timer;
   quietTimer?: Timer;
+  /** The user said something, if only "okay". */
+  hasWords?: true;
 }
 
 interface PendingReply {
@@ -178,9 +195,11 @@ const ASKED_MS = 10_000;
 const MOST_REQUESTS = 16;
 /** Nobody speaks faster, so text that has no audio yet is not taken for heard. */
 const LETTERS_PER_MS = 0.025;
-const UNCONFIRMED_MS = 1_500;
+/** The first words are there by then, on top of what the detector takes to notice a silence. */
+const UNCONFIRMED_MS = 500;
 const WORDS_LATE_MS = 3_000;
-const MAX_SPEECH_PAUSE_MS = 15_000;
+/** The first words of someone who goes on talking are there by then. A noise can go on for long. */
+const MAX_SPEECH_PAUSE_MS = 2_500;
 const CONNECT_TIMEOUT_MS = 15_000;
 /** A connected call that lost its connection is dropped unless it is back within this. */
 const RECONNECT_MS = 35_000;
@@ -245,7 +264,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     isSounding: false,
     isTalkedOver: false,
     isAsked: false,
-    requestIds: [],
+    requests: [],
     turnError: null,
     error: null,
     closeReason: null,
@@ -260,7 +279,18 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let paused = false;
   let soundingReplyId: string | null = null;
   let pausedReplyId: string | null = null;
+  /** Whether the microphone hears anything loud now, and whether that has lasted like a voice. */
+  let hearing = false;
   let talking = false;
+  let loudness = 0;
+  let lowered = false;
+  let isMicrophoneMuted = false;
+  let wordlessPauses = 0;
+  /** Words can come after a pause has ended, and it was not without any then. */
+  let pauseReport: Timer | undefined;
+  let voiceEndedAt: number | undefined;
+  /** When the user's voice ended before the words that nothing was heard after yet. */
+  let askedAt: number | undefined;
   let lastSpeechStopAt = Number.NEGATIVE_INFINITY;
   let canPauseForSpeech = false;
   let speechPause: SpeechPause | undefined;
@@ -343,15 +373,42 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     speechPause = undefined;
   };
 
+  const setLowered = (next: boolean) => {
+    if (audio === undefined || lowered === next) return;
+    lowered = next;
+    audio.setLowered(next);
+  };
+
   const resumeUnconfirmed = () => {
     clearSpeechPause();
     syncPlayback();
+  };
+
+  const giveUpPause = ({ hasWords, since }: SpeechPause) => {
+    if (hasWords === undefined && options.onMeasure !== undefined) {
+      const pausedMs = Math.round(performance.now() - since);
+      const howLoud = Math.round(loudness * 10) / 10;
+      clearTimeout(pauseReport);
+      pauseReport = after(WORDS_LATE_MS, () => {
+        const count = (wordlessPauses += 1);
+        options.onMeasure?.({ wordlessPause: { count, pausedMs, loudness: howLoud } });
+      });
+    }
+    // Whatever still sounds is no voice, and the reply has to be heard over it.
+    setLowered(false);
+    resumeUnconfirmed();
+  };
+
+  const awaitWords = () => {
+    const pause = speechPause;
+    if (pause !== undefined) pause.quietTimer ??= after(UNCONFIRMED_MS, () => giveUpPause(pause));
   };
 
   const pauseForSpeech = (hasReply = audio?.position() != null) => {
     if (
       snapshot.status !== "active" ||
       snapshot.held ||
+      isMicrophoneMuted ||
       interrupt !== undefined ||
       !talking ||
       !canPauseForSpeech ||
@@ -360,12 +417,17 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       return;
     // Audio frames can keep arriving after the deadline, so only a new speech start rearms it.
     canPauseForSpeech = false;
-    speechPause = { deadline: after(MAX_SPEECH_PAUSE_MS, resumeUnconfirmed) };
+    const pause: SpeechPause = {
+      since: performance.now(),
+      deadline: after(MAX_SPEECH_PAUSE_MS, () => giveUpPause(pause)),
+    };
+    speechPause = pause;
     syncPlayback();
   };
 
   const releaseAudio = () => {
     clearSpeechPause();
+    clearTimeout(pauseReport);
     clearTimeout(interrupt?.timer);
     interrupt = undefined;
     replies.clear();
@@ -446,6 +508,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     retries += 1;
     if (snapshot.status !== "active") return true;
     clearTimeout(askedTimer);
+    askedAt = undefined;
     snapshot = { ...snapshot, status: "connecting", partialTranscript: "", isAsked: false };
     clearSpeechPause();
     clearTimeout(interrupt?.timer);
@@ -535,11 +598,19 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
 
   const handleTranscript = (event: Extract<StreamingVoiceEvent, { readonly text: string }>) => {
     const final = event.type === "transcript-final";
-    if (event.text.trim() !== "") read = "";
+    if (event.text.trim() !== "") {
+      read = "";
+      clearTimeout(pauseReport);
+      if (speechPause !== undefined) speechPause.hasWords = true;
+    }
+    if (final && !isLiveVoiceBackchannel(event.text)) {
+      askedAt = talking ? undefined : voiceEndedAt;
+      voiceEndedAt = undefined;
+    }
     if (
       interrupt === undefined &&
       !snapshot.held &&
-      (talking || performance.now() - lastSpeechStopAt < WORDS_LATE_MS)
+      ((hearing && !isMicrophoneMuted) || performance.now() - lastSpeechStopAt < WORDS_LATE_MS)
     ) {
       if (!(final ? isLiveVoiceBackchannel : mayBeLiveVoiceBackchannel)(event.text))
         interruptReply();
@@ -557,10 +628,14 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       finals: snapshot.finals + (final ? 1 : 0),
       finalMessageId: final ? (event.messageId ?? null) : snapshot.finalMessageId,
       isAsked: snapshot.isAsked || requestId !== undefined,
-      requestIds:
+      requests:
         requestId === undefined
-          ? snapshot.requestIds
-          : [...snapshot.requestIds.slice(1 - MOST_REQUESTS), requestId],
+          ? snapshot.requests
+          : [
+              ...snapshot.requests.slice(1 - MOST_REQUESTS),
+              // oxlint-disable-next-line effecttsgo/global-date -- Shown on the device's own clock, outside an Effect runtime.
+              { messageId: requestId, at: Date.now() },
+            ],
       turnError: event.text.trim() === "" ? snapshot.turnError : null,
     });
   };
@@ -635,7 +710,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
           finalTranscript: "",
           finalMessageId: null,
           isAsked: false,
-          requestIds: [],
+          requests: [],
         });
         break;
       case "transcript-partial":
@@ -685,7 +760,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   const audioEvents: StreamingVoiceAudioEvents = {
     onMicrophone: (pcm) => {
       if (snapshot.status !== "active" || !isMicrophoneChunk(pcm)) return;
-      if (snapshot.held) {
+      if (snapshot.held || isMicrophoneMuted) {
         send(new Uint8Array(pcm.byteLength));
         return;
       }
@@ -695,16 +770,23 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
           : pcm.slice(),
       );
     },
-    onSpeech: (event) => {
+    onSpeech: (event, howLoud = 0) => {
       if (event === "stopped") {
-        talking = false;
-        lastSpeechStopAt = performance.now();
-        if (speechPause !== undefined)
-          speechPause.quietTimer ??= after(UNCONFIRMED_MS, resumeUnconfirmed);
+        const now = performance.now();
+        if (!isMicrophoneMuted) {
+          lastSpeechStopAt = now;
+          if (talking) voiceEndedAt = now - VOICE_END_MS;
+        }
+        hearing = talking = false;
+        setLowered(false);
+        awaitWords();
         return;
       }
-      if (talking) return;
+      hearing = true;
+      if (!isMicrophoneMuted) setLowered(true);
+      if (event === "sound" || talking) return;
       talking = true;
+      loudness = howLoud;
       canPauseForSpeech = speechPause === undefined;
       if (speechPause !== undefined) {
         clearTimeout(speechPause.quietTimer);
@@ -713,6 +795,13 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       pauseForSpeech();
     },
     onSounding: (replyId) => {
+      if (replyId !== null && askedAt !== undefined) {
+        if (!options.areRepliesMuted())
+          options.onMeasure?.({
+            speechEndToHeardMs: Math.round(performance.now() - askedAt),
+          });
+        askedAt = undefined;
+      }
       if (replyId !== null || soundingReplyId === null) setSounding(replyId);
       else replyPause ??= after(REPLY_PAUSE_MS, () => setSounding(null));
     },
@@ -735,9 +824,20 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     )
       return;
     snapshot = { ...snapshot, held };
+    askedAt = undefined;
     pauseForSpeech();
     syncPlayback();
     notify();
+  };
+
+  /** The server hears silence, and nothing in the room is taken for the user. Replies go on. */
+  const setMicrophoneMuted = (muted: boolean) => {
+    if (muted === isMicrophoneMuted) return;
+    if (muted && hearing) lastSpeechStopAt = performance.now();
+    isMicrophoneMuted = muted;
+    setLowered(hearing && !muted);
+    if (muted) awaitWords();
+    else pauseForSpeech();
   };
 
   /** Gives the call the settings picked on a thread, and tells whether they were sent. */
@@ -890,6 +990,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     stop,
     hold: () => setHeld(true),
     resume: () => setHeld(false),
+    setMicrophoneMuted,
     configure,
     setLink,
     syncMuted,

@@ -37,7 +37,14 @@ const LATE_CLIENT_WINDOW_MS = 5_000;
 
 type ClientTiming = Omit<
   LiveVoiceReportTimingInput,
-  "handoffId" | "attemptId" | "media" | "clientCrash" | "cueId" | "cueStepToPaintMs" | "listening"
+  | "handoffId"
+  | "attemptId"
+  | "media"
+  | "streaming"
+  | "clientCrash"
+  | "cueId"
+  | "cueStepToPaintMs"
+  | "listening"
 >;
 type Outcome = "ok" | "failed" | "timeout" | "cancelled" | "error" | "expired";
 

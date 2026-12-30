@@ -314,6 +314,18 @@ export function useLiveVoiceActivity({
   return useSyncExternalStore(activity.subscribe, activity.getSnapshot);
 }
 
+/** Since when it has been thinking, for a clock beside that. */
+export function useLiveVoiceWorkingSince({
+  environmentId,
+  threadId,
+}: LiveVoiceTarget): number | undefined {
+  const target = { environmentId, threadId };
+  const atWork = useThreadStructureValue(target, messagesAtWork);
+  return useSyncExternalStore(liveVoiceCalls.subscribe, () =>
+    liveVoiceCalls.getWorkingSince(target, atWork),
+  );
+}
+
 // A held call keeps its microphone, ready to resume.
 export function useLiveVoiceBlocksRecording(): boolean {
   return useSyncExternalStore(

@@ -64,6 +64,10 @@ class T3LiveVoiceModule : Module() {
       LiveVoiceService.call(id)?.setPlaybackMuted(muted)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("setMicrophoneMuted") { id: String, muted: Boolean ->
+      LiveVoiceService.call(id)?.setMicrophoneMuted(muted)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("getMicrophoneLevel") { id: String, promise: Promise ->
       val call = LiveVoiceService.call(id)
       if (call == null) promise.resolve(0)
@@ -94,6 +98,7 @@ class T3LiveVoiceModule : Module() {
     Function("dropReplies") { replyIds: List<String> -> streaming?.drop(replyIds) }
     Function("setRepliesPaused") { paused: Boolean -> streaming?.setPaused(paused) }
     Function("setRepliesMuted") { muted: Boolean -> streaming?.setMuted(muted) }
+    Function("setRepliesVolume") { volume: Float -> streaming?.setVolume(volume) }
     Function("getHeardFrame") { streaming?.heardFrame() ?: 0L }
 
     AsyncFunction("setReady") { id: String ->

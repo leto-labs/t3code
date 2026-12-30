@@ -24,6 +24,7 @@ class LiveVoiceService : Service() {
   private var streaming: StreamingVoiceAudio? = null
   private var ready = false
   private var held = false
+  private var microphoneMuted = false
   private var reconnecting = false
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -79,6 +80,7 @@ class LiveVoiceService : Service() {
     check(peer == null)
     val connection = LiveVoicePeer(applicationContext, ::onPeerEvent)
     peer = connection
+    connection.setMicrophoneMuted(microphoneMuted)
     connection.createOffer(held, promise)
   }
 
@@ -105,6 +107,12 @@ class LiveVoiceService : Service() {
   internal fun send(message: String) = peer?.send(message)
 
   internal fun setPlaybackMuted(muted: Boolean) = peer?.setPlaybackMuted(muted)
+
+  /** Only for a peer. A call on the streaming engine sends silence itself. */
+  internal fun setMicrophoneMuted(muted: Boolean) {
+    microphoneMuted = muted
+    peer?.setMicrophoneMuted(muted)
+  }
 
   internal fun getMicrophoneLevel(promise: Promise) {
     val connection = peer
@@ -238,6 +246,7 @@ class LiveVoiceService : Service() {
         wakeLock = null
         ready = false
         held = false
+        microphoneMuted = false
         reconnecting = false
         if (event != null) previous.emit(event)
       }

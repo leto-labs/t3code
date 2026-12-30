@@ -563,7 +563,12 @@ const make = Effect.gen(function* () {
       Effect.forever,
       Effect.forkIn(scope),
     );
-    yield* Effect.logInfo("Selected streaming speech provider.", { callId, provider });
+    yield* Effect.logInfo("Selected streaming speech provider.", {
+      callId,
+      // What the client measures comes under this name.
+      attemptId: start.attemptId,
+      provider,
+    });
 
     let isReady = false;
     const onConnected = Effect.sync(() => {

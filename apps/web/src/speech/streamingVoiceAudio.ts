@@ -83,7 +83,7 @@ export function createStreamingVoiceAudio(
   /** How far the worklet is known to have rendered. */
   let renderedFrame = 0;
   let sentLatency = 0;
-  let speaking = false;
+  let hearing: "nothing" | "sound" | "started" = "nothing";
   /** Counts the times the detector had to begin anew. Reports from before are void. */
   let epoch = 0;
 
@@ -103,10 +103,11 @@ export function createStreamingVoiceAudio(
     else node.port.postMessage(command, transfer);
   };
 
-  const hearSpeech = (event: "started" | "stopped") => {
-    if (speaking === (event === "started")) return;
-    speaking = event === "started";
-    events.onSpeech(event);
+  const hearSpeech: StreamingVoiceAudioEvents["onSpeech"] = (event, loudness) => {
+    const next = event === "stopped" ? "nothing" : event;
+    if (hearing === next) return;
+    hearing = next;
+    events.onSpeech(event, loudness);
   };
 
   const settle = () => {
@@ -125,7 +126,7 @@ export function createStreamingVoiceAudio(
       events.onMicrophone(data.pcm);
       settle();
     } else if (data.type === "speech") {
-      if (data.epoch === epoch) hearSpeech(data.event);
+      if (data.epoch === epoch) hearSpeech(data.event, data.loudness);
     } else replies.report(data);
   };
 
@@ -213,6 +214,7 @@ export function createStreamingVoiceAudio(
     },
     setPaused: (paused) => post({ type: "pause", paused }),
     setMuted: (muted) => post({ type: "mute", muted }),
+    setLowered: (lowered) => post({ type: "lower", lowered }),
     position: () => {
       settle();
       return replies.position();

@@ -15,6 +15,12 @@ import {
   type StreamingVoiceSnapshot,
 } from "./streamingSession.ts";
 
+const requestsAtWork = (
+  { requests }: StreamingVoiceSnapshot,
+  atWork: ReadonlyArray<MessageId>,
+): StreamingVoiceSnapshot["requests"] =>
+  requests.filter(({ messageId }) => atWork.includes(messageId));
+
 const activityOf = (
   call: StreamingVoiceSnapshot,
   atWork: ReadonlyArray<MessageId> = [],
@@ -23,7 +29,7 @@ const activityOf = (
     isHeard: call.replyId !== null && call.isSounding && !call.isTalkedOver,
     isUserTalking: call.isTalkedOver || call.partialTranscript.trim() !== "",
     // The thread can also work on something else, which nobody on the call waits for.
-    isAsked: call.isAsked || atWork.some((messageId) => call.requestIds.includes(messageId)),
+    isAsked: call.isAsked || requestsAtWork(call, atWork).length > 0,
   });
 
 type SessionOptions = Parameters<typeof createStreamingVoiceSession>[0];
@@ -61,6 +67,7 @@ export interface StreamingVoiceCallDependencies<Stream> {
   /** The call is on another thread, or something was said. */
   readonly onChange: () => void;
   readonly onModelPick?: SessionOptions["onModelPick"];
+  readonly onMeasure?: SessionOptions["onMeasure"];
   readonly onTurnError: (message: string) => void;
   readonly onSettingsLost: NonNullable<SessionOptions["onSettingsLost"]>;
   /** The connected call lost its connection and tries to come back, or is back with this id. */
@@ -90,6 +97,7 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   private starting: Promise<string> | null = null;
   private stopping: Promise<void> | null = null;
   private held = false;
+  private microphoneMuted = false;
   private said: LiveVoiceWords | undefined;
   private phrases = new StreamingVoicePhrases();
   private readonly dependencies: StreamingVoiceCallDependencies<Stream>;
@@ -119,6 +127,12 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   activity(atWork: ReadonlyArray<MessageId>): LiveVoiceActivity {
     const now = this.session?.getSnapshot();
     return now === undefined ? "listening" : activityOf(now, atWork);
+  }
+
+  /** Since when the oldest request is out that the thread works on, or else the latest one. */
+  workingSince(atWork: ReadonlyArray<MessageId>): number | undefined {
+    const now = this.session?.getSnapshot();
+    return now && (requestsAtWork(now, atWork)[0] ?? now.requests.at(-1))?.at;
   }
 
   get latestWords(): LiveVoiceLatestWords {
@@ -182,6 +196,7 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
       getUrl: dependencies.getUrl,
       createSocket: dependencies.createSocket,
       ...(dependencies.onModelPick ? { onModelPick: dependencies.onModelPick } : {}),
+      ...(dependencies.onMeasure ? { onMeasure: dependencies.onMeasure } : {}),
       createAudio: (events, onFailed) => devices.createAudio(stream, events, onFailed),
     });
     this.session = session;
@@ -217,6 +232,7 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
         else connected.reject(streamingVoiceError(now) ?? new Error("Live voice was ended."));
       }
     });
+    session.setMicrophoneMuted(this.microphoneMuted);
     void session.start();
     if (this.held) session.hold();
     return connected.promise;
@@ -238,14 +254,21 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
     else if (
       activityOf(now) === activityOf(before) &&
       now.isTalkedOver === before.isTalkedOver &&
-      now.requestIds === before.requestIds
+      now.requests === before.requests
     )
       return;
     this.dependencies.onChange();
   }
 
   private applyMicrophone(): void {
-    for (const track of this.media?.tracks ?? []) track.enabled = !this.held;
+    for (const track of this.media?.tracks ?? [])
+      track.enabled = !this.held && !this.microphoneMuted;
+  }
+
+  setMicrophoneMuted(muted: boolean): void {
+    this.microphoneMuted = muted;
+    this.applyMicrophone();
+    this.session?.setMicrophoneMuted(muted);
   }
 
   hold(): void {

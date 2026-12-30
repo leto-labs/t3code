@@ -334,6 +334,16 @@ describe("a Codex call that was held in the middle of a reply", () => {
 });
 
 describe("barge-in", () => {
+  it("lets a reply be heard again when the user mutes a voice that nothing has confirmed", async () => {
+    using call = await talk();
+    call.say("assistant", "First, the fee table");
+    await call.mic(0.3, 300);
+    expect(call.muted()).toBe(true);
+    // The meter stops with the microphone, so it cannot tell that the voice is over.
+    call.registry.setMicrophoneMuted(request(environmentA, threadA), true);
+    expect(call.muted()).toBe(false);
+  });
+
   it("silences a reply for good once the user's voice lasts, and not for a click", async () => {
     using call = await talk();
     call.say("assistant", "First, the fee table");
@@ -976,6 +986,15 @@ describe("createLiveVoiceRegistry", () => {
     expect(peer.resume).toHaveBeenCalledOnce();
     expect(media.tracks[0]?.enabled).toBe(true);
     expect(view(environmentA, threadA)?.state).toBe("active");
+
+    // Muting only the microphone outlasts a hold.
+    registry.setMicrophoneMuted(target, true);
+    registry.setHeld(target, true);
+    registry.setHeld(target, false);
+    expect(media.tracks[0]?.enabled).toBe(false);
+    expect(view(environmentA, threadA)).toMatchObject({ state: "active", microphoneMuted: true });
+    registry.setMicrophoneMuted(target, false);
+    expect(media.tracks[0]?.enabled).toBe(true);
   });
 
   it.each(["connects", "fails", "ends", "is held"] as const)(

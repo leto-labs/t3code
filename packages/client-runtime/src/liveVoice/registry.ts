@@ -269,6 +269,8 @@ export interface LiveVoiceCallView {
   readonly providerInstanceId: ProviderInstanceId | null;
   /** The media path dropped and may come back, or T3's connection, which Codex Live needs too. */
   readonly reconnecting: boolean;
+  /** Until the user turns it back on, wherever the call goes and whatever Hold does. */
+  readonly microphoneMuted: boolean;
 }
 
 /** The server moved a call of this client to another thread. */
@@ -432,6 +434,7 @@ interface Entry<Stream> {
   lastModelPick?: LiveVoiceModelPick["commandId"];
   releaseModelPick?: (() => void) | undefined;
   peerReconnecting: boolean;
+  microphoneMuted: boolean;
   /** The reply the user talked over, whose rest nobody hears. */
   bargeIn: BargeIn | undefined;
   /** The user's voice while it is loud enough to be meant for the call. */
@@ -600,6 +603,7 @@ export function createLiveVoiceRegistry<Stream>(
       reconnecting:
         entry.peerReconnecting ||
         (entry.streaming === undefined && linkDown.has(entry.environmentId)),
+      microphoneMuted: entry.microphoneMuted,
       ...(entry.streaming === undefined ? {} : { takesText: false as const }),
     };
     const previous = entry.view;
@@ -607,7 +611,8 @@ export function createLiveVoiceRegistry<Stream>(
       previous !== null &&
       previous.state === next.state &&
       previous.providerInstanceId === next.providerInstanceId &&
-      previous.reconnecting === next.reconnecting
+      previous.reconnecting === next.reconnecting &&
+      previous.microphoneMuted === next.microphoneMuted
     )
       return previous;
     entry.view = next;
@@ -641,7 +646,10 @@ export function createLiveVoiceRegistry<Stream>(
   const syncMeter = (entry: Entry<Stream>) => {
     const stream = entry.call.mediaStream;
     const metering =
-      entry.state === "active" && stream !== undefined && entries.get(entry.key) === entry;
+      entry.state === "active" &&
+      !entry.microphoneMuted &&
+      stream !== undefined &&
+      entries.get(entry.key) === entry;
     if (metering && entry.stopMeter === null) {
       entry.stopMeter = platform.startMeter(stream, (level, loudness = level) => {
         if (entry.streaming === undefined) {
@@ -1325,6 +1333,11 @@ export function createLiveVoiceRegistry<Stream>(
           publish();
         },
         onModelPick: ({ threadId, pick }) => takeModelPick(entry, threadId, pick),
+        onMeasure: (streaming) =>
+          platform.reportTiming?.(target.environmentId, {
+            attemptId: attempt.attemptId,
+            streaming,
+          }),
         onTurnError: (message) =>
           engine.reportTurnError({ ...target, threadId: entry.threadId }, message),
         onSettingsLost: () => {
@@ -1424,6 +1437,7 @@ export function createLiveVoiceRegistry<Stream>(
       seen: false,
       providerInstanceId: null,
       peerReconnecting: false,
+      microphoneMuted: false,
       bargeIn: undefined,
       voice: undefined,
       voiceLevel: BARGE_IN_LEVEL,
@@ -1515,6 +1529,23 @@ export function createLiveVoiceRegistry<Stream>(
       hold(entry);
       publish();
     },
+    /** Only the microphone: the call goes on speaking, and what is typed still reaches the thread. */
+    setMicrophoneMuted: (target: LiveVoiceTarget, muted: boolean): void => {
+      const entry = entryFor(target);
+      if (entry === undefined || entry.state === "stopping" || entry.microphoneMuted === muted)
+        return;
+      entry.microphoneMuted = muted;
+      entry.call.setMicrophoneMuted(muted);
+      if (muted) {
+        entry.telemetry?.microphoneUnavailable();
+        // Without a meter, nothing else would end a silence that no words have confirmed.
+        clearTimeout(entry.speechTimer);
+        entry.voice = undefined;
+        giveUpInterruption(entry);
+      }
+      syncMeter(entry);
+      publish();
+    },
     /**
      * Settings the next handoff snapshots; a running handoff keeps its own. The composer that shows
      * them calls what this returns once it no longer does. `shown` is for streaming calls, where the
@@ -1587,6 +1618,22 @@ export function createLiveVoiceRegistry<Stream>(
     ): LiveVoiceActivity => {
       const entry = entryFor(target);
       return entry === undefined ? "listening" : activityOf(entry, atWork);
+    },
+    /** On this device's clock, since when it has been thinking. Older servers do not tell. */
+    getWorkingSince: (
+      target: LiveVoiceTarget,
+      atWork: ReadonlyArray<MessageId> = [],
+    ): number | undefined => {
+      const entry = entryFor(target);
+      if (entry?.streaming !== undefined) return entry.streaming.workingSince(atWork);
+      const handoffs = Array.from(entry?.handoffs?.values() ?? []).filter(
+        ({ kind }) => kind === "handoff",
+      );
+      // The last one can be done and not be said yet.
+      const { timing } = handoffs.find(({ done }) => !done) ?? handoffs.at(-1) ?? {};
+      return timing?.receivedAtMs === undefined
+        ? undefined
+        : timing.receivedAtMs - toServerClock(target.environmentId, 0);
     },
     getLatestWords: (target: LiveVoiceTarget): LiveVoiceLatestWords => {
       const entry = entryFor(target);

@@ -1,7 +1,10 @@
 import {
+  LOWERED_VOLUME,
   StreamingVoiceDetector,
   type StreamingReplyReport,
 } from "@t3tools/client-runtime/live-voice-streaming-audio";
+
+import type { StreamingVoiceAudioEvents } from "@t3tools/client-runtime/live-voice-streaming";
 
 import { PcmResampler, SincFilter } from "./pcmResampler";
 
@@ -11,6 +14,7 @@ export type StreamingVoiceAudioCommand =
   | { readonly type: "drop"; readonly replyIds: ReadonlyArray<string> }
   | { readonly type: "pause"; readonly paused: boolean }
   | { readonly type: "mute"; readonly muted: boolean }
+  | { readonly type: "lower"; readonly lowered: boolean }
   /** How many seconds after it is rendered a sample is heard. */
   | { readonly type: "latency"; readonly latency: number }
   /** Forgets the voice it was hearing. Speech reports carry the `epoch` of the latest one. */
@@ -21,7 +25,12 @@ export type StreamingVoiceAudioCommand =
 export type StreamingVoiceAudioReport =
   /** Arrives every 20 ms, so it also tells how far the call has been rendered. */
   | { readonly type: "microphone"; readonly pcm: Uint8Array; readonly frame: number }
-  | { readonly type: "speech"; readonly event: "started" | "stopped"; readonly epoch: number }
+  | {
+      readonly type: "speech";
+      readonly event: Parameters<StreamingVoiceAudioEvents["onSpeech"]>[0];
+      readonly loudness: number;
+      readonly epoch: number;
+    }
   | StreamingReplyReport;
 
 declare const sampleRate: number;
@@ -39,6 +48,8 @@ const REPLY_SAMPLES_PER_MS = REPLY_RATE / 1_000;
 /** Long enough for a voice to start or stop without a click. */
 const FADE_MS = 5;
 const FADE_SAMPLES = FADE_MS * REPLY_SAMPLES_PER_MS;
+/** The volume comes back this many times more slowly than it goes, as short noises repeat. */
+const RISE_FADES = 20;
 /**
  * Browsers render up to about 20 ms at once, and audio that arrives meanwhile waits for the next
  * round. The fade needs 5 ms in hand, which leaves 15 ms for uneven delivery. Speech is usually
@@ -83,6 +94,7 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
   private sounding = false;
   private paused = false;
   private muted = false;
+  private lowered = false;
   private volume = 1;
   private audibleAt = -Infinity;
   private renderedTo = 0;
@@ -106,6 +118,7 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
       else if (data.type === "drop") this.drop(data.replyIds);
       else if (data.type === "pause") this.paused = data.paused;
       else if (data.type === "mute") this.muted = data.muted;
+      else if (data.type === "lower") this.lowered = data.lowered;
       else if (data.type === "latency") this.latency = data.latency * sampleRate;
       else if (data.type === "listen-anew") {
         this.epoch = data.epoch;
@@ -222,8 +235,11 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
         else if (reply.left === 0) reply.needed = RESTART_SAMPLES;
         continue;
       }
-      const volume = this.volume + (this.muted ? -this.fadeStep : this.fadeStep);
-      this.volume = Math.min(1, Math.max(0, volume));
+      const target = this.muted ? 0 : this.lowered ? LOWERED_VOLUME : 1;
+      this.volume =
+        this.volume > target
+          ? Math.max(target, this.volume - this.fadeStep)
+          : Math.min(target, this.volume + this.fadeStep / RISE_FADES);
       const sample = this.filter.at(this.delay) * this.gain * this.volume;
       output[i++] = sample;
       reply.rendered += 1;
@@ -252,7 +268,8 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
       (this.audibleAt + this.latency) / sampleRate,
       this.sounding,
     );
-    if (event !== undefined) this.report({ type: "speech", event, epoch: this.epoch });
+    const { loudness } = this.detector;
+    if (event !== undefined) this.report({ type: "speech", event, loudness, epoch: this.epoch });
   }
 
   process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {

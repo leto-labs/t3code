@@ -108,6 +108,7 @@ interface NativeLiveVoice extends Partial<Omit<NativeStreamingAudio, "addListene
   getMicrophoneLevel?(id: string): Promise<number>;
   getPlaybackLevel?(id: string): Promise<number | null>;
   setPlaybackMuted?(id: string, muted: boolean): Promise<void>;
+  setMicrophoneMuted?(id: string, muted: boolean): Promise<void>;
   setHeld(id: string, held: boolean): Promise<boolean>;
   stop(id: string): Promise<void>;
   readLastCrash?(): string | null;
@@ -395,6 +396,9 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
         resume: () => {
           void module.setHeld(id, false).catch(() => {});
         },
+        setMicrophoneMuted: (muted) => {
+          void module.setMicrophoneMuted?.(id, muted).catch(() => {});
+        },
         close: () => {
           clearInterval(renewal);
           call.peerEvents = undefined;
@@ -557,6 +561,8 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
     subscribe: registry.subscribe,
     getActivity: (_on: LiveVoiceTarget, atWork: ReadonlyArray<MessageId>) =>
       registry.getActivity(target, atWork),
+    getWorkingSince: (atWork: ReadonlyArray<MessageId>) => registry.getWorkingSince(target, atWork),
+    setMicrophoneMuted: (muted: boolean) => registry.setMicrophoneMuted(target, muted),
     captionsFor: (on: LiveVoiceTarget) => createLiveVoiceCaptions(registry, on),
     reportStagePaint: registry.reportStagePaint,
     reportThreadShown: registry.reportThreadShown,
@@ -622,27 +628,42 @@ function subscribe(listener: () => void) {
 /** Codex makes the voice of the other calls, so those cannot mute their replies. */
 export const isStreamingCall = (view: LiveVoiceCallView) => view.takesText === false;
 
+/** An app older than its JavaScript can turn off the microphone of streaming calls only. */
+export const canMuteMicrophone = (view: LiveVoiceCallView) =>
+  isStreamingCall(view) || native?.setMicrophoneMuted !== undefined;
+
 export function useMobileLiveVoice() {
   return useSyncExternalStore(subscribe, () => snapshot);
 }
 
 const NO_MESSAGES: ReadonlyArray<MessageId> = [];
 
-/** Apart from the call's view, so that only what shows it renders with each turn. */
-export function useMobileLiveVoiceActivity({
-  call,
-  target,
-  view,
-}: NonNullable<typeof snapshot>): LiveVoiceActivity {
+/** Only a streaming call has to look at the thread for what it works on. */
+function useMessagesAtWork({ target, view }: NonNullable<typeof snapshot>) {
   const isStreaming = isStreamingCall(view);
-  // Only a streaming call has to look at the thread for what it works on.
   const answered = useThreadStructureValue(isStreaming ? target : null, messagesAtWork);
-  const atWork = isStreaming ? answered : NO_MESSAGES;
+  return isStreaming ? answered : NO_MESSAGES;
+}
+
+/** Apart from the call's view, so that only what shows it renders with each turn. */
+export function useMobileLiveVoiceActivity(
+  active: NonNullable<typeof snapshot>,
+): LiveVoiceActivity {
+  const { call, target } = active;
+  const atWork = useMessagesAtWork(active);
   const activity = useMemo(
     () => followLiveVoiceActivity(call, target, atWork),
     [call, target, atWork],
   );
   return useSyncExternalStore(activity.subscribe, activity.getSnapshot);
+}
+
+/** Since when it has been thinking, for a clock beside that. */
+export function useMobileLiveVoiceWorkingSince(
+  active: NonNullable<typeof snapshot>,
+): number | undefined {
+  const atWork = useMessagesAtWork(active);
+  return useSyncExternalStore(active.call.subscribe, () => active.call.getWorkingSince(atWork));
 }
 
 const NO_CALLS: ReadonlySet<string> = new Set();

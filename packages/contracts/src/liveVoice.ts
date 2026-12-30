@@ -383,11 +383,29 @@ export const LiveVoiceClientCrash = Schema.Struct({
 });
 export type LiveVoiceClientCrash = typeof LiveVoiceClientCrash.Type;
 
+/** What the client of a Streaming call measured. Numbers only, never sound or words. */
+export const LiveVoiceStreamingMeasure = Schema.Struct({
+  /** A sound paused a reply, and no words followed. */
+  wordlessPause: Schema.optional(
+    Schema.Struct({
+      /** Of this call so far, with this one. */
+      count: LiveVoiceCount,
+      pausedMs: LiveVoiceTimingMs,
+      /** How many times louder the sound was than the least that counts as a voice. */
+      loudness: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1_000 })),
+    }),
+  ),
+  /** From the end of the user's voice to the first sound of a reply. */
+  speechEndToHeardMs: Schema.optional(LiveVoiceTimingMs),
+});
+export type LiveVoiceStreamingMeasure = typeof LiveVoiceStreamingMeasure.Type;
+
 export const LiveVoiceReportTimingInput = Schema.Struct({
   /** Absent when the report is about the call and not about one handoff. */
   handoffId: Schema.optional(LiveVoiceTimingId),
   attemptId: LiveVoiceTimingId,
   media: Schema.optional(LiveVoiceMediaDiagnostics),
+  streaming: Schema.optional(LiveVoiceStreamingMeasure),
   /** Not about a call: `attemptId` is then the crash's own id. */
   clientCrash: Schema.optional(LiveVoiceClientCrash),
   speechEndToHandoffMs: Schema.optional(LiveVoiceTimingMs),

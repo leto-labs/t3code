@@ -63,7 +63,7 @@ it("streams the microphone and silences the speaker at a voice, in a real graph"
     silencedAt.push(context.currentTime * context.sampleRate);
     act();
   };
-  const onSpeech = vi.fn((event: "started" | "stopped") => {
+  const onSpeech = vi.fn((event: "sound" | "started" | "stopped") => {
     if (event === "started") silence(() => audio.setPaused(true));
   });
   const audio = createStreamingVoiceAudio(
@@ -88,7 +88,7 @@ it("streams the microphone and silences the speaker at a voice, in a real graph"
   await vi.waitFor(() => expect(audio.position()?.playedMs).toBeGreaterThan(50));
 
   mouth.gain.value = 0.3;
-  await vi.waitFor(() => expect(onSpeech).toHaveBeenCalledWith("started"));
+  await vi.waitFor(() => expect(onSpeech.mock.lastCall?.[0]).toBe("started"));
   await vi.waitFor(isSilent);
   const afterVoice = msToSilence();
   mouth.gain.value = 0;

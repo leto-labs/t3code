@@ -1,10 +1,14 @@
 import type { LiveVoiceCallView, LiveVoiceTarget } from "@t3tools/client-runtime/live-voice";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
+import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import {
   CaptionsIcon,
+  EarIcon,
+  EarOffIcon,
   EllipsisIcon,
   MicIcon,
+  MicOffIcon,
   PauseIcon,
   PhoneIcon,
   PhoneOffIcon,
@@ -12,7 +16,7 @@ import {
   Volume2Icon,
   VolumeXIcon,
 } from "lucide-react";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { memo, useEffect, type ReactNode } from "react";
 
 import {
@@ -20,7 +24,9 @@ import {
   startLiveVoiceCall,
   useLiveVoiceActivity,
   useLiveVoiceRepliesMuted,
+  useLiveVoiceWorkingSince,
 } from "../../state/liveVoice";
+import { tickTextContent } from "~/lib/tickTextContent";
 import { cn } from "~/lib/utils";
 import { Button, type ButtonSize, type ButtonVariant } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -141,46 +147,97 @@ function CallLevel({ target }: { readonly target: LiveVoiceTarget }) {
 /** Codex makes the voice of the other calls, and nothing here can keep it from doing so. */
 const isStreaming = (call: LiveVoiceCallView) => call.takesText === false;
 
-/** One width for all three, so the capsule keeps its size through a turn. */
-function CallActivity(props: { readonly target: LiveVoiceTarget; readonly canMute: boolean }) {
+/**
+ * Always there while the call is live, and as wide in both states. Below a Stage on a phone, only the
+ * button beside the capsule has room to show it.
+ */
+function MicrophoneState(props: { readonly target: LiveVoiceTarget; readonly isMuted: boolean }) {
   const gt = useGT();
-  const { target } = props;
+  return (
+    <span className="flex w-24 shrink-0 items-center gap-2 in-data-live-voice-dock:max-sm:hidden">
+      {props.isMuted ? (
+        <>
+          <MicOffIcon aria-hidden className="size-4 shrink-0 text-destructive-foreground" />
+          <span className="truncate text-sm font-medium text-destructive-foreground">
+            {gt({ context: "microphone state" })`Muted`}
+          </span>
+        </>
+      ) : (
+        <>
+          <MicIcon aria-hidden className="size-4 shrink-0 text-primary" />
+          <span className="sr-only">{gt`Microphone on`}</span>
+          <CallLevel target={props.target} />
+        </>
+      )}
+    </span>
+  );
+}
+
+/** Written outside React, once a second. */
+function WorkingTime({ target }: { readonly target: LiveVoiceTarget }) {
+  const m = useMessages();
+  const since = useLiveVoiceWorkingSince(target);
+  if (since === undefined) return null;
+  return (
+    <span className="tabular-nums">
+      {" · "}
+      <span ref={tickTextContent((now) => formatWholeSecondsDuration(now - since, m), true)} />
+    </span>
+  );
+}
+
+/** One width for all of them, so the capsule keeps its size through a turn. */
+function CallActivity(props: {
+  readonly target: LiveVoiceTarget;
+  readonly call: LiveVoiceCallView;
+}) {
+  const gt = useGT();
+  const { call, target } = props;
   const activity = useLiveVoiceActivity(target);
-  const isMuted = useLiveVoiceRepliesMuted()[0] && props.canMute;
+  const isMuted = useLiveVoiceRepliesMuted()[0] && isStreaming(call);
   const SpeakingIcon = isMuted ? VolumeXIcon : Volume2Icon;
+  const ListeningIcon = call.microphoneMuted ? EarOffIcon : EarIcon;
   const Icon =
-    activity === "speaking" ? SpeakingIcon : activity === "thinking" ? EllipsisIcon : MicIcon;
+    activity === "speaking" ? SpeakingIcon : activity === "thinking" ? EllipsisIcon : ListeningIcon;
   return (
     <span
       data-live-voice-activity={activity}
-      className="flex w-32 items-center justify-center gap-2"
+      className="flex w-38 min-w-0 items-center gap-2 in-data-live-voice-dock:max-sm:w-26"
     >
       <Icon
         aria-hidden
         className={cn(
-          "size-4 shrink-0",
+          "size-4 shrink-0 in-data-live-voice-dock:max-sm:hidden",
           activity === "speaking" ? "text-primary" : "text-muted-foreground",
         )}
       />
-      {activity === "listening" ? (
-        <>
-          <span className="sr-only">{gt({ context: "voice call status" })`Listening`}</span>
-          <CallLevel target={target} />
-        </>
-      ) : (
-        <span
-          className={cn(
-            "truncate text-sm",
-            activity === "speaking" ? "font-medium" : "text-foreground/80",
-          )}
-        >
-          {activity === "thinking"
-            ? gt({ context: "voice call status" })`Thinking`
-            : isMuted
-              ? gt({ context: "voice call status" })`Answering`
-              : gt({ context: "voice call status" })`Speaking`}
-        </span>
-      )}
+      <span
+        className={cn(
+          "truncate text-sm",
+          activity === "speaking"
+            ? "font-medium"
+            : activity === "thinking"
+              ? "text-foreground/80"
+              : "text-muted-foreground",
+        )}
+      >
+        {activity === "thinking" ? (
+          <>
+            {gt({ context: "voice call status" })`Working`}
+            <WorkingTime target={target} />
+          </>
+        ) : activity === "speaking" ? (
+          isMuted ? (
+            gt({ context: "voice call status" })`Answering`
+          ) : (
+            gt({ context: "voice call status" })`Speaking`
+          )
+        ) : call.microphoneMuted ? (
+          gt({ context: "voice call status" })`Not listening`
+        ) : (
+          gt({ context: "voice call status" })`Listening`
+        )}
+      </span>
     </span>
   );
 }
@@ -205,7 +262,7 @@ export function LiveVoicePill(props: {
   ) : null;
   const announcement = (
     <span className="sr-only" role="status">
-      {holdStatus}
+      {holdStatus ?? (call.microphoneMuted ? gt`Microphone muted` : null)}
     </span>
   );
   if (held) {
@@ -243,8 +300,17 @@ export function LiveVoicePill(props: {
     <VoiceLevelPill
       role="group"
       aria-label={gt`Voice call`}
-      className="pointer-events-auto max-w-full gap-1.5 px-3"
+      className="pointer-events-auto max-w-full min-w-0 gap-1.5 px-3"
     >
+      {connecting && !call.microphoneMuted ? null : (
+        <>
+          <MicrophoneState target={target} isMuted={call.microphoneMuted} />
+          <span
+            aria-hidden
+            className="mx-0.5 h-3.5 w-px shrink-0 bg-border in-data-live-voice-dock:max-sm:hidden"
+          />
+        </>
+      )}
       {connecting ? (
         <>
           <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
@@ -253,7 +319,7 @@ export function LiveVoicePill(props: {
           </span>
         </>
       ) : (
-        <CallActivity target={target} canMute={isStreaming(call)} />
+        <CallActivity target={target} call={call} />
       )}
     </VoiceLevelPill>
   );
@@ -286,7 +352,7 @@ export function LargeCaptionsButton() {
   );
 }
 
-/** Hold and End, where dictation has its Stop, and Mute replies on a streaming call. */
+/** Hold and End, where dictation has its Stop, and what to mute: the user, or a streaming call. */
 export function LiveVoiceCallControls(props: {
   readonly target: LiveVoiceTarget;
   readonly call: LiveVoiceCallView;
@@ -296,6 +362,19 @@ export function LiveVoiceCallControls(props: {
   const { target, call } = props;
   return (
     <>
+      <VoiceButton
+        label={gt`Mute microphone`}
+        hint={gt`The call goes on without hearing you, also after a hold.`}
+        pressed={call.microphoneMuted}
+        disabled={call.state === "stopping"}
+        onClick={() => liveVoiceCalls.setMicrophoneMuted(target, !call.microphoneMuted)}
+      >
+        {call.microphoneMuted ? (
+          <MicOffIcon className="text-destructive-foreground" />
+        ) : (
+          <MicIcon />
+        )}
+      </VoiceButton>
       {isStreaming(call) ? (
         <VoiceButton
           label={gt`Mute replies`}

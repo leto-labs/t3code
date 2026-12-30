@@ -111,7 +111,7 @@ async function openCall({ sampleRate = 48_000, outputLatency = 0, delayMs = 0 } 
   })();
   const events = {
     onMicrophone: vi.fn<(pcm: Uint8Array) => void>(),
-    onSpeech: vi.fn<(event: "started" | "stopped") => void>(),
+    onSpeech: vi.fn<(event: "sound" | "started" | "stopped", loudness?: number) => void>(),
     onSounding: vi.fn<(replyId: string | null) => void>(),
     onReplyPlayed: vi.fn<(replyId: string) => void>(),
   };
@@ -128,6 +128,8 @@ async function openCall({ sampleRate = 48_000, outputLatency = 0, delayMs = 0 } 
     link,
     onFailed,
     ...events,
+    /** What it said of the user so far. */
+    speech: () => events.onSpeech.mock.calls.map(([event]) => event),
     /** Lets time pass and returns what the speaker got. The microphone hears `sound`. */
     run: (
       ms: number,
@@ -271,22 +273,25 @@ it("fades out on pause and drop, resumes in place, and never reports a dropped r
   expect(call.onReplyPlayed.mock.calls).toEqual([["c"]]);
 });
 
-it("hears a voice over steady noise within 40 ms, and its end", async () => {
+it("notices a voice over steady noise within 40 ms, is sure within 200, and hears its end", async () => {
   using call = await openCall();
   const room = noise(0.03);
   call.run(3_000, room);
   expect(call.onSpeech).not.toHaveBeenCalled();
   const speech = voice(0.2);
   call.run(40, (seconds) => speech(seconds) + room());
-  expect(call.onSpeech.mock.calls).toEqual([["started"]]);
+  expect(call.speech()).toEqual(["sound"]);
+  call.run(160, (seconds) => speech(seconds) + room());
+  expect(call.speech()).toEqual(["sound", "started"]);
+  expect(call.onSpeech.mock.lastCall?.[1]).toBeGreaterThan(1);
   call.run(1_000, (seconds) => speech(seconds) + room());
-  expect(call.onSpeech).toHaveBeenCalledOnce();
+  expect(call.onSpeech).toHaveBeenCalledTimes(2);
   call.run(400, room);
-  expect(call.onSpeech.mock.calls).toEqual([["started"], ["stopped"]]);
+  expect(call.speech()).toEqual(["sound", "started", "stopped"]);
   // Of a key press only the click is loud.
   call.run(15, noise(0.5));
   call.run(500, room);
-  expect(call.onSpeech).toHaveBeenCalledTimes(2);
+  expect(call.onSpeech).toHaveBeenCalledTimes(3);
   // A fan that starts up becomes part of the room.
   call.run(10_000, noise(0.15));
   call.onSpeech.mockClear();
@@ -300,8 +305,42 @@ it("ignores what leaks from the speaker, but not a voice over it", async () => {
   call.run(3_000, (_, output) => output * 0.08);
   expect(call.onSpeech).not.toHaveBeenCalled();
   const speech = voice(0.3);
-  call.run(40, (seconds, output) => output * 0.08 + speech(seconds));
-  expect(call.onSpeech.mock.calls).toEqual([["started"]]);
+  call.run(200, (seconds, output) => output * 0.08 + speech(seconds));
+  expect(call.speech()).toEqual(["sound", "started"]);
+});
+
+it.each([
+  { what: "a cough", loudMs: [120], gapMs: 0, isVoice: false },
+  { what: "typing", loudMs: [30, 30, 30, 30, 30, 30, 30, 30], gapMs: 110, isVoice: false },
+  { what: "a word with a gap in it", loudMs: [110, 100], gapMs: 60, isVoice: true },
+])("takes $what for a voice: $isVoice", async ({ loudMs, gapMs, isVoice }) => {
+  using call = await openCall();
+  call.audio.play("a", reply(20_000));
+  const loud = isVoice ? voice(0.3) : noise(0.5);
+  for (const ms of loudMs) {
+    call.run(ms, loud);
+    call.run(gapMs);
+  }
+  call.run(400);
+  expect(new Set(call.speech())).toEqual(
+    new Set(isVoice ? ["sound", "started", "stopped"] : ["sound", "stopped"]),
+  );
+});
+
+it("turns a reply down without a click, and back up once the sound is over", async () => {
+  using call = await openCall();
+  call.onSpeech.mockImplementation((event) => call.audio.setLowered(event !== "stopped"));
+  call.audio.play("a", reply(20_000));
+  const full = loudest(call.run(200));
+  const bang = noise(0.5);
+  const during = call.run(100, bang);
+  // Within 40 ms of the sound.
+  expect(loudest(during.subarray(45 * 48))).toBeCloseTo(full * 0.2, 1);
+  const after = call.run(400);
+  // Within 200 ms of its end.
+  expect(loudest(after.subarray(190 * 48, 200 * 48))).toBeCloseTo(full, 1);
+  for (const samples of [during, after]) expect(steepest(samples)).toBeLessThan(NO_CLICK);
+  expect(call.audio.position()?.playedMs).toBeCloseTo(700, -1);
 });
 
 it("falls silent at once when muted, plays on, and then hears a normal voice", async () => {
@@ -313,24 +352,27 @@ it("falls silent at once when muted, plays on, and then hears a normal voice", a
   call.audio.setMuted(true);
   expect(lastSound(call.run(200)) / 48).toBeLessThanOrEqual(5);
   call.run(300, quiet);
-  expect(call.onSpeech.mock.calls).toEqual([["started"]]);
+  expect(call.speech()).toEqual(["sound", "started"]);
   expect(call.audio.position()?.playedMs).toBeCloseTo(1_000, -1);
   call.audio.setMuted(false);
   expect(lastSound(call.run(48))).toBeGreaterThan(0);
 });
 
-it("learns a loud leak from the pause it causes", async () => {
+it("learns a loud leak from being turned down for it, and does not go on doing so", async () => {
   using call = await openCall({ outputLatency: 0.03 });
-  call.onSpeech.mockImplementation((event) => call.audio.setPaused(event === "started"));
+  call.onSpeech.mockImplementation((event) => {
+    call.audio.setLowered(event !== "stopped");
+    if (event !== "sound") call.audio.setPaused(event === "started");
+  });
   call.audio.play("a", reply(20_000, voice(0.5)));
   const leak = (_: number, output: number) => output * 0.15;
   call.run(1_500, leak);
-  expect(call.onSpeech.mock.calls).toEqual([["started"], ["stopped"]]);
+  expect(call.speech()).toEqual(["sound", "stopped"]);
   call.run(4_000, leak);
   expect(call.onSpeech).toHaveBeenCalledTimes(2);
   const speech = voice(0.3);
-  call.run(40, (seconds, output) => leak(seconds, output) + speech(seconds));
-  expect(call.onSpeech).toHaveBeenLastCalledWith("started");
+  call.run(200, (seconds, output) => leak(seconds, output) + speech(seconds));
+  expect(call.onSpeech).toHaveBeenLastCalledWith("started", expect.any(Number));
 });
 
 const loudest = (samples: Float32Array) =>
@@ -434,19 +476,21 @@ it("never claims more than has played, however late the worklet's messages are",
 
 it.each([1, 2, 5])("still hears a clear voice over a reply after %i short words", async (words) => {
   using call = await openCall({ outputLatency: 0.03 });
-  call.onSpeech.mockImplementation((event) => call.audio.setPaused(event === "started"));
+  call.onSpeech.mockImplementation((event) => {
+    if (event !== "sound") call.audio.setPaused(event === "started");
+  });
   const vowel = tone(200, 0.1);
   const yes = tone(200, 0.8);
   call.audio.play("a", reply(5_000, voice(0.5)));
   call.run(1_000);
   for (let word = 0; word < words; word++) {
-    call.run(128, yes);
+    call.run(200, yes);
     call.run(600);
   }
-  expect(call.onSpeech).toHaveBeenCalledTimes(2 * words);
+  expect(call.onSpeech).toHaveBeenCalledTimes(3 * words);
   // Without a gap that would let the noise level fall.
   call.run(250, vowel);
-  expect(call.onSpeech).toHaveBeenCalledTimes(2 * words + 1);
+  expect(call.speech().slice(3 * words)).toEqual(["sound", "started"]);
 });
 
 it("counts no reply as sounding while the audio is suspended", async () => {
@@ -463,15 +507,15 @@ it("counts no reply as sounding while the audio is suspended", async () => {
 it("ends open speech when the audio is suspended, and hears the next after it", async () => {
   using call = await openCall({ delayMs: 10 });
   const speech = voice(0.3);
-  call.run(100, speech);
-  expect(call.onSpeech.mock.calls).toEqual([["started"]]);
+  call.run(250, speech);
+  expect(call.speech()).toEqual(["sound", "started"]);
   call.context.become("suspended");
-  expect(call.onSpeech.mock.calls).toEqual([["started"], ["stopped"]]);
+  expect(call.speech()).toEqual(["sound", "started", "stopped"]);
   call.context.become("running");
-  call.run(100, speech);
-  expect(call.onSpeech.mock.calls).toEqual([["started"], ["stopped"], ["started"]]);
+  call.run(250, speech);
+  expect(call.speech().slice(3)).toEqual(["sound", "started"]);
   call.run(400);
-  expect(call.onSpeech).toHaveBeenCalledTimes(4);
+  expect(call.onSpeech).toHaveBeenCalledTimes(6);
 
   call.context.become("closed");
   expect(call.onFailed).toHaveBeenCalledOnce();

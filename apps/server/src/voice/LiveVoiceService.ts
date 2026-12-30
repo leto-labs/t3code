@@ -3527,6 +3527,11 @@ const make = Effect.gen(function* () {
           bargeIns: input.media.bargeIns,
         });
       }
+      if (input.streaming !== undefined)
+        yield* Effect.logInfo("streaming_voice.client", {
+          attemptId: input.attemptId,
+          ...input.streaming,
+        });
       if (input.clientCrash !== undefined) {
         yield* logLiveVoiceClientCrash(input.clientCrash);
         return { loggedCrashId: input.clientCrash.id };

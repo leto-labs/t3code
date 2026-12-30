@@ -83,6 +83,7 @@ function fakeAudio() {
       paused = next;
     }),
     setMuted: vi.fn<(muted: boolean) => void>(),
+    setLowered: vi.fn<(lowered: boolean) => void>(),
     position: () => {
       const replyId = queued.values().next().value;
       return replyId === undefined ? null : { replyId, playedMs };
@@ -104,7 +105,9 @@ function fakeAudio() {
     },
     fail: () => onFailed(),
     microphone: (pcm: Uint8Array) => events.onMicrophone(pcm),
-    speech: (event: "started" | "stopped") => events.onSpeech(event),
+    speech: (event: "sound" | "started" | "stopped", loudness?: number) =>
+      events.onSpeech(event, loudness),
+    sounds: (replyId: string | null) => events.onSounding(replyId),
     heard: (replyId: string) => {
       queued.delete(replyId);
       playedMs = 0;
@@ -341,21 +344,106 @@ describe("streaming voice session", () => {
     expect(socket.sent().slice(1)).toEqual([{ type: "playback-finished", replyId: "reply" }]);
   });
 
+  it("only turns a reply down for a short sound, unless there are words behind it", async () => {
+    using harness = setup();
+    const { socket, audio, reply } = harness;
+    await harness.connect();
+    reply("reply");
+    audio.speech("sound");
+    expect(audio.setLowered).toHaveBeenLastCalledWith(true);
+    expect(audio.paused).toBe(false);
+    audio.speech("stopped");
+    expect(audio.setLowered).toHaveBeenLastCalledWith(false);
+    expect(audio.setPaused).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    audio.speech("sound");
+    audio.speech("stopped");
+    socket.event({ type: "transcript-partial", text: "Stop" });
+    expect(socket.sent().slice(1)).toEqual([{ type: "interrupt", replyId: "reply", playedMs: 0 }]);
+  });
+
+  it("takes nothing in the room for the user while the microphone is muted", async () => {
+    using harness = setup();
+    const { session, socket, audio, reply } = harness;
+    const pcm = new Uint8Array([1, 0, 2, 0]);
+    await harness.connect();
+    session.setMicrophoneMuted(true);
+    reply("reply");
+    audio.speech("sound");
+    audio.speech("started");
+    audio.microphone(pcm);
+    expect(socket.sent().at(-1)).toEqual(new Uint8Array(pcm.length));
+    expect(audio.setLowered).not.toHaveBeenCalled();
+    expect(audio.paused).toBe(false);
+
+    // Someone who turns it on in the middle of a word is heard at once.
+    session.setMicrophoneMuted(false);
+    expect(audio.paused).toBe(true);
+    audio.microphone(pcm);
+    expect(socket.sent().at(-1)).toEqual(pcm);
+    // Muted again, the reply waits only for words that are on their way.
+    session.setMicrophoneMuted(true);
+    vi.advanceTimersByTime(500);
+    expect(audio.paused).toBe(false);
+  });
+
+  it("measures pauses without words, and how long the user waits for the first sound", async () => {
+    const onMeasure = vi.fn();
+    using harness = setup({ onMeasure });
+    const { socket, audio, reply } = harness;
+    await harness.connect();
+    reply("reply");
+    audio.speech("started", 1.26);
+    vi.advanceTimersByTime(400);
+    audio.speech("stopped");
+    vi.advanceTimersByTime(500 + 3_000);
+    audio.speech("started", 4);
+    vi.advanceTimersByTime(2_500);
+    audio.speech("stopped");
+    vi.advanceTimersByTime(3_000);
+    // An "okay" is a word, also a late one, and nothing is to follow it.
+    audio.speech("started", 3);
+    audio.speech("stopped");
+    vi.advanceTimersByTime(1_000);
+    socket.event({ type: "transcript-final", text: "Okay." });
+    audio.sounds("reply");
+    vi.advanceTimersByTime(3_000);
+    expect(onMeasure.mock.calls).toEqual([
+      [{ wordlessPause: { count: 1, pausedMs: 900, loudness: 1.3 } }],
+      [{ wordlessPause: { count: 2, pausedMs: 2_500, loudness: 4 } }],
+    ]);
+
+    onMeasure.mockClear();
+    audio.speech("started", 3);
+    audio.speech("stopped");
+    vi.advanceTimersByTime(700);
+    socket.event({ type: "transcript-final", text: "Open the file" });
+    socket.event({ type: "reply-interrupted", replyId: "reply" });
+    vi.advanceTimersByTime(1_000);
+    reply("answer");
+    audio.sounds("answer");
+    audio.sounds(null);
+    audio.sounds("answer");
+    // The detector takes 300 ms to notice that the voice is over.
+    expect(onMeasure.mock.calls).toEqual([[{ speechEndToHeardMs: 2_000 }]]);
+  });
+
   it("resumes after quiet, but accepts final words for three seconds after a long utterance", async () => {
     using harness = setup();
     const { socket, audio, reply } = harness;
     await harness.connect();
     reply("reply");
     audio.speech("started");
-    vi.advanceTimersByTime(6_300);
+    vi.advanceTimersByTime(2_300);
     expect(audio.paused).toBe(true);
     audio.speech("stopped");
-    vi.advanceTimersByTime(1_499);
+    vi.advanceTimersByTime(199);
     expect(audio.paused).toBe(true);
     vi.advanceTimersByTime(1);
     expect(audio.paused).toBe(false);
 
-    vi.advanceTimersByTime(1_499);
+    vi.advanceTimersByTime(2_799);
     socket.event({ type: "transcript-final", text: "Open the file and read it" });
     expect(audio.paused).toBe(true);
     expect(socket.sent().slice(1)).toEqual([{ type: "interrupt", replyId: "reply", playedMs: 0 }]);
@@ -367,7 +455,9 @@ describe("streaming voice session", () => {
     await harness.connect();
     reply("reply");
     audio.speech("started");
-    vi.advanceTimersByTime(15_000);
+    vi.advanceTimersByTime(2_499);
+    expect(audio.paused).toBe(true);
+    vi.advanceTimersByTime(1);
     expect(audio.paused).toBe(false);
     socket.frame(new Uint8Array([2, 0]).buffer);
     expect(audio.paused).toBe(false);
@@ -407,10 +497,10 @@ describe("streaming voice session", () => {
     reply("reply");
     audio.speech("started");
     audio.speech("stopped");
-    vi.advanceTimersByTime(800);
+    vi.advanceTimersByTime(300);
     audio.speech("started");
     socket.event({ type: "transcript-final", text: "Okay." });
-    vi.advanceTimersByTime(800);
+    vi.advanceTimersByTime(300);
     expect(audio.paused).toBe(true);
     expect(socket.sent().slice(1)).toEqual([]);
 

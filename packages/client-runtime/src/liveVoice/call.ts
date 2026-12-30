@@ -28,6 +28,8 @@ export interface LiveVoicePeer<Stream> {
   readonly setPlaybackMuted: (muted: boolean) => void;
   readonly hold: () => void;
   readonly resume: () => void;
+  /** For a peer that has the microphone itself, where the tracks only stand for it. */
+  readonly setMicrophoneMuted?: (muted: boolean) => void;
   readonly close: () => void;
   readonly readPlaybackLevel?: () => Promise<number | null>;
 }
@@ -41,6 +43,8 @@ export interface VoiceCall<Stream> {
   readonly start: () => Promise<string>;
   readonly hold: () => void;
   readonly resume: () => void;
+  /** The other side hears silence until this is undone, whatever Hold does meanwhile. */
+  readonly setMicrophoneMuted: (muted: boolean) => void;
   /** Ends the call here and on the server. `dropped` says that nobody ended it. */
   readonly stop: (dropped?: boolean) => Promise<void>;
   /** Releases everything on this device. */
@@ -72,6 +76,7 @@ export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
   private serverRequest: Promise<unknown> | null = null;
   private readonly lifecycle = new AbortController();
   private held = false;
+  private microphoneMuted = false;
   private readonly dependencies: LiveVoiceCallDependencies<Stream>;
 
   constructor(dependencies: LiveVoiceCallDependencies<Stream>) {
@@ -129,6 +134,7 @@ export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
       this.peer = peer;
       peer.addMedia(media.stream);
       if (this.held) peer.hold();
+      if (this.microphoneMuted) peer.setMicrophoneMuted?.(true);
       const offer = await peer.createOffer();
       signal.throwIfAborted();
       await peer.setLocalDescription(offer);
@@ -152,7 +158,14 @@ export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
   }
 
   private applyMicrophone(): void {
-    for (const track of this.media?.tracks ?? []) track.enabled = !this.held;
+    for (const track of this.media?.tracks ?? [])
+      track.enabled = !this.held && !this.microphoneMuted;
+  }
+
+  setMicrophoneMuted(muted: boolean): void {
+    this.microphoneMuted = muted;
+    this.applyMicrophone();
+    this.peer?.setMicrophoneMuted?.(muted);
   }
 
   hold(): void {

@@ -10,11 +10,13 @@ What you both say is saved in the thread once. When you ask for work, your words
 
 **Hold** mutes your microphone and the call’s audio while keeping it connected. Press **On hold** to turn the microphone and the sound back on. Starting a second call on the same environment holds the first one. A new call on the same thread takes over the previous call on that thread.
 
+**Mute microphone** keeps the call from hearing you, while it goes on speaking and you can still type. Use it when people around you talk. It stays muted until you turn it back on, also after a hold or when the call moves to another thread. A new call starts with the microphone on. On Android, press the microphone at the start of the call bar.
+
 **Mute replies** turns the voice of the replies off and on during a Streaming call. The call still hears you, and its answers appear in the thread and in the [captions over the Stage](#use-the-stage-during-a-call) as fast as the agent writes them. A long answer goes on at a pace you can read, and the last one stays until you speak again. No speech is made of them, so they cost nothing. The voice is back with the next reply after you turn it on. T3 Code keeps your choice on this device. Codex Live calls always speak.
 
-The status above the composer shows what the call is doing. While it listens, it shows how loud your microphone is. It says **Thinking** while T3 works on what you asked and **Speaking** while you hear a reply, or **Answering** while a muted one goes on. On Android, the bar at the top shows the same with an icon, and has the buttons for the call.
+The status above the composer shows your microphone, with how loud it is, and beside it what the call is doing. It says **Working** and for how long while T3 works on what you asked, and **Speaking** while you hear a reply, or **Answering** while a muted one goes on. On Android, the bar at the top shows the same and has the buttons for the call.
 
-To interrupt the call, just start talking. It goes silent right away and stays silent for the rest of that reply. You hear it again with its next one. Saying “okay” or “mm-hmm” doesn't interrupt it, though the sound can drop for a moment.
+To interrupt the call, just start talking. It goes silent right away and stays silent for the rest of that reply. You hear it again with its next one. Saying “okay” or “mm-hmm” doesn't interrupt it, though the sound can drop for a moment. On a Streaming call, a short noise such as a cough or a key press only makes the reply quieter for a moment.
 
 The call keeps spoken answers short. When there is more, it says so, and the thread has the full answer.
 

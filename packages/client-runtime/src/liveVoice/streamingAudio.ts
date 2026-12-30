@@ -147,12 +147,20 @@ export class StreamingReplyTracker {
   }
 }
 
+/** Of its volume, while something that may be the user sounds over a reply. */
+export const LOWERED_VOLUME = 0.2;
+
 /** Measures this often, in frames per second. */
 const LEVELS_PER_SECOND = 100;
-/** As in the live voice registry: this many loud levels in a row are no click. */
-const VOICE_LEVELS = 3;
-/** Pauses between words are shorter. */
+/** This many loud levels in a row are no click. */
+const SOUND_LEVELS = 3;
+/** A cough or a chair has seldom as many, and one word of someone who means to be heard has. */
+const VOICE_LEVELS = 15;
+/** The gap that a consonant leaves in a word is shorter, and pauses between words are. */
+const SOUND_GAP_LEVELS = 8;
 const QUIET_LEVELS = 30;
+/** How long a voice has been over by the time the detector says so. */
+export const VOICE_END_MS = (QUIET_LEVELS * 1_000) / LEVELS_PER_SECOND;
 /**
  * The registry's levels, without its meter's gain of 4: for a quiet voice, and for one louder than
  * what echo cancellation leaves of a reply.
@@ -176,10 +184,15 @@ const SLOWLY = easing(2, LEVELS_PER_SECOND);
 /** A voice quieter than the last echo is heard again before long. */
 const FORGET = easing(15, LEVELS_PER_SECOND);
 
+/** Something loud began, it has lasted like a voice does, and either of them is over. */
+type StreamingVoiceSpeech = Parameters<StreamingVoiceAudioEvents["onSpeech"]>[0];
+
 /** Tells the user's voice from noise, and from what echo cancellation leaves of a reply. */
 export class StreamingVoiceDetector {
   /** How loud the microphone last was, 0 to 1. */
   level = 0;
+  /** How many times louder than the least that counts the latest sound has been. */
+  loudness = 0;
   private readonly sampleRate: number;
   private readonly rumbleEasing: number;
   private readonly hissEasing: number;
@@ -189,7 +202,7 @@ export class StreamingVoiceDetector {
   private measured = 0;
   private noise = VOICE_LEVEL;
   private overReplyLevel = VOICE_OVER_REPLY_LEVEL;
-  private speaking = false;
+  private hearing: "nothing" | "sound" | "voice" = "nothing";
   private beganOverReply = false;
   private loudLevels = 0;
   private quietLevels = 0;
@@ -203,7 +216,7 @@ export class StreamingVoiceDetector {
   }
 
   /**
-   * Listens to at most 300 ms, too short for more than one change. `fullScale` is the value of the
+   * Listens to at most 100 ms, too short for more than one change. `fullScale` is the value of the
    * loudest sample. They begin at `from` seconds, on the clock that also says until when the last
    * sound of a reply that could leave an echo is heard.
    */
@@ -213,8 +226,8 @@ export class StreamingVoiceDetector {
     from: number,
     audibleUntil: number,
     isReplySounding: boolean,
-  ): "started" | "stopped" | undefined {
-    let event: "started" | "stopped" | undefined;
+  ): StreamingVoiceSpeech | undefined {
+    let event: StreamingVoiceSpeech | undefined;
     for (let i = 0; i < microphone.length; i++) {
       const sample = microphone[i]! / fullScale;
       this.rumble += (sample - this.rumble) * this.rumbleEasing;
@@ -232,7 +245,7 @@ export class StreamingVoiceDetector {
 
   /** Forgets the voice it was hearing. The room and the speaker may have changed. */
   listenAnew(): void {
-    this.speaking = false;
+    this.hearing = "nothing";
     this.loudLevels = 0;
     this.quietLevels = 0;
     this.noise = VOICE_LEVEL;
@@ -243,7 +256,7 @@ export class StreamingVoiceDetector {
     at: number,
     echoUntil: number,
     isReplySounding: boolean,
-  ): "started" | "stopped" | undefined {
+  ): StreamingVoiceSpeech | undefined {
     const { level } = this;
     this.overReplyLevel += (VOICE_OVER_REPLY_LEVEL - this.overReplyLevel) * FORGET;
     // Total silence counts too, as noise suppression leaves it after a voice.
@@ -252,27 +265,38 @@ export class StreamingVoiceDetector {
     // A voice may trail off, but an echo must not pass for one that goes on.
     const least = overReply ? this.overReplyLevel : VOICE_LEVEL;
     const threshold =
-      Math.max(least, this.noise * ABOVE_NOISE) * (this.speaking && !overReply ? 0.5 : 1);
+      Math.max(least, this.noise * ABOVE_NOISE) *
+      (this.hearing !== "nothing" && !overReply ? 0.5 : 1);
     if (level < threshold) {
+      if (this.hearing === "nothing") {
+        this.loudLevels = 0;
+        return undefined;
+      }
+      const isVoice = this.hearing === "voice";
+      if (++this.quietLevels < (isVoice ? QUIET_LEVELS : SOUND_GAP_LEVELS)) return undefined;
+      this.hearing = "nothing";
       this.loudLevels = 0;
-      if (!this.speaking || ++this.quietLevels < QUIET_LEVELS) return undefined;
-      this.speaking = false;
-      // It ended when the reply did, so it was probably the reply.
-      if (this.beganOverReply && !isReplySounding && this.loudAt <= echoUntil)
+      // A sound this short, or a voice that ended when the reply did, was probably the reply.
+      if (this.beganOverReply && (!isVoice || !isReplySounding) && this.loudAt <= echoUntil)
         this.overReplyLevel = Math.min(
           HIGHEST_VOICE_LEVEL,
           Math.max(this.overReplyLevel, this.peak * 1.25),
         );
       return "stopped";
     }
-    if (this.loudLevels === 0 && !this.speaking) this.peak = 0;
+    if (this.loudLevels === 0) this.peak = 0;
     this.loudLevels += 1;
     this.quietLevels = 0;
     this.loudAt = at;
     this.peak = Math.max(this.peak, level);
-    if (this.speaking || this.loudLevels < VOICE_LEVELS) return undefined;
-    this.speaking = true;
-    this.beganOverReply = overReply;
+    if (this.hearing === "nothing" && this.loudLevels >= SOUND_LEVELS) {
+      this.hearing = "sound";
+      this.beganOverReply = overReply;
+      return "sound";
+    }
+    if (this.hearing !== "sound" || this.loudLevels < VOICE_LEVELS) return undefined;
+    this.hearing = "voice";
+    this.loudness = this.peak / threshold;
     return "started";
   }
 }

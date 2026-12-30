@@ -45,6 +45,7 @@ internal class StreamingVoiceAudio(
   private var muted = false
   private var gain = 0f
   private var volume = 1f
+  private var fullVolume = 1f
   private var held = false
   private var closed = false
 
@@ -234,7 +235,10 @@ internal class StreamingVoiceAudio(
         }
         continue
       }
-      volume = (volume + if (muted) -FADE_STEP else FADE_STEP).coerceIn(0f, 1f)
+      val target = if (muted) 0f else fullVolume
+      volume =
+        if (volume > target) maxOf(target, volume - FADE_STEP)
+        else minOf(target, volume + RISE_STEP)
       val sample = (take(reply) * gain * volume).roundToInt()
       output[i++] = sample.toShort()
       reply.rendered += 1
@@ -300,6 +304,9 @@ internal class StreamingVoiceAudio(
 
   fun setMuted(muted: Boolean) = synchronized(lock) { this.muted = muted }
 
+  /** How loud a reply is that is not muted, 0 to 1. */
+  fun setVolume(volume: Float) = synchronized(lock) { fullVolume = volume.coerceIn(0f, 1f) }
+
   fun setHeld(held: Boolean) = synchronized(lock) {
     this.held = held
     lock.notifyAll()
@@ -327,6 +334,7 @@ internal class StreamingVoiceAudio(
     const val BUFFERED_FRAMES = REPLY_RATE / 20
     const val MOST_BUFFERED_FRAMES = REPLY_RATE / 10
     const val FADE_STEP = 1f / (REPLY_RATE / 200)
+    const val RISE_STEP = FADE_STEP / 20
     const val START_FRAMES = REPLY_RATE / 25
     const val RESTART_FRAMES = REPLY_RATE / 10
     const val AUDIBLE = 328

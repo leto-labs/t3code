@@ -1,18 +1,22 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
-import { useGT } from "gt-react-native";
-import { useEffect, type ReactNode } from "react";
+import { secondTick } from "@t3tools/client-runtime/clock";
+import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { useGT, useMessages } from "gt-react-native";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { useSharedValue } from "react-native-reanimated";
 import { Pressable, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { useAppActive } from "../../lib/appState";
 import { useQuietThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "../voice-input/voiceInputMetering";
 import { CompactVoiceWaveform } from "../voice-input/ComposerDictationControl";
 import {
+  canMuteMicrophone,
   endCall,
   isStreamingCall,
   setLiveVoiceRepliesMuted,
@@ -20,7 +24,10 @@ import {
   useLiveVoiceRepliesMuted,
   useMobileLiveVoice,
   useMobileLiveVoiceActivity,
+  useMobileLiveVoiceWorkingSince,
 } from "./liveVoice";
+
+type ActiveCall = NonNullable<ReturnType<typeof useMobileLiveVoice>>;
 
 function CallAction(props: {
   readonly label: string;
@@ -48,10 +55,7 @@ function CallAction(props: {
   );
 }
 
-function CallWaveform({
-  call,
-  target,
-}: Pick<NonNullable<ReturnType<typeof useMobileLiveVoice>>, "call" | "target">) {
+function CallWaveform({ call, target }: Pick<ActiveCall, "call" | "target">) {
   const levels = useSharedValue<readonly number[]>([]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- draws the call's microphone samples outside React
   useEffect(
@@ -61,15 +65,66 @@ function CallWaveform({
       ),
     [call, levels, target],
   );
-  return call.hasMeter ? (
-    <CompactVoiceWaveform audioLevels={levels} />
-  ) : (
-    <SymbolView name="waveform" size={18} tintColorClassName="accent-icon" type="monochrome" />
+  return call.hasMeter ? <CompactVoiceWaveform audioLevels={levels} /> : null;
+}
+
+/** What the call hears, always in one place, which also turns it off and on. */
+function Microphone({ call, target, view }: ActiveCall) {
+  const gt = useGT();
+  const isMuted = view.microphoneMuted;
+  const isLive = view.state === "active" && !view.reconnecting && !isMuted;
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel={gt`Microphone`}
+      accessibilityState={{ checked: !isMuted, disabled: !canMuteMicrophone(view) }}
+      disabled={!canMuteMicrophone(view)}
+      className="size-11 shrink-0 items-center justify-center gap-0.5 rounded-full active:bg-subtle-strong"
+      onPress={() => call.setMicrophoneMuted(!isMuted)}
+    >
+      <SymbolView
+        name={isMuted ? "mic.slash" : "mic"}
+        size={18}
+        tintColorClassName={
+          isMuted
+            ? "accent-danger-foreground"
+            : isLive
+              ? "accent-primary-text"
+              : "accent-icon-muted"
+        }
+        type="monochrome"
+      />
+      <View className="h-3.5 items-center justify-center">
+        {isMuted ? (
+          <AppText
+            className="text-3xs font-t3-medium text-danger-foreground"
+            maxFontSizeMultiplier={1}
+            numberOfLines={1}
+          >
+            {gt({ context: "microphone state" })`Muted`}
+          </AppText>
+        ) : isLive ? (
+          <CallWaveform call={call} target={target} />
+        ) : null}
+      </View>
+    </Pressable>
   );
 }
 
-/** All three are equally wide, so the title beside them stays where it is. */
-function CallActivity(props: NonNullable<ReturnType<typeof useMobileLiveVoice>>) {
+const subscribeNever = () => () => undefined;
+
+function WorkingTime(props: ActiveCall) {
+  const m = useMessages();
+  const since = useMobileLiveVoiceWorkingSince(props);
+  const now = useSyncExternalStore(
+    useAppActive() && since !== undefined ? secondTick.subscribe : subscribeNever,
+    secondTick.getSnapshot,
+  );
+  return since === undefined ? null : ` · ${formatWholeSecondsDuration(now - since, m)}`;
+}
+
+/** One line in every state, so that nothing beside it moves. */
+function CallActivity(props: ActiveCall) {
   const gt = useGT();
   const activity = useMobileLiveVoiceActivity(props);
   const isMuted = useLiveVoiceRepliesMuted() && isStreamingCall(props.view);
@@ -79,41 +134,27 @@ function CallActivity(props: NonNullable<ReturnType<typeof useMobileLiveVoice>>)
         ? gt({ context: "voice call status" })`Answering`
         : gt({ context: "voice call status" })`Speaking`
       : activity === "thinking"
-        ? gt({ context: "voice call status" })`Thinking`
-        : gt({ context: "voice call status" })`Listening`;
+        ? gt({ context: "voice call status" })`Working`
+        : props.view.microphoneMuted
+          ? gt({ context: "voice call status" })`Not listening`
+          : gt({ context: "voice call status" })`Listening`;
   return (
-    <View
-      accessible
-      accessibilityLabel={gt`Voice call`}
-      accessibilityValue={{ text: status }}
-      className="w-10 items-center"
+    <AppText
+      className={
+        activity === "speaking"
+          ? "text-sm font-t3-medium text-primary-text"
+          : "text-sm font-t3-medium text-foreground"
+      }
+      style={{ fontVariant: ["tabular-nums"] }}
+      numberOfLines={1}
     >
-      {activity === "listening" ? (
-        <CallWaveform call={props.call} target={props.target} />
-      ) : activity === "thinking" ? (
-        <SymbolView
-          name="ellipsis"
-          size={18}
-          tintColorClassName="accent-icon-muted"
-          type="monochrome"
-        />
-      ) : (
-        <SymbolView
-          name={isMuted ? "speaker.slash" : "speaker.wave.2"}
-          size={18}
-          tintColorClassName="accent-primary-text"
-          type="monochrome"
-        />
-      )}
-    </View>
+      {status}
+      {activity === "thinking" ? <WorkingTime {...props} /> : null}
+    </AppText>
   );
 }
 
-function LiveVoicePill({
-  active: { call, target, view },
-}: {
-  readonly active: NonNullable<ReturnType<typeof useMobileLiveVoice>>;
-}) {
+function LiveVoicePill({ active: { call, target, view } }: { readonly active: ActiveCall }) {
   const gt = useGT();
   const isMuted = useLiveVoiceRepliesMuted();
   const { top } = useSafeAreaInsets();
@@ -129,6 +170,11 @@ function LiveVoicePill({
   return (
     <View className="bg-background px-3 pb-1" style={{ paddingTop: top + 4 }}>
       <View className="flex-row items-center gap-2 rounded-full border border-border-subtle bg-subtle px-2">
+        {view.state === "stopping" ? (
+          <SymbolView name="phone" size={18} tintColorClassName="accent-icon" type="monochrome" />
+        ) : (
+          <Microphone call={call} target={target} view={view} />
+        )}
         {view.state === "held" ? (
           <Pressable
             accessibilityRole="button"
@@ -145,16 +191,18 @@ function LiveVoicePill({
             />
             <AppText className="text-sm font-t3-medium text-foreground">{gt`On hold`}</AppText>
           </Pressable>
-        ) : status === null ? (
-          <CallActivity call={call} target={target} view={view} />
-        ) : (
-          <SymbolView name="phone" size={18} tintColorClassName="accent-icon" type="monochrome" />
-        )}
-        <View className="min-w-0 flex-1 pl-1" accessibilityLiveRegion="polite">
-          {status ? (
-            <AppText className="text-sm font-t3-medium text-foreground" numberOfLines={1}>
+        ) : null}
+        <View className="min-w-0 flex-1">
+          {status !== null ? (
+            <AppText
+              accessibilityLiveRegion="polite"
+              className="text-sm font-t3-medium text-foreground"
+              numberOfLines={1}
+            >
               {status}
             </AppText>
+          ) : view.state === "active" ? (
+            <CallActivity call={call} target={target} view={view} />
           ) : null}
           <AppText className="text-xs text-foreground-muted" numberOfLines={1}>
             {title || gt`Untitled thread`}

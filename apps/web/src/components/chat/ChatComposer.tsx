@@ -5210,7 +5210,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   />
                 </div>
               ) : null}
-              <div className={cn("flex shrink-0 items-center gap-1", LIVE_VOICE_TOUCH_GAP)}>
+              <div
+                className={cn("flex min-w-0 items-center gap-1 sm:shrink-0", LIVE_VOICE_TOUCH_GAP)}
+              >
                 {onCall ? (
                   <>
                     <LiveVoicePill

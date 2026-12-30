@@ -34,6 +34,7 @@ internal class LiveVoicePeer(
   private var negotiation: Promise? = null
   private var closed = false
   private var held = false
+  private var microphoneMuted = false
   private var muted = false
   private var latestSpeechItem: String? = null
   private var latestResponse: String? = null
@@ -273,9 +274,15 @@ internal class LiveVoicePeer(
 
   fun setHeld(held: Boolean) {
     this.held = held
-    track?.setEnabled(!held)
+    track?.setEnabled(!held && !microphoneMuted)
     peer?.setAudioRecording(!held)
     applyPlaybackGain()
+  }
+
+  /** The other side hears silence. A hold keeps this as it is. */
+  fun setMicrophoneMuted(muted: Boolean) {
+    microphoneMuted = muted
+    track?.setEnabled(!held && !muted)
   }
 
   /**

@@ -110,6 +110,7 @@ function fakeDevices() {
               paused = next;
             },
             setMuted: vi.fn<(muted: boolean) => void>(),
+            setLowered: vi.fn<(lowered: boolean) => void>(),
             position: () => {
               const [replyId] = queued;
               return replyId === undefined ? null : { replyId, playedMs: 0 };
@@ -481,10 +482,28 @@ describe("what a streaming call is doing", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(shown).toEqual(["thinking", "listening"]);
     events.onSpeech("stopped");
-    await vi.advanceTimersByTimeAsync(1_600);
+    await vi.advanceTimersByTimeAsync(600);
     events.onSounding("reply-1");
     await vi.advanceTimersByTimeAsync(300);
     expect(shown).toEqual(["thinking", "listening", "speaking"]);
+  });
+
+  it("tells since when the agent works on what it was asked", async () => {
+    const { call, registry, ask } = await talking();
+    using _call = call;
+    const since = (...atWork: string[]) =>
+      registry.getWorkingSince(
+        request,
+        atWork.map((id) => MessageId.make(id)),
+      );
+    expect(since("typed")).toBeUndefined();
+    vi.setSystemTime(50_000);
+    ask("Run the tests", "tests");
+    expect(since()).toBe(50_000);
+    vi.setSystemTime(70_000);
+    ask("And the build", "build");
+    expect(since("tests", "build")).toBe(50_000);
+    expect(since("build", "typed")).toBe(70_000);
   });
 
   it("thinks while the thread works on its request, and not on other work", async () => {
@@ -596,6 +615,7 @@ describe("starting a streaming call", () => {
       state: "active",
       providerInstanceId: null,
       reconnecting: false,
+      microphoneMuted: false,
       takesText: false,
     });
     expect(platform.startMeter).toHaveBeenCalledOnce();
@@ -712,6 +732,44 @@ describe("during a streaming call", () => {
     expect(first.devices.track.enabled).toBe(false);
     expect(second.devices.track.enabled).toBe(true);
     expect(first.socket.close).not.toHaveBeenCalled();
+  });
+
+  it("keeps the microphone muted over a hold, a move and a reconnect, and only that", async () => {
+    using call = setup();
+    const { registry, stopMeter, platform } = call;
+    const { devices, socket } = await call.connect();
+    const [{ audio, events }] = devices.audios as [(typeof devices.audios)[number]];
+    const sends = (to: typeof socket, pcm: Uint8Array) => {
+      events.onMicrophone(new Uint8Array([1, 0]));
+      expect(to.sent().at(-1)).toEqual(pcm);
+    };
+    registry.setMicrophoneMuted(request, true);
+    expect(call.view(request)).toMatchObject({ state: "active", microphoneMuted: true });
+    expect(devices.track.enabled).toBe(false);
+    expect(stopMeter).toHaveBeenCalledOnce();
+    sends(socket, new Uint8Array(2));
+    // The reply is still to be heard.
+    expect(audio.setMuted).toHaveBeenLastCalledWith(false);
+    expect(devices.isPaused()).toBe(false);
+
+    registry.setHeld(request, true);
+    registry.setHeld(request, false);
+    const markets = on("markets");
+    socket.event({ type: "switched", threadId: markets.threadId });
+    socket.disconnect();
+    await vi.advanceTimersByTimeAsync(500);
+    const again = await call.socket(1);
+    again.event({ type: "ready", callId: "call-2" });
+    expect(call.view(markets)).toMatchObject({ state: "active", microphoneMuted: true });
+    expect(devices.track.enabled).toBe(false);
+    sends(again, new Uint8Array(2));
+    expect(platform.startMeter).toHaveBeenCalledOnce();
+
+    registry.setMicrophoneMuted(markets, false);
+    expect(call.view(markets)?.microphoneMuted).toBe(false);
+    expect(devices.track.enabled).toBe(true);
+    expect(platform.startMeter).toHaveBeenCalledTimes(2);
+    sends(again, new Uint8Array([1, 0]));
   });
 
   it("leaves the microphone to the call started last, whichever connects first", async () => {

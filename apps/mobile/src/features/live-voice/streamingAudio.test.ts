@@ -18,6 +18,7 @@ async function open() {
     dropReplies: vi.fn(),
     setRepliesPaused: vi.fn(),
     setRepliesMuted: vi.fn(),
+    setRepliesVolume: vi.fn(),
     getHeardFrame: () => heard,
   } satisfies NativeStreamingAudio;
   const events = {
@@ -94,7 +95,8 @@ it("takes a quiet sound for a voice only while no reply could have left it", asy
   expect(call.events.onSpeech).not.toHaveBeenCalled();
   call.listen(200, 0);
   call.listen(200, 0.04);
-  expect(call.events.onSpeech.mock.calls).toEqual([["started"]]);
+  const speech = () => call.events.onSpeech.mock.calls.map(([event]) => event);
+  expect(speech()).toEqual(["sound", "started"]);
   call.listen(400, 0);
-  expect(call.events.onSpeech.mock.calls).toEqual([["started"], ["stopped"]]);
+  expect(speech()).toEqual(["sound", "started", "stopped"]);
 });

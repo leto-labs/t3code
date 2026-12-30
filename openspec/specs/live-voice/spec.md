@@ -352,7 +352,7 @@ thread's own turns. The level MUST redraw only when a sample changes it.
 #### Scenario: a handoff runs
 
 - **WHEN** the call hands work to the thread's agent
-- **THEN** the capsule says Thinking, and the call is still live
+- **THEN** the capsule says Working, and the call is still live
 - **AND** the thread shows the turn that does the work
 
 ### Requirement: what a call is doing
@@ -365,7 +365,7 @@ listening. A screen reader MUST NOT read the changes out over the call.
 #### Scenario: the user interrupts a reply with a new request
 
 - **WHEN** the call speaks, the user talks over it, and asks for something else
-- **THEN** the state goes from Speaking to listening at the voice, then to Thinking once the request is out
+- **THEN** the state goes from Speaking to listening at the voice, then to Working once the request is out
 
 #### Scenario: the user cuts a reply off at once
 
@@ -419,6 +419,19 @@ listening. A screen reader MUST NOT read the changes out over the call.
 
 - **WHEN** the user interrupts a Codex Live reply that never gets its last words, holds the call and resumes it
 - **THEN** the call shows that it speaks only once something plays again
+
+### Requirement: the microphone and the agent at a glance
+
+While a call is live, web, desktop and Android MUST always show whether the microphone is on or muted, and
+its level while it is on. What the call is doing MUST be shown beside that and never in its place. While the
+agent works, it MUST say for how long, since the request, if the server tells. That MUST change at most once
+a second. Where only the buttons fit, as below a Stage on a phone, the microphone's button shows its state.
+
+#### Scenario: the agent works for a while
+
+- **WHEN** the user has asked something 12 seconds ago and the agent still works on it
+- **THEN** the call says "Working · 12s" beside a live microphone
+- **AND** nothing else has moved since it listened
 
 ### Requirement: nothing moves with the turns of a call
 
@@ -904,6 +917,29 @@ step being said, rather than stopping.
 - **THEN** the reply goes on from the word it stopped at
 - **AND** the server has heard only silence in between
 
+### Requirement: muting only the microphone
+
+Every call MUST offer Mute microphone, to the keyboard and to screen readers too. While muted, the other side
+MUST hear silence, and no sound in the room may turn down, pause or interrupt a reply. Replies,
+presentations and typed messages go on. Only the user MUST undo it: it stays over a hold, a move to another
+thread and a connection that comes back. A new press of Call begins with the microphone on. It MUST be plain
+to see, and not only by color.
+
+#### Scenario: the user mutes during a presentation
+
+- **WHEN** the user mutes the microphone during the second of five steps and people in the room talk
+- **THEN** all steps are heard to their end, and nothing said in the room reaches the thread
+
+#### Scenario: a muted call is held
+
+- **WHEN** the user holds a call whose microphone is muted, and resumes it
+- **THEN** the call can be heard again, and the microphone is still muted
+
+#### Scenario: an Android app that is older than its JavaScript
+
+- **WHEN** the native code cannot mute the microphone of a Codex Live call
+- **THEN** the app shows the microphone and does not offer to mute it there
+
 ### Requirement: muting the spoken replies
 
 A Streaming call MUST offer Mute replies. While muted, the server MUST make no speech and need no connection
@@ -1002,6 +1038,28 @@ take a louder one to silence that call again.
 
 - **WHEN** what is left of the call's voice after echo cancellation is loud enough to silence it
 - **THEN** the reply comes back shortly after, and the same echo does not silence it again
+
+### Requirement: a noise over a streaming reply
+
+On a Streaming call, a loud sound MUST at once turn the reply down, and no more than that. The reply MUST be
+back as soon as the sound is over. It MUST pause only when the sound goes on like a voice, for about 150 to
+200 ms, or when words arrive, and only words cancel it. A pause without words MUST end by itself within a
+second of the sound, or after 2.5 seconds if that goes on, and the reply goes on where it stopped.
+
+#### Scenario: the user coughs or types during a reply
+
+- **WHEN** the microphone hears a short noise while a reply is heard
+- **THEN** the reply is quieter for a moment and does not stop
+
+#### Scenario: a noise goes on
+
+- **WHEN** a noise like a voice goes on for ten seconds and no words come of it
+- **THEN** the reply is silent for at most 2.5 seconds, and then goes on over the noise
+
+#### Scenario: one short word
+
+- **WHEN** the user says "Stop", too short for a voice, and the word is recognized
+- **THEN** the reply is cancelled
 
 ### Requirement: hearing the call again
 
@@ -1480,6 +1538,29 @@ focused last.
 - **WHEN** the user clicks the second of two diagrams while the call explains the first, and the next step only
   names nodes to highlight
 - **THEN** they are highlighted in the first diagram
+
+### Requirement: a Streaming presentation begins in a silence
+
+No reply or presentation MUST begin while words of the user are still coming in. Once they are final, they
+stop a presentation that has not begun, as an interruption would. If they come to nothing, or no new ones
+come for two seconds, it MUST begin. An interruption MUST stop only a presentation that the reply it names
+belongs to, and neither its late arrival nor the end of an earlier reply may stop one that began since.
+
+#### Scenario: the user asks something else while the agent prepares a presentation
+
+- **WHEN** a presentation is ready in the middle of the user's next sentence
+- **THEN** the Stage stays as it is and nothing is said, and the sentence becomes a request
+- **AND** its agent knows that the presentation stopped before its first step, and can resume it
+
+#### Scenario: only a noise
+
+- **WHEN** a noise is taken for the beginning of a word as a presentation begins, and nothing comes of it
+- **THEN** the presentation is said from its first step
+
+#### Scenario: an earlier reply ends just after a presentation began
+
+- **WHEN** the user has asked for a presentation over a reply, and that reply ends as the presentation begins
+- **THEN** the presentation goes on
 
 ### Requirement: the thread keeps what was heard of a presentation
 
@@ -2357,6 +2438,18 @@ that is not a documented type as unknown.
 
 - **WHEN** an event's type, or that of something inside it, is a path
 - **THEN** the log counts an unknown event and has no path
+
+### Requirement: Streaming call diagnostics
+
+The client of a Streaming call MUST report each pause of a reply that no words followed: which one of the
+call it was, how long it took, and how many times louder than the least that counts as a voice the sound
+was. It MUST also report the time from the end of the user's voice to the first sound of a reply. The
+server MUST log both as `streaming_voice.client` at INFO. Neither MAY contain audio or words.
+
+#### Scenario: words come late
+
+- **WHEN** a pause has ended and words of the user arrive within three seconds
+- **THEN** it is not reported as one without words
 
 ### Requirement: Android crash record
 
