@@ -1,5 +1,6 @@
 import type { ResolvedMcpServer } from "@t3tools/contracts/agentTools";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ManagedLaunchReviewExecutionProfile } from "@t3tools/contracts/managedLaunch";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
@@ -18,7 +19,9 @@ export const CODEX_DIRECT_ONLY_T3_TOOL_SET: ReadonlySet<string> = new Set(
   CODEX_DIRECT_ONLY_T3_TOOLS,
 );
 
-export type ManagedReviewExecutionProfile = "read_only" | "read_only_docs" | "background_read_only";
+export type ManagedReviewExecutionProfile =
+  | ManagedLaunchReviewExecutionProfile
+  | "background_read_only";
 
 const BACKGROUND_READ_TOOLS = [
   "t3_review_read_file",

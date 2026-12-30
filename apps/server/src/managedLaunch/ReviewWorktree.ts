@@ -3,12 +3,15 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const commitShaPattern = /^[0-9a-f]{40}$/;
 const gitTimeoutMs = 15_000;
 const checkoutConfig = [
@@ -141,21 +144,25 @@ export const resolvePinnedReviewObjects = Effect.fn("ReviewWorktree.resolvePinne
   },
 );
 
-async function setTreeWritable(target: string, writable: boolean): Promise<void> {
+async function setTreeWritable(
+  target: string,
+  writable: boolean,
+  directoriesOnly = false,
+): Promise<void> {
   try {
     const info = await NodeFSP.lstat(target);
-    if (!info.isDirectory() && !info.isFile()) return;
+    if (!info.isDirectory() && (directoriesOnly || !info.isFile())) return;
     const mode = info.mode & 0o7777;
     const nextMode = writable ? mode | 0o200 : mode & ~0o222;
     if (writable && mode !== nextMode) await NodeFSP.chmod(target, nextMode);
     if (info.isDirectory()) {
       for (const name of await NodeFSP.readdir(target)) {
-        await setTreeWritable(NodePath.join(target, name), writable);
+        await setTreeWritable(NodePath.join(target, name), writable, directoriesOnly);
       }
     }
     if (!writable && mode !== nextMode) await NodeFSP.chmod(target, nextMode);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!isMissing(error)) throw error;
   }
 }
 
@@ -167,28 +174,6 @@ export const makeTreeWritable = Effect.fn("ReviewWorktree.makeTreeWritable")(fun
     catch: (cause) => new ReviewWorktreeError({ operation: "restore write permissions on", cause }),
   });
 });
-
-export const removeDetachedReviewWorktree = Effect.fn(
-  "ReviewWorktree.removeDetachedReviewWorktree",
-)(function* ({
-  repoRoot,
-  worktreePath,
-}: {
-  readonly repoRoot: string;
-  readonly worktreePath: string;
-}) {
-  const target = NodePath.resolve(worktreePath);
-  yield* makeTreeWritable(target);
-  yield* runGit(repoRoot, ["worktree", "remove", "--force", "--", target]).pipe(
-    Effect.catch(() =>
-      Effect.tryPromise({
-        try: () => NodeFSP.rm(target, { recursive: true, force: true }),
-        catch: (cause) => new ReviewWorktreeError({ operation: "delete", cause }),
-      }).pipe(Effect.andThen(runGit(repoRoot, ["worktree", "prune"]))),
-    ),
-    Effect.mapError((cause) => new ReviewWorktreeError({ operation: "remove", cause })),
-  );
-}, Effect.uninterruptible);
 
 interface RegisteredWorktree {
   path: string;
@@ -240,13 +225,16 @@ export const verifyDetachedReviewWorktree = Effect.fn(
   if (!NodePath.basename(target).startsWith("review-")) {
     return yield* refuseRemoval("locate", "The path is not a review worktree.");
   }
-  const exists = yield* Effect.promise(() =>
-    NodeFSP.lstat(target).then(
-      () => true,
-      () => false,
-    ),
-  );
-  if (!exists) return undefined;
+  const stat = yield* Effect.tryPromise({
+    try: () =>
+      NodeFSP.lstat(target).catch((error: unknown) => {
+        if (!isMissing(error)) throw error;
+        return undefined;
+      }),
+    catch: (cause) => new ReviewWorktreeError({ operation: "locate", cause }),
+  });
+  if (stat === undefined) return undefined;
+  if (!stat.isDirectory()) return yield* refuseRemoval("locate", "The path is not a directory.");
   // Read before removal: the checkout's `.git` file is the only link back to its repository.
   const { stdout } = yield* runGit(target, [
     "rev-parse",
@@ -294,28 +282,114 @@ export const verifyDetachedReviewWorktree = Effect.fn(
       "The path is not an unlocked, detached review worktree at its pinned commit.",
     );
   }
-  return { commonDir, target, realTarget };
+  return { commonDir, target, realTarget, registeredPath: entry.path };
 });
 
 /**
- * Removes a review checkout given only its path, as a deleted thread records it. Anything but an
- * unlocked, detached `review-*` checkout Git registered (at `expectedCommitSha` when given) is
- * refused and left in place.
+ * The linked checkout is retired before this returns. A cleanup scope lets the file removal
+ * continue after the caller releases its admission permit.
  */
-export const removeDetachedReviewWorktreeByPath = Effect.fn(
-  "ReviewWorktree.removeDetachedReviewWorktreeByPath",
-)(function* (worktreePath: string, options?: { readonly expectedCommitSha?: string | undefined }) {
+interface RemoveReviewWorktreeOptions {
+  readonly expectedCommitSha?: string | undefined;
+  readonly cleanupScope?: Scope.Scope;
+}
+
+const removeVerifiedWorktree = Effect.fn("ReviewWorktree.removeVerifiedWorktree")(function* (
+  worktreePath: string,
+  options?: RemoveReviewWorktreeOptions,
+  repoRoot?: string,
+) {
   const verified = yield* verifyDetachedReviewWorktree(worktreePath, options);
   if (verified === undefined) return;
-  const { commonDir, target } = verified;
-  const repoGit = (args: ReadonlyArray<string>) =>
-    runGit(commonDir, [`--git-dir=${commonDir}`, ...args]);
-  yield* makeTreeWritable(target);
-  // No fallback that deletes files: a checkout Git will not remove (a lock taken since) stays.
-  yield* repoGit(["worktree", "remove", "--force", "--", target]).pipe(
-    Effect.mapError((cause) => new ReviewWorktreeError({ operation: "remove", cause })),
+  const { commonDir, registeredPath, realTarget } = verified;
+  if (repoRoot !== undefined) {
+    const { stdout } = yield* runGit(repoRoot, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ]);
+    if (NodePath.resolve(stdout.trimEnd()) !== NodePath.resolve(commonDir)) {
+      return yield* refuseRemoval("verify", "The checkout belongs to another repository.");
+    }
+  }
+  const trash = NodePath.join(
+    NodePath.dirname(realTarget),
+    `.trash-review-${NodeCrypto.randomUUID()}`,
+  );
+  const renamed = yield* Effect.tryPromise({
+    try: async () => {
+      try {
+        await NodeFSP.rename(realTarget, trash);
+        return true;
+      } catch (error) {
+        if (isMissing(error)) return false;
+        throw error;
+      }
+    },
+    catch: (cause) => new ReviewWorktreeError({ operation: "retire", cause }),
+  });
+  if (!renamed) return;
+  // The old path is gone, so Git removes only its registration without traversing the checkout.
+  yield* runGit(commonDir, [
+    `--git-dir=${commonDir}`,
+    "worktree",
+    "remove",
+    "--force",
+    "--",
+    registeredPath,
+  ]).pipe(
+    Effect.tapError(() =>
+      Effect.tryPromise({
+        try: () => NodeFSP.rename(trash, realTarget),
+        catch: (cause) => new ReviewWorktreeError({ operation: "restore", cause }),
+      }).pipe(Effect.ignoreCause({ log: true })),
+    ),
+  );
+  const removeTrash = Effect.tryPromise({
+    try: async () => {
+      const rm = () => NodeFSP.rm(trash, { recursive: true, force: true, maxRetries: 3 });
+      try {
+        await rm();
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "EACCES" && code !== "EPERM") throw error;
+        await setTreeWritable(trash, true, true);
+        await rm();
+      }
+    },
+    catch: (cause) => new ReviewWorktreeError({ operation: "delete retired", cause }),
+  });
+  if (options?.cleanupScope === undefined) return yield* removeTrash;
+  yield* removeTrash.pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Could not delete a retired review worktree.", {
+        trash,
+        error: error.message,
+      }),
+    ),
+    Effect.forkIn(options.cleanupScope, { startImmediately: true, uninterruptible: true }),
   );
 }, Effect.uninterruptible);
+
+export const removeDetachedReviewWorktreeByPath = (
+  worktreePath: string,
+  options?: RemoveReviewWorktreeOptions,
+) => removeVerifiedWorktree(worktreePath, options);
+
+export const removeDetachedReviewWorktree = ({
+  repoRoot,
+  worktreePath,
+  cleanupScope,
+}: {
+  readonly repoRoot: string;
+  readonly worktreePath: string;
+  readonly cleanupScope?: Scope.Scope;
+}) =>
+  removeVerifiedWorktree(
+    worktreePath,
+    cleanupScope === undefined ? undefined : { cleanupScope },
+    repoRoot,
+  );
 
 function safePathSegment(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^\.+|\.+$/g, "") || "_";
@@ -345,6 +419,7 @@ export interface CreateDetachedReviewWorktreeInput {
   readonly worktreesRoot: string;
   readonly projectSlug: string;
   readonly reviewId: string;
+  readonly readOnly?: boolean;
 }
 
 export const createDetachedReviewWorktree = Effect.fn(
@@ -355,6 +430,7 @@ export const createDetachedReviewWorktree = Effect.fn(
   worktreesRoot,
   projectSlug,
   reviewId,
+  readOnly = true,
 }: CreateDetachedReviewWorktreeInput) {
   if (!commitShaPattern.test(commitSha)) {
     return yield* new ReviewWorktreeError({
@@ -398,14 +474,22 @@ export const createDetachedReviewWorktree = Effect.fn(
           60_000,
           filterEnv,
         ).pipe(Effect.uninterruptible);
-        yield* Effect.tryPromise({
-          try: () => setTreeWritable(worktreePath, false),
-          catch: (cause) =>
-            new ReviewWorktreeError({ operation: "set read-only permissions on", cause }),
-        }).pipe(Effect.uninterruptible);
+        if (readOnly) {
+          yield* Effect.tryPromise({
+            try: () => setTreeWritable(worktreePath, false),
+            catch: (cause) =>
+              new ReviewWorktreeError({ operation: "set read-only permissions on", cause }),
+          }).pipe(Effect.uninterruptible);
+        }
         return { worktreePath };
       }).pipe(Effect.mapError((cause) => new ReviewWorktreeError({ operation: "create", cause }))),
     (worktreePath, exit) =>
-      Exit.isFailure(exit) ? removeDetachedReviewWorktree({ repoRoot, worktreePath }) : Effect.void,
+      Exit.isFailure(exit)
+        ? Effect.tryPromise({
+            try: () => NodeFSP.rmdir(worktreePath),
+            catch: (cause) =>
+              new ReviewWorktreeError({ operation: "release reserved path for", cause }),
+          }).pipe(Effect.catch(() => removeDetachedReviewWorktree({ repoRoot, worktreePath })))
+        : Effect.void,
   );
 });

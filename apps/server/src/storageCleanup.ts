@@ -91,7 +91,7 @@ import { isNetworkPath, isWslSharePath } from "@t3tools/shared/path";
 const decodeCleanupThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJson),
 );
-// A review checkout is detached at a pinned commit and read-only, so it has no branch to check.
+// A review checkout is detached and has no branch to check.
 // Only the checkout recorded at launch is the review's own; the thread may have moved since.
 const reviewOwnershipOf = (thread: {
   readonly managedLaunch?:
@@ -101,6 +101,7 @@ const reviewOwnershipOf = (thread: {
           | {
               readonly worktreePath?: string | undefined;
               readonly handoffCommit?: string | undefined;
+              readonly executionProfile?: string | undefined;
             }
           | undefined;
       }
@@ -110,7 +111,13 @@ const reviewOwnershipOf = (thread: {
   const worktreePath = thread.managedLaunch.review?.worktreePath;
   const handoffCommit = thread.managedLaunch.review?.handoffCommit;
   return worktreePath !== undefined && handoffCommit !== undefined
-    ? { worktreePath, handoffCommit }
+    ? {
+        worktreePath,
+        expectedCommitSha:
+          thread.managedLaunch.review?.executionProfile === "worktree_full_access"
+            ? undefined
+            : handoffCommit,
+      }
     : undefined;
 };
 const decodeCleanupSession = Schema.decodeUnknownEffect(
@@ -1941,10 +1948,16 @@ const make = Effect.gen(function* () {
     );
     // Shells leave out the launch stamp that marks a live review thread and its own checkout.
     const liveReviewWorktrees = new Map(
-      (yield* sql<{ threadId: string; reviewWorktreePath: string; handoffCommit: string }>`
+      (yield* sql<{
+        threadId: string;
+        reviewWorktreePath: string;
+        expectedCommitSha: string | null;
+      }>`
           SELECT thread_id AS "threadId",
             json_extract(payload_json, '$.managedLaunch.review.worktreePath') AS "reviewWorktreePath",
-            json_extract(payload_json, '$.managedLaunch.review.handoffCommit') AS "handoffCommit"
+            CASE WHEN json_extract(payload_json, '$.managedLaunch.review.executionProfile') = 'worktree_full_access'
+              THEN NULL ELSE json_extract(payload_json, '$.managedLaunch.review.handoffCommit')
+            END AS "expectedCommitSha"
           FROM orchestration_v2_projection_threads
           WHERE deleted_at IS NULL
             AND json_valid(payload_json)
@@ -1953,7 +1966,10 @@ const make = Effect.gen(function* () {
             AND json_type(payload_json, '$.managedLaunch.review.handoffCommit') = 'text'
         `.pipe(NodeSqliteClient.readOnly)).map((row) => [
         row.threadId,
-        { worktreePath: row.reviewWorktreePath, handoffCommit: row.handoffCommit },
+        {
+          worktreePath: row.reviewWorktreePath,
+          expectedCommitSha: row.expectedCommitSha ?? undefined,
+        },
       ]),
     );
     const snapshot = yield* readThreads();
@@ -2749,7 +2765,7 @@ const make = Effect.gen(function* () {
           return keep("contains a project checkout");
         if (managedReview) {
           const verified = yield* ReviewWorktree.verifyDetachedReviewWorktree(worktreePath, {
-            expectedCommitSha: reviewOwnership.handoffCommit,
+            expectedCommitSha: reviewOwnership.expectedCommitSha,
           }).pipe(Effect.option);
           if (Option.isNone(verified) || verified.value === undefined)
             return keep("review checkout no longer matches pinned commit");
@@ -3162,7 +3178,7 @@ const make = Effect.gen(function* () {
             const adminDir = yield* worktreeAdminDir(worktreePath);
             if (managedReview) {
               const verified = yield* ReviewWorktree.verifyDetachedReviewWorktree(worktreePath, {
-                expectedCommitSha: reviewOwnership.handoffCommit,
+                expectedCommitSha: reviewOwnership.expectedCommitSha,
               }).pipe(Effect.option);
               if (Option.isNone(verified) || verified.value === undefined)
                 return keep("review checkout no longer matches pinned commit");

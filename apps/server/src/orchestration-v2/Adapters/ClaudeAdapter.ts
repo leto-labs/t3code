@@ -1,4 +1,8 @@
-import { managedReadOnlyProfile } from "../../managedLaunch/threadStamp.ts";
+import { managedReadOnlyProfile, managedSessionProfile } from "../../managedLaunch/threadStamp.ts";
+import {
+  isReviewSecretEnvironmentKey,
+  reviewVerdictInstruction,
+} from "../../managedLaunch/reviewExecution.ts";
 import * as Layer from "effect/Layer";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
@@ -2061,10 +2065,9 @@ export const makeClaudeQueryRunner = (
       );
       // Send MCP credentials over stdin to keep them out of SDK argv and inherited command environments.
       const { mcpServers: originalServers, ...sdkOptions } = input.options;
-      const reviewOnly =
-        sdkOptions.strictMcpConfig === true &&
-        Array.isArray(sdkOptions.tools) &&
-        sdkOptions.tools.length === 0;
+      const reviewOnly = sdkOptions.strictMcpConfig === true;
+      const fullAccessReview =
+        reviewOnly && !(Array.isArray(sdkOptions.tools) && sdkOptions.tools.length === 0);
       // Jobs the agent starts inherit the thread, so port discovery can attribute their servers.
       let resumeSessionAt = sdkOptions.resumeSessionAt;
       let endsOnFailedRequest = false;
@@ -2276,7 +2279,9 @@ export const makeClaudeQueryRunner = (
       const closeStdio = Effect.sync(() => stdio?.close());
       const spawnClaudeCodeProcess = (spawnOptions: ClaudeSpawnOptions) => {
         const child = spawnProcess(
-          reviewOnly ? { ...spawnOptions, env: claudeReviewEnv(spawnOptions.env) } : spawnOptions,
+          reviewOnly
+            ? { ...spawnOptions, env: claudeReviewEnv(spawnOptions.env, fullAccessReview) }
+            : spawnOptions,
         );
         spawnedProcess = child;
         if (stdio) {
@@ -3193,9 +3198,10 @@ export function makeClaudeQueryOptions(input: {
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
   if (input.mcpSession?.reviewProfile !== undefined) {
+    const readOnly = input.mcpSession.reviewProfile !== "worktree_full_access";
     const overrides = claudeMcpQueryOverrides({
       mcpSession: input.mcpSession,
-      readOnlySandbox: true,
+      readOnlySandbox: readOnly,
     });
     return {
       ...threadIdentity,
@@ -3209,29 +3215,43 @@ export function makeClaudeQueryOptions(input: {
       ...(compiledSelection.effort === undefined
         ? {}
         : { effort: compiledSelection.effort as NonNullable<ClaudeQueryOptions["effort"]> }),
-      tools: [],
       allowedTools: [...(overrides.allowedTools ?? [])],
-      disallowedTools: [...CLAUDE_REVIEW_DISALLOWED_TOOLS],
       ...(overrides.mcpServers === undefined ? {} : { mcpServers: overrides.mcpServers }),
       settings: { ...compiledSelection.settings, ...overrides.sdkSettings },
       settingSources: [],
       strictMcpConfig: true,
       skills: [],
       plugins: [],
-      permissionMode: "dontAsk",
-      permissionPrompts: "none",
       includePartialMessages: true,
       promptSuggestions: false,
       extraArgs: { "disable-slash-commands": null },
-      env: claudeReviewEnv(input.environment ?? process.env),
+      env: claudeReviewEnv(input.environment ?? process.env, !readOnly),
       systemPrompt: {
         type: "preset",
         preset: "claude_code",
         append:
           input.mcpSession.reviewProfile === "background_read_only"
             ? "Use the available file tools to inspect the project checkout read-only."
-            : "Use only the t3_review_* MCP tools to inspect the pinned commit and submit your review verdict.",
+            : readOnly
+              ? "Use only the t3_review_* MCP tools to inspect the pinned commit and submit your review verdict."
+              : reviewVerdictInstruction,
       },
+      ...(readOnly
+        ? {
+            tools: [],
+            disallowedTools: [...CLAUDE_REVIEW_DISALLOWED_TOOLS],
+            permissionMode: "dontAsk",
+            permissionPrompts: "none",
+          }
+        : {
+            tools: claudeAgentSdkQueryToolsForSdk(input.tools ?? CLAUDE_CODE_PRESET_TOOLS),
+            disallowedTools: ["AskUserQuestion", "ExitPlanMode"],
+            permissionMode: input.permissionMode ?? "default",
+            ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
+            ...(input.allowDangerouslySkipPermissions === true
+              ? { allowDangerouslySkipPermissions: true }
+              : {}),
+          }),
     };
   }
   const {
@@ -3537,13 +3557,16 @@ const CLAUDE_REVIEW_DISALLOWED_TOOLS = [
   "TodoRead",
 ];
 
-export function claudeReviewEnv(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const excluded =
-    /^(?:T3_BEADS_|T3_OPERATOR_|T3_FLEET_|BWS_)|^(?:GH_TOKEN|GITHUB_TOKEN|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)$/i;
+export function claudeReviewEnv(
+  environment: NodeJS.ProcessEnv,
+  fullAccess = false,
+): NodeJS.ProcessEnv {
   return {
     ...Object.fromEntries(
       Object.entries(environment).filter(
-        ([key]) => !ProviderAdapter.isDelegatedProcessEnvironmentKey(key) && !excluded.test(key),
+        ([key]) =>
+          !ProviderAdapter.isDelegatedProcessEnvironmentKey(key) &&
+          !isReviewSecretEnvironmentKey(key, fullAccess),
       ),
     ),
     ENABLE_TOOL_SEARCH: "false",
@@ -17404,7 +17427,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         ) {
           let mcpSession = yield* mcpSessions.read(turnInput.threadId);
           const reviewOnly = mcpSession?.reviewProfile !== undefined;
-          const requiredProfile = managedReadOnlyProfile(turnInput.appThread.managedLaunch);
+          const requiredProfile = managedSessionProfile(turnInput.appThread.managedLaunch);
           if (requiredProfile !== undefined && mcpSession?.reviewProfile !== requiredProfile) {
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
               driver: CLAUDE_PROVIDER,

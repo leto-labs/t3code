@@ -938,19 +938,18 @@ export const make = Effect.gen(function* () {
       : undefined;
   });
 
+  type DeletedReview = NonNullable<Effect.Success<ReturnType<typeof deleteChildThread>>>;
   // Committing deletions here bypasses ThreadManagementService, which releases a deleted review.
   const releaseDeletedReviewWorktree = Effect.fn("ProjectService.releaseDeletedReviewWorktree")(
-    function* (
-      threadId: ThreadId,
-      review: { readonly handoffCommit: string; readonly worktreePath?: string | undefined },
-    ) {
+    function* (threadId: ThreadId, review: DeletedReview) {
       const worktreePath = review.worktreePath;
       if (worktreePath === undefined) return;
       const sharing = yield* threadProjections.getShellSnapshot({ worktreePath });
       if ([...sharing.threads, ...sharing.archivedThreads].some(({ id }) => id !== threadId))
         return;
       yield* ReviewWorktree.removeDetachedReviewWorktreeByPath(worktreePath, {
-        expectedCommitSha: review.handoffCommit,
+        expectedCommitSha:
+          review.executionProfile === "worktree_full_access" ? undefined : review.handoffCommit,
       });
     },
     (effect, threadId) =>
@@ -1008,10 +1007,7 @@ export const make = Effect.gen(function* () {
     // Delete children durably before the project so a failed cascade can be retried.
     const deletedReviews: Array<{
       readonly threadId: ThreadId;
-      readonly review: {
-        readonly handoffCommit: string;
-        readonly worktreePath?: string | undefined;
-      };
+      readonly review: DeletedReview;
     }> = [];
     yield* Effect.forEach(
       projectThreads,

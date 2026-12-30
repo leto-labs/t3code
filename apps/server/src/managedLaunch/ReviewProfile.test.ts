@@ -45,6 +45,7 @@ import {
   scrubClaimCredential,
 } from "./claimProcessEnvironment.ts";
 import { decodeClaimCredentialEnv } from "./Signing.ts";
+import { managedReadOnlyProfile, managedSessionProfile } from "./threadStamp.ts";
 
 const threadId = ThreadId.make("managed-review");
 const environmentId = EnvironmentId.make("test-environment");
@@ -142,6 +143,22 @@ it.effect("withholds the claim credential from reviews with claim signing config
     expect(
       yield* issue({ ...thread, managedLaunch: { ...managedLaunch, launchKind: "review" } }),
     ).toEqual({});
+    const fullAccessReview = {
+      ...managedLaunch,
+      launchKind: "review",
+      review: {
+        executionProfile: "worktree_full_access",
+        handoffCommit: "1".repeat(40),
+        handoffRev: 1,
+        reviewDepth: "deep",
+        comparisonBaseSha: "2".repeat(40),
+        packetDigest: `sha256:${"0".repeat(64)}`,
+        verdictDeadline: "2099-01-01T00:00:00Z",
+      },
+    } as const;
+    expect(managedSessionProfile(fullAccessReview)).toBe("worktree_full_access");
+    expect(managedReadOnlyProfile(fullAccessReview)).toBeUndefined();
+    expect(yield* issue({ ...thread, managedLaunch: fullAccessReview })).toEqual({});
   }).pipe(
     Effect.scoped,
     Effect.provide(
@@ -396,6 +413,97 @@ it.effect.each(profiles)("isolates Codex's %s review thread and turn", (profile)
       },
     });
     expect(turn.collaborationMode?.mode).toBe("default");
+  }),
+);
+
+it.effect("allows shell tools and preapproves only review MCP tools for a full-access review", () =>
+  Effect.gen(function* () {
+    const reviewProfile = "worktree_full_access";
+    const mcpSession = reviewMcpSession(reviewProfile);
+    const runtimePolicy = {
+      cwd: "/review",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    } as const;
+    const reviewTools = managedReviewAllowedT3Tools(reviewProfile);
+    expect(reviewTools).toContain("t3_review_submit_pass");
+    expect(reviewTools).toContain("t3_review_submit_rework");
+    expect(reviewTools).not.toContain("t3_review_openspec_validate");
+    const claude = makeClaudeQueryOptions({
+      modelSelection,
+      nativeThreadId: "test-native-thread",
+      resume: false,
+      cwd: runtimePolicy.cwd,
+      mcpSession,
+      environment: { ...secretEnvironment, AWS_SECURITY_TOKEN: "legacy-token", PATH: "/bin" },
+      permissionMode: "bypassPermissions",
+      allowDangerouslySkipPermissions: true,
+    });
+    expect(claude).toMatchObject({
+      tools: { type: "preset", preset: "claude_code" },
+      permissionMode: "bypassPermissions",
+      allowDangerouslySkipPermissions: true,
+      strictMcpConfig: true,
+      allowedTools: reviewTools.map((name) => `mcp__t3-code__${name}`),
+      disallowedTools: ["AskUserQuestion", "ExitPlanMode"],
+      systemPrompt: {
+        type: "preset",
+        preset: "claude_code",
+        append: expect.stringContaining("t3_review_submit_pass or t3_review_submit_rework"),
+      },
+    });
+    expect(Object.keys(claude.mcpServers ?? {})).toEqual(["t3-code"]);
+    expect(claude.env?.PATH).toBe("/bin");
+    for (const key of [...Object.keys(secretEnvironment), "AWS_SECURITY_TOKEN"]) {
+      expect(claude.env).not.toHaveProperty(key);
+    }
+    const codex = codexThreadRuntimeParams({
+      threadId,
+      mcpSession,
+      modelSelection,
+      runtimePolicy,
+      backgroundCompaction: false,
+      lateBackgroundCompaction: false,
+      mcpToolRefresh: false,
+    });
+    expect(codex.sandbox).toBeUndefined();
+    expect(codex.config["features.shell_tool"]).toBeUndefined();
+    expect(codex.config["features.unified_exec"]).toBeUndefined();
+    expect(codex.config["mcp_servers.t3-code-direct"]).toBeUndefined();
+    const excludes = codex.config["shell_environment_policy.exclude"];
+    expect(excludes).toEqual(expect.any(Array));
+    const excludesKey = (key: string) =>
+      Array.isArray(excludes) &&
+      excludes.some(
+        (glob) =>
+          typeof glob === "string" &&
+          (glob.endsWith("*") ? key.startsWith(glob.slice(0, -1)) : key === glob),
+      );
+    for (const key of [...Object.keys(secretEnvironment), "AWS_SECURITY_TOKEN"]) {
+      expect(excludesKey(key), key).toBe(true);
+    }
+    expect(excludesKey("PATH")).toBe(false);
+    expect(codex.config["mcp_servers.t3-code"]).toMatchObject({
+      enabled_tools: reviewTools,
+      tools: {
+        t3_review_submit_pass: { approval_mode: "approve" },
+        t3_review_submit_rework: { approval_mode: "approve" },
+      },
+    });
+    const turn = yield* buildCodexTurnStartParams({
+      nativeThreadId: "test-native-thread",
+      codexInput: [],
+      runtimePolicy,
+      modelSelection,
+      reviewProfile,
+    });
+    expect(turn.sandboxPolicy?.type).toBe("dangerFullAccess");
+    expect(turn.approvalPolicy).toMatchObject({ granular: { sandbox_approval: false } });
+    expect(turn.additionalContext).toMatchObject({
+      t3_code_review: {
+        value: expect.stringContaining("t3_review_submit_pass or t3_review_submit_rework"),
+      },
+    });
   }),
 );
 

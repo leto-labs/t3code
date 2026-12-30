@@ -2,12 +2,17 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 
-export function managedReadOnlyProfile(stamp: OrchestrationV2AppThread["managedLaunch"]) {
+export function managedSessionProfile(stamp: OrchestrationV2AppThread["managedLaunch"]) {
   return stamp?.launchKind === "background"
     ? "background_read_only"
     : stamp?.launchKind === "review"
       ? (stamp.review?.executionProfile ?? "read_only")
       : undefined;
+}
+
+export function managedReadOnlyProfile(stamp: OrchestrationV2AppThread["managedLaunch"]) {
+  const profile = managedSessionProfile(stamp);
+  return profile === "worktree_full_access" ? undefined : profile;
 }
 
 export function isGrantBackedManagedThread(

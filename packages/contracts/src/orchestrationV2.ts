@@ -689,7 +689,7 @@ const grantBackedThreadStamp = Schema.Struct({
   launchKind: Schema.optionalKey(Schema.Literals(["implement", "review"])),
   review: Schema.optionalKey(
     Schema.Struct({
-      executionProfile: Schema.Literals(["read_only", "read_only_docs"]),
+      executionProfile: Schema.Literals(["read_only", "read_only_docs", "worktree_full_access"]),
       handoffCommit: TrimmedNonEmptyString,
       handoffRev: Schema.Int.check(
         Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),

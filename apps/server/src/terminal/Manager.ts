@@ -270,9 +270,9 @@ export class TerminalManager extends Context.Service<
 
     readonly clear: (input: TerminalClearInput) => Effect.Effect<void, TerminalError>;
 
-    /** Omit terminalId to close all sessions for the thread. */
+    /** Omit terminalId to close all sessions for the thread. awaitStop waits for signal escalation. */
     readonly close: (
-      input: TerminalCloseInput & { readonly expectedPid?: number },
+      input: TerminalCloseInput & { readonly expectedPid?: number; readonly awaitStop?: boolean },
     ) => Effect.Effect<void, TerminalError>;
 
     readonly closeOnSettle: (input: { readonly threadId: string }) => Effect.Effect<void>;
@@ -3002,6 +3002,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     );
 
     yield* registerKillFiber(process, fiber);
+    return fiber;
   });
 
   const persistedHistory = new WeakMap<BoundedTerminalHistory, TerminalHistoryPersistenceCursor>();
@@ -3488,7 +3489,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
   });
 
-  const stopProcess = Effect.fn("terminal.stopProcess")(function* (session: TerminalSessionState) {
+  const stopProcess = Effect.fn("terminal.stopProcess")(function* (
+    session: TerminalSessionState,
+    awaitStop = false,
+  ) {
     const process = session.process;
     if (!process) return;
 
@@ -3516,7 +3520,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       threadId: session.threadId,
       terminalId: session.terminalId,
     });
-    yield* startKillEscalation(process, session.threadId, session.terminalId);
+    const kill = yield* startKillEscalation(process, session.threadId, session.terminalId);
+    if (awaitStop) yield* Fiber.join(kill);
     yield* evictInactiveSessionsIfNeeded();
   });
 
@@ -3826,12 +3831,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     threadId: string,
     terminalId: string,
     deleteHistoryOnClose: boolean,
+    awaitStop = false,
   ) {
     const key = toSessionKey(threadId, terminalId);
     const session = yield* getSession(threadId, terminalId);
 
     if (Option.isSome(session)) {
-      yield* stopProcess(session.value);
+      yield* stopProcess(session.value, awaitStop);
       yield* unregisterTerminal({ threadId, terminalId });
       yield* persistHistory(threadId, terminalId, session.value.history);
     }
@@ -5073,14 +5079,19 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               return;
             }
           }
-          yield* closeSession(input.threadId, input.terminalId, input.deleteHistory === true);
+          yield* closeSession(
+            input.threadId,
+            input.terminalId,
+            input.deleteHistory === true,
+            input.awaitStop,
+          );
           return;
         }
 
         const threadSessions = yield* sessionsForThread(input.threadId);
         yield* Effect.forEach(
           threadSessions,
-          (session) => closeSession(input.threadId, session.terminalId, false),
+          (session) => closeSession(input.threadId, session.terminalId, false, input.awaitStop),
           { discard: true },
         );
 

@@ -25,6 +25,7 @@ import {
   managedLaunchErrorHttpStatus,
   ManagedLaunchFenceResponse,
   ManagedLaunchReadResponse,
+  ManagedLaunchResolveRequest,
   shouldTombstoneManagedLaunchRefusal,
   ManagedLaunchSignedEnvelope,
   ManagedLaunchUtcTimestamp,
@@ -293,8 +294,13 @@ describe("managed launch v1 contracts", () => {
 });
 
 describe("managed launch review v1 contracts", () => {
-  const { reviewMinimal, reviewWithOptionals, reviewVerdictCredential, reviewIdentityAssertion } =
-    reviewFixture;
+  const {
+    reviewMinimal,
+    reviewWithOptionals,
+    reviewWorktreeFullAccess,
+    reviewVerdictCredential,
+    reviewIdentityAssertion,
+  } = reviewFixture;
   const decodeReviewCreate = Schema.decodeUnknownSync(ManagedLaunchReviewCreateRequest);
   const decodeReviewDigest = Schema.decodeUnknownSync(ManagedLaunchReviewDigestRequest);
   const decodeAnyCreate = Schema.decodeUnknownSync(ManagedLaunchAnyCreateRequest);
@@ -308,7 +314,7 @@ describe("managed launch review v1 contracts", () => {
   };
 
   it("canonicalizes review requests from the shared vectors without secrets", () => {
-    for (const vector of [reviewMinimal, reviewWithOptionals]) {
+    for (const vector of [reviewMinimal, reviewWithOptionals, reviewWorktreeFullAccess]) {
       const request = decodeReviewCreate({
         ...reviewCreate,
         ...vector.input,
@@ -323,6 +329,20 @@ describe("managed launch review v1 contracts", () => {
     }
     const explicit = decodeReviewDigest(reviewMinimal.explicitDefaultsInput);
     expect(canonicalReviewPayloadDigestInput(explicit)).toBe(reviewMinimal.canonicalPayloadJson);
+  });
+
+  it("accepts an optional review execution profile when resolving a route", () => {
+    const decode = Schema.decodeUnknownSync(ManagedLaunchResolveRequest);
+    const input = {
+      projectId: reviewWorktreeFullAccess.input.projectId,
+      routePolicy: reviewWorktreeFullAccess.input.routePolicy,
+      launchKind: "review",
+      storeEpoch: reviewWorktreeFullAccess.envelope.payload.storeEpoch,
+    };
+    expect(decode(input)).not.toHaveProperty("executionProfile");
+    expect(decode({ ...input, executionProfile: "worktree_full_access" })).toMatchObject({
+      executionProfile: "worktree_full_access",
+    });
   });
 
   it("binds optional parent lineage into a review digest", () => {
@@ -402,6 +422,7 @@ describe("managed launch review v1 contracts", () => {
     for (const vector of [
       reviewMinimal,
       reviewWithOptionals,
+      reviewWorktreeFullAccess,
       reviewVerdictCredential,
       reviewIdentityAssertion,
     ]) {

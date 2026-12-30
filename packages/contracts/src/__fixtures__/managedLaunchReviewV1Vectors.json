@@ -94,6 +94,61 @@
       }
     }
   },
+  "reviewWorktreeFullAccess": {
+    "input": {
+      "dispatchRequestId": "dispatch:review/full-access",
+      "beadId": "bead-1",
+      "projectId": "example-project",
+      "startDeadline": "2026-01-02T03:09:05Z",
+      "verdictDeadline": "2026-01-02T04:04:05Z",
+      "schemaVersion": 1,
+      "launchKind": "review",
+      "packetDigest": "sha256:e6f242babd1fc4e208f8bd81c2908db777ccdab6fc34a4b476406127a24ae5cb",
+      "briefSha256": "sha256:75fafc0ee095dcba7b72a369131d058ed53dbb6d23a1b7c3b1f123851f6e69fe",
+      "executionProfile": "worktree_full_access",
+      "reviewSubject": {
+        "handoffCommit": "89abcdef0123456789abcdef0123456789abcdef",
+        "handoffRev": 1,
+        "reviewDepth": "deep",
+        "comparisonBaseSha": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "routePolicy": {
+        "preferred": [
+          {
+            "providerInstanceId": "example-pool",
+            "model": "example-model"
+          }
+        ]
+      }
+    },
+    "brief": "Example review brief",
+    "canonicalPayloadJson": "{\"beadId\":\"bead-1\",\"briefSha256\":\"sha256:75fafc0ee095dcba7b72a369131d058ed53dbb6d23a1b7c3b1f123851f6e69fe\",\"dispatchRequestId\":\"dispatch:review/full-access\",\"executionProfile\":\"worktree_full_access\",\"launchKind\":\"review\",\"launchPath\":\"daemon\",\"packetDigest\":\"sha256:e6f242babd1fc4e208f8bd81c2908db777ccdab6fc34a4b476406127a24ae5cb\",\"projectId\":\"example-project\",\"reviewSubject\":{\"comparisonBaseSha\":\"0123456789abcdef0123456789abcdef01234567\",\"handoffCommit\":\"89abcdef0123456789abcdef0123456789abcdef\",\"handoffRev\":1,\"reviewDepth\":\"deep\"},\"routePolicy\":{\"autoPoolThreadClass\":\"ephemeral\",\"fastMode\":false,\"preferred\":[{\"model\":\"example-model\",\"providerInstanceId\":\"example-pool\"}]},\"schemaVersion\":1,\"startDeadline\":\"2026-01-02T03:09:05Z\",\"verdictDeadline\":\"2026-01-02T04:04:05Z\"}",
+    "payloadDigest": "sha256:df9b4929ba96807ed1a95541712387e1cd93f987719af6c5167207297b57dac1",
+    "signingInputUtf8": "t3.review_start_grant.v1\n{\"beadId\":\"bead-1\",\"dispatchRequestId\":\"dispatch:review/full-access\",\"environmentId\":\"example-environment\",\"executionProfile\":\"worktree_full_access\",\"handoffCommit\":\"89abcdef0123456789abcdef0123456789abcdef\",\"handoffRev\":1,\"issuedAt\":\"2026-01-02T03:04:05.000Z\",\"launchPath\":\"daemon\",\"ledgerId\":\"example-ledger\",\"payloadDigest\":\"sha256:df9b4929ba96807ed1a95541712387e1cd93f987719af6c5167207297b57dac1\",\"projectId\":\"example-project\",\"reviewDepth\":\"deep\",\"startDeadline\":\"2026-01-02T03:09:05Z\",\"storeEpoch\":\"00000000-0000-4000-8000-000000000001\",\"verdictDeadline\":\"2026-01-02T04:04:05Z\"}",
+    "envelope": {
+      "v": 1,
+      "kind": "t3.review_start_grant.v1",
+      "kid": "ledger-test-key",
+      "payload": {
+        "ledgerId": "example-ledger",
+        "projectId": "example-project",
+        "dispatchRequestId": "dispatch:review/full-access",
+        "beadId": "bead-1",
+        "handoffCommit": "89abcdef0123456789abcdef0123456789abcdef",
+        "handoffRev": 1,
+        "reviewDepth": "deep",
+        "executionProfile": "worktree_full_access",
+        "environmentId": "example-environment",
+        "storeEpoch": "00000000-0000-4000-8000-000000000001",
+        "launchPath": "daemon",
+        "startDeadline": "2026-01-02T03:09:05Z",
+        "verdictDeadline": "2026-01-02T04:04:05Z",
+        "payloadDigest": "sha256:df9b4929ba96807ed1a95541712387e1cd93f987719af6c5167207297b57dac1",
+        "issuedAt": "2026-01-02T03:04:05.000Z"
+      },
+      "sig": "XNGd9TEVcvbiw2WJFu_PiomigfBSokJDa72zPw10QCVuRI11AY8Da9UJe2z4lFH5dOGZmvrB7Pw2qOF7TI8eAA"
+    }
+  },
   "reviewWithOptionals": {
     "input": {
       "dispatchRequestId": "dispatch:review/1",

@@ -16,6 +16,8 @@ import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ServerConfig from "../config.ts";
+import * as ReviewWorktree from "../managedLaunch/ReviewWorktree.ts";
+import { ManagedLaunchCreation } from "../managedLaunch/threadStamp.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -643,6 +645,113 @@ it.live("a plain worktree checkout skips project setup scripts for links below f
       assert.equal((yield* preparationSettled(full.threadId)).runs[0]?.status, "starting");
       assert.equal(fixture.setupCalls.length, 1);
     }).pipe(Effect.provide(fixture.layer));
+  }),
+);
+
+it.live("sets up writable managed reviews and removes a quiescent review checkout on seal", () =>
+  withGitRepo("launch-managed-review-", ({ repo, tmp, git }) => {
+    const fixture = makeLaunchFixture({ workspaceRoot: repo });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { stdout: head } = yield* git.execute({
+        operation: "launch-test",
+        cwd: repo,
+        args: ["rev-parse", "HEAD"],
+      });
+      const handoffCommit = head.trim();
+      const launchReview = Effect.fnUntraced(function* (
+        id: string,
+        executionProfile: "read_only" | "worktree_full_access",
+        message?: string,
+      ) {
+        const threadId = ThreadId.make(`thread:managed-review:${id}`);
+        const readOnly = executionProfile === "read_only";
+        const { worktreePath } = yield* ReviewWorktree.createDetachedReviewWorktree({
+          repoRoot: repo,
+          commitSha: handoffCommit,
+          worktreesRoot: tmp,
+          projectSlug: "review-project",
+          reviewId: id,
+          readOnly,
+        });
+        if (readOnly) {
+          yield* Effect.addFinalizer(() =>
+            ReviewWorktree.makeTreeWritable(worktreePath).pipe(Effect.ignore),
+          );
+        }
+        yield* launches
+          .launch({
+            ...launchInput({
+              command: `launch:managed-review:${id}`,
+              thread: threadId,
+              ...(message === undefined ? {} : { message }),
+              workspace: { type: "existing_worktree", worktreePath },
+            }),
+            runtimeMode: readOnly ? "approval-required" : "full-access",
+            createdBy: "agent",
+            creationSource: "server",
+          })
+          .pipe(
+            Effect.provideService(ManagedLaunchCreation, {
+              threadId,
+              stamp: {
+                launchPath: "daemon",
+                launchKind: "review",
+                projectId,
+                beadId: id,
+                dispatchRequestId: id,
+                review: {
+                  executionProfile,
+                  worktreePath,
+                  handoffCommit,
+                  handoffRev: 1,
+                  reviewDepth: "deep",
+                  comparisonBaseSha: handoffCommit,
+                  packetDigest: `sha256:${"0".repeat(64)}`,
+                  verdictDeadline: "2099-01-01T00:00:00Z",
+                },
+              },
+            }),
+          );
+        return { threadId, worktreePath };
+      });
+
+      const readOnly = yield* launchReview("read-only", "read_only", "Review");
+      assert.equal((yield* preparationSettled(readOnly.threadId)).runs[0]?.status, "starting");
+      assert.lengthOf(fixture.setupCalls, 0);
+      const writable = yield* launchReview("writable", "worktree_full_access", "Review");
+      assert.equal((yield* preparationSettled(writable.threadId)).runs[0]?.status, "starting");
+      assert.deepInclude(fixture.setupCalls[0], writable);
+      assert.lengthOf(fixture.setupCalls, 1);
+      assert.isTrue(yield* fixture.setupCalls[0]!.canWriteCommand!);
+
+      const quiescent = yield* launchReview("seal", "worktree_full_access");
+      yield* git.execute({
+        operation: "launch-test",
+        cwd: quiescent.worktreePath,
+        args: ["-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "temporary"],
+      });
+      const seal = threads.sealDelegation({
+        threadId: quiescent.threadId,
+        commandId: CommandId.make("seal:managed-review"),
+      });
+      const sealed = yield* seal;
+      assert.isFalse(yield* fs.exists(quiescent.worktreePath));
+      const { stdout } = yield* git.execute({
+        operation: "launch-test",
+        cwd: repo,
+        args: ["worktree", "list", "--porcelain"],
+      });
+      assert.notInclude(stdout, quiescent.worktreePath);
+      assert.deepEqual(yield* seal, sealed);
+      yield* threads.dispatch({
+        type: "thread.delete",
+        threadId: quiescent.threadId,
+        commandId: CommandId.make("delete:sealed-managed-review"),
+      });
+    }).pipe(Effect.provide(fixture.layer), Effect.scoped);
   }),
 );
 

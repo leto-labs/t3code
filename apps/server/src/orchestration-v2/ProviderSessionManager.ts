@@ -1,5 +1,5 @@
 import * as NodeUtil from "node:util";
-import { managedReadOnlyProfile } from "../managedLaunch/threadStamp.ts";
+import { managedReadOnlyProfile, managedSessionProfile } from "../managedLaunch/threadStamp.ts";
 import { makeClaimProcessEnvironmentIssuer } from "../managedLaunch/claimProcessEnvironment.ts";
 import { ServerConfig } from "../config.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -3221,6 +3221,7 @@ export const layerWithOptions = (
         preparingCompactions: LiveSessionEntry["preparingCompactions"],
         readyCompactions: LiveSessionEntry["readyCompactions"],
         ownerThreadId: ThreadId,
+        reviewProfile: ManagedReviewExecutionProfile | undefined,
         reviewRuntimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined,
       ): ProviderAdapter.ProviderAdapterSessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
@@ -3229,16 +3230,16 @@ export const layerWithOptions = (
           const error = (cause?: unknown) =>
             new ProviderAdapter.ProviderAdapterProtocolError({
               driver: runtime.driver,
-              detail: "Managed review threads require a dedicated read-only provider session.",
+              detail: "Managed review threads require a dedicated provider session.",
               cause,
             });
-          if (reviewRuntimePolicy !== undefined) return Effect.fail(error());
+          if (reviewProfile !== undefined) return Effect.fail(error());
           if (threadId == null) return Effect.void;
           return Effect.gen(function* () {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
             if (entry?.runtime === runtime && entry.attachedThreadIds.has(threadId)) return;
             const thread = yield* projectionStore.findThread(threadId).pipe(Effect.mapError(error));
-            if (managedReadOnlyProfile(thread?.managedLaunch) !== undefined) return yield* error();
+            if (managedSessionProfile(thread?.managedLaunch) !== undefined) return yield* error();
           });
         };
         const attachRuntimeThread = (threadId: ThreadId) =>
@@ -4292,7 +4293,8 @@ export const layerWithOptions = (
                 .findThread(input.threadId)
                 .pipe(Effect.mapError(openError));
               const managedLaunch = appThread?.managedLaunch;
-              const reviewProfile = managedReadOnlyProfile(managedLaunch);
+              const reviewProfile = managedSessionProfile(managedLaunch);
+              const readOnlyProfile = managedReadOnlyProfile(managedLaunch);
               if (managedLaunch?.launchKind === "review" && managedLaunch.review === undefined) {
                 return yield* openError("This managed review thread has no execution profile.");
               }
@@ -4362,7 +4364,7 @@ export const layerWithOptions = (
                   (reviewProfile !== undefined && !attached)
                 ) {
                   return yield* openError(
-                    "Managed review threads require a dedicated read-only provider session.",
+                    "Managed review threads require a dedicated provider session.",
                   );
                 }
                 if (!attached && !existing.supportsMultipleProviderThreads) {
@@ -4391,7 +4393,7 @@ export const layerWithOptions = (
               yield* checkDriver(target, adapter.driver);
               if (reviewProfile !== undefined && adapter.supportsReviewReadOnlyProfile !== true) {
                 return yield* openError(
-                  "This provider does not support managed review read-only execution profiles.",
+                  "This provider does not support managed review execution profiles.",
                 );
               }
               if (
@@ -4409,7 +4411,7 @@ export const layerWithOptions = (
                   ? yield* issueClaimProcessEnvironment(appThread)
                   : {};
               const reviewRuntimePolicy =
-                reviewProfile === undefined
+                readOnlyProfile === undefined
                   ? undefined
                   : managedReviewRuntimePolicy(input.runtimePolicy);
               const sessionIdentityAssertionsEnabled =
@@ -4540,6 +4542,7 @@ export const layerWithOptions = (
                 preparingCompactions,
                 readyCompactions,
                 input.threadId,
+                reviewProfile,
                 reviewRuntimePolicy,
               );
               const shared =

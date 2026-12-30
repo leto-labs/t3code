@@ -320,6 +320,7 @@ it.effect("issues review credentials locked to the review capabilities without i
     for (const [profile, capabilities] of [
       ["read_only", ["review"]],
       ["read_only_docs", ["review", "review-docs"]],
+      ["worktree_full_access", ["review"]],
     ] as const) {
       const threadId = ThreadId.make(`thread-review-${profile}`);
       const issued = yield* registry.issue({

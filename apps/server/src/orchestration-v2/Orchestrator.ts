@@ -2,7 +2,7 @@ import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import {
   isGrantBackedManagedThread,
-  managedReadOnlyProfile,
+  managedSessionProfile,
   ManagedLaunchCreation,
 } from "../managedLaunch/threadStamp.ts";
 import * as ServerConfig from "../config.ts";
@@ -3997,7 +3997,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               providerInstanceId: queuedRun.providerInstanceId,
               threadId,
               dedicatedSession:
-                managedReadOnlyProfile(projection.thread.managedLaunch) !== undefined,
+                managedSessionProfile(projection.thread.managedLaunch) !== undefined,
             }),
           ),
           Effect.mapError(
@@ -8899,7 +8899,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             providerInstanceId: input.modelSelection.instanceId,
             threadId: input.command.threadId,
             dedicatedSession:
-              managedReadOnlyProfile(input.projection.thread.managedLaunch) !== undefined,
+              managedSessionProfile(input.projection.thread.managedLaunch) !== undefined,
           }),
         ));
       const targetProviderThreadBase: OrchestrationV2ProviderThread =
@@ -11148,7 +11148,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter,
             providerInstanceId: modelSelection.instanceId,
             threadId: command.threadId,
-            dedicatedSession: managedReadOnlyProfile(projection.thread.managedLaunch) !== undefined,
+            dedicatedSession: managedSessionProfile(projection.thread.managedLaunch) !== undefined,
           }),
         ));
       const providerThreadId =
@@ -11604,7 +11604,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           adapter,
           providerInstanceId: modelSelection.instanceId,
           threadId: command.threadId,
-          dedicatedSession: managedReadOnlyProfile(projection.thread.managedLaunch) !== undefined,
+          dedicatedSession: managedSessionProfile(projection.thread.managedLaunch) !== undefined,
         }),
       ));
     const existingProviderSession = projection.providerSessions.find(

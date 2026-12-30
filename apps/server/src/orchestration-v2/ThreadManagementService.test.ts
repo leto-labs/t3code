@@ -33,11 +33,13 @@ import * as OpenCode2Server from "@t3tools/provider-opencode/server/v2/OpenCode2
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import type { PtyExitEvent } from "@t3tools/shared/PtyAdapter";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -61,7 +63,9 @@ import * as ReviewVerdictTokens from "../managedLaunch/ReviewVerdictTokenStore.t
 import * as ReviewWorktree from "../managedLaunch/ReviewWorktree.ts";
 import { ManagedLaunchCreation } from "../managedLaunch/threadStamp.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
 import {
   ThreadWorktreeRestore,
   WorktreeRecreateError,
@@ -1991,18 +1995,20 @@ const reviewFixture = Effect.fn("ThreadManagementServiceTest.reviewFixture")(fun
     reviewGit(repo, "-c", "commit.gpgSign=false", "commit", "-q", "-m", "base");
     return reviewGit(repo, "rev-parse", "HEAD");
   });
-  const checkout = (reviewId: string) =>
+  const checkout = (reviewId: string, readOnly = true) =>
     ReviewWorktree.createDetachedReviewWorktree({
       repoRoot: repo,
       commitSha: head,
       worktreesRoot: NodePath.join(directory, "worktrees"),
       projectSlug: projectId,
       reviewId,
+      readOnly,
     }).pipe(Effect.map(({ worktreePath }) => worktreePath));
   const createReview = (
     threadId: ThreadId,
     worktreePath: string,
     lineage?: { parentThreadId: ThreadId; rootThreadId: ThreadId },
+    executionProfile: "read_only" | "worktree_full_access" = "read_only",
   ) =>
     orchestrator
       .dispatch({
@@ -2012,7 +2018,8 @@ const reviewFixture = Effect.fn("ThreadManagementServiceTest.reviewFixture")(fun
         projectId,
         title: "Review",
         modelSelection,
-        runtimeMode: "approval-required",
+        runtimeMode:
+          executionProfile === "worktree_full_access" ? "full-access" : "approval-required",
         interactionMode: "default",
         branch: null,
         worktreePath,
@@ -2035,7 +2042,7 @@ const reviewFixture = Effect.fn("ThreadManagementServiceTest.reviewFixture")(fun
               ? {}
               : { parentThreadId: lineage.parentThreadId, notifyParentOnComplete: "never" }),
             review: {
-              executionProfile: "read_only",
+              executionProfile,
               handoffCommit: head,
               handoffRev: 1,
               reviewDepth: "light",
@@ -2054,6 +2061,85 @@ const reviewFixture = Effect.fn("ThreadManagementServiceTest.reviewFixture")(fun
 
 const removed = (path: string) =>
   Effect.promise(() => expect(NodeFSP.stat(path)).rejects.toHaveProperty("code", "ENOENT"));
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "seals a full-access review while awaiting its setup terminal before retiring the checkout",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:review-setup-seal");
+      const closeRequested = yield* Deferred.make<void>();
+      const exitListeners = new Set<(event: PtyExitEvent) => void>();
+      const exit = () => {
+        for (const listener of exitListeners) listener({ exitCode: 0, signal: null });
+      };
+      const terminals = Layer.effect(
+        TerminalManager.TerminalManager,
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* TerminalManager.makeWithOptions({
+            logsDir: yield* fs.makeTempDirectoryScoped(),
+            processTable: Effect.succeed([]),
+            foregroundProcessGroup: (pid) => Effect.succeed(pid),
+            ptyAdapter: {
+              spawn: () =>
+                Effect.succeed({
+                  pid: 123,
+                  write: () => {},
+                  resize: () => {},
+                  onData: () => () => {},
+                  onExit: (listener) => {
+                    exitListeners.add(listener);
+                    return () => {
+                      exitListeners.delete(listener);
+                    };
+                  },
+                  kill: (signal) => {
+                    if (signal === "SIGTERM") Deferred.doneUnsafe(closeRequested, Effect.void);
+                    if (signal === "SIGKILL") exit();
+                  },
+                }),
+            },
+          });
+        }),
+      ).pipe(
+        Layer.provide(ProcessRunner.layer),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const terminal = yield* TerminalManager.TerminalManager;
+        const { checkout, createReview, registered } = yield* reviewFixture(
+          ProjectId.make("project:review-setup-seal"),
+        );
+        const worktreePath = yield* checkout("setup", false);
+        yield* createReview(threadId, worktreePath, undefined, "worktree_full_access");
+        yield* terminal.open({
+          threadId,
+          terminalId: "setup-review",
+          cwd: worktreePath,
+          worktreePath,
+        });
+        const { sealedAt } = yield* threads.sealDelegation({
+          threadId,
+          commandId: CommandId.make("review-setup-seal:seal"),
+        });
+        expect(sealedAt).toEqual(expect.any(String));
+        yield* Deferred.await(closeRequested);
+        expect(registered(worktreePath)).toBe(true);
+        expect(yield* Effect.promise(() => NodeFSP.stat(worktreePath))).toBeDefined();
+
+        const retirement = yield* Effect.promise(async (signal) => {
+          for await (const event of NodeFSP.watch(NodePath.dirname(worktreePath), { signal })) {
+            if (event.eventType === "rename" && event.filename === NodePath.basename(worktreePath))
+              return;
+          }
+        }).pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Effect.sync(exit);
+        yield* Fiber.join(retirement);
+        yield* removed(worktreePath);
+      }).pipe(Effect.provide(makeLayer().pipe(Layer.provideMerge(terminals))));
+    }),
+);
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "deleting a review thread revokes its verdict token and removes its checkout once unused",

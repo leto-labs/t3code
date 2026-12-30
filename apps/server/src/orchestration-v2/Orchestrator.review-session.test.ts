@@ -69,46 +69,46 @@ const layerTest = ProviderReplayHarness.layerWithRegistry(
   },
 );
 
-it.effect(
-  "a managed review gets its own provider session beside a thread sharing the instance session",
-  () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const start = (threadId: ThreadId) =>
-        orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}:create`),
-          threadId,
-          projectId,
-          title: threadId,
-          modelSelection,
-          runtimeMode: "approval-required",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          createdBy: "agent",
-          creationSource: "server",
-          initialMessage: {
-            messageId: MessageId.make(`${threadId}:message`),
-            text: `Work on ${threadId}`,
-            attachments: [],
-          },
-        });
-      const normal = ThreadId.make("thread:review-session:normal");
-      const review = ThreadId.make("thread:review-session:review");
-      yield* start(normal);
-      yield* start(review).pipe(
+it.effect("each managed review gets a dedicated session beside the shared instance session", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const start = (threadId: ThreadId, fullAccess = false) =>
+      orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title: threadId,
+        modelSelection,
+        runtimeMode: fullAccess ? "full-access" : "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "agent",
+        creationSource: "server",
+        initialMessage: {
+          messageId: MessageId.make(`${threadId}:message`),
+          text: `Work on ${threadId}`,
+          attachments: [],
+        },
+      });
+    const normal = ThreadId.make("thread:review-session:normal");
+    yield* start(normal);
+    const reviews: ThreadId[] = [];
+    for (const executionProfile of ["read_only", "worktree_full_access"] as const) {
+      const review = ThreadId.make(`thread:review-session:${executionProfile}`);
+      yield* start(review, executionProfile === "worktree_full_access").pipe(
         Effect.provideService(ManagedLaunchCreation, {
           threadId: review,
           stamp: {
             launchPath: "daemon",
             launchKind: "review",
-            beadId: "bead-review-session",
-            dispatchRequestId: "dispatch-review-session",
+            beadId: `bead-review-session-${executionProfile}`,
+            dispatchRequestId: `dispatch-review-session-${executionProfile}`,
             projectId,
             review: {
-              executionProfile: "read_only",
+              executionProfile,
               handoffCommit: "1".repeat(40),
               handoffRev: 1,
               reviewDepth: "light",
@@ -119,21 +119,24 @@ it.effect(
           },
         }),
       );
-      yield* worker.drain();
+      reviews.push(review);
+    }
+    yield* worker.drain();
 
-      assert.sameMembers(
-        (yield* Ref.get(captured)).map((turn) => turn.threadId),
-        [normal, review],
-      );
-      const sessionOf = Effect.fnUntraced(function* (threadId: ThreadId) {
-        const projection = yield* orchestrator.getThreadProjection(threadId);
-        assert.lengthOf(projection.providerThreads, 1);
-        return projection.providerThreads[0]!.providerSessionId;
-      });
-      assert.equal(
-        yield* sessionOf(normal),
-        derive.providerSession({ providerInstanceId: instanceId }),
-      );
-      assert.notEqual(yield* sessionOf(review), yield* sessionOf(normal));
-    }).pipe(Effect.provide(layerTest)),
+    assert.sameMembers(
+      (yield* Ref.get(captured)).map((turn) => turn.threadId),
+      [normal, ...reviews],
+    );
+    const sessionOf = Effect.fnUntraced(function* (threadId: ThreadId) {
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(projection.providerThreads, 1);
+      return projection.providerThreads[0]!.providerSessionId;
+    });
+    assert.equal(
+      yield* sessionOf(normal),
+      derive.providerSession({ providerInstanceId: instanceId }),
+    );
+    const sessions = yield* Effect.forEach([normal, ...reviews], sessionOf);
+    assert.equal(new Set(sessions).size, sessions.length);
+  }).pipe(Effect.provide(layerTest)),
 );
