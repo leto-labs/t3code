@@ -1,6 +1,9 @@
 import { expect, it } from "@effect/vitest";
-import { NodeId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { NodeId, ProviderSessionId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Subagent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
@@ -10,7 +13,7 @@ import { makeAutoPoolAdapter } from "./AutoPoolAdapter.ts";
 import { CodexAutoCapabilities } from "./Drivers/CodexAutoProvider.ts";
 import { CODEX_AUTO_MODEL, codexAutoFixture } from "./testUtils/codexAuto.ts";
 
-it.effect("attributes forwarded native subagents to their pool member", () =>
+it.effect("attributes native subagents to their pool member and settles its results", () =>
   Effect.gen(function* () {
     const member = codexAutoFixture("seat").member();
     const poolId = ProviderInstanceId.make("codex_auto");
@@ -46,6 +49,26 @@ it.effect("attributes forwarded native subagents to their pool member", () =>
       driver,
       subagent,
     } satisfies ProviderAdapter.ProviderAdapterEvent;
+    const result: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("command"),
+      type: "command_execution",
+      threadId,
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      title: null,
+      input: "ls",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    };
+    // As Codex does, by the object itself.
+    const undelivered = new Set<OrchestrationV2TurnItem>([result]);
     const unused = () => Effect.die("unexpected pool operation");
     const adapter = makeAutoPoolAdapter({
       instanceId: poolId,
@@ -99,7 +122,10 @@ it.effect("attributes forwarded native subagents to their pool member", () =>
               update,
               { ...update, subagent: { ...subagent, executionInstanceId: poolId } },
               { ...update, subagent: { ...subagent, executionInstanceId: executingSeat } },
+              { type: "turn_item.updated", driver, turnItem: result },
             ),
+            hasPendingBackgroundWork: Effect.sync(() => undelivered.size > 0),
+            onTurnItemDelivered: (item) => undelivered.delete(item),
             ensureThread: unused,
             resumeThread: unused,
             startTurn: unused,
@@ -126,10 +152,15 @@ it.effect("attributes forwarded native subagents to their pool member", () =>
           T3CODE_CLAIM_CREDENTIAL: "test-claim",
         }),
       );
-    expect(yield* session.events.pipe(Stream.take(3), Stream.runCollect)).toEqual([
+    const events = yield* session.events.pipe(Stream.take(4), Stream.runCollect);
+    expect(events.slice(0, 3)).toEqual([
       { ...update, subagent: { ...subagent, executionInstanceId: member.instance.instanceId } },
       { ...update, subagent: { ...subagent, executionInstanceId: member.instance.instanceId } },
       { ...update, subagent: { ...subagent, executionInstanceId: executingSeat } },
     ]);
+    for (const event of events)
+      if (event.type === "turn_item.updated") session.onTurnItemDelivered?.(event.turnItem);
+    // Else the session counts as busy for good: it is never closed and cannot change provider.
+    expect(yield* session.hasPendingBackgroundWork ?? Effect.void).toBe(false);
   }),
 );

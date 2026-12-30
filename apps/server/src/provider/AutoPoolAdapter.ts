@@ -661,6 +661,8 @@ export const makeAutoPoolAdapter = (input: {
         providerSessionId: first.runtime.providerSessionId,
         providerSession: { ...first.runtime.providerSession, capabilities },
         events: Stream.fromQueue(output),
+        // An item is unknown to a process that has taken over since, which then ignores it.
+        onTurnItemDelivered: (item) => native?.runtime.onTurnItemDelivered?.(item),
         // Without a process, the next turn reserves and opens one.
         isReusable: Effect.suspend(() => native?.runtime.isReusable ?? Effect.succeed(true)),
         canReuseContextUsage: (previous, next) =>
