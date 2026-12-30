@@ -1339,6 +1339,7 @@ const make = Effect.gen(function* () {
     const { messageId, request, receivedAt } = handoff;
     const { threadId } = handoff.destination;
     const decisionsStartedAt = yield* Clock.currentTimeMillis;
+    const { stoppedAt } = call;
     const { decision, details } = yield* router.route({
       threadId,
       previousThreadId: call.previousThreadId,
@@ -1383,6 +1384,12 @@ const make = Effect.gen(function* () {
         );
       }
     }
+    // Like a move, resume can wait for the thread lock held by stop while it cancels this handoff.
+    const resumed =
+      decision?.kind === "resume" &&
+      isHere &&
+      call.stoppedAt === stoppedAt &&
+      (yield* decision.apply);
     // Finish recording the move before a dropped call can pass this request to a new call.
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
@@ -1411,7 +1418,6 @@ const make = Effect.gen(function* () {
         const moved = applied?._tag === "Success";
         if (moved && decision?.kind === "stage")
           handoff.destination.actions.record(decision.summary);
-        const resumed = decision?.kind === "resume" && isHere && (yield* decision.apply);
         if (resumed) handoff.destination.actions.record("Resumed the presentation.");
         const stageEndedAt = yield* Clock.currentTimeMillis;
         telemetry.route(

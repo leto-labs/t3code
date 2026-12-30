@@ -26,7 +26,7 @@ export class VoiceActions {
     if (taken.length === 0) return undefined;
     this.pending = [];
     return {
-      text: `[Voice commands already completed these actions: ${JSON.stringify(taken.join(" "))} Do only the remaining work.]`,
+      text: `[Since your last turn, voice commands did this. ${JSON.stringify(taken.join(" "))} Do not repeat it for the same request. If the user asks again, do it again.]`,
       giveBack: () => {
         this.pending = [...taken, ...this.pending].slice(-4);
       },

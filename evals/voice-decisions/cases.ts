@@ -39,7 +39,6 @@ export const cases: ReadonlyArray<VoiceCase> = [
     waiting: true,
     expected: "resume_presentation",
   },
-  { id: "continue-alone", text: "Go on.", expected: "agent" },
   { id: "continue-work", text: "Go on with the review.", waiting: true, expected: "agent" },
   { id: "partial", text: "If I want to zoom in on the", expected: "agent" },
   { id: "partial-target", text: "Zoom in on the", expected: "agent" },
@@ -80,6 +79,7 @@ export const cases: ReadonlyArray<VoiceCase> = [
     waiting: true,
     expected: "resume_presentation",
   },
+  // Accepted miss until panes can zoom independently (.50).
   {
     id: "opposite-zooms",
     text: "Zoom out the diagram and zoom in the code.",

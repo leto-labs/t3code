@@ -2066,13 +2066,19 @@ MUST NOT be reported as done. A later prompt MUST NOT repeat the note.
 
 With fast routing on, both engines MUST offer Decisions a direct resume only when steps are paused or waiting
 on this thread. When Decisions chooses resume with at least 0.5 confidence and no work for the agent, the
-call MUST resume once the words are final, without an agent turn. If nothing can resume, the request MUST go
-to the agent.
+call MUST resume once the words are final, without an agent turn. If nothing can resume, or Codex Live
+receives a newer request while deciding, the request MUST go to the agent. Ending the call MUST cancel
+any pending resume.
 
 #### Scenario: the user resumes after a question
 
 - **WHEN** the user says "go on" with steps still waiting after an interruption
 - **THEN** the presentation continues without a separate spoken confirmation
+
+#### Scenario: a question overtakes a request to resume
+
+- **WHEN** Codex Live receives a question while Decisions is still considering "continue"
+- **THEN** both requests reach the agent and the presentation stays paused
 
 ### Requirement: a Streaming call decides before the text is final
 

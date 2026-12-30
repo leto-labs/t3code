@@ -1,7 +1,7 @@
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EventId,
@@ -5250,6 +5250,60 @@ it.effect("tells the agent of the presentation the user interrupted, whose turn 
     }
     yield* Queue.take(steps);
     yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("hanging up cancels a resume before it can take the thread lock", () =>
+  Effect.gen(function* () {
+    const { ask, connect, events, means, present, service, stage } = yield* makePresentation(false);
+    yield* present({ steps: [{ say: "This was prepared earlier." }] });
+    yield* connect;
+    const resuming = yield* Deferred.make<void>();
+    const proceed = yield* Deferred.make<void>();
+    const { get } = stage;
+    using reads = vi.spyOn(stage, "get");
+    yield* means(() => {
+      // Pause the resume after Decisions answers, before it finds the call.
+      reads.mockImplementationOnce((id) =>
+        Deferred.succeed(resuming, undefined).pipe(
+          Effect.andThen(Deferred.await(proceed)),
+          Effect.andThen(get(id)),
+        ),
+      );
+      return { viewport_action: "resume_presentation" };
+    });
+    yield* ask("resume", "Continue.", nativeThreadId, true);
+    yield* Deferred.await(resuming);
+    const stopping = yield* service.stop(attempt).pipe(Effect.forkChild);
+    yield* takeUntil(events, (event) => event.type === "status" && event.status === "stopping");
+    yield* Deferred.succeed(proceed, undefined);
+    assert.isTrue((yield* Fiber.join(stopping)).stopped);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a late resume cannot speak over a newer question", () =>
+  Effect.gen(function* () {
+    const { ask, connect, events, means, openai, present, sent } = yield* makePresentation(false);
+    yield* present({ steps: [{ say: "This was prepared earlier." }] });
+    yield* connect;
+    yield* means(() => ({ work: 1 }));
+    const deciding = yield* Deferred.make<void>();
+    const proceed = yield* Deferred.make<void>();
+    const { reply } = openai;
+    openai.reply = (request) => {
+      openai.reply = reply;
+      return Deferred.succeed(deciding, undefined).pipe(
+        Effect.andThen(Deferred.await(proceed)),
+        Effect.as(answerDecisions(request, { viewport_action: "resume_presentation" })),
+      );
+    };
+    yield* ask("resume", "Continue.", nativeThreadId, true);
+    yield* Deferred.await(deciding);
+    yield* ask("work", "Wait, why did the build fail?", nativeThreadId, true);
+    yield* handoffResult(events);
+    yield* Deferred.succeed(proceed, undefined);
+    yield* handoffResult(events);
+    assert.lengthOf(sent, 2);
   }).pipe(Effect.scoped),
 );
 
