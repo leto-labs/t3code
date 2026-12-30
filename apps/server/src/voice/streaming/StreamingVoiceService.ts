@@ -62,6 +62,8 @@ import {
 
 /** How long the next call still speaks what the last one owed, as on a Codex call. */
 const OWED_MS = 15 * 60 * 1_000;
+/** A held call sends pure silence, which no microphone that is on does for this long. */
+const HELD_AFTER_MS = 2_000;
 const OVERLOADED = "The call fell too far behind and ended. The thread has everything.";
 
 /** A rejoin found another client's call on the thread. The words are those of a Codex call. */
@@ -376,7 +378,9 @@ const make = Effect.gen(function* () {
       () => hooks.onInterruption(call),
       onOverload,
     ).pipe(Scope.provide(scope), Effect.provide(callEngine));
-    output.setMuted(start.repliesMuted === true);
+    let repliesMuted = start.repliesMuted === true;
+    output.setMuted(repliesMuted);
+    let microphoneOnAt = Number.NEGATIVE_INFINITY;
     const before = rejoinOf === undefined ? undefined : past.get(rejoinOf);
     // They were picked for the thread it named, and another one keeps its own.
     const runConfig = threadId === start.threadId ? start.runConfig : undefined;
@@ -473,7 +477,11 @@ const make = Effect.gen(function* () {
       requests,
       legs: () => [leg, ...Array.from(legs.values()).filter((other) => other !== leg)],
       frames: output.frames,
-      hear: (pcm) => Effect.sync(() => microphone.offer(pcm)),
+      hear: (pcm) =>
+        Effect.map(Clock.currentTimeMillis, (now) => {
+          if (pcm.some((byte) => byte !== 0)) microphoneOnAt = now;
+          microphone.offer(pcm);
+        }),
       handle: (command) =>
         Effect.suspend(() => {
           switch (command.type) {
@@ -489,7 +497,8 @@ const make = Effect.gen(function* () {
             case "stop":
               return locks.withLock(position.threadId, endCall(call, { dropped: false }));
             case "mute-replies":
-              output.setMuted(command.muted);
+              repliesMuted = command.muted;
+              output.setMuted(repliesMuted);
               return Effect.void;
             case "configure":
               // Settings picked for one thread could loosen the permissions of another.
@@ -575,6 +584,21 @@ const make = Effect.gen(function* () {
       const messageId = yield* requests.hear(text, speechEndedAt);
       yield* output.hearWords(text, true, messageId);
     });
+    let quietSeconds = 0;
+    yield* Effect.sleep("1 second").pipe(
+      Effect.andThen(Clock.currentTimeMillis),
+      Effect.flatMap((now) => {
+        quietSeconds = isReady && lastWords.text === "" && output.isQuiet() ? quietSeconds + 1 : 0;
+        if (quietSeconds === 0) return Effect.void;
+        return leg.turns.fillSilence({
+          seconds: quietSeconds,
+          isAwaited: requests.waiting().length > 0,
+          canSayWorking: !repliesMuted && now - microphoneOnAt < HELD_AFTER_MS,
+        });
+      }),
+      Effect.forever,
+      Effect.forkIn(scope),
+    );
     yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
     yield* prepare(leg, runConfig ?? lastPicks?.pick?.settings);
     yield* listen({

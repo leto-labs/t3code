@@ -568,6 +568,9 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       muted = next;
     },
     begin,
+    /** Whether nothing is being said or about to be. */
+    isQuiet: () =>
+      presentation === undefined && playing.size === 0 && replies.length === 0 && held.length === 0,
     /** Passes on what the user says, and does what the client leaves to the server. */
     hearWords: (text: string, final: boolean, messageId?: MessageId): Effect.Effect<void> =>
       Effect.suspend(() => {

@@ -18,6 +18,8 @@ To interrupt the call, just start talking. It goes silent right away and stays s
 
 The call keeps spoken answers short. When there is more, it says so, and the thread has the full answer.
 
+When a task that the agent handed off is finished, a Streaming call tells you the result once nobody is talking. If several finish while the call is busy, you hear the latest, and the thread has them all.
+
 ## Switch models during a call
 
 Say it in your own words, such as “Switch to Claude Sonnet” or “Use Sol on high.” The call tells you which model it's on now, and which setting you asked for that model doesn't have. Hidden and legacy models can only be picked in the composer.

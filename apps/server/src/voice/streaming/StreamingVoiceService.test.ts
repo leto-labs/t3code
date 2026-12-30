@@ -1471,8 +1471,18 @@ it.effect("starts the answer to an interruption only after the interruption is h
       { delivery: "started", end: "interrupted" },
       { delivery: "steered", end: "completed" },
     ]) {
-      const { callId: _callId, delivery, end, ...measured } = yield* Queue.take(logged);
+      const {
+        callId: _,
+        delivery,
+        end,
+        model,
+        unspokenReason,
+        ...rest
+      } = yield* Queue.take(logged);
       expect({ delivery, end }).toEqual(ended);
+      expect({ model, unspokenReason }).toEqual({ model: "codex-model", unspokenReason: null });
+      const { threadId: loggedThreadId, ...measured } = rest;
+      expect(loggedThreadId).toBe(threadId);
       expect(Object.values(measured).every(Number.isInteger)).toBe(true);
     }
 
@@ -1487,6 +1497,15 @@ it.effect("starts the answer to an interruption only after the interruption is h
       end: "completed",
       speechEndToFirstTextMs: null,
       speechEndToFirstAudioMs: expect.any(Number),
+      unspokenReason: null,
+    });
+
+    yield* client.played(3);
+    yield* hears(ear, "Never mind.");
+    yield* (yield* Queue.take(turns)).end("completed");
+    expect(yield* Queue.take(logged)).toMatchObject({
+      end: "completed",
+      unspokenReason: "no_text",
     });
   }).pipe(Effect.scoped, Effect.provide(Logger.layer([logger])));
 });
@@ -1832,6 +1851,130 @@ it.effect("says that a turn waits for the user", () =>
     yield* turn.write("a", "One moment. ");
     yield* turn.emit(yield* approvalOf(turn));
     yield* client.until("audio I need your approval in the thread before I can go on.");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("says the latest report of a finished task once nobody talks, and no typed answer", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, orchestrator, turns } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    const runTurn = Effect.fnUntraced(function* (text: string) {
+      const turn = yield* Queue.take(turns);
+      yield* turn.write("a", text, { done: true });
+      yield* turn.end("completed");
+      yield* awaitRunEnd(turn);
+    });
+    const send = (id: string, by: "user" | "task") =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        threadId,
+        messageId: MessageId.make(id),
+        text: "Read the result.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        ...(by === "user"
+          ? { createdBy: "user", creationSource: "web" }
+          : {
+              origin: "wake",
+              createdBy: "agent",
+              creationSource: "server",
+              notification: {
+                source: { kind: "delegated_task", taskIds: [] },
+                outcome: "completed",
+                summary: "Delegated task finished",
+              },
+            }),
+      });
+    yield* hears(ear, "Start two reviews.");
+    yield* runTurn("Both are running.");
+    yield* client.until("reply-audio-finished 1");
+    yield* send("task-1", "task");
+    yield* runTurn("The first review found nothing.");
+    yield* send("task-2", "task");
+    yield* runTurn("The second review found **two** issues.");
+    yield* TestClock.adjust("10 seconds");
+    yield* hears(ear, "Hm, wait", "partial");
+    yield* client.played(1);
+    yield* TestClock.adjust("10 seconds");
+    yield* hears(ear, "", "partial");
+    expect(yield* client.until("transcript-partial ")).toEqual([
+      "transcript-partial Hm, wait",
+      "transcript-partial ",
+    ]);
+    yield* TestClock.adjust("1 second");
+    expect(yield* client.until("reply-audio-finished 2")).toEqual([
+      "reply-started 2",
+      "reply-text 2 The second review found two issues.",
+      "audio The second review found two issues.",
+      "reply-audio-finished 2",
+    ]);
+    yield* client.played(2);
+
+    yield* send("typed", "user");
+    yield* runTurn("You typed this.");
+    yield* TestClock.adjust("10 seconds");
+    yield* client.call.handle({ type: "ping" });
+    expect(yield* client.until("pong")).toEqual(["pong"]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  "works",
+  "answers just then",
+  "works on hold",
+  "works for a reader",
+  "waits for approval",
+] as const)("says once that the agent still works, if it %s", (state) =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, script, turns } = yield* makeHarness;
+    const client = yield* open({ ...start, repliesMuted: state === "works for a reader" });
+    /** The microphone goes on, and a held one sends pure silence. */
+    const wait = (seconds: number) =>
+      Effect.forEach(
+        Array.from({ length: seconds }),
+        () =>
+          client.call
+            .hear(new Uint8Array(state === "works on hold" ? [0, 0] : [1, 0]))
+            .pipe(Effect.andThen(TestClock.adjust("1 second"))),
+        { discard: true },
+      );
+    yield* hears(yield* Queue.take(hearing), "Fix the bug.");
+    const turn = yield* Queue.take(turns);
+    yield* client.until("transcript-final Fix the bug.");
+    if (state === "waits for approval") {
+      yield* turn.emit(yield* approvalOf(turn));
+      yield* client.until("reply-audio-finished 1");
+      yield* client.played(1);
+    }
+    yield* wait(6);
+    yield* client.call.handle({ type: "ping" });
+    expect(yield* client.until("pong")).toEqual(["pong"]);
+    // Its voice is not ready when the answer comes.
+    if (state === "answers just then")
+      script.audio = Effect.suspend(() => {
+        script.audio = Effect.void;
+        return Effect.never;
+      });
+    yield* wait(2);
+    if (state === "works") {
+      expect(yield* client.until("reply-audio-finished 1")).toContain("audio Still working.");
+      yield* client.played(1);
+    }
+    if (state !== "answers just then") {
+      yield* wait(60);
+      yield* client.call.handle({ type: "ping" });
+      expect(yield* client.until("pong")).toEqual(["pong"]);
+      return;
+    }
+    yield* turn.write("a", "It is fixed.", { done: true });
+    expect(yield* client.until("reply-audio-finished 2")).toEqual([
+      "reply-started 2",
+      "reply-text 2 It is fixed.",
+      "audio It is fixed.",
+      "reply-audio-finished 2",
+    ]);
   }).pipe(Effect.scoped),
 );
 

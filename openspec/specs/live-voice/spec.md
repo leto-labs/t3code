@@ -521,6 +521,33 @@ note, and MUST NOT speak later progress notes.
 - **WHEN** the agent writes "Let me look at the log." and "Now the diff." as progress notes, and then its answer
 - **THEN** the call speaks the first note and the answer
 
+### Requirement: a Streaming call says that the agent still works
+
+After about seven seconds in which nobody said anything, a Streaming call MUST say once per request that the
+agent still works on it. It MUST NOT do so on hold, with muted replies, or while an approval or a question waits
+for the user. A reply that comes before this is heard MUST take its place.
+
+#### Scenario: a long task
+
+- **WHEN** the user asks for a fix and the agent works for ten minutes without a word
+- **THEN** the call says "Still working." after seven seconds, and nothing more until the answer
+
+### Requirement: a Streaming call tells of finished tasks
+
+When a delegated task, a subagent or a launched thread reports back and the agent answers that in a turn of its
+own, a Streaming call on that thread MUST say the answer in at most 500 bytes. It MUST wait until nobody talks
+and no presentation runs, and MUST say only the latest that waits. It MUST NOT say answers to typed messages.
+
+#### Scenario: two reviews finish during a reply
+
+- **WHEN** the agent has reported on two finished reviews while the call was still talking
+- **THEN** the call says the second report once it is quiet, and both are in the thread
+
+#### Scenario: a task finishes during long work
+
+- **WHEN** a report waits and the agent has been silent for seven seconds over the user's next request
+- **THEN** the call says the report instead of saying that the agent still works
+
 ### Requirement: a Streaming call prepares its thread
 
 When a Streaming call starts on a thread or moves to one, the server MUST open its agent's session, load the
@@ -1304,8 +1331,8 @@ works on a goal, which can wait for the result. Otherwise the result MUST start 
 
 The coding agent MUST be told that its final reply will be spoken. It MUST be asked for one to four
 short, conversational sentences unless the user asks for detail, to summarize file references and
-tables naturally, to give a short summary of delegated work, and to apply requested Stage changes
-before it replies.
+tables naturally, to give a short summary of delegated work, to apply requested Stage changes
+before it replies, and to claim no change that no tool result shows.
 
 #### Scenario: a spoken request reaches a coding agent
 
@@ -2110,6 +2137,16 @@ answer was used and a change made early, when routing settles, without the spoke
 
 - **WHEN** a request moves the Stage and starts a turn whose result is delivered on rejoin
 - **THEN** one routing event reports both and one completion event reports the answer
+
+### Requirement: Streaming turn diagnostics
+
+When a request on a Streaming call is over, the server MUST log one `streaming_voice.turn` with its thread, model,
+delivery and times, and the reason if none of the answer was spoken. It MUST NOT log words.
+
+#### Scenario: the user talks over an answer before it is heard
+
+- **WHEN** the user says something else before the first sound of an answer
+- **THEN** the log of that turn says that it was talked over
 
 ### Requirement: speech acknowledgement diagnostics
 
