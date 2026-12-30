@@ -35,7 +35,7 @@ export interface StreamingVoiceDevices<Stream> {
     stream: Stream,
     events: StreamingVoiceAudioEvents,
     onFailed: () => void,
-  ) => StreamingVoiceAudio;
+  ) => StreamingVoiceAudio | Promise<StreamingVoiceAudio>;
   /** The call is connected, which is worth a sound if it can be heard. */
   readonly onConnected: (isAudible: () => boolean) => void;
   /** Releases the speaker. The microphone can still be waiting for permission. */

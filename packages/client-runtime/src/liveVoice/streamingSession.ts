@@ -184,17 +184,16 @@ const isMicrophoneChunk = Schema.is(StreamingVoiceMicChunk);
 // oxlint-disable-next-line effecttsgo/global-timers -- Socket and audio callbacks run outside an Effect runtime.
 const after = (delay: number, run: () => void) => setTimeout(run, delay);
 
-let words: Intl.Segmenter | undefined;
+/** Scripts without a space between words, where one letter has to do for a word. */
+const UNSPACED = String.raw`[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]`;
+const REST_OF_WORD = new RegExp(
+  String.raw`^(?:${UNSPACED}\p{M}*[^\s\p{L}\p{N}]*|(?:(?!${UNSPACED})\S)*)`,
+  "u",
+);
 
-/** Where the word at `index` ends, with what follows it up to a space. Not every script has any. */
-const wordEndFrom = (text: string, index: number): number => {
-  if (index >= text.length) return text.length;
-  // oxlint-disable-next-line t3code/no-hermes-unsupported-apis -- only the web has streaming calls
-  words ??= new Intl.Segmenter(undefined, { granularity: "word" });
-  const word = words.segment(text).containing(index)!;
-  const end = word.index + word.segment.length;
-  return end + /^[^\s\p{L}\p{N}]*/u.exec(text.slice(end))![0].length;
-};
+/** Where the word at `index` ends, with what follows it up to a space. */
+const wordEndFrom = (text: string, index: number): number =>
+  index + (REST_OF_WORD.exec(text.slice(index))?.[0].length ?? 0);
 
 export function createStreamingVoiceSession(options: StreamingVoiceSessionOptions) {
   let snapshot: StreamingVoiceSnapshot = {

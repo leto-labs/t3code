@@ -570,10 +570,10 @@ const settingsFor = <Stream>(
 export function createLiveVoiceRegistry<Stream>(
   platform: LiveVoicePlatform<Stream>,
   dropped = new Map<string, string>(),
+  /** Like `dropped`, for the calls that only the streaming engine can go on with. */
+  droppedStreams = new Map<string, string>(),
 ) {
   const entries = new Map<string, Entry<Stream>>();
-  /** Like `dropped`, for the calls that only the streaming engine can go on with. */
-  const droppedStreams = new Map<string, string>();
   /** The call given each environment's microphone last, even while connecting. */
   const focused = new Map<EnvironmentId, Entry<Stream>>();
   /** What each open composer picked, and what it shows of that, by its thread. */
