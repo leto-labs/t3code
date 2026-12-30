@@ -1,3 +1,4 @@
+import { isLiveVoiceMessageId } from "@t3tools/contracts/liveVoice";
 import {
   isCompactionCommandMessage,
   isDelegatedAppThread,
@@ -15,7 +16,7 @@ export function promptSuggestionSource(
   turn: ProviderAdapterTurnInput,
   steer: ProviderAdapterTurnInput["message"] | undefined,
 ) {
-  if (steer === undefined) return turn;
+  if (steer === undefined || isLiveVoiceMessageId(turn.message.messageId)) return turn;
   const { appThread, threadId, runId } = turn;
   return { appThread, threadId, runId, message: steer };
 }
@@ -23,14 +24,22 @@ export function promptSuggestionSource(
 // Check the current send. Tasks inherit their author's identity and imports lose the original sender.
 export function canSuggestPrompt(turn: {
   readonly appThread: ProviderAdapterTurnInput["appThread"];
-  readonly message: Omit<ProviderAdapterTurnInput["message"], "messageId">;
+  readonly message: Omit<ProviderAdapterTurnInput["message"], "messageId"> & {
+    readonly messageId?: string;
+    readonly id?: string;
+  };
   readonly resume?: boolean;
   readonly restartContinuationOfRunId?: ProviderAdapterTurnInput["restartContinuationOfRunId"];
 }): boolean {
   const { message } = turn;
+  // Stored messages use id, adapter messages use messageId. A query opened ahead of a call has neither.
+  const id = message.messageId ?? message.id;
   return (
     !turn.resume &&
     turn.restartContinuationOfRunId === undefined &&
+    id !== undefined &&
+    !isLiveVoiceMessageId(id) &&
+    !message.carriedSteerMessageIds?.some(isLiveVoiceMessageId) &&
     message.createdBy === "user" &&
     (message.creationSource === "web" || message.creationSource === "mobile") &&
     message.scheduledTaskId === undefined &&

@@ -11,6 +11,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { liveVoiceMessageId } from "@t3tools/contracts/liveVoice";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2ProviderThread,
@@ -75,6 +76,7 @@ import {
   PI_T3_COMPACTION_POINT_STATUS,
   PI_T3_PREPARED_COMPACTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
+  PI_T3_VOICE_COMMAND,
 } from "./mcpExtensionSource.ts";
 import { makePiRpcConnection, PiRpcTimeoutError } from "./rpc.ts";
 
@@ -3456,10 +3458,22 @@ describe("PiAdapter", () => {
         model: "openai/model-a",
         promptSuggestions: Effect.succeed(true),
       });
-      const turn = yield* beginTurn(thread, fake, "Review this change.", {
+      const voice = yield* thread.startTurn("Check the change.", {
+        messageId: liveVoiceMessageId("call", 1),
+      });
+      const voiceCommand = `/${PI_T3_VOICE_COMMAND}`;
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], `${voiceCommand} on`);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emitTurnEnd();
+      yield* voice.awaitTerminal();
+
+      const turn = yield* thread.startTurn("Review this change.", {
         createdBy: "agent",
         creationSource: "mcp",
       });
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], `${voiceCommand} off`);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit(pi.agentStart);
       yield* turn.steer("Add a subtract function.");
       yield* fake.takeRequest("prompt");
       yield* fake.emitTurnEnd();

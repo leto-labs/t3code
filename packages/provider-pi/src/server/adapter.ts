@@ -14,6 +14,7 @@ import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import * as Predicate from "effect/Predicate";
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { isLiveVoiceMessageId } from "@t3tools/contracts/liveVoice";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2ExecutionNode,
@@ -106,7 +107,9 @@ import {
   PI_T3_COMPACTION_POINT_COMMAND,
   PI_T3_COMPACTION_POINT_STATUS,
   PI_T3_PREPARED_COMPACTION_COMMAND,
+  PI_T3_RATE_LIMIT,
   PI_T3_SERVICE_TIER_COMMAND,
+  PI_T3_VOICE_COMMAND,
 } from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
 
@@ -148,6 +151,14 @@ export interface PiAdapterOptions {
       request: ProviderContinuationRequests.ProviderContinuationRequest,
     ) => Effect.Effect<void>;
   };
+}
+
+function piModelFailure(message: string, retryable: boolean | null = null) {
+  return makeProviderFailure({
+    message,
+    class: message.startsWith(PI_T3_RATE_LIMIT) ? "usage_limit" : "provider_error",
+    retryable,
+  });
 }
 
 function contentText(content: unknown): string {
@@ -716,6 +727,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       // Pi reloads extensions (resetting the tier) on paths the adapter cannot see, so a chosen tier
       // is resent every turn; Standard sends a clear only when an earlier tier may still be set.
       let serviceTierMayBeSet = false;
+      let voiceTimeoutMayBeSet = false;
       let appliedSessionName: string | null = null;
       const outOfTurnExtensionErrors: Array<PiRpcRecord> = [];
       let lastKnownLeaf: string | null = null;
@@ -2749,10 +2761,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               }
             }
             if (stopReason === "error" && turn.failure === null) {
-              turn.failure = makeProviderFailure({
-                message: recordString(message, "errorMessage") ?? "Pi reported a model error.",
-                class: "provider_error",
-              });
+              turn.failure = piModelFailure(
+                recordString(message, "errorMessage") ?? "Pi reported a model error.",
+              );
             }
             addMessageUsage(turn, recordField(message, "usage"));
             // Some providers stream zero usage and report it only on the finished message, whose
@@ -2854,11 +2865,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               Math.trunc(recordNumber(event, "maxAttempts") ?? attempt),
             );
             const retryDelayMs = Math.max(0, Math.trunc(recordNumber(event, "delayMs") ?? 0));
-            const failure = makeProviderFailure({
-              message: recordString(event, "errorMessage") ?? "Pi provider request failed.",
-              class: "provider_error",
-              retryable: true,
-            });
+            const failure = piModelFailure(
+              recordString(event, "errorMessage") ?? "Pi provider request failed.",
+              true,
+            );
             const current = turn.activeProviderRetry;
             const providerRetry = {
               retry: { attempt, maxAttempts, retryDelayMs },
@@ -2894,11 +2904,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               turn.failure = null;
               return;
             }
-            const failure = makeProviderFailure({
-              message: recordString(event, "finalError") ?? "Pi auto-retry failed.",
-              class: "provider_error",
-              retryable: false,
-            });
+            const failure = piModelFailure(
+              recordString(event, "finalError") ?? "Pi auto-retry failed.",
+              false,
+            );
             const attempt = Math.max(1, Math.trunc(recordNumber(event, "attempt") ?? 1));
             const current = turn.activeProviderRetry;
             const providerRetry = {
@@ -4387,6 +4396,17 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               turnInput.message.creationSource === "provider";
             if (!continuation) yield* applySelection(turnInput.modelSelection);
             yield* syncBackgroundCompaction(continuation);
+            const voice =
+              isLiveVoiceMessageId(turnInput.message.messageId) ||
+              turnInput.message.carriedSteerMessageIds?.some(isLiveVoiceMessageId) === true;
+            if (voice || voiceTimeoutMayBeSet) {
+              voiceTimeoutMayBeSet = true;
+              yield* request({
+                type: "prompt",
+                message: `/${PI_T3_VOICE_COMMAND} ${voice ? "on" : "off"}`,
+              });
+              voiceTimeoutMayBeSet = voice;
+            }
             if (turnInput.appThread.title !== appliedSessionName) {
               yield* request({
                 type: "set_session_name",

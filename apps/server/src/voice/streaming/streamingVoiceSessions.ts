@@ -1,6 +1,5 @@
 import type { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { isDelegatedAppThread } from "@t3tools/contracts/orchestrationV2";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { causeErrorTag } from "@t3tools/shared/observability";
@@ -139,7 +138,7 @@ const openAhead = Effect.fn("StreamingVoice.openAhead")(function* (
     const session = yield* sessions.open({
       ...sessionOpenInput({ ...settings, thread, providerThread, providerSession }),
       providerSessionId,
-      initialTurnAllowsPromptSuggestions: !isDelegatedAppThread(thread),
+      initialTurnAllowsPromptSuggestions: false,
       aheadFor: thread,
     });
     const { supportsMultipleProviderThreadsPerSession: isShared } =

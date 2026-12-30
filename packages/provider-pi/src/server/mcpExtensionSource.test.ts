@@ -14,6 +14,7 @@ import {
   PI_T3_COMPACTION_POINT_STATUS,
   PI_T3_PREPARED_COMPACTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
+  PI_T3_VOICE_COMMAND,
 } from "./mcpExtensionSource.ts";
 import { loadMcpBridge, mcpExtensionScript } from "./mcpBridge.testkit.ts";
 
@@ -723,7 +724,7 @@ describe("Pi service tier", () => {
   });
 });
 
-describe("Pi background compaction", () => {
+describe("Pi turn hooks", () => {
   type Handler = (event: unknown, ctx: unknown) => unknown;
   const load = async (settings?: Record<string, unknown>) => {
     const handlers = new Map<string, Handler>();
@@ -735,11 +736,58 @@ describe("Pi background compaction", () => {
         on: (name: string, handler: Handler) => handlers.set(name, handler),
         registerCommand: (name: string, options: { handler: CommandHandler }) =>
           commands.set(name, options.handler),
+        getAllTools: () => [
+          { name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } },
+        ],
         ...(settings === undefined ? {} : { getSettings: () => settings }),
       },
     });
     return { handlers, commands };
   };
+
+  it("marks the last HTTP 429 as a rate limit before Pi can compact a token quota error", async () => {
+    const { handlers } = await load();
+    const response = (status: number) => handlers.get("after_provider_response")!({ status }, {});
+    const message = {
+      role: "assistant",
+      stopReason: "error",
+      errorMessage: '429: {"code":"token_quota_exceeded","message":"Too many tokens"}',
+    };
+    const finish = (errorMessage = message.errorMessage) =>
+      handlers.get("message_end")!({ message: { ...message, errorMessage } }, {});
+    response(429);
+    assert.deepEqual(finish("Too many tokens"), {
+      message: { ...message, errorMessage: "Rate limit reached (HTTP 429). Too many tokens" },
+    });
+    assert.isDefined(finish());
+    response(429);
+    response(200);
+    assert.isUndefined(finish());
+    response(429);
+    handlers.get("before_provider_request")!({ payload: {} }, {});
+    assert.isUndefined(finish("400: Too many tokens"));
+  });
+
+  it("limits only untimed voice Bash calls and explains the default on errors", async () => {
+    const { handlers, commands } = await load();
+    const voice = commands.get(PI_T3_VOICE_COMMAND)!;
+    const bash = async (timeout?: number) => {
+      const input = { command: "build", timeout };
+      await handlers.get("tool_call")!({ toolName: "bash", input }, {});
+      return input;
+    };
+    const result = (input: unknown) =>
+      handlers.get("tool_result")!({ input, isError: true, content: [] }, {});
+    await voice("on");
+    const implicit = await bash();
+    const explicit = await bash(15);
+    assert.equal(implicit.timeout, 15);
+    assert.equal((await bash(120)).timeout, 120);
+    assert.isUndefined(result(explicit));
+    assert.include(JSON.stringify(result(implicit)), "longer timeout");
+    await voice("off");
+    assert.isUndefined((await bash()).timeout);
+  });
 
   it("reports where Pi compacts for the current model", async () => {
     const big = { provider: "openai", id: "big", contextWindow: 500_000 };

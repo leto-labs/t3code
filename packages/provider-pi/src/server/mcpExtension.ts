@@ -542,7 +542,30 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     if (changed) return { messages };
   });
 
+  // Pi checks for context overflow before retrying. An HTTP 429 can say "too many
+  // tokens", which Pi treats as overflow unless the error identifies a rate limit.
+  let responseStatus: number | undefined;
+  pi.on("after_provider_response", ({ status }) => {
+    responseStatus = status;
+  });
+  pi.on("message_end", ({ message }) => {
+    if (message.role !== "assistant") return;
+    const status = responseStatus;
+    responseStatus = undefined;
+    if (message.stopReason !== "error") return;
+    // Before Pi 1.6.1 OpenAI-compatible endpoints only exposed failed HTTP
+    // statuses in the SDK or pi-ai error prefix.
+    const error = message.errorMessage ?? "";
+    if (
+      status === undefined ? !error.startsWith("429 ") && !error.startsWith("429:") : status !== 429
+    )
+      return;
+    const errorMessage = (piMcpConfig.RATE_LIMIT + " " + error).trimEnd();
+    return { message: { ...message, errorMessage } };
+  });
+
   pi.on("before_provider_request", (event, ctx) => {
+    responseStatus = undefined;
     const payload = event.payload;
     if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return;
     const replacement = { ...payload } as Record<string, unknown>;
@@ -619,10 +642,42 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       );
   };
 
+  const voiceTimeoutSeconds = 15;
+  let voiceTurn = false;
+  const defaultedBash = new WeakSet<object>();
+  pi.registerCommand(piMcpConfig.VOICE_COMMAND, {
+    description: "Set the default Bash timeout for a T3 Code voice turn",
+    handler: async (args) => {
+      voiceTurn = args.trim() === "on";
+    },
+  });
+  // Pi passes the same input to both hooks, but has no structured timeout reason.
+  pi.on("tool_result", (event) => {
+    if (!event.isError || !defaultedBash.has(event.input)) return;
+    return {
+      content: [
+        ...event.content,
+        {
+          type: "text",
+          text: `Voice calls use a default ${voiceTimeoutSeconds}-second timeout. If the command timed out and is safe to repeat, retry with a longer timeout in seconds (e.g. timeout: 120).`,
+        },
+      ],
+    };
+  });
+
   pi.on("tool_call", async (event, ctx) => {
+    const { toolName, input } = event;
+    if (
+      voiceTurn &&
+      toolName === "bash" &&
+      input.timeout === undefined &&
+      isBuiltinTool(toolName)
+    ) {
+      input.timeout = voiceTimeoutSeconds;
+      defaultedBash.add(input);
+    }
     const mode = runtimeMode();
     if (mode === "full-access") return;
-    const { toolName, input } = event;
     if (toolName === "tool_search" && hasBuiltinToolSearch()) return;
     if (READ_ONLY_TOOLS.has(toolName) && isBuiltinTool(toolName)) return;
     if (isReadOnlyMcpTool(toolName)) return;
