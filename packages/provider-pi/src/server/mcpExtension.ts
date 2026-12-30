@@ -14,6 +14,9 @@ import * as NodeURL from "node:url";
 import { Type } from "typebox";
 import { piMcpConfig } from "./mcpExtensionSource.ts";
 
+// The generated extension imports this from the running Pi's own pi-ai.
+declare function isContextOverflow(message: unknown): boolean;
+
 const ANTHROPIC_FAST_MODE_MODELS = new Set<string>(piMcpConfig.ANTHROPIC_FAST_MODE_MODELS);
 const PI_SKILL_MENTION_PATTERN = new RegExp(piMcpConfig.SKILL_MENTION_PATTERN, "gu");
 const PI_SKILL_TRAILING_PUNCTUATION = new Set(piMcpConfig.SKILL_TRAILING_PUNCTUATION);
@@ -560,6 +563,8 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       status === undefined ? !error.startsWith("429 ") && !error.startsWith("429:") : status !== 429
     )
       return;
+    // Adding "rate limit" makes Pi retry even exhausted plans.
+    if (!isContextOverflow(message)) return;
     const errorMessage = (piMcpConfig.RATE_LIMIT + " " + error).trimEnd();
     return { message: { ...message, errorMessage } };
   });
@@ -642,7 +647,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       );
   };
 
-  const voiceTimeoutSeconds = 15;
+  const voiceTimeoutSeconds = piMcpConfig.VOICE_BASH_TIMEOUT_SECONDS;
   let voiceTurn = false;
   const defaultedBash = new WeakSet<object>();
   pi.registerCommand(piMcpConfig.VOICE_COMMAND, {
@@ -651,15 +656,21 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       voiceTurn = args.trim() === "on";
     },
   });
-  // Pi passes the same input to both hooks, but has no structured timeout reason.
+  // Pi appends the timeout status to the last line. Replacing content on an
+  // ordinary failure would discard structuredContent, including the exit code.
   pi.on("tool_result", (event) => {
-    if (!event.isError || !defaultedBash.has(event.input)) return;
+    if (!event.isError || event.structuredContent !== undefined || !defaultedBash.has(event.input))
+      return;
+    const last = event.content.at(-1);
+    if (last?.type !== "text") return;
+    const status = last.text.slice(last.text.lastIndexOf("\n") + 1);
+    if (!status.startsWith(`Command timed out after ${voiceTimeoutSeconds} seconds`)) return;
     return {
       content: [
         ...event.content,
         {
           type: "text",
-          text: `Voice calls use a default ${voiceTimeoutSeconds}-second timeout. If the command timed out and is safe to repeat, retry with a longer timeout in seconds (e.g. timeout: 120).`,
+          text: `The default ${voiceTimeoutSeconds}-second voice timeout expired. If safe to repeat, retry with a longer timeout in seconds (e.g. timeout: 120).`,
         },
       ],
     };

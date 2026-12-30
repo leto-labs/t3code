@@ -9,6 +9,7 @@ import {
   type ProviderTurnId,
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import { isLiveVoiceMessageId } from "@t3tools/contracts/liveVoice";
 import {
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
@@ -1748,12 +1749,15 @@ export const layer: Layer.Layer<
             modelSelection: run.modelSelection,
             runtimePolicy: resolvedRuntimePolicy,
           }),
-          initialTurnAllowsPromptSuggestions: canSuggestPrompt({
-            appThread: projection.thread,
-            message,
-            resume: manualResume,
-            restartContinuationOfRunId: run.restartContinuationOfRunId,
-          }),
+          // ACP negotiates this once for the session, including typed turns after the call.
+          initialTurnAllowsPromptSuggestions: isLiveVoiceMessageId(message.id)
+            ? !isDelegatedAppThread(projection.thread)
+            : canSuggestPrompt({
+                appThread: projection.thread,
+                message,
+                resume: manualResume,
+                restartContinuationOfRunId: run.restartContinuationOfRunId,
+              }),
           providerSessionId,
           ...(requireExistingSession ? { requireExistingSession } : {}),
         }),

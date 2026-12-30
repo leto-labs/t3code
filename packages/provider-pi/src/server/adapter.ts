@@ -110,6 +110,7 @@ import {
   PI_T3_RATE_LIMIT,
   PI_T3_SERVICE_TIER_COMMAND,
   PI_T3_VOICE_COMMAND,
+  PI_VOICE_BASH_TIMEOUT_SECONDS,
 } from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
 
@@ -4532,7 +4533,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                     kind: "turn_start",
                     record: {
                       type: "prompt",
-                      message: payload.message,
+                      message: voice
+                        ? payload.message +
+                          `\n\n[On this voice turn, Bash calls without a timeout are killed after ${PI_VOICE_BASH_TIMEOUT_SECONDS} seconds, so set the timeout parameter for commits, installs, builds and tests.]`
+                        : payload.message,
                       streamingBehavior: "steer",
                       ...(payload.images.length === 0 ? {} : { images: payload.images }),
                     },

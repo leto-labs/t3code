@@ -726,12 +726,13 @@ describe("Pi service tier", () => {
 
 describe("Pi turn hooks", () => {
   type Handler = (event: unknown, ctx: unknown) => unknown;
-  const load = async (settings?: Record<string, unknown>) => {
+  const load = async (settings?: Record<string, unknown>, isContextOverflow = () => false) => {
     const handlers = new Map<string, Handler>();
     const commands = new Map<string, CommandHandler>();
     await mcpExtensionScript.runInNewContext({
       process: { env: {} },
       Buffer,
+      isContextOverflow,
       pi: {
         on: (name: string, handler: Handler) => handlers.set(name, handler),
         registerCommand: (name: string, options: { handler: CommandHandler }) =>
@@ -746,7 +747,8 @@ describe("Pi turn hooks", () => {
   };
 
   it("marks the last HTTP 429 as a rate limit before Pi can compact a token quota error", async () => {
-    const { handlers } = await load();
+    let overflow = false;
+    const { handlers } = await load(undefined, () => overflow);
     const response = (status: number) => handlers.get("after_provider_response")!({ status }, {});
     const message = {
       role: "assistant",
@@ -755,6 +757,11 @@ describe("Pi turn hooks", () => {
     };
     const finish = (errorMessage = message.errorMessage) =>
       handlers.get("message_end")!({ message: { ...message, errorMessage } }, {});
+    response(429);
+    assert.isUndefined(
+      finish("You have hit your ChatGPT usage limit (plus plan). Try again in ~180 min."),
+    );
+    overflow = true;
     response(429);
     assert.deepEqual(finish("Too many tokens"), {
       message: { ...message, errorMessage: "Rate limit reached (HTTP 429). Too many tokens" },
@@ -776,15 +783,29 @@ describe("Pi turn hooks", () => {
       await handlers.get("tool_call")!({ toolName: "bash", input }, {});
       return input;
     };
-    const result = (input: unknown) =>
-      handlers.get("tool_result")!({ input, isError: true, content: [] }, {});
+    const result = (input: unknown, text: string, structuredContent?: unknown) =>
+      handlers.get("tool_result")!(
+        {
+          input,
+          isError: true,
+          content: [{ type: "text", text }],
+          structuredContent,
+        },
+        {},
+      );
     await voice("on");
     const implicit = await bash();
     const explicit = await bash(15);
     assert.equal(implicit.timeout, 15);
     assert.equal((await bash(120)).timeout, 120);
-    assert.isUndefined(result(explicit));
-    assert.include(JSON.stringify(result(implicit)), "longer timeout");
+    const timedOut = "Command timed out after 15 seconds";
+    assert.isUndefined(result(explicit, timedOut));
+    assert.isUndefined(result(implicit, "Command exited with code 1", { exit_code: 1 }));
+    assert.isUndefined(result(implicit, "Command aborted"));
+    assert.include(
+      JSON.stringify(result(implicit, "partial output\n\n" + timedOut)),
+      "longer timeout",
+    );
     await voice("off");
     assert.isUndefined((await bash()).timeout);
   });

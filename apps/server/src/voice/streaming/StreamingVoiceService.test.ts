@@ -343,6 +343,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (
   const provided = { opened: [] as Array<string>, loaded: [] as Array<ThreadId> };
   /** Tells when a session begins to open or to load a thread, and when it has closed. */
   const providing = {
+    suggestions: [] as boolean[],
     ahead: undefined as Parameters<
       ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"]
     >[0]["aheadOfTurn"],
@@ -375,6 +376,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (
     return {
       ...adapter,
       openSession: Effect.fn("StreamingVoiceTest.openSession")(function* (session) {
+        providing.suggestions.push(session.initialTurnAllowsPromptSuggestions === true);
         provided.opened.push(session.runtimePolicy.runtimeMode);
         yield* Queue.offer(providing.opening, undefined);
         yield* speech.script.openSession;
@@ -4996,6 +4998,7 @@ it.effect.each(["codex", "claude"] as const)(
       expect(input.message.text).toContain("And now?");
       expect(provided).toEqual({ opened: ["approval-required"], loaded: [threadId] });
       const { agentFeedback, appThread, providerTurnOrdinal } = input;
+      expect(providing.suggestions).toEqual([true, true]);
       expect(providing.ahead).toMatchObject({ agentFeedback, providerTurnOrdinal });
       expect(providing.ahead?.appThread.title).toBe(appThread.title);
     }).pipe(Effect.scoped),

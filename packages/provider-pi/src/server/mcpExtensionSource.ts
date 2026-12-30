@@ -17,6 +17,7 @@ export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
+export const PI_VOICE_BASH_TIMEOUT_SECONDS = 15;
 export const PI_T3_VOICE_COMMAND = "t3-voice";
 export const PI_T3_RATE_LIMIT = "Rate limit reached (HTTP 429).";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
@@ -112,6 +113,7 @@ export const piMcpConfig = {
   DELEGATE_ONLY_INSTRUCTIONS: t3CodeOrchestrationSections(false).join("\n\n"),
   PULL_REQUEST_LINKING_INSTRUCTIONS,
   VOICE_COMMAND: PI_T3_VOICE_COMMAND,
+  VOICE_BASH_TIMEOUT_SECONDS: PI_VOICE_BASH_TIMEOUT_SECONDS,
   RATE_LIMIT: PI_T3_RATE_LIMIT,
   SERVICE_TIER_COMMAND: PI_T3_SERVICE_TIER_COMMAND,
   PREPARED_COMPACTION_COMMAND: PI_T3_PREPARED_COMPACTION_COMMAND,
@@ -134,5 +136,6 @@ const extension =
 // Pi loads this file from its cache and resolves its own dependencies.
 export const PI_T3_MCP_EXTENSION_SOURCE = extension.replace(
   'import { piMcpConfig } from "./mcpExtensionSource.ts";',
-  () => `const piMcpConfig = ${JSON.stringify(piMcpConfig)};`,
+  () => `import { isContextOverflow } from "@earendil-works/pi-ai";
+const piMcpConfig = ${JSON.stringify(piMcpConfig)};`,
 );

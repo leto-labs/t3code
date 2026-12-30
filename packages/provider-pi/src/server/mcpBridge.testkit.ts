@@ -7,7 +7,10 @@ import { PI_T3_MCP_EXTENSION_SOURCE } from "./mcpExtensionSource.ts";
 
 // Only stub modules supplied by Pi and Node. A leftover T3 import must fail here.
 const source = NodeModule.stripTypeScriptTypes(PI_T3_MCP_EXTENSION_SOURCE)
-  .replace(/^import [^;]+ from "(?:node:[^"]+|@earendil-works\/pi-coding-agent|typebox)";/gm, "")
+  .replace(
+    /^import [^;]+ from "(?:node:[^"]+|@earendil-works\/pi-(?:coding-agent|ai)|typebox)";/gm,
+    "",
+  )
   .replace("export default async function", "async function");
 export const mcpExtensionScript = new NodeVM.Script(`${source}\nt3McpExtension(pi)`);
 

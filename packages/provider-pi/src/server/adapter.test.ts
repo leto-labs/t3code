@@ -3463,7 +3463,8 @@ describe("PiAdapter", () => {
       });
       const voiceCommand = `/${PI_T3_VOICE_COMMAND}`;
       assert.equal((yield* fake.takeRequest("prompt"))["message"], `${voiceCommand} on`);
-      yield* fake.takeRequest("prompt");
+      const voicePrompt = yield* fake.takeRequest("prompt");
+      assert.include(String(voicePrompt["message"]), "15 seconds");
       yield* fake.emitTurnEnd();
       yield* voice.awaitTerminal();
 
@@ -3472,7 +3473,7 @@ describe("PiAdapter", () => {
         creationSource: "mcp",
       });
       assert.equal((yield* fake.takeRequest("prompt"))["message"], `${voiceCommand} off`);
-      yield* fake.takeRequest("prompt");
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], "Review this change.");
       yield* fake.emit(pi.agentStart);
       yield* turn.steer("Add a subtract function.");
       yield* fake.takeRequest("prompt");
