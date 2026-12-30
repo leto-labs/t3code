@@ -619,12 +619,13 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
         // Partial words count too, since they can be acted on before they are final.
         if (presentation !== undefined) talkedOver = presented;
         const asked = final ? presentation : undefined;
-        onInterruption();
         const words = Symbol();
         change(() => {
           // Between two segments the client has nothing to interrupt. Before the first one, it only
           // waits for words that are not final, since a noise can be all that is behind them.
-          if (hasBegun ? playing.size === 0 : final) silence(presentation, "barge_in");
+          const isCut = presentation !== undefined && hasBegun && playing.size === 0;
+          if (final || isCut) onInterruption();
+          if (isCut || (final && !hasBegun)) silence(presentation, "barge_in");
           if (playing.size > 0) interruptExpected = words;
           talking = final ? undefined : words;
           if (!final) silent.closeUnsafe();
@@ -666,9 +667,13 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     ),
     interrupt: (replyId: string, playedMs: number) =>
       change(() => {
+        const named = playing.get(replyId);
+        const known = named === undefined ? withdrawn.get(replyId) : started;
+        interruptExpected = undefined;
+        // It has failed, and nothing that began since is what the user talked over.
+        if (known === undefined) return send({ type: "reply-interrupted", replyId });
         onInterruption();
-        const from = playing.get(replyId)?.order ?? 0;
-        const known = withdrawn.get(replyId) ?? started;
+        const from = named?.order ?? 0;
         const cancelled = Array.from(playing.values()).filter(
           ({ order, startedAs }) => order >= from && startedAs <= known,
         );
@@ -676,7 +681,6 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
         for (const { owner } of cancelled) silence(owner, "barge_in");
         for (const reply of cancelled)
           settle(reply, "interrupted", reply.id === replyId && playedMs > 0);
-        interruptExpected = undefined;
         // The client plays nothing until it hears about the reply it named, whatever became of it.
         for (const id of new Set([replyId, ...cancelled.map(({ id }) => id)]))
           send({ type: "reply-interrupted", replyId: id });

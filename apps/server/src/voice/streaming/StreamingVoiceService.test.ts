@@ -1768,6 +1768,29 @@ it.effect("keeps a ready answer back while the client may still interrupt the re
   }).pipe(Effect.scoped),
 );
 
+it.effect("only acknowledges an interruption of a reply that has failed since", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, turns, voices } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    const voice = yield* Queue.take(voices);
+    yield* hears(ear, "Tell me a story.");
+    const story = yield* Queue.take(turns);
+    yield* story.write("a", "Once upon a time. ");
+    yield* client.until("audio Once upon a time.");
+    yield* Queue.fail(voice.events, lost);
+    yield* client.until("reply-interrupted 1");
+    yield* story.write("b", "It goes on elsewhere.", { done: true });
+    yield* client.until("reply-audio-finished 2");
+    yield* client.interrupt(1);
+    yield* story.write("c", "The end.", { done: true });
+    const frames = yield* client.until("reply-audio-finished 3");
+    expect(frames.filter((line) => line.startsWith("reply-interrupted"))).toEqual([
+      "reply-interrupted 1",
+    ]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("answers a request that had to wait for the running turn", () =>
   Effect.gen(function* () {
     const { hearing, hears, open, turns } = yield* makeHarness;
@@ -5054,6 +5077,31 @@ it.effect.each(["before it was asked for", "before its first step is spoken"] as
         "audio",
       ]);
     }).pipe(Effect.scoped),
+);
+
+it.effect("begins a presentation that a noise fell into while it was being prepared", () =>
+  Effect.gen(function* () {
+    const { delayPromptRead, hearing, hears, open, turns, voice } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Walk me through it.");
+    const { input } = yield* Queue.take(turns);
+    const reading = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    delayPromptRead(
+      Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(release))),
+    );
+    const presenting = yield* voice
+      .present({ threadId, runId: input.runId, steps: [{ say: "Step one." }] })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(reading);
+    yield* hears(ear, "Uh the", "partial");
+    yield* hears(ear, "", "partial");
+    yield* client.until("transcript-partial ");
+    yield* Deferred.succeed(release, undefined);
+    expect(yield* Fiber.join(presenting)).toMatchObject({ status: "presenting" });
+    yield* client.until("audio Step one.");
+  }).pipe(Effect.scoped),
 );
 
 it.effect("tells a thread nothing of a presentation that the call has just left behind", () =>
