@@ -1049,7 +1049,10 @@ it("scrolls what each Stage pane shows by a page, and says when there is no more
   server.agent({ layout: "stage", rows: 2 });
   await app.getByRole("button", { name: "Expand all files" }).click();
   let asked = 0;
-  const scroll = async (pane: StageSnapshot["activePane"], direction: "up" | "down") => {
+  const scroll = async (
+    pane: StageSnapshot["activePane"],
+    direction: "up" | "down" | "top" | "bottom",
+  ) => {
     const requestId = `scroll-${++asked}`;
     const target = { direction, pages: 1, pane };
     Queue.offerUnsafe(actions!, { requestId, action: { kind: "navigate", target } });
@@ -1091,6 +1094,18 @@ it("scrolls what each Stage pane shows by a page, and says when there is no more
       expect(scroller()!.scrollTop).toBeLessThan(most!);
     });
   }
+  const table = scrollers[0]!()!;
+  expect(await scroll(1, "bottom")).toEqual({ kind: "scroll", direction: "bottom", pane: 1 });
+  await vi.waitFor(() => {
+    const rows = table.querySelectorAll<HTMLElement>("[data-preview-row]");
+    const last = rows[rows.length - 1]!;
+    expect(last.dataset.previewRow).toBe("399");
+    expect(last.getBoundingClientRect().bottom).toBeLessThan(
+      table.getBoundingClientRect().bottom + 1,
+    );
+  }, 5_000);
+  expect(await scroll(1, "top")).toEqual({ kind: "scroll", direction: "top", pane: 1 });
+  await vi.waitFor(() => expect(table.scrollTop).toBe(0), 5_000);
   const pageHeight = scrollerOf(4, "iframe").clientHeight;
   expect(await scroll(4, "up")).toEqual({ kind: "error", reason: "at-end" });
   expect(await scroll(4, "down")).toEqual({ kind: "scroll", direction: "down", pane: 4 });

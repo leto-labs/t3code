@@ -11,6 +11,7 @@ import {
   type StagePaneIndex,
   type StageSnapshot,
 } from "@t3tools/contracts/stage";
+import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -33,6 +34,8 @@ const DECISIONS_URL = "https://api.openai.com/v1/decisions";
 const DECISIONS_MODEL = "gpt-6-luna";
 /** The user is waiting on a call, and the agent can do all of this too. */
 const DECISION_TIMEOUT_MS = 1_500;
+/** For a client to scroll. It takes a few milliseconds, or the client is gone. */
+const CLIENT_TIMEOUT_MS = 1_000;
 const MIN_ACTION_CONFIDENCE = 0.7;
 /** For what the user takes back with a word or a tap, so doing it wrongly costs less than waiting. */
 const UNDOABLE_CONFIDENCE = 0.5;
@@ -68,12 +71,15 @@ export interface VoiceSwitch {
   readonly needsAgent: boolean;
 }
 
+type StageChoiceError = StageService.StageError | StageActionError | Cause.TimeoutError;
+
 export interface StageDecision {
   readonly kind: "stage";
   /** Which change it is. It can hold the path of a file, so it is not for logs. */
   readonly action: string;
-  readonly isUndoable: boolean;
-  readonly apply: Effect.Effect<number | undefined, StageService.StageError | StageActionError>;
+  /** Whether it is made before the final text. */
+  readonly isEarly: boolean;
+  readonly apply: Effect.Effect<number | undefined, StageChoiceError>;
   readonly confirmation: string;
   readonly needsAgent: boolean;
 }
@@ -150,7 +156,12 @@ interface Choice {
 
 interface StageChoice extends Choice {
   readonly confirmation: string;
-  readonly apply: Effect.Effect<StageSnapshot, StageService.StageError | StageActionError>;
+  readonly apply: Effect.Effect<StageSnapshot, StageChoiceError>;
+  /**
+   * Only a client can make it. It waits for the final text, though the user can take it back: what a
+   * client was asked for is not taken back when the words change, and one that is gone holds up the call.
+   */
+  readonly byClient?: true;
 }
 
 const ROW_LAYOUTS = [
@@ -496,7 +507,7 @@ const viewportChoices = (
           visibleLines !== undefined &&
             scrollTo(
               "stage_scroll_down",
-              "Scroll the focused Stage file down by one page (only a simple scroll, not to a specific line or symbol)",
+              "Scroll the focused Stage file down by one page (only a simple scroll, not to the top, bottom, end, or a specific place, section, line, or symbol)",
               file.path,
               {
                 scrollToLine: visibleLines.endLine,
@@ -507,7 +518,7 @@ const viewportChoices = (
             visibleLines.startLine > 1 &&
             scrollTo(
               "stage_scroll_up",
-              "Scroll the focused Stage file up by one page (only a simple scroll, not to a specific line or symbol)",
+              "Scroll the focused Stage file up by one page (only a simple scroll, not to the top, bottom, end, or a specific place, section, line, or symbol)",
               file.path,
               {
                 scrollToLine: visibleLines.startLine,
@@ -522,15 +533,18 @@ const viewportChoices = (
     focused !== undefined &&
     (file === undefined || visibleLines === undefined) && {
       value: `stage_scroll_${direction}`,
-      description: `Scroll the focused ${SCROLLED[focused.kind]} ${direction} by one page (only a simple scroll, not to a specific line or symbol)`,
+      description: `Scroll the focused ${SCROLLED[focused.kind]} ${direction} by one page (only a simple scroll, not to the top, bottom, end, or a specific place, section, line, or symbol)`,
       confirmation: "Scrolled.",
       minConfidence: UNDOABLE_CONFIDENCE,
-      // Only the client scrolls. The layout stays, and is asked for to check that nothing has changed.
+      byClient: true,
+      // The layout stays, and is asked for to check that nothing has changed.
       apply: stage
         .setLayout(threadId, seen)
         .pipe(
           Effect.tap(() =>
-            stage.actions.navigate(threadId, { direction, pages: 1, pane: activePane }),
+            stage.actions
+              .navigate(threadId, { direction, pages: 1, pane: activePane })
+              .pipe(Effect.timeout(CLIENT_TIMEOUT_MS)),
           ),
         ),
     };
@@ -927,7 +941,8 @@ const make = Effect.gen(function* () {
           ? {
               kind: "stage",
               action: action.picked.value,
-              isUndoable: action.picked.minConfidence === UNDOABLE_CONFIDENCE,
+              isEarly:
+                action.picked.minConfidence === UNDOABLE_CONFIDENCE && !action.picked.byClient,
               confirmation: action.picked.confirmation,
               needsAgent,
               apply: Effect.map(action.picked.apply, (applied) =>

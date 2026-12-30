@@ -1059,42 +1059,48 @@ it.effect("repeats no early change when the final text is another one", () =>
   }).pipe(Effect.scoped),
 );
 
-it.effect("scrolls once ahead of the final text, and asks the agent when nothing moves", () =>
+it.effect("has a client scroll once, for the final text, and waits a second for it at most", () =>
   Effect.gen(function* () {
     const { deciding, enableRouting, hearing, hears, open, stage, turns } = yield* makeHarness;
     yield* enableRouting;
     yield* stage.show(threadId, { kind: "diff" });
     const asked = yield* Queue.unbounded<string>();
-    let result: StageActionResult = { kind: "scroll", direction: "down", pane: 1 };
+    let result: StageActionResult | undefined = { kind: "scroll", direction: "down", pane: 1 };
     yield* stage.actions.subscribe(threadId).pipe(
       Stream.runForEach(({ requestId }) => {
         Queue.offerUnsafe(asked, requestId);
-        return stage.actions.reply({ threadId, requestId, result });
+        return result ? stage.actions.reply({ threadId, requestId, result }) : Effect.void;
       }),
       Effect.forkScoped({ startImmediately: true }),
     );
     const client = yield* open(undefined, true);
     const ear = yield* Queue.take(hearing);
-    const down = decisionAnswer("stage_scroll_down", false);
-    const decide = Effect.flatMap(Queue.take(deciding), (question) =>
-      Deferred.succeed(question, down),
-    );
+    const decide = Effect.fnUntraced(function* (action: string) {
+      yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer(action, false));
+      yield* TestClock.adjust(0);
+    });
     for (const final of ["Scroll down.", "Scroll down a bit."]) {
       yield* hears(ear, "Scroll down.", "paused");
-      yield* decide;
-      yield* Queue.take(asked);
-      yield* TestClock.adjust(0);
-      yield* hears(ear, final);
-      if (final !== "Scroll down.") yield* decide;
-      yield* client.until("audio Scrolled.");
+      yield* decide("stage_scroll_down");
       expect(Queue.sizeUnsafe(asked)).toBe(0);
+      yield* hears(ear, final);
+      if (final !== "Scroll down.") yield* decide("stage_scroll_down");
+      yield* client.until("audio Scrolled.");
+      expect(yield* Queue.takeAll(asked)).toHaveLength(1);
     }
     expect(Queue.sizeUnsafe(turns)).toBe(0);
 
-    result = { kind: "error", reason: "at-end" };
+    result = undefined;
+    yield* hears(ear, "Scroll down.", "paused");
+    yield* decide("stage_scroll_down");
     yield* hears(ear, "Scroll down.");
-    yield* decide;
+    yield* Queue.take(asked);
+    yield* hears(ear, "Hide the sidebar.");
+    yield* TestClock.adjust("1 second");
     expect((yield* Queue.take(turns)).input.message.text).toContain("Scroll down.");
+    yield* decide("sidebar_hide");
+    expect(yield* stage.sidebarVisible(threadId)).toBe(false);
+    expect(Queue.sizeUnsafe(asked)).toBe(0);
   }).pipe(Effect.scoped),
 );
 

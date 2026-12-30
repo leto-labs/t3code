@@ -426,23 +426,24 @@ it.effect.each([
     // Nobody is there to scroll it.
     expect(yield* scroll("down")).toBeUndefined();
     const asked: Array<StageAction> = [];
-    let answer: (action: StageAction) => StageActionResult;
+    let answer: () => StageActionResult | undefined;
     yield* stage.actions.subscribe(threadId).pipe(
       Stream.runForEach(({ action, requestId }) => {
         asked.push(action);
-        return stage.actions.reply({ threadId, requestId, result: answer(action) });
+        const result = answer();
+        return result ? stage.actions.reply({ threadId, requestId, result }) : Effect.void;
       }),
       Effect.forkScoped({ startImmediately: true }),
     );
     for (const direction of ["up", "down"] as const) {
       answer = () => ({ kind: "scroll", direction, pane: 2 });
       const decision = (yield* scroll(direction))!;
-      expect(decision).toMatchObject({ isUndoable: true, confirmation: "Scrolled." });
+      expect(decision).toMatchObject({ isEarly: false, confirmation: "Scrolled." });
       expect(yield* decision.apply).toBeUndefined();
       expect(asked.at(-1)).toEqual({ kind: "navigate", target: { direction, pages: 1, pane: 2 } });
       expect(body().questions[0]!.choices).toContainEqual({
         value: `stage_scroll_${direction}`,
-        description: `Scroll the focused ${name} ${direction} by one page (only a simple scroll, not to a specific line or symbol)`,
+        description: `Scroll the focused ${name} ${direction} by one page (only a simple scroll, not to the top, bottom, end, or a specific place, section, line, or symbol)`,
       });
     }
     expect(yield* stage.get(threadId)).toEqual(shown);
@@ -453,6 +454,11 @@ it.effect.each([
     // A client that knows nothing of panes has scrolled the chat.
     answer = () => ({ kind: "scroll", direction: "down" });
     expect(yield* Effect.flip(down.apply)).toMatchObject({ reason: "invalid" });
+    // One that never answers costs a second, also where nothing may interrupt the change.
+    answer = () => undefined;
+    const waiting = yield* down.apply.pipe(Effect.uninterruptible, Effect.flip, Effect.forkScoped);
+    yield* TestClock.adjust("1 second");
+    expect((yield* Fiber.join(waiting))._tag).toBe("TimeoutError");
     const { length } = asked;
     const { revision } = yield* stage.setLayout(threadId, { activePane: 1 });
     expect((yield* Effect.flip(down.apply))._tag).toBe("StageChangedError");

@@ -878,6 +878,16 @@ the request of the window that holds its frame, and MUST answer with no more tha
 - **WHEN** an agent scrolls a pane down that shows the end of an HTML page
 - **THEN** the agent is told that there is nothing more that way, and neither the page nor the chat moves
 
+#### Scenario: a page that was published by an earlier version
+
+- **WHEN** it was published before pages could scroll themselves, and an agent or a call scrolls its pane
+- **THEN** nothing moves, and nobody is told that it did
+
+#### Scenario: two windows show the thread
+
+- **WHEN** two windows show the same Stage and a pane is scrolled this way
+- **THEN** only the one that connected last scrolls
+
 #### Scenario: another frame asks a page to scroll
 
 - **WHEN** a script or a frame inside the page sends it the same message

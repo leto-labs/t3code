@@ -36,8 +36,13 @@ export function scrollPages(
   const distance = { top: -end, up: -page, down: page, bottom: end }[direction];
   const top = Math.min(end, Math.max(0, main.scrollTop + distance));
   if (Math.abs(top - main.scrollTop) < 2) return false;
-  if (turn?.(main, distance)) return true;
+  if (/up|down/.test(direction) && turn?.(main, distance)) return true;
   const isStill = view.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  main.scrollTo({ top, behavior: isStill ? "instant" : "smooth" });
+  const behavior = isStill ? "instant" : "smooth";
+  // The last rows of a table can be taller than it counted on, which shows once they are there.
+  const goOn = () =>
+    main.scrollTop > top - 2 && main.scrollTo({ top: main.scrollHeight, behavior });
+  if (direction === "bottom") main.addEventListener("scrollend", goOn, { once: true });
+  main.scrollTo({ top, behavior });
   return true;
 }

@@ -428,7 +428,7 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
             const { decision } = routed;
             const isCurrent = coming === next && position.threadId === threadId && !stopped();
             if (!isCurrent || applied !== undefined || decision?.kind !== "stage") return routed;
-            if (decision.isUndoable && !decision.needsAgent)
+            if (decision.isEarly && !decision.needsAgent)
               yield* decision.apply.pipe(
                 Effect.map(() => (next.applied = decision)),
                 Effect.uninterruptible,

@@ -1903,8 +1903,9 @@ in view, and scrolling a client that can do it.
 #### Scenario: the user scrolls a diff, a table, a page or a diagram by voice
 
 - **WHEN** one is in view on web or desktop and the user says "scroll down"
-- **THEN** it moves by about nine tenths of what is in view, once, also when that was before the final text
-- **AND** if it has nothing more to scroll that way, the call claims nothing and the agent gets the request
+- **THEN** it moves by about nine tenths of what is in view, once, when the final text is there
+- **AND** if it has nothing more to scroll that way, or no client answers within a second, the call claims
+  nothing and the agent gets the request
 - **AND** neither is offered while the user is on the Android app, whose Stage cannot do it
 
 ### Requirement: hiding and closing by voice
@@ -1985,7 +1986,7 @@ still the same, and MUST be asked about as usual otherwise.
 ### Requirement: a Stage change before the text is final
 
 A Stage or sidebar change that the user can undo, with no work for the agent, MUST be made on that early
-answer at once. Closing, switches and work for the agent MUST wait for the final text, and so MUST the
+answer at once. Closing, switches, a scroll that only a client can make and work for the agent MUST wait for the final text, and so MUST the
 confirmation and the rows in the thread. When the final text is another one, a change that was made MUST NOT
 be made again or taken back.
 
