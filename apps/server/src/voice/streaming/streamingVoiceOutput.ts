@@ -41,6 +41,11 @@ const SILENCE = new Uint8Array(MAX_AUDIO_CHUNK_BYTES);
 const MAX_WAITING_EVENTS = 1_000;
 /** How long an interruption can take to arrive after the client got the words that cause it. */
 const INTERRUPT_GRACE_MS = 2_000;
+/**
+ * Without a new word for this long, the user is not in the middle of saying something. Longer than any
+ * silence after which a provider commits a sentence that seems unfinished, which is up to 2.5 seconds.
+ */
+const STILL_TALKING_MS = 3_000;
 /** An "okay" answers a reply that ends this soon after it, and otherwise only says go on. */
 const ANSWER_WINDOW = "1 second";
 /** By then the user has heard the first word of a reply, also far from the server. */
@@ -624,20 +629,27 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
           talking = final ? undefined : words;
           if (!final) silent.closeUnsafe();
         });
-        if (talking === undefined && interruptExpected === undefined) return Effect.void;
-        return Effect.sleep(INTERRUPT_GRACE_MS).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              change(() => {
-                if (talking === words) talking = undefined;
-                if (interruptExpected === words) interruptExpected = undefined;
-                // The request goes out now, and its agent has to know where the presentation stopped.
-                if (asked !== undefined && asked === presentation) stopPresentation("barge_in");
-              });
-            }),
-          ),
-          Effect.forkIn(scope),
-          Effect.asVoid,
+        const after = (delay: number, run: () => void) =>
+          Effect.sleep(delay).pipe(
+            Effect.andThen(Effect.sync(() => change(run))),
+            Effect.forkIn(scope),
+          );
+        return Effect.all(
+          [
+            final
+              ? Effect.void
+              : after(STILL_TALKING_MS, () => {
+                  if (talking === words) talking = undefined;
+                }),
+            interruptExpected === undefined
+              ? Effect.void
+              : after(INTERRUPT_GRACE_MS, () => {
+                  if (interruptExpected === words) interruptExpected = undefined;
+                  // The request goes out now, and its agent has to know where the presentation stopped.
+                  if (asked !== undefined && asked === presentation) stopPresentation("barge_in");
+                }),
+          ],
+          { discard: true },
         );
       }),
     /** Whether an "okay" said now only means go on, rather than answering what was just asked. */

@@ -4988,7 +4988,7 @@ it.effect.each([
       yield* client.played(1);
       yield* hears(ear, "And then", "partial");
       yield* client.until("transcript-partial And then");
-      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("3 seconds");
     } else yield* TestClock.adjust("1600 millis");
     yield* voice.present({ threadId, runId: walk.input.runId, steps: [{ say: "Step one." }] });
     yield* walk.write("b", "On it.", { done: true });
@@ -5032,13 +5032,12 @@ it.effect.each(["before it was asked for", "before its first step is spoken"] as
       }
       yield* hears(ear, "And the", "partial");
       yield* client.until("transcript-partial And the");
-      if (when.includes("asked")) {
-        expect(yield* present).toMatchObject({ status: "presenting" });
-        yield* TestClock.adjust("500 millis");
-        // The Stage does not change under someone who talks either.
-        expect((yield* stage.get(threadId)).panes).toHaveLength(0);
-      }
+      if (when.includes("asked")) expect(yield* present).toMatchObject({ status: "presenting" });
       yield* Deferred.succeed(synthesized, undefined);
+      // They pause in the middle of the sentence, which a provider commits only after this long.
+      yield* TestClock.adjust("2500 millis");
+      // The Stage does not change under someone who talks either.
+      if (when.includes("asked")) expect((yield* stage.get(threadId)).panes).toHaveLength(0);
       yield* hears(ear, "And the tests, please.");
       const next = yield* Queue.take(steers);
       expect(next.message.text).toContain("Your presentation stopped before step 1 of 1,");

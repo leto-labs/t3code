@@ -1543,7 +1543,7 @@ focused last.
 
 No reply or presentation MUST begin while words of the user are still coming in. Once they are final, they
 stop a presentation that has not begun, as an interruption would. If they come to nothing, or no new ones
-come for two seconds, it MUST begin. An interruption MUST stop only a presentation that the reply it names
+come for three seconds, it MUST begin. An interruption MUST stop only a presentation that the reply it names
 belongs to, and neither its late arrival nor the end of an earlier reply may stop one that began since.
 
 #### Scenario: the user asks something else while the agent prepares a presentation
@@ -1551,6 +1551,12 @@ belongs to, and neither its late arrival nor the end of an earlier reply may sto
 - **WHEN** a presentation is ready in the middle of the user's next sentence
 - **THEN** the Stage stays as it is and nothing is said, and the sentence becomes a request
 - **AND** its agent knows that the presentation stopped before its first step, and can resume it
+
+#### Scenario: the user pauses in the middle of a sentence
+
+- **WHEN** a presentation is ready, and the provider takes the user's sentence for finished only after 2.5
+  seconds of silence
+- **THEN** the presentation does not begin in that silence
 
 #### Scenario: only a noise
 
