@@ -422,6 +422,8 @@ const openDiagram = (
 };
 
 const isSameStage = Schema.toEquivalence(StageSnapshot);
+/** A pane's own zoom brings nothing new into view. */
+const unzoomed = (panes: StageSnapshot["panes"]) => panes.map(({ scale: _scale, ...pane }) => pane);
 const NEVER = DateTime.formatIso(DateTime.makeUnsafe(0));
 
 const make = Effect.gen(function* () {
@@ -495,10 +497,14 @@ const make = Effect.gen(function* () {
       if (moves) {
         const previous = measurements.get(threadId);
         if (previous?.ready) Deferred.doneUnsafe(previous.ready, Effect.void);
-        const { layout, activePane, panes } = next;
+        const { layout, activePane } = next;
+        const panes = unzoomed(next.panes);
         measurements.set(threadId, {
           revision: revision + 1,
-          opened: isSameStage(before, { ...before, layout, activePane, panes })
+          opened: isSameStage(
+            { ...before, panes: unzoomed(before.panes) },
+            { ...before, layout, activePane, panes },
+          )
             ? (previous?.opened ?? 0)
             : revision + 1,
         });

@@ -4,7 +4,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
 
 import StageDiagram from "./StageDiagram";
 import { captureStage } from "./stageScreenshot";
@@ -464,6 +464,56 @@ it("fits all of a diagram until the user moves it, and moves one that fits", asy
   await screen.rerender(shown({ width: 700, height: 320 }, 1.5));
   settle(screen.container);
   expect(drawing().height).toBeGreaterThan(320);
+});
+
+it("keeps the zoom from a fit to itself, and publishes no gesture that something overtook", async () => {
+  const onScale = vi.fn();
+  const shown = (scale: number, height = 320) => pane({ source: ROWS, scale, height, onScale });
+  await using screen = await render(shown(1.8));
+  await expect.element(screen.getByText("H", { exact: true })).toBeVisible();
+  const view = viewOf(screen.container);
+  const click = (name: string | RegExp) => screen.getByRole("button", { name }).click();
+  const turnWheel = (ctrlKey: boolean) =>
+    view.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, ctrlKey, cancelable: true }));
+  const percent = (value: number) =>
+    expect.element(screen.getByRole("button", { name: `Reset zoom (${value}%)` })).toBeVisible();
+
+  // Past 100 percent, and past the Stage's own scale in both directions.
+  await click("Fit diagram");
+  for (const value of [75, 100, 125, 150, 180, 225]) {
+    await click("Zoom in");
+    await percent(value);
+  }
+  for (const value of [180, 150]) {
+    await click("Zoom out");
+    await percent(value);
+  }
+  expect(onScale).not.toHaveBeenCalled();
+  await click(/^Reset zoom/);
+  await percent(180);
+  expect(onScale).not.toHaveBeenCalled();
+
+  await click("Fit diagram");
+  turnWheel(false);
+  await screen.rerender(shown(1.8, 500));
+  await vi.waitFor(() => {
+    settle(screen.container);
+    const height = screen.container.querySelector("svg.pele")!.getBoundingClientRect().height;
+    expect(height).toBeGreaterThan(400);
+    expect(height).toBeLessThan(500);
+  });
+
+  await screen.rerender(shown(1));
+  settle(screen.container);
+  using _timers = fakeTimers();
+  turnWheel(true);
+  await screen.rerender(shown(1.5));
+  vi.advanceTimersByTime(1_000);
+  expect(onScale).not.toHaveBeenCalled();
+  turnWheel(true);
+  await screen.rerender(<div />);
+  vi.advanceTimersByTime(1_000);
+  expect(onScale).not.toHaveBeenCalled();
 });
 
 it("captures what a zoomed pane shows once it is still", async () => {

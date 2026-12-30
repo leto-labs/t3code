@@ -14,12 +14,15 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 export function StageZoom({
   scale,
   onScale,
+  onReset,
   isAlone = false,
   onAlone,
   className,
 }: {
   readonly scale: number;
   readonly onScale: (scale: number) => void;
+  /** Where the way back is to another scale than 1. */
+  readonly onReset?: (() => void) | undefined;
   /** Whether the pane has a zoom of its own, which these controls then change. */
   readonly isAlone?: boolean | undefined;
   readonly onAlone?: ((alone: boolean) => void) | undefined;
@@ -66,8 +69,8 @@ export function StageZoom({
         size="xs"
         data-zoom-percent
         aria-label={gt`Reset zoom (${{ percent }}%)`}
-        disabled={scale === 1}
-        onClick={() => onScale(1)}
+        disabled={scale === 1 && !onReset}
+        onClick={onReset ?? (() => onScale(1))}
       >
         <span className="w-9 text-center tabular-nums">{percent}%</span>
       </Button>

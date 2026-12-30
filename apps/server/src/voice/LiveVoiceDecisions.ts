@@ -440,6 +440,7 @@ const viewportChoices = (
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(smaller),
       },
+    // Also one step away from it, where the model did not take "reset" for a step.
     zooms &&
       panes.some((pane) => stageScale(shown, pane) !== 1) && {
         value: "zoom_reset",

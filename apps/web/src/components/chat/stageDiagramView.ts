@@ -37,7 +37,7 @@ export function connectStageDiagram(
   canvas: HTMLElement,
   initialScale: number,
   onZoom: (scale: number) => void,
-  /** The scale that only this window has, for as long as it differs from the Stage's. */
+  /** The scale that only this window has, and null once it follows the Stage's again. */
   onOwnScale: (scale: number | null) => void,
   highlighted: () => readonly Element[],
 ) {
@@ -48,7 +48,8 @@ export function connectStageDiagram(
   let shared = initialScale;
   /**
    * "fit" follows the size of the pane. "own" is where the user took it from there, still in this
-   * window alone: a step from what fits here could make everything else on the Stage smaller.
+   * window alone, at whatever scale: a step from what fits here could make everything else on the
+   * Stage smaller.
    */
   let follows: "shared" | "fit" | "own" = "shared";
   /** Added around a drawing that was dragged further than it scrolls. */
@@ -210,19 +211,26 @@ export function connectStageDiagram(
     pinch = null;
     wheel = null;
     if (toPercent(scale) === toPercent(from)) {
-      // It has changed nothing, so it says nothing, and what came meanwhile applies now.
+      // It has changed nothing, so it says nothing.
       zoomAt(from, point, held);
-      if (follows === "shared") zoomToShared();
+      if (follows === "fit") fit();
       return;
     }
     zoomAt(toPercent(scale), point, held);
-    if (follows !== "shared") follow(scale === shared ? "shared" : "own");
+    if (follows !== "shared") follow("own");
     else if (scale !== shared) onZoom(scale);
   };
   const endWheel = () => {
     if (!wheel) return;
     win.clearTimeout(wheel.end);
     endGesture(wheel);
+  };
+
+  /** Something else has decided on the zoom since, or the pane is gone. */
+  const dropGesture = () => {
+    win.clearTimeout(wheel?.end);
+    pinch = null;
+    wheel = null;
   };
 
   const handleWheel = (event: WheelEvent) => {
@@ -341,7 +349,8 @@ export function connectStageDiagram(
     wheel !== null ||
     win.performance.now() - pannedAt < PAN_END_MS;
   const unobserve = observeResize(view, () => {
-    if (follows === "fit" && !isHeld()) {
+    // It cannot scroll, so a wheel that turns over it holds nothing.
+    if (follows === "fit" && !pinch && !wheel) {
       height = freeHeight();
       fit();
     } else if (isHeld()) height = freeHeight();
@@ -376,16 +385,20 @@ export function connectStageDiagram(
     ) {
       setScale(scale);
       if (scroll) view.scrollTo({ ...scroll, behavior: "instant" });
-      if (isHeld()) return;
+      if (pinch || wheel) return;
       if (follows === "fit") fit();
-      else if (!isSameSource) clearRoom();
+      else if (!isSameSource && !isHeld()) clearRoom();
     },
-    fit: () => play(fit),
+    fit() {
+      dropGesture();
+      play(fit);
+    },
     /** Zooms a fitted diagram on from there. */
     zoomOwn(next: number) {
+      dropGesture();
       const point = middle(view.getBoundingClientRect());
       play(() => keepingHighlight(() => zoomAt(next, point, partAt(point))), ZOOM_MS);
-      follow(next === shared ? "shared" : "own");
+      follow("own");
     },
     play,
     revealing,
@@ -394,13 +407,14 @@ export function connectStageDiagram(
     isHeld,
     /** The Stage has another scale, from a button, a call, an agent or another client. */
     zoomTo(next: number) {
+      dropGesture();
       shared = next;
       follow("shared");
-      if (!pinch && !wheel) zoomToShared();
+      zoomToShared();
     },
     dispose() {
       unobserve();
-      endWheel();
+      dropGesture();
       listening.abort();
     },
   };

@@ -2135,7 +2135,7 @@ in view, and scrolling a client that can do it.
 #### Scenario: a zoom that ends at the normal size
 
 - **WHEN** the scale is one step above 1
-- **THEN** zooming out is offered as the way back to the normal size, and no separate reset
+- **THEN** both zooming out and a reset are offered as the way back to the normal size
 
 #### Scenario: the focused pane has a zoom of its own
 

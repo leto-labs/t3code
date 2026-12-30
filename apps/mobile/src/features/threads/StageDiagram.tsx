@@ -53,23 +53,26 @@ interface StageDiagramProps {
 export function StageDiagram(props: StageDiagramProps) {
   const { scale, onScale } = props;
   /** Of this device alone, until someone else zooms: all of it in its pane, or zoomed on from there. */
-  const [own, setOwn] = useState<{
-    readonly over: number;
-    readonly scale: number;
-    readonly isFitted: boolean;
-  } | null>(null);
-  const ownScale = own?.over === scale ? own.scale : null;
-  const isFitted = ownScale !== null && own?.isFitted === true;
+  const [own, setOwn] = useState<{ readonly scale: number; readonly isFitted: boolean } | null>(
+    null,
+  );
+  const [shared, setShared] = useState(scale);
+  if (shared !== scale) {
+    setShared(scale);
+    setOwn(null);
+  }
+  const shown = own?.scale ?? scale;
   return (
     <View className="min-h-0 flex-1">
       <DiagramZoom
         {...props}
-        scale={ownScale ?? scale}
+        scale={shown}
         onScale={(next) => {
-          if (ownScale === null) onScale(next);
-          else setOwn(next === 1 ? null : { over: scale, scale: next, isFitted: false });
+          if (own === null) onScale(next);
+          else setOwn({ scale: next, isFitted: false });
         }}
-        onFit={() => setOwn({ over: scale, scale: ownScale ?? scale, isFitted: true })}
+        onReset={own === null ? undefined : () => setOwn(null)}
+        onFit={() => setOwn({ scale: shown, isFitted: true })}
       />
       <Suspense
         fallback={
@@ -80,14 +83,14 @@ export function StageDiagram(props: StageDiagramProps) {
       >
         <DrawnDiagram
           {...props}
-          scale={ownScale ?? scale}
+          scale={shown}
           onFitted={
-            isFitted
+            own?.isFitted
               ? (fitted) =>
                   setOwn((previous) =>
-                    previous?.scale === fitted
-                      ? previous
-                      : { over: scale, scale: fitted, isFitted: true },
+                    previous?.isFitted && previous.scale !== fitted
+                      ? { scale: fitted, isFitted: true }
+                      : previous,
                   )
               : undefined
           }
@@ -103,8 +106,13 @@ function DiagramZoom({
   onScale,
   isAlone,
   onAlone,
+  onReset,
   onFit,
-}: StageDiagramProps & { readonly onFit: () => void }) {
+}: StageDiagramProps & {
+  /** Where the way back is to another scale than 1. */
+  readonly onReset: (() => void) | undefined;
+  readonly onFit: () => void;
+}) {
   const gt = useGT();
   const percent = Math.round(scale * 100);
   return (
@@ -127,9 +135,9 @@ function DiagramZoom({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={gt`Reset zoom (${{ percent }}%)`}
-        accessibilityState={{ disabled: scale === 1 }}
-        disabled={scale === 1}
-        onPress={() => onScale(1)}
+        accessibilityState={{ disabled: scale === 1 && !onReset }}
+        disabled={scale === 1 && !onReset}
+        onPress={onReset ?? (() => onScale(1))}
         className="min-h-11 min-w-14 items-center justify-center"
       >
         <Text className="text-xs text-foreground-muted">{percent}%</Text>

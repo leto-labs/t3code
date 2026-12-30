@@ -313,9 +313,9 @@ export default function StageDiagram({
           scale={ownScale ?? scale}
           onScale={(next) => {
             if (ownScale === null) onScale(next);
-            else if (next === 1) viewer.current?.zoomTo(scale);
             else viewer.current?.zoomOwn(next);
           }}
+          onReset={ownScale === null ? undefined : () => viewer.current?.zoomTo(scale)}
           isAlone={isAlone}
           onAlone={onAlone}
         />

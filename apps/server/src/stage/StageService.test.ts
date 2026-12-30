@@ -537,7 +537,12 @@ it.effect("keeps custom splits through row changes and fences late drags", () =>
     });
     // One pane alone, wherever it moves, until the Stage has another zoom.
     const scales = ({ scale, panes }: StageSnapshot) => [scale, ...panes.map((pane) => pane.scale)];
+    const { revision } = yield* stage.get(threadId);
+    const window = { sheet: "closed", scalesCode: true } as const;
+    yield* stage.syncFromClient(threadId, { baseRevision: revision, window });
     const alone = yield* stage.setLayout(threadId, { scale: 1.5, scalePane: 2 });
+    // That is nothing new to open a phone's sheet for.
+    expect(yield* stage.shown(threadId)).toMatchObject({ layout: "chat" });
     expect(scales(alone)).toEqual([2.25, undefined, 1.5, undefined, undefined]);
     expect(alone.activePane).toBe(4);
     expect(scales(yield* stage.setLayout(threadId, { swapPanes: [2, 3] }))).toEqual([
