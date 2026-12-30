@@ -1,3 +1,8 @@
+import {
+  StreamingVoiceDetector,
+  type StreamingReplyReport,
+} from "@t3tools/client-runtime/live-voice-streaming-audio";
+
 import { PcmResampler, SincFilter } from "./pcmResampler";
 
 export type StreamingVoiceAudioCommand =
@@ -17,16 +22,7 @@ export type StreamingVoiceAudioReport =
   /** Arrives every 20 ms, so it also tells how far the call has been rendered. */
   | { readonly type: "microphone"; readonly pcm: Uint8Array; readonly frame: number }
   | { readonly type: "speech"; readonly event: "started" | "stopped"; readonly epoch: number }
-  /** The reply sounds from `frame` on, continuing after the `rendered` samples it had before. */
-  | {
-      readonly type: "sounding";
-      readonly replyId: string;
-      readonly frame: number;
-      readonly rendered: number;
-    }
-  | { readonly type: "silent"; readonly replyId: string; readonly frame: number }
-  /** All of it has been rendered, the last of it before `frame`. */
-  | { readonly type: "ended"; readonly replyId: string; readonly frame: number };
+  | StreamingReplyReport;
 
 declare const sampleRate: number;
 declare const currentFrame: number;
@@ -70,36 +66,8 @@ interface Reply {
   dropped: boolean;
 }
 
-/** Measures this often, in frames per second. */
-const LEVELS_PER_SECOND = 100;
-/** As in the live voice registry: this many loud levels in a row are no click. */
-const VOICE_LEVELS = 3;
-/** Pauses between words are shorter. */
-const QUIET_LEVELS = 30;
-/**
- * The registry's levels, without its meter's gain of 4: for a quiet voice, and for one louder than
- * what echo cancellation leaves of a reply.
- */
-const VOICE_LEVEL = 0.05 / 4;
-const VOICE_OVER_REPLY_LEVEL = 0.15 / 4;
-/** Low, as every short "yes" can pass for an echo, and the user must still be able to interrupt. */
-const HIGHEST_VOICE_LEVEL = VOICE_OVER_REPLY_LEVEL * 1.5;
-/** A voice stands out this far from steady noise. */
-const ABOVE_NOISE = 3;
-/** How long a room goes on sounding, and capture takes, after the speaker is silent. */
-const ECHO_SECONDS = 0.15;
 /** Quieter playback leaves no echo that could pass for a voice. */
 const AUDIBLE = 0.01;
-
-/** How much of the way to a new value to go each step, to be about there after `seconds`. */
-const easing = (seconds: number, stepsPerSecond: number) =>
-  1 - Math.exp(-1 / (seconds * stepsPerSecond));
-
-/** The noise level follows the gaps between syllables, not the syllables. */
-const QUICKLY = easing(0.05, LEVELS_PER_SECOND);
-const SLOWLY = easing(2, LEVELS_PER_SECOND);
-/** A voice quieter than the last echo is heard again before long. */
-const FORGET = easing(15, LEVELS_PER_SECOND);
 
 class StreamingVoiceProcessor extends AudioWorkletProcessor {
   private closed = false;
@@ -124,21 +92,8 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
   private pcmLength = 0;
   private readonly silence = new Float32Array(128);
 
-  private readonly rumbleEasing = easing(1 / (2 * Math.PI * 100), sampleRate);
-  private readonly hissEasing = easing(1 / (2 * Math.PI * 2_000), sampleRate);
-  private rumble = 0;
-  private voiceBand = 0;
-  private energy = 0;
-  private measured = 0;
-  private noise = VOICE_LEVEL;
-  private overReplyLevel = VOICE_OVER_REPLY_LEVEL;
+  private readonly detector = new StreamingVoiceDetector(sampleRate);
   private epoch = 0;
-  private speaking = false;
-  private beganOverReply = false;
-  private loudLevels = 0;
-  private quietLevels = 0;
-  private peak = 0;
-  private loudAt = 0;
 
   constructor() {
     super();
@@ -152,8 +107,10 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
       else if (data.type === "pause") this.paused = data.paused;
       else if (data.type === "mute") this.muted = data.muted;
       else if (data.type === "latency") this.latency = data.latency * sampleRate;
-      else if (data.type === "listen-anew") this.listenAnew(data.epoch);
-      else this.closed = true;
+      else if (data.type === "listen-anew") {
+        this.epoch = data.epoch;
+        this.detector.listenAnew();
+      } else this.closed = true;
     };
   }
 
@@ -287,60 +244,15 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
     }
   };
 
-  private measure(microphone: Float32Array) {
-    for (let i = 0; i < microphone.length; i++) {
-      this.rumble += (microphone[i]! - this.rumble) * this.rumbleEasing;
-      this.voiceBand += (microphone[i]! - this.rumble - this.voiceBand) * this.hissEasing;
-      this.energy += this.voiceBand * this.voiceBand;
-      if (++this.measured < sampleRate / LEVELS_PER_SECOND) continue;
-      this.hear(Math.sqrt(this.energy / this.measured), currentFrame + i + 1);
-      this.energy = 0;
-      this.measured = 0;
-    }
-  }
-
-  private listenAnew(epoch: number) {
-    this.epoch = epoch;
-    this.speaking = false;
-    this.loudLevels = 0;
-    this.quietLevels = 0;
-    // The room and the speaker may have changed.
-    this.noise = VOICE_LEVEL;
-    this.overReplyLevel = VOICE_OVER_REPLY_LEVEL;
-  }
-
-  private hear(level: number, frame: number) {
-    this.overReplyLevel += (VOICE_OVER_REPLY_LEVEL - this.overReplyLevel) * FORGET;
-    // Total silence counts too, as noise suppression leaves it after a voice.
-    this.noise += (level - this.noise) * (level < this.noise ? QUICKLY : SLOWLY);
-    const echoUntil = this.audibleAt + this.latency + ECHO_SECONDS * sampleRate;
-    const overReply = frame <= echoUntil;
-    // A voice may trail off, but an echo must not pass for one that goes on.
-    const least = overReply ? this.overReplyLevel : VOICE_LEVEL;
-    const threshold =
-      Math.max(least, this.noise * ABOVE_NOISE) * (this.speaking && !overReply ? 0.5 : 1);
-    if (level < threshold) {
-      this.loudLevels = 0;
-      if (!this.speaking || ++this.quietLevels < QUIET_LEVELS) return;
-      this.speaking = false;
-      this.report({ type: "speech", event: "stopped", epoch: this.epoch });
-      // It ended when the reply did, so it was probably the reply.
-      if (this.beganOverReply && !this.sounding && this.loudAt <= echoUntil)
-        this.overReplyLevel = Math.min(
-          HIGHEST_VOICE_LEVEL,
-          Math.max(this.overReplyLevel, this.peak * 1.25),
-        );
-      return;
-    }
-    if (this.loudLevels === 0 && !this.speaking) this.peak = 0;
-    this.loudLevels += 1;
-    this.quietLevels = 0;
-    this.loudAt = frame;
-    this.peak = Math.max(this.peak, level);
-    if (this.speaking || this.loudLevels < VOICE_LEVELS) return;
-    this.speaking = true;
-    this.beganOverReply = overReply;
-    this.report({ type: "speech", event: "started", epoch: this.epoch });
+  private listen(microphone: Float32Array) {
+    const event = this.detector.hear(
+      microphone,
+      1,
+      currentFrame / sampleRate,
+      (this.audibleAt + this.latency) / sampleRate,
+      this.sounding,
+    );
+    if (event !== undefined) this.report({ type: "speech", event, epoch: this.epoch });
   }
 
   process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
@@ -348,7 +260,7 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
     this.render(outputs[0]![0]!);
     // Without a live track there is no channel. Silence ends what was being said.
     const microphone = inputs[0]?.[0] ?? this.silence;
-    this.measure(microphone);
+    this.listen(microphone);
     this.resampler.pushInto(microphone, this.sendMicrophone);
     return true;
   }

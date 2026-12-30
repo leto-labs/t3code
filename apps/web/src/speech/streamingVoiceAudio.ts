@@ -2,6 +2,7 @@ import type {
   StreamingVoiceAudio,
   StreamingVoiceAudioEvents,
 } from "@t3tools/client-runtime/live-voice-streaming";
+import { StreamingReplyTracker } from "@t3tools/client-runtime/live-voice-streaming-audio";
 
 import type {
   StreamingVoiceAudioCommand,
@@ -51,14 +52,6 @@ export function prepareStreamingVoiceOutput(): StreamingVoiceOutput {
   };
 }
 
-/** Frames count samples of the context, like `currentTime` does in seconds. */
-interface QueuedReply {
-  /** When it sounded, each time with how much of it had before, and `until` once it fell silent. */
-  readonly soundings: { readonly from: number; readonly rendered: number; until?: number }[];
-  /** Where its audio ended. It is over once that has been heard. */
-  endedAt?: number;
-}
-
 /** A smaller change of latency makes no difference to what counts as an echo. */
 const LATENCY_STEP_SECONDS = 0.02;
 
@@ -83,37 +76,29 @@ export function createStreamingVoiceAudio(
     readonly command: StreamingVoiceAudioCommand;
     readonly transfer: Transferable[];
   }[] = [];
-  /** Replies queued and not heard to the end, in order. */
-  const replies = new Map<string, QueuedReply>();
-  /** Finished or dropped, so whatever still arrives for them is late. */
-  const ended = new Set<string>();
   /** Half of a sample that a chunk ended with. */
   const halves = new Map<string, number>();
-  let heardFrame = 0;
   /** How far the worklet is known to have rendered. */
   let renderedFrame = 0;
   let sentLatency = 0;
   let speaking = false;
-  let soundingReplyId: string | null = null;
   /** Counts the times the detector had to begin anew. Reports from before are void. */
   let epoch = 0;
 
   /** Seconds from rendering a sample until it is heard. */
   const latency = () => context.outputLatency || context.baseLatency || 0;
-  const heardUntil = () => {
-    // The latency is an estimate that varies, but nothing is unheard again.
-    heardFrame = Math.max(heardFrame, (context.currentTime - latency()) * context.sampleRate);
-    return heardFrame;
-  };
+  const replies = new StreamingReplyTracker(events, {
+    sampleRate: context.sampleRate,
+    heardFrame: () => (context.currentTime - latency()) * context.sampleRate,
+    renderedFrame: () => renderedFrame,
+    // A suspended context plays nothing, and its worklet cannot say so.
+    isRunning: () => context.state === "running",
+  });
 
   const post = (command: StreamingVoiceAudioCommand, transfer: Transferable[] = []) => {
     if (closed) return;
     if (node === undefined) waiting.push({ command, transfer });
     else node.port.postMessage(command, transfer);
-  };
-
-  const queue = (replyId: string) => {
-    if (!replies.has(replyId)) replies.set(replyId, { soundings: [] });
   };
 
   const hearSpeech = (event: "started" | "stopped") => {
@@ -122,44 +107,13 @@ export function createStreamingVoiceAudio(
     events.onSpeech(event);
   };
 
-  const soundingAt = (heard: number) =>
-    replies
-      .values()
-      .next()
-      .value?.soundings.findLast(({ from }) => from <= heard);
-
-  const tellSounding = () => {
-    if (closed) return;
-    const heard = heardUntil();
-    const current = soundingAt(heard);
-    const isSounding =
-      // A suspended context plays nothing, and its worklet cannot say so.
-      context.state === "running" && current !== undefined && (current.until ?? Infinity) > heard;
-    const replyId = isSounding ? replies.keys().next().value! : null;
-    if (replyId === soundingReplyId) return;
-    soundingReplyId = replyId;
-    events.onSounding(replyId);
-  };
-
-  /**
-   * Completes the replies heard by now. Microphone chunks run it for what is still on its way to
-   * the speaker, which needs no timer and goes on in the background.
-   */
   const settle = () => {
     const seconds = latency();
     if (Math.abs(seconds - sentLatency) >= LATENCY_STEP_SECONDS) {
       sentLatency = seconds;
       post({ type: "latency", latency: seconds });
     }
-    while (!closed) {
-      const [first] = replies;
-      if (first?.[1].endedAt === undefined || first[1].endedAt > heardUntil()) break;
-      replies.delete(first[0]);
-      // Before it is over, so that a reply right after it leaves no gap.
-      tellSounding();
-      events.onReplyPlayed(first[0]);
-    }
-    tellSounding();
+    replies.settle();
   };
 
   const onReport = ({ data }: MessageEvent<StreamingVoiceAudioReport>) => {
@@ -170,19 +124,7 @@ export function createStreamingVoiceAudio(
       settle();
     } else if (data.type === "speech") {
       if (data.epoch === epoch) hearSpeech(data.event);
-    } else {
-      const reply = replies.get(data.replyId);
-      if (reply === undefined) return;
-      if (data.type === "sounding")
-        reply.soundings.push({ from: data.frame, rendered: data.rendered });
-      else if (data.type === "ended") {
-        reply.endedAt = data.frame;
-        settle();
-      } else {
-        const last = reply.soundings.at(-1);
-        if (last !== undefined) last.until = data.frame;
-      }
-    }
+    } else replies.report(data);
   };
 
   const GESTURES = ["pointerup", "keydown"] as const;
@@ -194,7 +136,7 @@ export function createStreamingVoiceAudio(
   const onState = () => {
     stopWaitingForGesture();
     if (closed) return;
-    if (context.state === "running") return tellSounding();
+    if (context.state === "running") return replies.tellSounding();
     if (context.state === "closed") return fail(new Error("Voice audio closed unexpectedly."));
     // No more audio comes to end what the user was saying.
     epoch += 1;
@@ -216,7 +158,7 @@ export function createStreamingVoiceAudio(
     node?.disconnect();
     if (node !== undefined) node.port.onmessage = null;
     waiting = [];
-    replies.clear();
+    replies.close();
     output.close();
   };
   const fail = (error: unknown) => {
@@ -249,8 +191,8 @@ export function createStreamingVoiceAudio(
 
   return {
     play: (replyId, pcm) => {
-      if (closed || ended.has(replyId) || pcm.length === 0) return;
-      queue(replyId);
+      if (!replies.accepts(replyId) || pcm.length === 0) return;
+      replies.queue(replyId);
       const half = halves.get(replyId);
       const bytes = new Uint8Array(pcm.length + (half === undefined ? 0 : 1));
       if (half !== undefined) bytes[0] = half;
@@ -262,9 +204,8 @@ export function createStreamingVoiceAudio(
       post({ type: "play", replyId, pcm: samples }, [bytes.buffer]);
     },
     finish: (replyId) => {
-      if (closed || ended.has(replyId)) return;
-      queue(replyId);
-      ended.add(replyId);
+      if (!replies.accepts(replyId)) return;
+      replies.finish(replyId);
       halves.delete(replyId);
       post({ type: "finish", replyId });
     },
@@ -272,24 +213,12 @@ export function createStreamingVoiceAudio(
     setMuted: (muted) => post({ type: "mute", muted }),
     position: () => {
       settle();
-      const [current] = replies;
-      if (current === undefined) return null;
-      const [replyId] = current;
-      const heard = heardUntil();
-      const latest = soundingAt(heard);
-      if (latest === undefined) return { replyId, playedMs: 0 };
-      const { from, rendered, until = Math.max(from, renderedFrame) } = latest;
-      const samples = Math.round(rendered + Math.min(heard, until) - from);
-      return { replyId, playedMs: Math.floor((samples * 1_000) / context.sampleRate) };
+      return replies.position();
     },
     drop: (replyIds) => {
-      for (const replyId of replyIds) {
-        ended.add(replyId);
-        replies.delete(replyId);
-        halves.delete(replyId);
-      }
+      for (const replyId of replyIds) halves.delete(replyId);
       post({ type: "drop", replyIds: [...replyIds] });
-      tellSounding();
+      replies.drop(replyIds);
     },
     close,
   };
