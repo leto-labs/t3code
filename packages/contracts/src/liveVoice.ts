@@ -199,11 +199,19 @@ export const StageCueShow = Schema.Struct({
 );
 export type StageCueShow = typeof StageCueShow.Type;
 
+/** Things one step can show, each in a pane of its own. */
+const STAGE_CUE_MAX_SHOWS = 4;
+
 /** Everything one step changes on the Stage, applied in this order. */
 export const StageCueStep = Schema.Struct({
   /** Every pane without `pane`. */
   close: Schema.optional(Schema.Struct({ pane: Schema.optional(StagePaneIndex) })),
-  show: Schema.optional(StageCueShow),
+  show: Schema.optional(
+    Schema.Union([
+      StageCueShow,
+      Schema.Array(StageCueShow).check(Schema.isMaxLength(STAGE_CUE_MAX_SHOWS)),
+    ]),
+  ),
   layout: Schema.optional(
     Schema.Struct({
       layout: Schema.optional(StageLayout),

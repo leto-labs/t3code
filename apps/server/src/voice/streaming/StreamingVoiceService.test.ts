@@ -4112,7 +4112,7 @@ it.live("keeps appended Stage cues paused after barge-in until the agent resumes
     if (name === "live_voice.presentation.step") records.push(record);
   });
   return Effect.gen(function* () {
-    const { voice, stage, hearing, hears, turns } = yield* makeHarness;
+    const { voice, stage, hearing, hears, turns, presentViaTool } = yield* makeHarness;
     const { issueTicket } = yield* serveVoiceRoute(voice);
     const client = yield* openSocket(yield* issueTicket());
     yield* client.send(start);
@@ -4129,10 +4129,15 @@ it.live("keeps appended Stage cues paused after barge-in until the agent resumes
 
     const first = {
       say: "First cue.",
-      stage: { show: { kind: "diff", path: "src/first.ts" } },
-    } as const;
+      stage: {
+        show: [
+          { kind: "diff", path: "src/first.ts", pane: 1 },
+          { kind: "diff", path: "src/second.ts", pane: 2 },
+        ],
+      },
+    };
     const second = { say: "Second cue.", stage: { close: {} } } as const;
-    expect(yield* voice.present({ ...caller, steps: [first, second] })).toMatchObject({
+    expect((yield* presentViaTool({ steps: [first, second] })).structuredContent).toMatchObject({
       status: "presenting",
       totalSteps: 2,
     });
@@ -4145,7 +4150,7 @@ it.live("keeps appended Stage cues paused after barge-in until the agent resumes
       return replyId;
     });
     const firstReply = yield* cue(1, first.say);
-    expect((yield* stage.get(threadId)).panes).toHaveLength(1);
+    expect((yield* stage.get(threadId)).panes).toHaveLength(2);
     yield* client.send({ type: "playback-finished", replyId: firstReply });
     const secondReply = yield* cue(2, second.say);
     expect((yield* stage.get(threadId)).panes).toHaveLength(0);

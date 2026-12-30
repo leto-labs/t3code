@@ -1292,6 +1292,28 @@ MUST still be said.
 - **WHEN** a turn presents a diagram, then some of its nodes, then lines of a file
 - **THEN** each visual appears as the call begins to speak about it
 
+### Requirement: one step shows several things
+
+A step MUST be able to show one thing or a list of up to four, each in the pane it names. They MUST be
+shown in their order before the step is said, and each MUST count as a change of its own when the step is
+cut off, resumed or stopped by the user. The last one has the focus unless the step says otherwise.
+
+#### Scenario: a part of a diagram and its code
+
+- **WHEN** a step highlights the gateway of the diagram in pane 1 and its function in pane 2
+- **THEN** both are on the Stage before the step is said
+- **AND** neither is highlighted once the presentation is over
+
+#### Scenario: a step is cut off between two panes
+
+- **WHEN** the user interrupts after the first of two changes and later says "Keep going"
+- **THEN** only the second is made before the step is said
+
+#### Scenario: one of them cannot be shown
+
+- **WHEN** the second of three things a step shows quotes code that its file lacks
+- **THEN** the first stays, the third is not shown, and the step is still said
+
 ### Requirement: a presentation waits for the voice
 
 A step MUST NOT begin before the call has said the one before it, by the end of that reply as the provider

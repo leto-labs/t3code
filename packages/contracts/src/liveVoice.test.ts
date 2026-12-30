@@ -8,6 +8,7 @@ import {
   liveVoiceEventName,
   liveVoiceMessageId,
   LiveVoiceEvent,
+  LiveVoicePresentInput,
   LiveVoiceReportTimingInput,
   LiveVoiceStartInput,
 } from "./liveVoice.ts";
@@ -30,6 +31,15 @@ describe("LiveVoiceStartInput", () => {
   it("rejects an empty offer", () => {
     expect(() => decodeStartInput({ threadId: "thread-1", attemptId, offerSdp: "" })).toThrow();
   });
+});
+
+it("lets a step show one thing or up to four", () => {
+  const decode = Schema.decodeUnknownSync(LiveVoicePresentInput);
+  const one = { kind: "diff" };
+  const showing = (show: unknown) => ({ steps: [{ say: "Look here.", stage: { show } }] });
+  for (const show of [one, [one], [one, one, one, one]])
+    expect(decode(showing(show))).toEqual(showing(show));
+  expect(() => decode(showing([one, one, one, one, one]))).toThrow();
 });
 
 describe("LiveVoiceEvent", () => {

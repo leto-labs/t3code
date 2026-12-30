@@ -93,6 +93,15 @@ const isArrayOfObjects = (branch: Json) =>
   Predicate.isObject(branch.items) &&
   branch.items.type === "object";
 
+/** Whether an array of the same is advertised too, which then says it all: one is a list of one. */
+const isItemOf = (branch: Json, branches: ReadonlyArray<Json>) =>
+  branches.some(
+    (other) =>
+      Predicate.isObject(other) &&
+      other.type === "array" &&
+      JSON.stringify(other.items) === JSON.stringify(branch),
+  );
+
 /** Cursor's CallDynamicTool strips or corrupts a nested array-or-object union. Advertise the object map. */
 const preferObjectMapOverItemArray = (branches: ReadonlyArray<Json>): JsonObject | undefined => {
   if (branches.length !== 2) return undefined;
@@ -136,7 +145,8 @@ const compact = (
       .filter((branch) => !(optional && isNullSchema(branch)) && !isJsonStringSchema(branch))
       .filter(
         (branch, index, all) =>
-          all.findIndex((other) => JSON.stringify(other) === JSON.stringify(branch)) === index,
+          all.findIndex((other) => JSON.stringify(other) === JSON.stringify(branch)) === index &&
+          !isItemOf(branch, all),
       );
     const { anyOf: _anyOf, ...rest } = result;
     const only =
@@ -164,7 +174,8 @@ const advertiseNullPaths = (ast: SchemaAST.AST, path = ""): ReadonlyArray<string
 /**
  * The input schema T3 advertises for a tool, without JSON noise every thread pays for. Optional
  * properties lose their `null` branch unless annotated `advertiseNull`. Tagged unions become one
- * object, array-or-object maps the object map. Decoding still uses the full schema.
+ * object, array-or-object maps the object map, one-or-several the list. Decoding still uses the
+ * full schema.
  */
 export const advertisedJsonSchema = (tool: Tool.Any) => {
   const keepsNull = new Set(advertiseNullPaths(tool.parametersSchema.ast));

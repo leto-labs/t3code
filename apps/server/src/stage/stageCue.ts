@@ -125,7 +125,6 @@ export const applyStageStep = Effect.fn("stageCue.applyStageStep")(function* (
   since: number,
 ): Effect.fn.Return<"applied" | "taken", StageService.StageError> {
   type Guard = Pick<StageService.StageShowInput, "expectedRevision" | "onCommit">;
-  const input = show && stageShowInput(show);
   const changes: Array<(guard: Guard) => Effect.Effect<StageSnapshot, StageService.StageError>> =
     [];
   if (close !== undefined)
@@ -135,9 +134,10 @@ export const applyStageStep = Effect.fn("stageCue.applyStageStep")(function* (
         close.pane === undefined ? { all: true, ...guard } : { paneIndex: close.pane, ...guard },
       ),
     );
-  // The contract refuses a request that lacks something.
-  if (typeof input === "object")
-    changes.push((guard) => stage.show(threadId, { ...input, ...guard }));
+  for (const input of [show ?? []].flat().map(stageShowInput))
+    // The contract refuses a request that lacks something.
+    if (typeof input === "object")
+      changes.push((guard) => stage.show(threadId, { ...input, ...guard }));
   if (layout !== undefined || focus !== undefined)
     changes.push((guard) =>
       stage.setLayout(threadId, { ...layout, activePane: focus?.pane, ...guard }),

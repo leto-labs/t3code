@@ -65,7 +65,7 @@ const PresentTool = Tool.make("t3_live_voice_present", {
     steps: LiveVoicePresentInput.fields.steps.pipe(
       Schema.annotateEncoded({
         description:
-          "In order. `say`: one to three spoken sentences, up to 500 bytes. `stage`: as in t3_stage_show, t3_stage_layout and t3_stage_close (no `pane` closes all).",
+          "In order. `say`: one to three spoken sentences, up to 500 bytes. `stage`: as in t3_stage_show, t3_stage_layout and t3_stage_close (no `pane` closes all). `show` can change several panes in one step, such as a node of the diagram and its code: give each its own `pane`.",
       }),
     ),
     mode: LiveVoicePresentInput.fields.mode.pipe(

@@ -20,6 +20,7 @@ it("drops JSON noise, merges tagged unions, and keeps null where it is required"
       beforeRunId: Schema.NullOr(Schema.String),
       limit: Schema.optional(Schema.Int),
       every: Schema.Union([Every, Schema.fromJsonString(Every)]),
+      oneOrSeveral: Schema.Union([Every, Schema.Array(Every).check(Schema.isMaxLength(4))]),
       target: Schema.optional(
         Schema.NullOr(
           Schema.Union([
@@ -38,6 +39,11 @@ it("drops JSON noise, merges tagged unions, and keeps null where it is required"
       beforeRunId: { anyOf: [{ type: "string" }, { type: "null" }] },
       limit: { type: "integer" },
       every: { type: "object", properties: { ms: { type: "integer" } }, required: ["ms"] },
+      oneOrSeveral: {
+        type: "array",
+        items: { type: "object", properties: { ms: { type: "integer" } }, required: ["ms"] },
+        maxItems: 4,
+      },
       target: {
         type: "object",
         properties: {
@@ -48,7 +54,7 @@ it("drops JSON noise, merges tagged unions, and keeps null where it is required"
         required: ["kind"],
       },
     },
-    required: ["beforeRunId", "every"],
+    required: ["beforeRunId", "every", "oneOrSeveral"],
   });
 });
 

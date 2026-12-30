@@ -4766,7 +4766,10 @@ const walkthrough = [
   {
     say: "This function is the one that does the checking.",
     stage: {
-      show: { kind: "file", path: "src/secret-check.ts", startLine: 4, endLine: 9, pane: "new" },
+      show: [
+        { kind: "diagram", title: "Flow", highlightNodes: ["A", "B"], pane: 1 },
+        { kind: "file", path: "src/secret-check.ts", startLine: 4, endLine: 9, pane: "new" },
+      ],
       layout: { layout: "stage", scale: 1.5 },
       focus: { pane: 1 },
     },
@@ -4934,6 +4937,7 @@ it.effect("a presentation shows and says each step only once the one before it w
     assert.deepInclude(yield* Queue.take(steps), { stepIndex: 1, waitReason: "reply_quiet" });
     const { items, ...arranged } = yield* shown;
     assert.deepEqual(arranged, { layout: "stage", activePane: 1 });
+    assert.deepInclude(items[0], { kind: "diagram", highlightNodes: ["A", "B"] });
     assert.deepInclude(items[1], {
       kind: "file",
       path: "src/secret-check.ts",
@@ -5406,6 +5410,37 @@ it.effect.each(["the call is held", "the user arranges the Stage"] as const)(
       assert.equal(yield* told, walkthrough[0]!.say);
       assert.equal((yield* stage.get(thread)).panes[0]?.items.length, 2);
     }).pipe(Effect.scoped),
+);
+
+it.effect("a step cut off between two panes goes on with the second", () =>
+  Effect.gen(function* () {
+    const { holdStage, present, script, service, stage, steps, thread, told } =
+      yield* makePresentation();
+    const held = yield* holdStage;
+    const hold = script.beforeStage;
+    script.beforeStage = Effect.sync(() => {
+      script.beforeStage = hold;
+    });
+    const show = ["a", "b"].map((path) => ({ kind: "diff", path, pane: "new" }) as const);
+    yield* present({ steps: [{ say: "These two belong together.", stage: { show } }] });
+    yield* held.reached;
+    yield* service.reportTiming({ attemptId, listening: "interrupted" });
+    yield* held.release;
+    yield* Queue.take(steps);
+    const { panes, revision } = yield* stage.get(thread);
+    assert.deepEqual(
+      panes.map(({ activeItemId }) => activeItemId),
+      ["diff:a"],
+    );
+    yield* present({ resume: true });
+    assert.equal(yield* told, "These two belong together.");
+    const after = yield* stage.get(thread);
+    assert.deepEqual(
+      after.panes.map(({ activeItemId }) => activeItemId),
+      ["diff:a", "diff:b"],
+    );
+    assert.equal(after.revision, revision + 1);
+  }).pipe(Effect.scoped),
 );
 
 it.effect("an older presentation never takes the place of a newer one it was stopped for", () =>
