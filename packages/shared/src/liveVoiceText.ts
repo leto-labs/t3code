@@ -5,8 +5,8 @@ const BYTES_PER_TOKEN = 2.6;
 /** Longer runs without a space are links, paths or encoded data, which split into short tokens. */
 const LONGEST_WORD = 24;
 
-/** Reading off a screen across a room: 14 letters a second, as calm speech and subtitles have. */
-export const LIVE_VOICE_READING_MS_PER_LETTER = 70;
+/** Silent reading: about 28 letters a second, twice as fast as calm speech. */
+export const LIVE_VOICE_READING_MS_PER_LETTER = 35;
 
 const utf8 = new TextEncoder();
 const PIECES = /[A-Z]?[a-z]+|[A-Z]+|\d{1,3}|\s+|./gsu;

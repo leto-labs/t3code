@@ -636,12 +636,20 @@ describe("streaming voice session", () => {
     ]);
   });
 
-  it("shows a muted reply no faster than one reads, and a spoken one no faster than one speaks", async () => {
+  it("shows a muted reply at once until a line would leave unread, and a spoken one no faster than one speaks", async () => {
     let isMuted = true;
     using harness = setup({ areRepliesMuted: () => isMuted });
     const { session, socket, audio } = harness;
     await harness.connect();
     expect(audio.setMuted).toHaveBeenCalledExactlyOnceWith(true);
+    const short = "Let me look at that. All of the tests pass, and the branch is ready to merge.";
+    socket.event({ type: "reply-started", replyId: "short" });
+    socket.event({ type: "reply-text", replyId: "short", delta: short });
+    socket.frame(new ArrayBuffer(960));
+    expect(session.heardReply()).toBe(short);
+    socket.event({ type: "reply-audio-finished", replyId: "short" });
+    audio.heard("short");
+
     const text = "One word after another. ".repeat(20).trim();
     const second = () => socket.frame(new ArrayBuffer(48_000));
     const shownAt = (playedMs: number) => {
@@ -652,14 +660,24 @@ describe("streaming voice session", () => {
     socket.event({ type: "reply-text", replyId: "muted", delta: text });
     // The server sends only ten seconds ahead, while the text is here at once.
     for (let sent = 0; sent < 10; sent += 1) second();
-    expect(shownAt(5_000)).toBeCloseTo(7_000 / 70, -1);
-    for (let sent = 10; sent < 34; sent += 1) second();
+    for (let ms = 0; ms <= 9_000; ms += 300) {
+      const shown = shownAt(ms);
+      if (ms <= 1_200) expect(shown).toBeCloseTo(120, -1);
+      // The first line goes once there is one more than the captions hold: three of 45, or two of 70.
+      for (const [lines, letters] of [
+        [3, 45],
+        [2, 70],
+      ] as const)
+        expect((Math.ceil(shown / letters) - lines) * letters).toBeLessThanOrEqual(ms / 35);
+    }
+    for (let sent = 10; sent < 17; sent += 1) second();
     socket.event({ type: "reply-audio-finished", replyId: "muted" });
-    expect(shownAt(17_000)).toBeLessThan(text.length * 0.6);
-    expect(shownAt(32_000)).toBe(text.length);
+    expect(shownAt(9_000)).toBeLessThan(text.length * 0.8);
+    // The voice is back on, but this reply ends in silence at the pace it began with.
+    isMuted = false;
+    expect(shownAt(16_800)).toBe(text.length);
     audio.heard("muted");
 
-    isMuted = false;
     socket.event({ type: "reply-started", replyId: "spoken" });
     socket.event({ type: "reply-text", replyId: "spoken", delta: text });
     for (let sent = 0; sent < 5; sent += 1) second();

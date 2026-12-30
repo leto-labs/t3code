@@ -5206,6 +5206,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     key={liveVoiceKey(liveVoiceTarget.environmentId, liveVoiceTarget.threadId)}
                     target={liveVoiceTarget}
                     isLarge={hasLargeCaptions}
+                    canMute={liveVoiceCall.takesText === false}
                   />
                 </div>
               ) : null}

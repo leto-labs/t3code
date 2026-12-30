@@ -1658,10 +1658,10 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
   );
   // The user's words stay above a reply only where both fit whole.
   const say = async (user: string, reply: string) => {
-    words.mockReturnValue({ saying: user, said: "", reply: "", isTalkedOver: false });
+    words.mockReturnValue({ saying: user, said: "", reply: "", read: "", isTalkedOver: false });
     activity.mockReturnValue("listening");
     await call.show({});
-    words.mockReturnValue({ saying: "", said: user, reply, isTalkedOver: false });
+    words.mockReturnValue({ saying: "", said: user, reply, read: "", isTalkedOver: false });
     activity.mockReturnValue("speaking");
     await call.show({});
     const captions = screen.getByRole("group", { name: "What is being said" }).element();

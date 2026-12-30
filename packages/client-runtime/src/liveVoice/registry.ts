@@ -1514,6 +1514,7 @@ export function createLiveVoiceRegistry<Stream>(
     },
     syncRepliesMuted: (): void => {
       for (const entry of entries.values()) entry.streaming?.syncMuted();
+      publish();
     },
     /** Types a message into a call that is live, which answers it aloud. */
     sendText: async (target: LiveVoiceTarget, text: string): Promise<void> => {
@@ -1576,6 +1577,7 @@ export function createLiveVoiceRegistry<Stream>(
         saying: latest("user", false),
         said: latest("user", true),
         reply: latest("assistant", false) || latest("assistant", true),
+        read: "",
         isTalkedOver: entry?.bargeIn !== undefined,
       };
     },

@@ -7,7 +7,7 @@ import { useState, useSyncExternalStore } from "react";
 
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { cn } from "~/lib/utils";
-import { liveVoiceCalls } from "../../state/liveVoice";
+import { liveVoiceCalls, useLiveVoiceRepliesMuted } from "../../state/liveVoice";
 
 /** Whether this device shows them large enough for a room. */
 export const useLargeLiveVoiceCaptions = () =>
@@ -15,15 +15,17 @@ export const useLargeLiveVoiceCaptions = () =>
 
 /**
  * The last lines of what is being said: two beside the call's controls, or floating above them where
- * that is too narrow, and three over the Stage when large. Lines move up as they fill, so no word
- * moves sideways. Screen readers find them, but do not talk over the call to read them out. Pass a
- * key for the target.
+ * that is too narrow, and three over the Stage when large. In a narrow window a muted reply gets three
+ * too, since a line holds few letters there. Lines move up as they fill, so no word moves sideways.
+ * Screen readers find them, but do not talk over the call to read them out. Pass a key for the target.
  */
 export function LiveVoiceCaptions(props: {
   readonly target: LiveVoiceTarget;
   readonly isLarge: boolean;
+  readonly canMute: boolean;
 }) {
   const { target, isLarge } = props;
+  const isMuted = useLiveVoiceRepliesMuted()[0] && props.canMute;
   const gt = useGT();
   const [captions] = useState(() => createLiveVoiceCaptions(liveVoiceCalls, target));
   const { user, reply } = useSyncExternalStore(captions.subscribe, captions.getSnapshot);
@@ -43,7 +45,7 @@ export function LiveVoiceCaptions(props: {
       <div
         className={cn(
           "flex flex-col-reverse flex-wrap overflow-hidden",
-          isLarge ? "max-h-[3.9em]" : "max-h-12 sm:max-h-10",
+          isLarge ? "max-h-[3.9em]" : isMuted ? "max-h-18 sm:max-h-10" : "max-h-12 sm:max-h-10",
         )}
       >
         {user === "" ? null : (

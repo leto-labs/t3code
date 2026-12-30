@@ -16,6 +16,8 @@ export interface LiveVoiceLatestWords {
   readonly said: string;
   /** The latest reply, up to about where its voice is. */
   readonly reply: string;
+  /** The latest reply once it is over, if it was muted and nobody has said anything since. */
+  readonly read: string;
   /** The user talks over that reply, which nobody hears anymore. */
   readonly isTalkedOver: boolean;
 }
@@ -37,7 +39,7 @@ export function createLiveVoiceCaptions(calls: CaptionedCalls, target: LiveVoice
   const listeners = new Set<() => void>();
   let shown = NO_CAPTIONS;
   let said = "";
-  let wasSpeaking = false;
+  let stayed = false;
   let linger: ReturnType<typeof setTimeout> | undefined;
   let voiceChecks: ReturnType<typeof setInterval> | undefined;
   let unsubscribe: (() => void) | undefined;
@@ -54,25 +56,23 @@ export function createLiveVoiceCaptions(calls: CaptionedCalls, target: LiveVoice
     const words = calls.getLatestWords(target);
     const user = words.saying || (words.said === said ? "" : words.said);
     said = words.said;
+    const reply = isSpeaking ? words.reply : words.read;
     let next = words.isTalkedOver && shown.reply !== "" ? NO_CAPTIONS : shown;
-    if (isSpeaking && words.reply !== "")
+    if (reply !== "")
       // Words of the user that come late still belong above their answer.
-      next = { user: shown.user === "" ? "" : user || shown.user, reply: words.reply };
+      next = { user: shown.user === "" ? "" : user || shown.user, reply };
     else if (!isSpeaking && user !== "") next = { user, reply: "" };
     const changed = show(next);
 
-    if (isSpeaking) {
-      clearTimeout(linger);
-      voiceChecks ??= setInterval(update, VOICE_CHECK_MS);
-    } else {
+    if (isSpeaking) voiceChecks ??= setInterval(update, VOICE_CHECK_MS);
+    else {
       clearInterval(voiceChecks);
       voiceChecks = undefined;
-      if (changed || wasSpeaking) {
-        clearTimeout(linger);
-        linger = setTimeout(() => show(NO_CAPTIONS), LINGER_MS);
-      }
     }
-    wasSpeaking = isSpeaking;
+    const stays = isSpeaking || words.read !== "";
+    if (stays || changed || stayed) clearTimeout(linger);
+    if (!stays && (changed || stayed)) linger = setTimeout(() => show(NO_CAPTIONS), LINGER_MS);
+    stayed = stays;
   };
 
   return {
@@ -93,7 +93,7 @@ export function createLiveVoiceCaptions(calls: CaptionedCalls, target: LiveVoice
         clearTimeout(linger);
         clearInterval(voiceChecks);
         voiceChecks = undefined;
-        wasSpeaking = false;
+        stayed = false;
         shown = NO_CAPTIONS;
       };
     },

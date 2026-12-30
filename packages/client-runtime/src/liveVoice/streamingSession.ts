@@ -154,14 +154,16 @@ interface PendingReply {
   receivedMs: number;
   /** How many of its letters `heardReply` has given. */
   heardLength: number;
+  /** It was muted for a while, and shown at the pace of a reader. */
+  isRead: boolean;
 }
 
 const SOCKET_OPEN = 1;
 const REPLY_BYTES_PER_MS = (STREAMING_VOICE_REPLY_SAMPLE_RATE * 2) / 1_000;
 /** People read a word as it begins, not once it is over. */
 const READ_AHEAD_MS = 300;
-/** Without a voice to follow, the last words stay for this long before the next reply. */
-const READ_AHEAD_MUTED_MS = 2_000;
+/** Letters that fit into any captions. No line may leave them before it could be read. */
+const READ_AT_ONCE = 120;
 /** Silence within one reply that is more than a pause between sentences. */
 const REPLY_PAUSE_MS = 600;
 /** By then a request has a run, unless it was answered without one. */
@@ -237,6 +239,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let stopTimer: Timer | undefined;
   let incomingReplyId: string | null = null;
   const replies = new Map<string, PendingReply>();
+  /** The reply that was muted to its end last, and how much the user had said by then. */
+  let read: { readonly reply: PendingReply; readonly finals: number } | undefined;
   const lifetime = new AbortController();
 
   const notify = () => {
@@ -322,6 +326,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     clearTimeout(interrupt?.timer);
     interrupt = undefined;
     replies.clear();
+    read = undefined;
     incomingReplyId = null;
     const previous = audio;
     audio = undefined;
@@ -541,6 +546,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
           audioFinished: false,
           receivedMs: 0,
           heardLength: 0,
+          isRead: false,
         });
         showFirstReply(null);
         break;
@@ -603,8 +609,10 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       else replyPause ??= after(REPLY_PAUSE_MS, () => setSounding(null));
     },
     onReplyPlayed: (replyId) => {
-      if (snapshot.status !== "active" || replies.get(replyId)?.audioFinished !== true) return;
+      const reply = replies.get(replyId);
+      if (snapshot.status !== "active" || reply?.audioFinished !== true) return;
       replies.delete(replyId);
+      read = options.areRepliesMuted() ? { reply, finals: snapshot.finals } : undefined;
       // The next reply is silent until it sounds itself.
       if (soundingReplyId === replyId) setSounding(null);
       if (send({ type: "playback-finished", replyId })) showFirstReply();
@@ -635,19 +643,28 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     const reply = position == null ? undefined : replies.get(position.replyId);
     if (position == null || reply === undefined || reply.receivedMs === 0) return "";
     const { text } = reply;
-    const isMuted = options.areRepliesMuted();
-    const heardMs = position.playedMs + (isMuted ? READ_AHEAD_MUTED_MS : READ_AHEAD_MS);
-    const lettersPerMs = isMuted ? 1 / LIVE_VOICE_READING_MS_PER_LETTER : LETTERS_PER_MS;
-    const letters = Math.ceil(
-      Math.min(
-        text.length * Math.min(1, heardMs / reply.receivedMs),
-        // A voice that was muted on the way can be faster than reading.
-        isMuted && reply.audioFinished ? text.length : heardMs * lettersPerMs,
-      ),
+    reply.isRead ||= options.areRepliesMuted();
+    const heardMs = position.playedMs + (reply.isRead ? 0 : READ_AHEAD_MS);
+    const lettersPerMs = reply.isRead ? 1 / LIVE_VOICE_READING_MS_PER_LETTER : LETTERS_PER_MS;
+    const heard = Math.min(
+      text.length * Math.min(1, heardMs / reply.receivedMs),
+      heardMs * lettersPerMs,
     );
-    reply.heardLength = Math.max(reply.heardLength, wordEndFrom(text, letters));
+    const letters = reply.isRead ? Math.max(READ_AT_ONCE, heard + READ_AT_ONCE / 2) : heard;
+    reply.heardLength = Math.max(reply.heardLength, wordEndFrom(text, Math.ceil(letters)));
     return text.slice(0, reply.heardLength).trim();
   };
+
+  /** The last reply, if it was muted and nobody has said anything since. */
+  const readReply = (): string =>
+    read !== undefined &&
+    options.areRepliesMuted() &&
+    replies.size === 0 &&
+    read.finals === snapshot.finals &&
+    snapshot.partialTranscript.trim() === "" &&
+    read.reply.threadId === snapshot.threadId
+      ? read.reply.text.trim()
+      : "";
 
   const tellMuted = () => {
     const muted = options.areRepliesMuted();
@@ -735,6 +752,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     configure,
     syncMuted,
     heardReply,
+    readReply,
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener);

@@ -847,7 +847,7 @@ from a phone, so that one MUST NOT offer it.
 #### Scenario: a muted presentation
 
 - **WHEN** the agent presents three steps on a muted call
-- **THEN** each step stays for 70 ms a letter and at least 1.5 seconds before the Stage shows the next one
+- **THEN** each step stays for 35 ms a letter and at least 2.5 seconds before the Stage shows the next one
 - **AND** no connection to text-to-speech is opened
 
 #### Scenario: the user mutes in the middle of a reply
@@ -869,8 +869,22 @@ from a phone, so that one MUST NOT offer it.
 #### Scenario: a long muted answer
 
 - **WHEN** all text of a long answer arrives at once on a muted call
-- **THEN** its words appear at about 14 letters a second, and the last ones stay for two seconds before another
-  reply takes their place
+- **THEN** its first 120 letters appear at once, which is about what the captions hold
+- **AND** the rest follows at about 28 letters a second, so that no line goes before it could be read
+- **AND** in a narrow window, where a line holds few letters, the captions have three lines for it
+- **AND** another reply takes its place no sooner than reading all of it takes
+
+#### Scenario: a short muted answer
+
+- **WHEN** the agent writes "Let me look at that." and then its answer on a muted call
+- **THEN** each is shown whole as soon as it is written, and the first holds back the second by 35 ms a letter
+  at most
+
+#### Scenario: a muted answer is over
+
+- **WHEN** a muted reply is over
+- **THEN** its last lines stay until the user speaks or another reply begins
+- **AND** they go within a few seconds once the user unmutes, and when the call ends or leaves the thread
 
 #### Scenario: muting changes no settings
 
@@ -1052,10 +1066,10 @@ layout. In the chat, the collapsed composer MUST show Hold and End too.
 ### Requirement: words over the Stage
 
 While the Stage hides the chat, web, desktop and Android MUST show what is being said in at most two lines,
-or three large ones, at the bottom: the user's words, then the reply's, which take all lines unless the user's
+or three large or muted ones, at the bottom: the user's words, then the reply's, which take all lines unless the user's
 words fit whole above them. They MUST be the latest words and MUST go away a few seconds after the last
-one. They MUST NOT take clicks, appear while the chat is in view, or be read out by a screen reader as
-they arrive.
+one, except a muted reply. They MUST NOT take clicks, appear while the chat is in view, or be read out by a
+screen reader as they arrive.
 
 #### Scenario: a long reply over a diagram
 

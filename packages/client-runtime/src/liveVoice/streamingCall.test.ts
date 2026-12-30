@@ -351,6 +351,52 @@ describe("what a streaming call is doing", () => {
     expect(seen.slice(7)).toEqual(["thinking", "listening"]);
   });
 
+  it("keeps a muted reply until the user speaks, unmutes or takes the call elsewhere", async () => {
+    using talk = await talking();
+    const { call, events, registry, reply, socket } = talk;
+    const mute = (isMuted: boolean) => {
+      call.streaming.areRepliesMuted.mockReturnValue(isMuted);
+      registry.syncRepliesMuted();
+    };
+    const captions = createLiveVoiceCaptions(registry, request);
+    using _captions = { [Symbol.dispose]: captions.subscribe(() => undefined) };
+    const shown = async (ms = 60_000) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      return captions.getSnapshot();
+    };
+    const play = (replyId: string, late = "") => {
+      reply(replyId);
+      events.onSounding(replyId);
+      // These words come after the captions last looked.
+      if (late !== "") socket.event({ type: "reply-text", replyId, delta: late });
+      socket.event({ type: "reply-audio-finished", replyId });
+      events.onReplyPlayed(replyId);
+      events.onSounding(null);
+    };
+    const nothing = { user: "", reply: "" };
+    mute(true);
+    talk.ask("Run the tests", "request-1");
+    play("reply-1", " Done.");
+    expect(await shown()).toEqual({ user: "Run the tests", reply: "All of them pass. Done." });
+    socket.event({ type: "transcript-partial", text: "And" });
+    expect(await shown(0)).toEqual({ user: "And", reply: "" });
+    talk.ask("And the linter", "request-2");
+    play("reply-2");
+    expect((await shown()).reply).toBe("All of them pass.");
+    mute(false);
+    expect(await shown(4_000)).toEqual(nothing);
+
+    play("spoken");
+    expect(await shown(4_000)).toEqual(nothing);
+    mute(true);
+    expect(await shown()).toEqual(nothing);
+    play("reply-3");
+    expect((await shown()).reply).toBe("All of them pass.");
+    socket.event({ type: "switched", threadId: ThreadId.make("markets") });
+    expect(registry.getLatestWords(on("markets")).read).toBe("");
+    expect(await shown(4_000)).toEqual(nothing);
+  });
+
   it("does not speak through a silence in the middle of a reply", async () => {
     using talk = await talking();
     talk.ask("Run the tests", "request-1");

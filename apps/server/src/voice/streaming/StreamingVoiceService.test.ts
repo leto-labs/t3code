@@ -2910,9 +2910,11 @@ it.effect("paces a muted call in silence without text-to-speech, and speaks once
       return [...other, `${bytes / 48} ms`];
     });
     const stage: Array<string> = [];
+    const long =
+      "Here is what each of the parts does, one after another. It takes a while to read.";
     const presenting = yield* client.call
       .present((say) =>
-        Effect.forEach(["Done.", "Here is what each of the parts does.", "Never said."], (text) =>
+        Effect.forEach(["Done.", long, "Never said."], (text) =>
           Effect.andThen(
             Effect.sync(() => stage.push(text)),
             say(text),
@@ -2920,14 +2922,11 @@ it.effect("paces a muted call in silence without text-to-speech, and speaks once
         ).pipe(Effect.asVoid),
       )
       .pipe(Effect.forkScoped);
-    expect(yield* read(1)).toEqual(["reply-text 1 Done.", "1500 ms"]);
+    expect(yield* read(1)).toEqual(["reply-text 1 Done.", "2500 ms"]);
     yield* TestClock.adjust("1 minute");
     expect(stage).toEqual(["Done."]);
     yield* client.played(1);
-    expect(yield* read(2)).toEqual([
-      "reply-text 2 Here is what each of the parts does.",
-      `${36 * 70} ms`,
-    ]);
+    expect(yield* read(2)).toEqual([`reply-text 2 ${long}`, `${long.length * 35} ms`]);
     yield* hears(ear, "What comes next?");
     yield* client.until("transcript-final What comes next?");
     yield* client.interrupt(2);
@@ -2937,7 +2936,7 @@ it.effect("paces a muted call in silence without text-to-speech, and speaks once
     const turn = yield* Queue.take(turns);
     yield* turn.write("a", "Lunch.", { done: true });
     yield* turn.write("b", "Then we ship.", { done: true });
-    expect(yield* read(3)).toEqual(["reply-text 3 Lunch.", "1500 ms"]);
+    expect(yield* read(3)).toEqual(["reply-text 3 Lunch.", `${6 * 35} ms`]);
     yield* client.call.handle({ type: "mute-replies", muted: false });
     expect(yield* Queue.size(voices)).toBe(0);
     yield* client.played(3);

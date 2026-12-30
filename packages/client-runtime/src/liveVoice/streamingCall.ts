@@ -118,6 +118,7 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
       saying: now?.partialTranscript.trim() ?? "",
       said: now?.finalTranscript.trim() ?? "",
       reply: this.session?.heardReply() ?? "",
+      read: this.session?.readReply() ?? "",
       isTalkedOver: now?.isTalkedOver === true,
     };
   }

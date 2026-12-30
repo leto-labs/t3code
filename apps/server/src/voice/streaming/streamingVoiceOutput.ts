@@ -45,8 +45,8 @@ const INTERRUPT_GRACE_MS = 2_000;
 const ANSWER_WINDOW = "1 second";
 /** By then the user has heard the first word of a reply, also far from the server. */
 const FIRST_WORD_MS = 500;
-/** Nobody across a room finds and reads even one word sooner. */
-const SHORTEST_READING_MS = 1_500;
+/** Time to find what a step of a presentation shows, however little it says. */
+const SHORTEST_MUTED_STEP_MS = 2_500;
 
 export type StreamingVoiceFrame = StreamingVoiceEvent | Uint8Array;
 
@@ -347,7 +347,9 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
           contextId,
           write: (text) => {
             const ms = text.trim().length * LIVE_VOICE_READING_MS_PER_LETTER;
-            let left = Math.max(SHORTEST_READING_MS, ms) * PCM_BYTES_PER_MS;
+            // A step is written in one piece. Other replies must not hold back the next one.
+            const isStep = speaking?.reply.owner === presentation;
+            let left = Math.max(isStep ? SHORTEST_MUTED_STEP_MS : 0, ms) * PCM_BYTES_PER_MS;
             return Effect.whileLoop({
               while: () => left > 0,
               body: () => {
