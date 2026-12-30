@@ -470,6 +470,9 @@ const make = Effect.gen(function* () {
             case "playback-finished":
               output.finishPlayback(command.replyId);
               return Effect.void;
+            case "ping":
+              output.send({ type: "pong" });
+              return Effect.void;
             case "stop":
               return locks.withLock(position.threadId, endCall(call, { dropped: false }));
             case "mute-replies":
@@ -537,7 +540,7 @@ const make = Effect.gen(function* () {
       if (isReady) return;
       isReady = true;
       output.start(
-        { type: "ready", callId, mutesReplies: true, keepsPicks: true },
+        { type: "ready", callId, mutesReplies: true, reconnects: true },
         ...(position.threadId === start.threadId
           ? []
           : [{ type: "switched", threadId: position.threadId } as const]),

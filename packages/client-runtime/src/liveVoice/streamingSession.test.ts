@@ -135,7 +135,7 @@ function setup(overrides?: Partial<Parameters<typeof createStreamingVoiceSession
     ...overrides,
   });
 
-  const ready = () => socket.event({ type: "ready", callId: "call", keepsPicks: true });
+  const ready = () => socket.event({ type: "ready", callId: "call", reconnects: true });
   const reply = (replyId: string, sample = 1) => {
     socket.event({ type: "reply-started", replyId });
     socket.frame(new Uint8Array([sample, 0]).buffer);
@@ -606,9 +606,9 @@ describe("streaming voice session", () => {
     await dropped.connect();
     const threadId = ThreadId.make("latest-thread");
     dropped.socket.event({ type: "switched", threadId });
-    // Every try hangs, as in a tunnel, and the last one begins at 30 seconds.
+    // Every try hangs, as in a tunnel.
     dropped.socket.disconnect();
-    await vi.advanceTimersByTimeAsync(37_900);
+    await vi.advanceTimersByTimeAsync(34_900);
     expect(dropped.session.getSnapshot()).toMatchObject({ status: "connecting", callId: "call" });
     expect(dropped.audio.close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(100);

@@ -182,14 +182,15 @@ const UNCONFIRMED_MS = 1_500;
 const WORDS_LATE_MS = 3_000;
 const MAX_SPEECH_PAUSE_MS = 15_000;
 const CONNECT_TIMEOUT_MS = 15_000;
-/** A connected call that lost its connection begins no try to come back later than this. */
-const RECONNECT_MS = 30_000;
+/** A connected call that lost its connection is dropped unless it is back within this. */
+const RECONNECT_MS = 35_000;
 const FIRST_RETRY_MS = 500;
 const LONGEST_RETRY_MS = 4_000;
 /** Without a network a request can hang for long, and the next one gets through once it is back. */
 const REOPEN_TIMEOUT_MS = 8_000;
-/** A server that is still there says something this often, if anyone talks. */
-const SILENT_MS = 2_000;
+/** A server that is still there answers at once. */
+const ANSWER_MS = 2_000;
+const ASK_AGAIN_MS = 3_000;
 /** How long a connection can be dead before T3's own one tells. */
 const UNNOTICED_MS = 20_000;
 const INTERRUPT_ACK_MS = 5_000;
@@ -267,12 +268,17 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let replyPause: Timer | undefined;
   let askedTimer: Timer | undefined;
   let connectTimer: Timer | undefined;
-  let silenceTimer: Timer | undefined;
+  /** Until the server has to have said something, or until it is asked again. */
+  let checkTimer: Timer | undefined;
+  /** How often it was asked and has not answered. */
+  let questions = 0;
+  let isLinked = true;
   let lastMessageAt = Number.NEGATIVE_INFINITY;
   let configuredAt = Number.NEGATIVE_INFINITY;
-  let keepsPicks = false;
-  let retryUntil = Number.NEGATIVE_INFINITY;
+  let reconnects = false;
+  let lostAt = Number.NEGATIVE_INFINITY;
   let retries = 0;
+  let giveUpTimer: Timer | undefined;
   let stopTimer: Timer | undefined;
   let incomingReplyId: string | null = null;
   const replies = new Map<string, PendingReply>();
@@ -371,8 +377,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   };
 
   const leaveSocket = () => {
-    clearTimeout(silenceTimer);
-    silenceTimer = undefined;
+    clearTimeout(checkTimer);
+    questions = 0;
     startSent = false;
     if (socket === undefined) return;
     const previous = socket;
@@ -381,6 +387,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     previous.removeEventListener("message", onMessage);
     previous.removeEventListener("close", onTransportEnd);
     previous.removeEventListener("error", onTransportEnd);
+    // React Native cannot close one that is still opening.
+    previous.addEventListener("open", () => previous.close());
     previous.close();
   };
 
@@ -409,6 +417,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     };
     lifetime.abort();
     clearTimeout(connectTimer);
+    clearTimeout(giveUpTimer);
     clearTimeout(stopTimer);
     leaveSocket();
     releaseAudio();
@@ -420,18 +429,20 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
    * not open the microphone again, and tries for a while to go on. Returns whether it still does.
    */
   const reconnect = (): boolean => {
-    const now = performance.now();
     if (snapshot.status === "active") {
-      if (!keepsPicks) return false;
+      if (!reconnects) return false;
+      const now = performance.now();
       if (configuredAt >= Math.max(lastMessageAt, now - UNNOTICED_MS)) options.onSettingsLost?.();
       // One that is lost again and again must not come back without a pause.
-      if (now >= retryUntil) retries = 0;
-      retryUntil = now + RECONNECT_MS;
-    } else if (!isReconnecting() || now >= retryUntil) return false;
+      if (now - lostAt >= RECONNECT_MS) retries = 0;
+      lostAt = now;
+      giveUpTimer = after(RECONNECT_MS, () =>
+        end("dropped", { source: "client", reason: "transport" }),
+      );
+    } else if (!isReconnecting()) return false;
     leaveSocket();
     clearTimeout(connectTimer);
-    const pause = Math.min(FIRST_RETRY_MS * 2 ** retries, LONGEST_RETRY_MS, retryUntil - now);
-    connectTimer = after(pause, connectAgain);
+    connectTimer = after(Math.min(FIRST_RETRY_MS * 2 ** retries, LONGEST_RETRY_MS), connectAgain);
     retries += 1;
     if (snapshot.status !== "active") return true;
     clearTimeout(askedTimer);
@@ -448,11 +459,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   };
 
   const fail = (status: "failed" | "dropped", reason: ClientFailure) => {
-    if (reason === "audio") return end(status, { source: "client", reason });
-    const wasReconnecting = isReconnecting();
-    if (reconnect()) return;
-    if (wasReconnecting) end("dropped", { source: "client", reason: "transport" });
-    else end(status, { source: "client", reason });
+    if (reason === "audio" || !reconnect()) end(status, { source: "client", reason });
   };
 
   const send = (frame: StreamingVoiceCommand | Uint8Array<ArrayBuffer>) => {
@@ -571,8 +578,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
 
   function onMessage({ data }: { readonly data: unknown }) {
     lastMessageAt = performance.now();
-    clearTimeout(silenceTimer);
-    silenceTimer = undefined;
+    if (questions > 0) awaitAnswer();
     if (data instanceof ArrayBuffer) {
       if (
         snapshot.status === "active" &&
@@ -600,8 +606,10 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     }
     if (event.type === "ready" && snapshot.status === "connecting" && startSent) {
       clearTimeout(connectTimer);
+      clearTimeout(giveUpTimer);
       serverMutes = event.mutesReplies === true;
-      keepsPicks = event.keepsPicks === true;
+      reconnects = event.reconnects === true;
+      if (reconnects && !isLinked) checkTimer = after(ASK_AGAIN_MS, ask);
       update({ status: "active", callId: event.callId });
       tellMuted();
       return;
@@ -609,6 +617,12 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     if (snapshot.status !== "active") return;
 
     switch (event.type) {
+      case "pong":
+        questions -= 1;
+        if (questions > 0) break;
+        clearTimeout(checkTimer);
+        if (!isLinked) checkTimer = after(ASK_AGAIN_MS, ask);
+        break;
       case "model-pick":
         options.onModelPick?.(event);
         break;
@@ -823,17 +837,26 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     await connect();
   };
 
+  const awaitAnswer = () => {
+    clearTimeout(checkTimer);
+    checkTimer = after(ANSWER_MS, () => fail("dropped", "transport"));
+  };
+
+  const ask = () => {
+    questions += 1;
+    awaitAnswer();
+    send({ type: "ping" });
+  };
+
   /**
-   * T3's own connection to this server was lost or is back, which can be the first to know: a socket
-   * whose network is gone need not close for minutes.
+   * T3's own connection to this server was lost or is back, which can be the first sign of a network
+   * that is gone: this socket need not close for minutes then. It can be fine as well, so the server
+   * is asked, again and again while T3 is away, and once more over what can be another network.
    */
   const setLink = (isConnected: boolean) => {
-    if (isConnected) {
-      if (isReconnecting() && !startSent) connectAgain();
-    } else if (snapshot.status === "active") {
-      const left = Math.max(0, lastMessageAt + SILENT_MS - performance.now());
-      silenceTimer ??= after(left, () => fail("dropped", "transport"));
-    }
+    isLinked = isConnected;
+    if (snapshot.status === "active" && reconnects) ask();
+    else if (isConnected && isReconnecting() && !startSent) connectAgain();
   };
 
   const stop = () => {

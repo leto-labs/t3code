@@ -4025,6 +4025,8 @@ it.live("streams a complete turn on an authenticated socket and rejoins after a 
     const ear = yield* Queue.take(hearing);
     yield* client.send(new Uint8Array([0, 0, 1, 0]));
     expect(yield* Queue.take(ear.audio)).toEqual(new Uint8Array([0, 0, 1, 0]));
+    yield* client.send({ type: "ping" });
+    expect(yield* client.next).toEqual({ type: "pong" });
     yield* hears(ear, "What changed?");
     const turn = yield* Queue.take(turns);
     expect(turn.input.modelSelection.model).toBe("codex-model");

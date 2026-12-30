@@ -50,7 +50,7 @@ During a long Codex Live call, say “Refresh context from this thread” to hav
 
 ## If a call drops
 
-A Streaming call that loses its connection, such as on the way from Wi-Fi to mobile data, tries to come back by itself for about 30 seconds. It shows **Connecting** meanwhile and doesn't hear you, so say again what you said in that time. Hold and **Mute replies** stay as they are, and an answer that was cut off is read again. Press **End call** to stop it.
+A Streaming call that loses its connection, such as on the way from Wi-Fi to mobile data, tries to come back by itself for up to 35 seconds. It shows **Connecting** meanwhile and doesn't hear you, so say again what you said in that time. Hold and **Mute replies** stay as they are, and an answer that was cut off is read again. Press **End call** to stop it.
 
 If the call has dropped, press **Call** on the same thread. T3 tries to recover the previous call and read any result you missed.
 

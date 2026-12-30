@@ -2444,7 +2444,7 @@ be able to use the rejoined call as it could the lost one.
 ### Requirement: a streaming call that comes back by itself
 
 When a connected streaming call loses its connection and nobody ended it, the client MUST rejoin it by
-itself, for about 30 seconds. Meanwhile it MUST show the call as reconnecting, keep the microphone open,
+itself, for at most 35 seconds. Meanwhile it MUST show the call as reconnecting, keep the microphone open,
 offer End, and stop what the call was saying. Hold and muted replies MUST stay. It MUST stop trying once the
 call is ended or refused. If the call does not come back, it MUST say that the call dropped.
 
@@ -2455,7 +2455,7 @@ call is ended or refused. If the call does not come back, it MUST say that the c
 
 #### Scenario: the network stays away
 
-- **WHEN** the call cannot be rejoined within about 30 seconds
+- **WHEN** the call cannot be rejoined within 35 seconds
 - **THEN** the call ends as dropped, and the next press of Call rejoins it
 
 #### Scenario: another device takes the call meanwhile
@@ -2465,9 +2465,10 @@ call is ended or refused. If the call does not come back, it MUST say that the c
 
 ### Requirement: noticing a lost streaming call
 
-A streaming call MUST NOT depend on T3's own connection to go on or to come back. When that one is lost and
-the server says nothing on the call either, the client MUST take the call's connection for lost too. The
-server MUST take back a client that lost its connection again before it heard of the rejoined call.
+A streaming call MUST NOT depend on T3's own connection to go on or to come back. When that one is lost, and
+once it is back, the client MUST ask the server on the call's connection whether it is there, and MUST take
+that one for lost only when no answer comes. Otherwise it MUST NOT ask. The server MUST take back a client
+that lost its connection again before it heard of the rejoined call.
 
 #### Scenario: a network that is gone without a word
 
@@ -2476,8 +2477,8 @@ server MUST take back a client that lost its connection again before it heard of
 
 #### Scenario: only T3's own connection is lost
 
-- **WHEN** T3's connection is lost while the server still speaks on the call
-- **THEN** the call goes on
+- **WHEN** T3's connection is lost during a quiet moment of a call whose own connection is fine
+- **THEN** the call goes on, and nothing that is said is lost
 
 ### Requirement: settings of a call that comes back by itself
 

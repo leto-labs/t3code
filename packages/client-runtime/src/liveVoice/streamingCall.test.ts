@@ -230,7 +230,7 @@ function setup({ client = "web", chosen = () => true }: Partial<Setup> = {}) {
     async drop(socket: ReturnType<typeof fakeSocket>) {
       isOnline = false;
       socket.disconnect();
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(35_000);
       isOnline = true;
     },
     /** Presses Call, allows the microphone and has the server take the call. */
@@ -239,7 +239,7 @@ function setup({ client = "web", chosen = () => true }: Partial<Setup> = {}) {
       const starting = registry.start(from);
       devices.at(-1)!.allow();
       const opened = await socket(index);
-      opened.event({ type: "ready", callId: `call-${index + 1}`, keepsPicks: true });
+      opened.event({ type: "ready", callId: `call-${index + 1}`, reconnects: true });
       await starting;
       return { socket: opened, devices: devices.at(-1)! };
     },
@@ -1236,7 +1236,7 @@ describe("a streaming call that loses its connection", () => {
           }),
         ]);
         expect(view(request)?.reconnecting).toBe(true);
-        last.event({ type: "ready", callId: next, keepsPicks: true });
+        last.event({ type: "ready", callId: next, reconnects: true });
         expect(view(request)).toMatchObject({ state: "active", reconnecting: false });
         events.onMicrophone(new Uint8Array([1, 0]));
         expect(last.sent().at(-1)).toEqual(new Uint8Array([1, 0]));
@@ -1287,7 +1287,7 @@ describe("a streaming call that loses its connection", () => {
       from.disconnect();
       await vi.advanceTimersByTimeAsync(4_000);
       const next = await call.socket(call.sockets.length - 1);
-      next.event({ type: "ready", callId, keepsPicks: true });
+      next.event({ type: "ready", callId, reconnects: true });
       return next;
     };
     registry.configure(request, config("approval-required"));
@@ -1396,35 +1396,95 @@ describe("a streaming call that loses its connection", () => {
     expect((await call.connect()).socket.sent()[0]).toHaveProperty("rejoinOf", "call-1");
   });
 
-  it("goes by T3's own connection when its socket is dead and does not say so", async () => {
+  /** How often the server was asked whether it is still there. */
+  const asked = (socket: ReturnType<typeof fakeSocket>) =>
+    socket.sent().filter(({ type }) => type === "ping").length;
+  const answer = (socket: ReturnType<typeof fakeSocket>) => socket.event({ type: "pong" });
+
+  it("keeps a quiet call that is fine when only T3's own connection comes and goes", async () => {
+    using call = setup();
+    const { devices, socket } = await call.connect();
+    const [{ events }] = devices.audios as [(typeof devices.audios)[number]];
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asked(socket)).toBe(0);
+    call.setLink(false);
+    let answers = 0;
+    const answerAll = () => {
+      for (; answers < asked(socket); answers += 1) answer(socket);
+    };
+    for (let seconds = 0; seconds < 30; seconds += 1) {
+      answerAll();
+      await vi.advanceTimersByTimeAsync(1_000);
+      events.onMicrophone(new Uint8Array([1, 0]));
+    }
+    const away = asked(socket);
+    expect(away).toBeGreaterThan(5);
+    call.setLink(true);
+    expect(asked(socket)).toBe(away + 1);
+    answerAll();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asked(socket)).toBe(away + 1);
+    expect(socket.sent().filter((frame) => frame instanceof Uint8Array)).toHaveLength(30);
+    expect([call.sockets.length, call.view(request)?.reconnecting]).toEqual([1, false]);
+  });
+
+  it.each([
+    { when: "at once", survive: async () => {} },
+    {
+      when: "after a frame that was still on its way",
+      survive: async (socket: ReturnType<typeof fakeSocket>) => {
+        await vi.advanceTimersByTimeAsync(1_900);
+        socket.event({ type: "transcript-partial", text: "Hello" });
+      },
+    },
+    {
+      when: "after it had answered",
+      survive: async (socket: ReturnType<typeof fakeSocket>) => {
+        answer(socket);
+        await vi.advanceTimersByTimeAsync(3_000);
+      },
+    },
+    {
+      when: "as T3 comes back over another network",
+      survive: async (socket: ReturnType<typeof fakeSocket>, call: ReturnType<typeof setup>) => {
+        call.setLink(true);
+        answer(socket);
+      },
+    },
+  ])("leaves a socket that is dead $when and does not say so", async ({ survive }) => {
+    using call = setup();
+    const { socket } = await call.connect();
+    await vi.advanceTimersByTimeAsync(10_000);
+    call.setLink(false);
+    await survive(socket, call);
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(socket.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(call.view(request)?.reconnecting).toBe(true);
+  });
+
+  it("tries the last connection that worked until T3 has found another one", async () => {
     using call = setup();
     const { streaming, view } = call;
     const { socket } = await call.connect();
+    socket.disconnect();
     call.setLink(false);
-    await vi.advanceTimersByTimeAsync(1_900);
-    // Someone is still there.
-    socket.event({ type: "transcript-partial", text: "Hello" });
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(socket.close).not.toHaveBeenCalled();
-    call.setLink(true);
-    call.setLink(false);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(socket.close).toHaveBeenCalledOnce();
-    expect(view(request)?.reconnecting).toBe(true);
-
-    // T3 has not found another connection yet, and the last one can work again before it has.
     streaming.getConnection.mockReturnValue(null);
-    streaming.getUrl.mockReturnValue(new Promise(() => {}));
     await vi.advanceTimersByTimeAsync(500);
     expect(streaming.getUrl.mock.lastCall?.[0]).toBe(connection);
+    const abandoned = call.sockets[1]!;
     const relay = { ...connection, httpBaseUrl: "https://relay.example.test" };
     streaming.getConnection.mockReturnValue(relay);
-    streaming.getUrl.mockResolvedValue("wss://relay.example.test/ws/live-voice");
     call.setLink(true);
     expect(streaming.getUrl.mock.lastCall?.[0]).toBe(relay);
-    (await call.socket(1)).event({ type: "ready", callId: "call-2" });
+    (await call.socket(2)).event({ type: "ready", callId: "call-2" });
     expect(view(request)?.reconnecting).toBe(false);
-    expect(call.sockets.length).toBe(2);
+    // React Native cannot close a socket that is still opening, so it can open after all.
+    abandoned.close.mockClear();
+    abandoned.open();
+    expect(abandoned.close).toHaveBeenCalledOnce();
+    expect(abandoned.sent()).toEqual([]);
   });
 
   it("shows what the server says again once", async () => {

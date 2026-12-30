@@ -37,7 +37,7 @@ export const StreamingVoiceCommand = Schema.Union([
     ...LiveVoiceAttemptInput.fields,
     /**
      * What the user picked, when they press Call. A client whose call comes back by itself leaves them
-     * out, only for a server whose `ready` has `keepsPicks`: those of the lost call go on to count
+     * out, only for a server whose `ready` has `reconnects`: those of the lost call go on to count
      * from when they were picked, and the thread's own where it knows of none.
      */
     runConfig: Schema.optionalKey(LiveVoiceHandoffConfig),
@@ -77,6 +77,11 @@ export const StreamingVoiceCommand = Schema.Union([
     type: Schema.Literal("playback-finished"),
     ...Reply,
   }),
+  /**
+   * Asks for a `pong`, when something else says that the network may be gone. A socket can be dead
+   * for minutes without closing. Only for a server whose `ready` has `reconnects`.
+   */
+  Schema.Struct({ type: Schema.Literal("ping") }),
   Schema.Struct({ type: Schema.Literal("stop") }),
 ]);
 export type StreamingVoiceCommand = typeof StreamingVoiceCommand.Type;
@@ -91,7 +96,8 @@ export const StreamingVoiceEvent = Schema.Union([
     type: Schema.Literal("ready"),
     callId: TrimmedNonEmptyString,
     mutesReplies: Schema.optionalKey(Schema.Boolean),
-    keepsPicks: Schema.optionalKey(Schema.Boolean),
+    /** The server answers `ping`, and takes a call back that sends no run settings. */
+    reconnects: Schema.optionalKey(Schema.Boolean),
   }),
   /**
    * The same call continues on this thread. Also sent right after `ready` if a rejoined
@@ -127,6 +133,8 @@ export const StreamingVoiceEvent = Schema.Union([
    * and never sends `playback-finished` for them.
    */
   Schema.Struct({ type: Schema.Literal("reply-interrupted"), ...Reply }),
+  /** Answers each `ping` at once. */
+  Schema.Struct({ type: Schema.Literal("pong") }),
   /** This turn failed. The call continues. */
   Schema.Struct({ type: Schema.Literal("error"), message: Schema.String }),
   /** The call ended. Includes an error if the call itself failed. */
