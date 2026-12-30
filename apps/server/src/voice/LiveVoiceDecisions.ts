@@ -686,7 +686,7 @@ const decisionRequest = (
         // Names the actions: each question is answered without the others.
         instructions: resume
           ? "Does the request need an agent to answer or do work? A simple command to resume the paused presentation, adjust the view, open the diff or switch threads needs no agent. Any additional work needs one."
-          : "Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, unfolding, hiding, showing, closing, resizing, or switching open panes, opening the diff, or moving to another thread, such as opening a file, config, or anything not already open, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?",
+          : "Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, unfolding, hiding, showing, closing, resizing, or switching open panes, opening the diff, or moving to another thread, such as opening a file, config, or anything not already open, changing the AI model or its reasoning, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?",
       },
     ],
   };
