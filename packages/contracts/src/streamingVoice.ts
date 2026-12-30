@@ -65,8 +65,8 @@ export const StreamingVoiceCommand = Schema.Union([
   }),
   /**
    * Names the reply being heard. The server cancels it and all later replies already started
-   * when it handles this command, and stops any presentation. It sends every resulting
-   * `reply-interrupted` before any new `reply-started`. The client plays nothing until
+   * when it handles this command, with the presentation that any of them belongs to. It sends every
+   * resulting `reply-interrupted` before any new `reply-started`. The client plays nothing until
    * it receives `reply-interrupted` for the named reply.
    */
   Schema.Struct({

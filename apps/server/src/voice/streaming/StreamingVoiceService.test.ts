@@ -4963,6 +4963,100 @@ it.effect("goes on with an interrupted presentation without another agent turn",
   }).pipe(Effect.scoped),
 );
 
+it.effect.each([
+  "an earlier reply ends",
+  "an interruption of an earlier reply comes late",
+  "words come to nothing",
+  "the same words are repeated",
+] as const)("does not stop a presentation that has just begun when %s", (how) =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, turns, voice } = yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Is the build green?");
+    const first = yield* Queue.take(turns);
+    yield* first.write("a", "It is green.", { done: true });
+    yield* client.until("reply-audio-finished 1");
+    yield* first.end("completed");
+    yield* awaitRunEnd(first);
+    if (how === "words come to nothing") yield* client.played(1);
+    // Said over that reply, which this client does not interrupt.
+    yield* hears(ear, "Walk me through it.");
+    const walk = yield* Queue.take(turns);
+    yield* client.until("transcript-final Walk me through it.");
+    if (how === "the same words are repeated") {
+      yield* client.played(1);
+      yield* hears(ear, "And then", "partial");
+      yield* client.until("transcript-partial And then");
+      yield* TestClock.adjust("2 seconds");
+    } else yield* TestClock.adjust("1600 millis");
+    yield* voice.present({ threadId, runId: walk.input.runId, steps: [{ say: "Step one." }] });
+    yield* walk.write("b", "On it.", { done: true });
+
+    if (how === "an earlier reply ends") yield* client.played(1);
+    if (how === "an interruption of an earlier reply comes late") yield* client.interrupt(1);
+    if (how === "the same words are repeated") yield* hears(ear, "And then", "partial");
+    if (how === "words come to nothing") {
+      yield* hears(ear, "Uh the", "partial");
+      yield* client.until("transcript-partial Uh the");
+      yield* hears(ear, "", "partial");
+    }
+    const frames = yield* client.until("audio Step one.");
+    expect(frames.filter((line) => line.startsWith("audio "))).toEqual(["audio Step one."]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["before it was asked for", "before its first step is spoken"] as const)(
+  "keeps a presentation back while the user talks, when they began %s",
+  (when) =>
+    Effect.gen(function* () {
+      const { hearing, hears, open, script, stage, steers, turns, voice } = yield* makeHarness;
+      const client = yield* open();
+      const ear = yield* Queue.take(hearing);
+      yield* hears(ear, "Walk me through it.");
+      const walk = yield* Queue.take(turns);
+      yield* client.until("transcript-final Walk me through it.");
+      const present = voice.present({
+        threadId,
+        runId: walk.input.runId,
+        steps: [{ say: "Step one.", stage: { show: { kind: "diff", path: "src/a.ts" } } }],
+      });
+      const synthesized = yield* Deferred.make<void>();
+      const reached = yield* Deferred.make<void>();
+      script.audio = Deferred.succeed(reached, undefined).pipe(
+        Effect.andThen(Deferred.await(synthesized)),
+      );
+      if (when.includes("spoken")) {
+        yield* present;
+        yield* Deferred.await(reached);
+      }
+      yield* hears(ear, "And the", "partial");
+      yield* client.until("transcript-partial And the");
+      if (when.includes("asked")) {
+        expect(yield* present).toMatchObject({ status: "presenting" });
+        yield* TestClock.adjust("500 millis");
+        // The Stage does not change under someone who talks either.
+        expect((yield* stage.get(threadId)).panes).toHaveLength(0);
+      }
+      yield* Deferred.succeed(synthesized, undefined);
+      yield* hears(ear, "And the tests, please.");
+      const next = yield* Queue.take(steers);
+      expect(next.message.text).toContain("Your presentation stopped before step 1 of 1,");
+      expect(yield* voice.present({ threadId, runId: next.runId, resume: true })).toMatchObject({
+        status: "presenting",
+        totalSteps: 1,
+      });
+      const frames = yield* client.until("audio Step one.");
+      // Nothing began before it was final, only to be cut off.
+      expect(frames.map((line) => line.split(" ")[0])).toEqual([
+        "transcript-final",
+        "reply-started",
+        "reply-text",
+        "audio",
+      ]);
+    }).pipe(Effect.scoped),
+);
+
 it.effect("tells a thread nothing of a presentation that the call has just left behind", () =>
   Effect.gen(function* () {
     const { hearing, hears, open, service, turns, voice } = yield* makeHarness;

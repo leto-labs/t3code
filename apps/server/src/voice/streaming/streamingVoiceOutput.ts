@@ -158,6 +158,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
   const sendable = Latch.makeUnsafe();
   const room = Latch.makeUnsafe(true);
   const quiet = Latch.makeUnsafe(true);
+  const silent = Latch.makeUnsafe(true);
   const connecting = yield* Semaphore.make(1);
   let waitingBytes = 0;
   let waitingTexts = 0;
@@ -177,6 +178,12 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
    * of by then, so the answer to those words must not start before.
    */
   let interruptExpected: symbol | undefined;
+  /** Set while the user is in the middle of saying something. Nothing begins over that. */
+  let talking: symbol | undefined;
+  /** What they have said of it. A provider can repeat that for as long as it hears a noise. */
+  let saying = "";
+  /** Whether the client was told of any segment of the presentation. */
+  let hasBegun = false;
   let speech: Speech | undefined;
   let muted = false;
   let speaking:
@@ -201,6 +208,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     for (const wake of due) wake();
     if (waitingBytes < MAX_WAITING_BYTES) room.openUnsafe();
     if (playing.size === 0) quiet.openUnsafe();
+    if (talking === undefined) silent.openUnsafe();
     sendable.openUnsafe();
     if (events.length + waitingTexts + replies.length + held.length > MAX_WAITING_EVENTS)
       onOverload();
@@ -279,7 +287,8 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     if (reply === undefined) return undefined;
     const replyId = reply.id;
     if (reply.startedAt === undefined) {
-      if (!reply.hasAudio || interruptExpected !== undefined) return undefined;
+      if (!reply.hasAudio || interruptExpected !== undefined || talking !== undefined)
+        return undefined;
       // An interruption takes along all that the client knows of.
       for (const { owner } of playing.values()) if (owner.isAside) return undefined;
       reply.startedAt = now;
@@ -287,6 +296,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       if (playing.size === 0) reply.nextSince = now;
       playing.set(replyId, reply);
       quiet.closeUnsafe();
+      if (reply.owner === presentation) hasBegun = true;
       (reply.step.answer ?? reply.owner).onStarted?.(now);
       return { type: "reply-started", replyId };
     }
@@ -589,27 +599,38 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       Effect.suspend(() => {
         if (text.trim() !== "") change(dropWaitingAsides);
         const isBackchannel = (final ? isLiveVoiceBackchannel : mayBeLiveVoiceBackchannel)(text);
+        const isNew = final || text !== saying;
+        saying = final ? "" : text;
         // An "okay" need not become a request, so its row is not certain yet.
         const row = messageId === undefined || isBackchannel ? {} : { messageId };
         send(
           final ? { type: "transcript-final", text, ...row } : { type: "transcript-partial", text },
         );
-        if (isBackchannel) return Effect.void;
+        if (isBackchannel)
+          change(() => {
+            talking = undefined;
+          });
+        if (isBackchannel || !isNew) return Effect.void;
         // Partial words count too, since they can be acted on before they are final.
         if (presentation !== undefined) talkedOver = presented;
         const asked = final ? presentation : undefined;
         onInterruption();
-        if (playing.size === 0) {
-          // Between two segments the client has no reply to interrupt.
-          change(() => silence(presentation, "barge_in"));
-          return Effect.void;
-        }
-        const expected = (interruptExpected = Symbol());
+        const words = Symbol();
+        change(() => {
+          // Between two segments the client has nothing to interrupt. Before the first one, it only
+          // waits for words that are not final, since a noise can be all that is behind them.
+          if (hasBegun ? playing.size === 0 : final) silence(presentation, "barge_in");
+          if (playing.size > 0) interruptExpected = words;
+          talking = final ? undefined : words;
+          if (!final) silent.closeUnsafe();
+        });
+        if (talking === undefined && interruptExpected === undefined) return Effect.void;
         return Effect.sleep(INTERRUPT_GRACE_MS).pipe(
           Effect.andThen(
             Effect.sync(() => {
               change(() => {
-                if (interruptExpected === expected) interruptExpected = undefined;
+                if (talking === words) talking = undefined;
+                if (interruptExpected === words) interruptExpected = undefined;
                 // The request goes out now, and its agent has to know where the presentation stopped.
                 if (asked !== undefined && asked === presentation) stopPresentation("barge_in");
               });
@@ -639,8 +660,8 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
         const cancelled = Array.from(playing.values()).filter(
           ({ order, startedAs }) => order >= from && startedAs <= known,
         );
+        // A presentation of which it names nothing is not what the user talked over.
         for (const { owner } of cancelled) silence(owner, "barge_in");
-        silence(presentation, "barge_in");
         for (const reply of cancelled)
           settle(reply, "interrupted", reply.id === replyId && playedMs > 0);
         interruptExpected = undefined;
@@ -654,15 +675,16 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
         if (reply === undefined || replies.includes(reply)) return;
         if (reply.messageId !== undefined) reply.owner.onPlayed?.(reply.messageId);
         // The user's words came as it ended, too late for the client to interrupt it.
-        if (interruptExpected !== undefined && playing.size === 1)
+        if (interruptExpected !== undefined && playing.size === 1 && reply.owner === presentation)
           silence(presentation, "barge_in");
         settle(reply, "played", true);
         const [next] = playing.values();
         if (next !== undefined) next.nextSince = clock.currentTimeMillisUnsafe();
       }),
     /**
-     * Replaces a running one, and ends as "stopped" on an interruption or the user's words. Other
-     * replies wait until it is over, and `request` gets none once a step was heard.
+     * Replaces a running one, and ends as "stopped" on an interruption or the user's words. It
+     * begins once the user is not in the middle of saying something. Other replies wait until it is
+     * over, and `request` gets none once a step was heard.
      */
     present: <E, R>(
       play: (say: Say) => Effect.Effect<void, E, R>,
@@ -684,6 +706,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
           },
         };
         presentation = owner;
+        hasBegun = false;
         const isOver = (presented = Deferred.makeUnsafe<void>());
         const say: Say = Effect.fnUntraced(function* (text, step) {
           const reply = yield* begin(owner, step?.messageId, {
@@ -698,7 +721,8 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
           );
           return outcome === "interrupted" ? yield* Effect.never : outcome;
         });
-        return play(say).pipe(
+        return silent.await.pipe(
+          Effect.andThen(play(say)),
           Effect.raceFirst(Deferred.await(stopped)),
           Effect.andThen(Effect.sync(() => (owner.silenced ? "stopped" : "finished"))),
           Effect.ensuring(
