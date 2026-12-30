@@ -1961,6 +1961,175 @@ it.effect("refreshes a cached pool binding without loading the native thread twi
   }),
 );
 
+it.effect.each([
+  { change: "was archived", patch: (at: DateTime.Utc) => ({ archivedAt: at }) },
+  { change: "was settled", patch: (at: DateTime.Utc) => ({ settledAt: at }) },
+  { change: "moved to a worktree", patch: () => ({ worktreePath: "/work/tree" }) },
+  { change: "moved to a project", patch: () => ({ projectId: ProjectId.make("project-other") }) },
+  { change: "got other permissions", patch: () => ({ runtimeMode: "approval-required" as const }) },
+  { change: "got other tools", patch: () => ({ toolOverrides: { skills: { review: false } } }) },
+])("refuses a session opened ahead without a trace when its thread $change", ({ patch }) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    let whileOpening: Effect.Effect<unknown> = Effect.void;
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-ahead");
+      const sibling = ThreadId.make("thread-provider-session-manager-ahead-sibling");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+          yield* makeThreadCreatedEvent({ idAllocator, threadId: sibling, now }),
+        ],
+      });
+      const aheadFor = (yield* projectionStore.getThreadProjection(threadId)).thread;
+      const change = eventSink
+        .write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "thread.metadata-updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...aheadFor, ...patch(now) },
+            },
+          ],
+        })
+        .pipe(Effect.orDie);
+      const session = { providerSessionId, modelSelection, runtimePolicy };
+      const eventTypes = eventStore.read({ threadId }).pipe(
+        Stream.map(({ event }) => event.type),
+        Stream.runCollect,
+      );
+
+      whileOpening = change;
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(manager.open({ ...session, threadId, aheadFor }))),
+      );
+      whileOpening = Effect.void;
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+      assert.deepEqual(yield* eventTypes, ["thread.created", "thread.metadata-updated"]);
+
+      // The process that another thread has already is no way around it, and stays.
+      yield* manager.open({ ...session, threadId: sibling });
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(manager.open({ ...session, threadId, aheadFor }))),
+      );
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+      assert.deepEqual((yield* eventTypes).slice(2), [
+        "provider-session.attached",
+        "provider-session.detached",
+      ]);
+      assert.deepEqual((yield* projectionStore.getThreadProjection(threadId)).providerSessions, []);
+    }).pipe(
+      Effect.provide(layerTest({ state, beforeOpen: () => Effect.suspend(() => whileOpening) })),
+      Effect.scoped,
+    );
+  }),
+);
+
+it.effect.each([
+  { opened: "ahead of a run", leavesError: false },
+  { opened: "by a run", leavesError: true },
+])("leaves an error of a process opened $opened: $leavesError", ({ leavesError }) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const releaseRecorded = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-ahead-exit");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      // Settled threads open ahead too, and a request then unsettles them.
+      const { thread } = yield* projectionStore.getThreadProjection(threadId);
+      const session = { threadId, providerSessionId, modelSelection, runtimePolicy };
+      const { providerSession } = yield* manager.open({
+        ...session,
+        aheadFor: { ...thread, settledAt: now },
+      });
+      if (leavesError) yield* manager.open(session);
+      const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+      yield* Queue.offer(events, {
+        type: "provider_session.updated",
+        driver: CODEX_DRIVER,
+        providerSession: { ...providerSession, status: "error", lastError: "It crashed." },
+      });
+      yield* Queue.end(events);
+      yield* Deferred.await(releaseRecorded);
+      const errors = yield* eventStore.read({ threadId }).pipe(
+        Stream.map(({ event }) =>
+          event.type === "provider-session.updated" ? event.payload.lastError : null,
+        ),
+        Stream.filter((error) => error !== null),
+        Stream.runCollect,
+      );
+      assert.equal(errors.length > 0, leavesError);
+    }).pipe(Effect.provide(layerTest({ state, releaseRecorded })), Effect.scoped);
+  }),
+);
+
+it.effect("loads a thread again that was detached while it loaded", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const loading = yield* Deferred.make<void>();
+    const loadable = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-detached-load");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+      const session = { threadId, modelSelection, runtimePolicy };
+      const load = manager
+        .open({ ...session, providerSessionId })
+        .pipe(Effect.flatMap((runtime) => runtime.resumeThread({ ...session, providerThread })));
+      const first = yield* load.pipe(Effect.forkScoped);
+      yield* Deferred.await(loading);
+      yield* manager.detach({ providerSessionId, threadId });
+      yield* Deferred.succeed(loadable, undefined);
+      yield* Fiber.join(first);
+      yield* load;
+      assert.equal((yield* Ref.get(state)).resumeCount, 2);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          beforeResume: Deferred.succeed(loading, undefined).pipe(
+            Effect.andThen(Deferred.await(loadable)),
+          ),
+        }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
 // regression: #15571 an interrupted session start did not clean up
 it.effect(
   "ProviderSessionManagerV2 keeps a shared session a sibling is busy on when releasing",

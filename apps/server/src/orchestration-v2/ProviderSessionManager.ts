@@ -825,6 +825,8 @@ export const layerWithOptions = (
       const threadAttachment = yield* KeyedLock.make<string>();
       /** A run waits for a load made ahead of it, and then finds the thread loaded. */
       const threadLoad = yield* KeyedLock.make<string>();
+      /** Opened ahead of a run that has not come yet, so nobody is to hear of their failures. */
+      const unusedRuntimes = new WeakSet<ProviderAdapter.ProviderAdapterSessionRuntime>();
       const threadAttachmentKey = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
@@ -2545,7 +2547,8 @@ export const layerWithOptions = (
         Ref.update(sessions, (current) => {
           const key = sessionKey(input.providerSessionId);
           const entry = current.get(key);
-          if (entry === undefined) {
+          // A command can detach the thread while it loads, and that unloads it again.
+          if (entry === undefined || !entry.attachedThreadIds.has(input.threadId)) {
             return current;
           }
           const loadedProviderThreadKeyByThread = new Map(entry.loadedProviderThreadKeyByThread);
@@ -3608,7 +3611,9 @@ export const layerWithOptions = (
             runtime: entry.runtime,
             threadIds: current.attachedThreadIds,
             type: "provider-session.updated",
-            payload: event.providerSession,
+            payload: unusedRuntimes.has(entry.runtime)
+              ? { ...event.providerSession, lastError: null }
+              : event.providerSession,
             onlyIf: Ref.get(sessions).pipe(
               Effect.map((m) => m.get(key)?.runtime === entry.runtime),
             ),
@@ -4115,7 +4120,7 @@ export const layerWithOptions = (
               });
               yield* releaseEntry({
                 providerSessionId: entry.runtime.providerSessionId,
-                reason: "runtime_error",
+                reason: unusedRuntimes.has(entry.runtime) ? "manual_shutdown" : "runtime_error",
                 detail: makeProviderFailure({ cause }).message,
                 eventStreamCause: cause,
                 keepIf: keepIfReplaced,
@@ -4266,6 +4271,11 @@ export const layerWithOptions = (
               ) {
                 return yield* openError("This delegated thread is sealed.");
               }
+              // No command could end a session that it did not see yet.
+              const refuseIfChanged = (thread: OrchestrationV2AppThread | null) =>
+                input.aheadFor && (thread === null || !opensAlike(input.aheadFor, thread))
+                  ? Effect.fail(openError("The thread changed while its session opened."))
+                  : Effect.void;
               const openScope = yield* Effect.scope;
               const holdOpen = ({ openScopes }: LiveSessionEntry) =>
                 Effect.acquireRelease(
@@ -4394,6 +4404,23 @@ export const layerWithOptions = (
                   threadId: input.threadId,
                   providerInstanceId: existing.runtime.instanceId,
                 });
+                const { runtime } = existing;
+                if (input.aheadFor === undefined) unusedRuntimes.delete(runtime);
+                else if (!attached)
+                  yield* threadCommands
+                    .withLock(input.threadId, projectionStore.findThread(input.threadId))
+                    .pipe(
+                      Effect.mapError(openError),
+                      Effect.flatMap(refuseIfChanged),
+                      Effect.onError(() =>
+                        removeThreadAttachment({ ...input, runtime }).pipe(
+                          Effect.andThen(
+                            writeIdleDetachEvent({ runtime, threadId: input.threadId }),
+                          ),
+                          Effect.ignoreCause,
+                        ),
+                      ),
+                    );
                 yield* touchActivity(input.providerSessionId);
                 const live = (yield* Ref.get(sessions)).get(key);
                 if (live?.runtime === existing.runtime) {
@@ -4601,6 +4628,7 @@ export const layerWithOptions = (
                 return updated;
               });
               yield* dropReservation;
+              if (input.aheadFor !== undefined) unusedRuntimes.add(runtime);
               // Deletion plans and commits under this lock: it either sees this attachment and
               // detaches it, or committed first and this open must not outlive the thread.
               const attachedSession = yield* withActivityError(
@@ -4616,9 +4644,7 @@ export const layerWithOptions = (
                         cause: `Thread ${input.threadId} was deleted while its session opened.`,
                       });
                     }
-                    // No command could end a session that it did not see yet.
-                    if (input.aheadFor && (thread === null || !opensAlike(input.aheadFor, thread)))
-                      return yield* openError("The thread changed while its session opened.");
+                    yield* refuseIfChanged(thread);
                     const snapshot = runtime.providerSession;
                     yield* writeProviderSessionEvents({
                       runtime,
@@ -4630,6 +4656,12 @@ export const layerWithOptions = (
                   }),
                 ),
               ).pipe(
+                // Without the thread, the release records nothing of a session that it never had.
+                Effect.onError(() =>
+                  input.aheadFor === undefined
+                    ? Effect.void
+                    : removeThreadAttachment({ ...input, runtime }),
+                ),
                 // Release on interruption too; no event pump or idle timer exists to clean up yet.
                 Effect.onError((cause) =>
                   releaseEntry(

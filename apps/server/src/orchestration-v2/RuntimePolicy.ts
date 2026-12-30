@@ -1,7 +1,6 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isRuntimeModeAbove, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
@@ -16,6 +15,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import type { SessionOpeningThread } from "./providerSessionOpening.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
@@ -67,7 +67,7 @@ export type RuntimePolicyV2Override = typeof RuntimePolicyV2Override.Type;
 
 export interface RuntimePolicyV2Shape {
   readonly resolve: (input: {
-    readonly thread: OrchestrationV2AppThread;
+    readonly thread: SessionOpeningThread;
     readonly modelSelection: ModelSelection;
     readonly includeWorkspace?: boolean;
   }) => Effect.Effect<ProviderAdapter.ProviderAdapterRuntimePolicy, RuntimePolicyV2Error>;
@@ -90,7 +90,7 @@ export function providerRuntimeMode(
 
 const refuseAboveCeiling = (
   managedPolicy: ServerSettings.ServerSettingsService["Service"]["managedPolicy"],
-  thread: OrchestrationV2AppThread,
+  thread: SessionOpeningThread,
 ) => {
   const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
   return managedPolicy !== undefined &&
