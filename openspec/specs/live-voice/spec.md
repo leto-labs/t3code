@@ -521,6 +521,29 @@ note, and MUST NOT speak later progress notes.
 - **WHEN** the agent writes "Let me look at the log." and "Now the diff." as progress notes, and then its answer
 - **THEN** the call speaks the first note and the answer
 
+### Requirement: a Streaming call prepares its thread
+
+When a Streaming call starts on a thread or moves to one, the server MUST open its agent's session and load
+the conversation in the background, exactly as the next request would. That request MUST wait for what is not
+ready yet instead of doing it again. The server MUST leave alone a thread whose agent has never run, is at
+work, was stopped, or works towards a goal. A failure MUST stay silent. What no request has used MUST end with
+the call.
+
+#### Scenario: the first question after a long pause
+
+- **WHEN** the session of a thread's agent has been closed and the user starts a Streaming call there
+- **THEN** the first request finds the session open and the conversation loaded
+
+#### Scenario: the user picks other permissions first
+
+- **WHEN** the thread's permissions change after the server has begun to prepare it
+- **THEN** the first request runs with the new permissions
+
+#### Scenario: preparing a thread fails
+
+- **WHEN** the session cannot be opened ahead of a request
+- **THEN** the call says nothing about it, and the first request opens its own and reports its own error
+
 ### Requirement: what a move of a Streaming call takes along
 
 When a Streaming call moves, everything it says for the thread it leaves MUST stop, also a presentation. What

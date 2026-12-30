@@ -107,6 +107,7 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { opensAlike } from "./providerSessionOpening.ts";
 import { pullRequestWatchWillWake } from "./pullRequestWatch.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
@@ -329,6 +330,8 @@ export interface ProviderSessionManagerV2Shape {
      * another provider. The thread's tool credential, claim and process scope stay with its own.
      */
     readonly turnless?: true;
+    /** Opens it before a run needs it. Fails if the thread's settings are no longer these. */
+    readonly aheadFor?: OrchestrationV2AppThread;
   }) => Effect.Effect<
     ProviderAdapter.ProviderAdapterSessionRuntime,
     ProviderSessionManagerV2Error,
@@ -820,6 +823,8 @@ export const layerWithOptions = (
       /** Kept until the latest open records its release, so an older release still sees it was replaced. */
       const latestOpenGeneration = new Map<string, number>();
       const threadAttachment = yield* KeyedLock.make<string>();
+      /** A run waits for a load made ahead of it, and then finds the thread loaded. */
+      const threadLoad = yield* KeyedLock.make<string>();
       const threadAttachmentKey = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
@@ -3439,6 +3444,8 @@ export const layerWithOptions = (
                   }),
                 }),
               ),
+              (load) =>
+                threadLoad.withLock(threadAttachmentKey({ providerSessionId, threadId }), load),
             );
           },
           forkThread: (request) => {
@@ -4602,6 +4609,9 @@ export const layerWithOptions = (
                         cause: `Thread ${input.threadId} was deleted while its session opened.`,
                       });
                     }
+                    // No command could end a session that it did not see yet.
+                    if (input.aheadFor && (thread === null || !opensAlike(input.aheadFor, thread)))
+                      return yield* openError("The thread changed while its session opened.");
                     const snapshot = runtime.providerSession;
                     yield* writeProviderSessionEvents({
                       runtime,

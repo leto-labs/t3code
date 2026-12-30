@@ -26,6 +26,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import type * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
+import type * as RuntimePolicy from "../../orchestration-v2/RuntimePolicy.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import type * as StageService from "../../stage/StageService.ts";
@@ -50,6 +51,7 @@ import {
   type StreamingVoiceFrame,
   type StreamingVoiceOutput,
 } from "./streamingVoiceOutput.ts";
+import { prepareSession } from "./streamingVoiceSessions.ts";
 import type { StreamingVoicePicks } from "./streamingVoiceSettings.ts";
 import {
   makeStreamingVoiceTurns,
@@ -191,6 +193,7 @@ const make = Effect.gen(function* () {
   const engine = yield* Effect.context<
     | ThreadManagementService.ThreadManagementService
     | ProviderSessionManager.ProviderSessionManagerV2
+    | RuntimePolicy.RuntimePolicyV2
     | LiveVoiceHandoffContext.LiveVoiceHandoffContext
     | LiveVoiceDecisions.LiveVoiceDecisions
     | StageService.StageService
@@ -319,6 +322,13 @@ const make = Effect.gen(function* () {
       movedBy: undefined,
     };
     const legs = new Map<ThreadId, Leg>();
+    const prepare = ({ scope, threadId }: Leg, picked?: LiveVoiceHandoffConfig) =>
+      prepareSession({
+        callId,
+        threadId,
+        picked: picked?.modelSelection,
+        background: serviceScope,
+      }).pipe(Scope.provide(scope), Effect.provide(engine));
     /** Held while the call moves or lets go of a thread that it has left. */
     const moving = yield* Semaphore.make(1);
     const idleLegs = yield* Queue.unbounded<ThreadId>();
@@ -368,12 +378,14 @@ const make = Effect.gen(function* () {
     ).pipe(Scope.provide(scope), Effect.provide(callEngine));
     output.setMuted(start.repliesMuted === true);
     const before = rejoinOf === undefined ? undefined : past.get(rejoinOf);
+    // They were picked for the thread it named, and another one keeps its own.
+    const runConfig = threadId === start.threadId ? start.runConfig : undefined;
+    // Whoever presses Call picks all of them again.
+    const lastPicks =
+      start.runConfig === undefined && before?.threadId === threadId ? before.picks : undefined;
     let leg = yield* makeLeg(threadId, {
-      // They were picked for the thread it named, and another one keeps its own.
-      runConfig: threadId === start.threadId ? start.runConfig : undefined,
-      // Whoever presses Call picks all of them again.
-      lastPicks:
-        start.runConfig === undefined && before?.threadId === threadId ? before.picks : undefined,
+      runConfig,
+      lastPicks,
       owed: left?.threads.find((owes) => owes.threadId === threadId)?.requests,
     }).pipe(
       Effect.mapError(readError(threadId)),
@@ -443,6 +455,7 @@ const make = Effect.gen(function* () {
         );
       if (answered !== undefined) yield* next.turns.confirm(answered);
       yield* Effect.forEach(legs.values(), ({ turns }) => turns.catchUp, { discard: true });
+      yield* prepare(next);
       yield* Effect.logInfo("streaming_voice.moved", { callId, by: asker.type });
     });
 
@@ -563,6 +576,7 @@ const make = Effect.gen(function* () {
       yield* output.hearWords(text, true, messageId);
     });
     yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
+    yield* prepare(leg, runConfig ?? lastPicks?.pick?.settings);
     yield* listen({ callId, microphone: microphone.take, onConnected, onEvent }).pipe(
       Effect.provide(callEngine),
       Effect.raceFirst(Effect.as(Deferred.await(overloaded), OVERLOADED)),

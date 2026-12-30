@@ -194,6 +194,10 @@ const makeSpeech = Effect.gen(function* () {
     readOpen: Effect.void as Effect.Effect<unknown>,
     /** Runs before a request reaches the thread. */
     send: Effect.void as Effect.Effect<unknown>,
+    /** Runs while a provider opens a session. */
+    openSession: Effect.void as Effect.Effect<unknown>,
+    /** Runs while a provider loads a conversation. */
+    loadThread: Effect.void as Effect.Effect<unknown>,
   };
   const stt = (provider: LiveVoiceStreamingSpeechProvider | null) =>
     StreamingStt.of({
@@ -335,17 +339,28 @@ const makeHarnessWith = Effect.fnUntraced(function* (
     stop: ({ providerThreadId }) => Queue.offer(stopped, providerThreadId).pipe(Effect.asVoid),
   } satisfies ProviderAdapter.ProviderAdapterRealtime;
   let beforeReadPrompts = Effect.void;
+  /** The permissions each session was opened with, and the threads that were loaded. */
+  const provided = { opened: [] as Array<string>, loaded: [] as Array<ThreadId> };
+  /** Tells when a session begins to open or to load a thread, and when it has closed. */
+  const providing = {
+    opening: yield* Queue.unbounded<void>(),
+    loading: yield* Queue.unbounded<void>(),
+    closed: yield* Queue.unbounded<void>(),
+  };
   const adapters = ["codex", "claude"].map((key) => {
     const adapter = StubAdapter.make({
       key,
       config: {
         driver: key === "claude" ? "claudeAgent" : "codex",
         // Claude takes a message sent during a turn only after it here. As in the real one, a
-        // live session keeps its permissions.
+        // live session keeps its permissions and serves one thread.
         ...(key === "claude"
           ? {
               capabilities: {
-                sessions: { supportsRuntimeModeSwitchInSession: false },
+                sessions: {
+                  supportsRuntimeModeSwitchInSession: false,
+                  supportsMultipleProviderThreadsPerSession: false,
+                },
                 turns: { supportsActiveSteering: false },
               },
             }
@@ -357,6 +372,10 @@ const makeHarnessWith = Effect.fnUntraced(function* (
     return {
       ...adapter,
       openSession: Effect.fn("StreamingVoiceTest.openSession")(function* (session) {
+        provided.opened.push(session.runtimePolicy.runtimeMode);
+        yield* Queue.offer(providing.opening, undefined);
+        yield* speech.script.openSession;
+        yield* Effect.addFinalizer(() => Queue.offer(providing.closed, undefined));
         const runtime = yield* adapter.openSession(session);
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const { driver } = runtime;
@@ -364,6 +383,14 @@ const makeHarnessWith = Effect.fnUntraced(function* (
           ...runtime,
           ...(key === "codex" ? { realtime } : {}),
           events: Stream.fromQueue(events),
+          resumeThread: (input) =>
+            Effect.suspend(() => {
+              provided.loaded.push(input.threadId ?? session.threadId);
+              return Queue.offer(providing.loading, undefined);
+            }).pipe(
+              Effect.andThen(Effect.suspend(() => speech.script.loadThread)),
+              Effect.andThen(runtime.resumeThread(input)),
+            ),
           applyThreadTitle: () => Effect.void,
           unloadThread: () => Effect.void,
           interruptTurn: () => Effect.void,
@@ -842,6 +869,8 @@ const makeHarnessWith = Effect.fnUntraced(function* (
     orchestrator,
     sessions,
     held,
+    provided,
+    providing,
     turns,
     steers,
     deciding,
@@ -4922,4 +4951,166 @@ it.effect.each(["events", "requests"] as const)(
       yield* Deferred.await((yield* Queue.take(voices)).closed);
       expect(Option.isNone(yield* service.find(threadId))).toBe(true);
     }).pipe(Effect.scoped),
+);
+
+/** A thread whose agent has done something, but not for a while, so that its session is closed. */
+const makeRestedThread = Effect.fnUntraced(function* (
+  provider: "codex" | "claude",
+  finish: (turn: ModelTurn) => Effect.Effect<unknown> = (turn) => turn.end("completed"),
+) {
+  const harness = yield* makeHarness;
+  const { awaitRunEnd, hearing, hears, open, provided, providing, turns } = harness;
+  const command = {
+    ...start,
+    runConfig: { ...start.runConfig, modelSelection: selection(provider) },
+  };
+  const first = yield* open(command);
+  yield* hears(yield* Queue.take(hearing), "Look at the log.");
+  const turn = yield* Queue.take(turns);
+  yield* finish(turn);
+  yield* awaitRunEnd(turn);
+  yield* first.call.handle({ type: "stop" });
+  yield* TestClock.adjust("1 hour");
+  yield* Queue.take(providing.closed);
+  provided.opened.length = provided.loaded.length = 0;
+  yield* Queue.clear(providing.opening);
+  yield* Queue.clear(providing.loading);
+  return { ...harness, command };
+});
+
+it.effect.each(["codex", "claude"] as const)(
+  "has a %s session and its conversation ready before the first request",
+  (provider) =>
+    Effect.gen(function* () {
+      const { command, hearing, hears, open, provided, providing, turns } =
+        yield* makeRestedThread(provider);
+      yield* open(command);
+      yield* Queue.take(providing.loading);
+      yield* TestClock.adjust("1 hour");
+      yield* hears(yield* Queue.take(hearing), "And now?");
+      expect((yield* Queue.take(turns)).input.message.text).toContain("And now?");
+      expect(provided).toEqual({ opened: ["approval-required"], loaded: [threadId] });
+    }).pipe(Effect.scoped),
+);
+
+it.effect("waits for a session that is still being opened, and opens no other", () =>
+  Effect.gen(function* () {
+    const { command, hearing, hears, open, provided, providing, script, turns } =
+      yield* makeRestedThread("claude");
+    const opened = yield* Deferred.make<void>();
+    script.openSession = Deferred.await(opened);
+    yield* open(command);
+    yield* Queue.take(providing.opening);
+    yield* hears(yield* Queue.take(hearing), "And now?");
+    yield* TestClock.adjust("1 second");
+    expect(Queue.sizeUnsafe(turns)).toBe(0);
+    yield* Deferred.succeed(opened, undefined);
+    yield* Queue.take(turns);
+    expect(provided).toEqual({ opened: ["approval-required"], loaded: [threadId] });
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["opens", "is open"] as const)(
+  "runs the first request with permissions picked while its session %s",
+  (when) =>
+    Effect.gen(function* () {
+      const { command, hearing, hears, open, orchestrator, provided, providing, script, turns } =
+        yield* makeRestedThread("claude");
+      yield* setRuntimeMode(orchestrator, "full-access");
+      const opened = yield* Deferred.make<void>();
+      if (when === "opens") script.openSession = Deferred.await(opened);
+      yield* open({ ...start, runConfig: { ...command.runConfig, runtimeMode: "full-access" } });
+      yield* Queue.take(when === "opens" ? providing.opening : providing.loading);
+      yield* setRuntimeMode(orchestrator, "approval-required");
+      yield* hears(yield* Queue.take(hearing), "And now?");
+      yield* Deferred.succeed(opened, undefined);
+      const { input } = yield* Queue.take(turns);
+      expect(input.runtimePolicy.runtimeMode).toBe("approval-required");
+      expect(provided.opened).toEqual(["full-access", "approval-required"]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["openSession", "loadThread"] as const)(
+  "says nothing when it could not prepare the thread (%s)",
+  (step) =>
+    Effect.gen(function* () {
+      const { command, hearing, hears, open, providing, script, turns } =
+        yield* makeRestedThread("claude");
+      script[step] = Effect.suspend(() => {
+        script[step] = Effect.void;
+        return Effect.die("The provider is gone.");
+      });
+      const client = yield* open(command);
+      yield* Queue.take(step === "openSession" ? providing.opening : providing.loading);
+      yield* hears(yield* Queue.take(hearing), "And now?");
+      const turn = yield* Queue.take(turns);
+      yield* turn.write("a", "All is well.", { done: true });
+      expect(yield* client.until("audio All is well.")).toEqual([
+        "ready",
+        "transcript-final And now?",
+        "reply-started 1",
+        "reply-text 1 All is well.",
+        "audio All is well.",
+      ]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["was ready", "still opened"] as const)(
+  "ends a session that %s when nobody asked anything",
+  (state) =>
+    Effect.gen(function* () {
+      const { command, open, provided, providing, script } = yield* makeRestedThread("claude");
+      const opened = yield* Deferred.make<void>();
+      if (state === "still opened") script.openSession = Deferred.await(opened);
+      const client = yield* open(command);
+      yield* Queue.take(state === "was ready" ? providing.loading : providing.opening);
+      yield* client.call.handle({ type: "stop" });
+      yield* client.ended;
+      yield* Deferred.succeed(opened, undefined);
+      yield* Queue.take(providing.closed);
+      expect(provided.opened).toHaveLength(1);
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["was stopped", "works towards a goal"] as const)(
+  "leaves alone an agent that %s",
+  (state) =>
+    Effect.gen(function* () {
+      const { command, hearing, hears, open, provided, script, turns } = yield* makeRestedThread(
+        "claude",
+        (turn) =>
+          state === "was stopped"
+            ? turn.end("interrupted")
+            : turn
+                .emit({
+                  type: "provider_thread.updated",
+                  driver: turn.input.providerThread.driver,
+                  providerThread: {
+                    ...turn.input.providerThread,
+                    goal: { objective: "Ship it.", status: "active" },
+                  },
+                })
+                .pipe(Effect.andThen(turn.end("completed"))),
+      );
+      let before: number | undefined;
+      script.send = Effect.sync(() => {
+        before = provided.opened.length;
+      });
+      const client = yield* open(command);
+      yield* client.until("ready");
+      yield* hears(yield* Queue.take(hearing), "And now?");
+      yield* Queue.take(turns);
+      expect(before).toBe(0);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("prepares the thread that a call moves to, but none that never had an agent", () =>
+  Effect.gen(function* () {
+    const { command, hearing, hears, open, provided, providing } =
+      yield* makeRestedThread("claude");
+    yield* open({ ...command, threadId: otherThreadId });
+    yield* hears(yield* Queue.take(hearing), "Switch to the voice call thread.");
+    yield* Queue.take(providing.loading);
+    expect(provided).toEqual({ opened: ["approval-required"], loaded: [threadId] });
+  }).pipe(Effect.scoped),
 );

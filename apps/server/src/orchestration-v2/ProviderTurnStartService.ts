@@ -111,6 +111,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { sessionOpenInput } from "./providerSessionOpening.ts";
 import {
   ContextHandoffBackgroundWorkError,
   knownProviderFailureMessage,
@@ -1740,35 +1741,21 @@ export const layer: Layer.Layer<
         !(yield* providerSessions.isLive(providerSessionId));
       const sessionResult = yield* Effect.result(
         providerSessions.open({
-          threadId: projection.thread.id,
+          ...sessionOpenInput({
+            thread: projection.thread,
+            providerThread,
+            providerSession: existingSessionProjection,
+            modelSelection: run.modelSelection,
+            runtimePolicy: resolvedRuntimePolicy,
+          }),
           initialTurnAllowsPromptSuggestions: canSuggestPrompt({
             appThread: projection.thread,
             message,
             resume: manualResume,
             restartContinuationOfRunId: run.restartContinuationOfRunId,
           }),
-          autoPoolThreadClass:
-            projection.thread.managedLaunch?.autoPoolThreadClass ??
-            (projection.thread.managedLaunch?.launchPath === "daemon" ||
-            isDelegatedAppThread(projection.thread)
-              ? "ephemeral"
-              : "long_lived"),
-          projectId: projection.thread.projectId,
           providerSessionId,
-          modelSelection: run.modelSelection,
-          runtimePolicy: resolvedRuntimePolicy,
-          expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
-          ...(existingSessionProjection === undefined
-            ? {}
-            : { resumeFromSession: existingSessionProjection }),
-          ...(initialNativeThreadId == null ? {} : { initialNativeThreadId }),
           ...(requireExistingSession ? { requireExistingSession } : {}),
-          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-            ? {}
-            : {
-                initialProviderItemIdentityVersion:
-                  providerThread.nativeMetadata.itemIdentityVersion,
-              }),
         }),
       );
       if (sessionResult._tag === "Failure") {

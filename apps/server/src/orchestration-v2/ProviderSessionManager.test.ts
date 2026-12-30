@@ -476,6 +476,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly feedbackModes?: Array<string | undefined>;
     readonly prepareCompaction?: ProviderAdapter.ProviderAdapterSessionRuntime["prepareCompaction"];
     readonly resumeLoadedThread?: ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"];
+    readonly beforeResume?: Effect.Effect<unknown>;
     readonly interruptTurn?: Effect.Effect<void>;
     readonly beforeUnload?: Effect.Effect<void>;
     readonly unloads?: Queue.Queue<string>;
@@ -630,6 +631,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
               ...current,
               resumeCount: current.resumeCount + 1,
             })).pipe(
+              Effect.tap(() => options.beforeResume ?? Effect.void),
               Effect.tap(() =>
                 Effect.sync(() =>
                   archivedNativeThreadIds.delete(
@@ -757,6 +759,7 @@ function layerTest(input: {
   readonly feedbackModes?: Array<string | undefined>;
   readonly prepareCompaction?: ProviderAdapter.ProviderAdapterSessionRuntime["prepareCompaction"];
   readonly resumeLoadedThread?: ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"];
+  readonly beforeResume?: Effect.Effect<unknown>;
   readonly interruptTurn?: Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
   readonly unloads?: Queue.Queue<string>;
@@ -840,6 +843,7 @@ function layerTest(input: {
       ...(input.resumeLoadedThread === undefined
         ? {}
         : { resumeLoadedThread: input.resumeLoadedThread }),
+      ...(input.beforeResume === undefined ? {} : { beforeResume: input.beforeResume }),
       ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
       ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
@@ -1895,6 +1899,8 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
 it.effect("refreshes a cached pool binding without loading the native thread twice", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
+    const loading = yield* Deferred.make<void>();
+    const loadable = yield* Deferred.make<void>();
     yield* Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;
       const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -1926,8 +1932,11 @@ it.effect("refreshes a cached pool binding without loading the native thread twi
         modelSelection,
         runtimePolicy,
       });
-      yield* resume;
-      const loaded = yield* resume;
+      yield* resume.pipe(Effect.forkScoped);
+      yield* Deferred.await(loading);
+      const waiting = yield* resume.pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Deferred.succeed(loadable, undefined);
+      const loaded = yield* Fiber.join(waiting);
       assert.equal(loaded.nativeMetadata?.executionInstanceId, "other-member");
       assert.equal((yield* Ref.get(state)).resumeCount, 1);
     }).pipe(
@@ -1935,6 +1944,9 @@ it.effect("refreshes a cached pool binding without loading the native thread twi
         layerTest({
           state,
           idleTimeoutMs: 60_000,
+          beforeResume: Deferred.succeed(loading, undefined).pipe(
+            Effect.andThen(Deferred.await(loadable)),
+          ),
           resumeLoadedThread: ({ providerThread }) =>
             Effect.succeed({
               ...providerThread,
