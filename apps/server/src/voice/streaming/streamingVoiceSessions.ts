@@ -124,6 +124,14 @@ const openAhead = Effect.fn("StreamingVoice.openAhead")(function* (
   // An account's one Codex process can be there for other threads only.
   if (providerSession && (yield* sessions.isLive(providerSessionId))) return Effect.void;
 
+  const { providerTurns } = yield* threads.getThreadRecords(threadId, ["providerTurns"], {
+    providerTurnThreadIds: [providerThread.id],
+    latestProviderTurnOnly: true,
+  });
+  const aheadOfTurn = {
+    appThread: thread,
+    providerTurnOrdinal: (providerTurns[0]?.ordinal ?? 0) + 1,
+  };
   const { resolve } = yield* RuntimePolicy.RuntimePolicyV2;
   const runtimePolicy = yield* resolve({ thread, modelSelection });
   const settings = { modelSelection, runtimePolicy };
@@ -158,7 +166,7 @@ const openAhead = Effect.fn("StreamingVoice.openAhead")(function* (
           })
     ).pipe(Effect.ignoreCause);
     yield* session
-      .resumeThread({ ...settings, threadId, providerThread })
+      .resumeThread({ ...settings, threadId, providerThread, aheadOfTurn })
       .pipe(Effect.onError(() => end));
     return end;
   }).pipe(Effect.scoped);

@@ -6096,9 +6096,16 @@ function isClaudeActiveSteeringAbortResult(message: SDKResultMessage): boolean {
   );
 }
 
-function isClaudeProviderContinuationTurn(
-  input: ProviderAdapter.ProviderAdapterTurnInput,
-): boolean {
+/** What a query reads of the turn it opens for. */
+type ClaudeQueryInput = Omit<
+  ProviderAdapter.ProviderAdapterTurnInput,
+  "runId" | "runOrdinal" | "attemptId" | "rootNodeId" | "message"
+> & { readonly message: Omit<ProviderAdapter.ProviderAdapterTurnMessage, "messageId"> };
+type ClaudeResumeInput = Parameters<
+  ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"]
+>[0];
+
+function isClaudeProviderContinuationTurn(input: Pick<ClaudeQueryInput, "message">): boolean {
   return input.message.createdBy === "agent" && input.message.creationSource === "provider";
 }
 
@@ -7797,7 +7804,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         let bypassCache: { cwd: string | null; availability: ClaudeBypassAvailability } | null =
           null;
         const queryPolicyForTurn = Effect.fnUntraced(function* (
-          turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+          turnInput: ClaudeQueryInput,
         ): Effect.fn.Return<ClaudeRuntimeQueryPolicy> {
           if (managedReadOnlyProfile(turnInput.appThread.managedLaunch) !== undefined) {
             return { permissionMode: "dontAsk", tools: [], installPermissionCallback: false };
@@ -17421,7 +17428,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
 
         const openQuery = Effect.fnUntraced(function* (
-          turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+          turnInput: ClaudeQueryInput,
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
@@ -18298,6 +18305,41 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           return context;
         });
 
+        const restoreModelLedger = (
+          nativeThreadId: string,
+          { nativeMetadata }: OrchestrationV2ProviderThread,
+        ) => {
+          if (lastModelLedgerByNativeThread.has(nativeThreadId)) return;
+          const recordedLedger = decodeClaudeModelLedger(nativeMetadata?.claudeModelLedger);
+          if (recordedLedger !== undefined)
+            lastModelLedgerByNativeThread.set(nativeThreadId, recordedLedger);
+        };
+        /** Opens the query of a thread's next turn, which finds it like one that an earlier turn left. */
+        const openQueryAhead = Effect.fn("ClaudeAdapter.openQueryAhead")(function* (
+          { aheadOfTurn, modelSelection, runtimePolicy, threadId }: ClaudeResumeInput,
+          providerThread: OrchestrationV2ProviderThread,
+        ) {
+          const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+          if (!aheadOfTurn || !modelSelection || !runtimePolicy || !threadId || !nativeThreadId)
+            return;
+          restoreModelLedger(nativeThreadId, providerThread);
+          const lastMessage = lastModelLedgerByNativeThread.get(nativeThreadId)?.lastMessageUuid;
+          // Without it, the turn could not tell that the conversation went on in a terminal since.
+          if (!lastMessage || !(yield* Ref.get(openedNativeThreads)).has(nativeThreadId)) return;
+          const turn: ClaudeQueryInput = {
+            ...aheadOfTurn,
+            threadId,
+            providerThread,
+            modelSelection,
+            runtimePolicy,
+            nativeThreadHasTurns: true,
+            message: { createdBy: "user", creationSource: "web", text: "", attachments: [] },
+          };
+          modelCatalog = yield* loadModelCatalog;
+          const live = yield* openQuery(turn, nativeThreadId, yield* queryPolicyForTurn(turn));
+          live.emittedMessageUuids.add(lastMessage);
+          yield* reportStartupPhase(undefined);
+        });
         const startTurn = Effect.fn("ClaudeAdapter.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
             const turnCatalog = yield* loadModelCatalog;
@@ -18378,14 +18420,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 deliveredAppContext.set(nativeThreadId, new Map(Object.entries(recorded)));
               }
             }
-            if (!lastModelLedgerByNativeThread.has(nativeThreadId)) {
-              const recordedLedger = decodeClaudeModelLedger(
-                turnInput.providerThread.nativeMetadata?.claudeModelLedger,
-              );
-              if (recordedLedger !== undefined) {
-                lastModelLedgerByNativeThread.set(nativeThreadId, recordedLedger);
-              }
-            }
+            restoreModelLedger(nativeThreadId, turnInput.providerThread);
             if (!appliedSessionTitles.has(nativeThreadId)) {
               const recordedTitle = turnInput.providerThread.nativeMetadata?.title;
               if (recordedTitle !== undefined && recordedTitle !== null) {
@@ -19972,10 +20007,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ),
           ),
           resumeThread: Effect.fn("ClaudeAdapter.resumeThread")(
-            function* (threadInput: {
-              readonly providerThread: OrchestrationV2ProviderThread;
-              readonly importedNativeSession?: boolean;
-            }) {
+            function* (threadInput: ClaudeResumeInput) {
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
               if (nativeThreadId !== undefined && nativeThreadId !== null) {
                 const recordedTitle = threadInput.providerThread.nativeMetadata?.title;
@@ -20039,6 +20071,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 updatedAt,
               };
               yield* rememberProviderThread(providerThread);
+              yield* openQueryAhead(threadInput, providerThread);
               return providerThread;
             },
             (effect, threadInput) =>

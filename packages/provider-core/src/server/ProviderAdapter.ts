@@ -1112,6 +1112,14 @@ export interface ProviderAdapterSessionRuntime {
     readonly importedNativeSession?: boolean;
     /** The run this load is for, when it continues a run a server restart cut off. */
     readonly restartContinuationRunId?: RunId;
+    /**
+     * Loads the thread before a person sends its next turn. A provider that starts its process only
+     * for a turn starts it now, exactly as this turn would.
+     */
+    readonly aheadOfTurn?: Pick<
+      ProviderAdapterTurnInput,
+      "agentFeedback" | "appThread" | "providerTurnOrdinal"
+    >;
   }) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterError>;
   /**
    * Stops what a restart load keeps running for `runId`, once that run ended for good before

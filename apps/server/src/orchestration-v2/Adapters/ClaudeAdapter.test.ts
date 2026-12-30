@@ -5189,6 +5189,114 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       }
     }).pipe(Effect.provide(layerAdapterTest)),
   );
+
+  it.effect.each([
+    { name: "finds it", change: undefined, processes: 1 },
+    { name: "opens another once its permissions changed", change: "mode", processes: 2 },
+    { name: "opens another once a terminal added messages", change: "terminal", processes: 2 },
+  ] as const)("a turn whose query was opened ahead of it $name", ({ change, processes }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-ahead-" });
+      const projectDir = path.join(configDir, "projects", "-workspace");
+      yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+      const h = yield* makeClaudeHarness({ environment: { CLAUDE_CONFIG_DIR: configDir } });
+      const main = CLAUDE_TEST_MODEL_SELECTION.model;
+      const usage = (inputTokens: number) => ({
+        usage: {
+          input_tokens: inputTokens,
+          output_tokens: 1,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+        },
+      });
+      const total = (inputTokens: number, outputTokens: number) => ({
+        modelUsage: {
+          [main]: {
+            inputTokens,
+            outputTokens,
+            cacheReadInputTokens: 0,
+            cacheCreationInputTokens: 0,
+            webSearchRequests: 0,
+            costUSD: 0,
+            contextWindow: 200_000,
+            maxOutputTokens: 32_000,
+          },
+        },
+      });
+      const reply = "00000000-0000-4000-8000-000000000d01";
+      const line = (type: "user" | "assistant", uuid: string, text: string) =>
+        `${encodeJsonString({
+          type,
+          uuid,
+          isSidechain: false,
+          sessionId: NATIVE_SESSION,
+          message: { role: type, content: [{ type: "text", text }] },
+        })}\n`;
+
+      yield* h.startTurn("Request 1");
+      yield* h.claude.emitAndWait(F.assistantText("Done.", { uuid: reply }));
+      yield* h.claude.emit(F.result({ result: "Done.", ...usage(1000), ...total(1000, 1) }));
+      yield* h.awaitTerminal(1);
+      const transcript = path.join(projectDir, `${NATIVE_SESSION}.jsonl`);
+      yield* fileSystem.writeFileString(
+        transcript,
+        line("user", h.claude.promptUuid(0), "Request 1") + line("assistant", reply, "Done."),
+      );
+      const providerThread = h.lastProviderThread();
+      const input = yield* h.buildTurnInput("Request 2", {
+        providerThread,
+        nativeThreadHasTurns: true,
+      });
+      const { appThread, modelSelection, providerTurnOrdinal, runtimePolicy, threadId } = input;
+      const load = { providerThread, threadId, modelSelection, runtimePolicy };
+      const openRuntime = (id: string) =>
+        AdapterHarness.open(h.adapter, {
+          threadId,
+          providerSessionId: ProviderSessionId.make(id),
+          modelSelection,
+          runtimePolicy,
+        });
+      const usual = yield* openRuntime("usual");
+      yield* usual.session.resumeThread(load);
+      yield* usual.session.startTurn(input);
+      const options = encodeJsonString(h.claude.latestOptions());
+
+      const before = h.claude.processCount();
+      const offers = h.claude.offers().length;
+      const { awaitEventOf, session } = yield* openRuntime("ahead");
+      yield* session.resumeThread({ ...load, aheadOfTurn: { appThread, providerTurnOrdinal } });
+      assert.equal(h.claude.processCount(), before + 1);
+      assert.lengthOf(h.claude.offers(), offers);
+      assert.equal(encodeJsonString(h.claude.latestOptions()), options);
+      assert.isUndefined(session.providerSession.startupPhase);
+
+      if (change === "terminal")
+        yield* fileSystem.writeFileString(
+          transcript,
+          line("user", "00000000-0000-4000-8000-000000000d02", "Typed in a terminal"),
+          { flag: "a" },
+        );
+      yield* session.startTurn(
+        change === "mode"
+          ? { ...input, runtimePolicy: { ...runtimePolicy, runtimeMode: "approval-required" } }
+          : input,
+      );
+      assert.equal(h.claude.processCount(), before + processes);
+      assert.lengthOf(h.claude.offers(), offers + 1);
+      if (change !== undefined) return;
+      yield* h.claude.emitAll([
+        F.init({ claude_code_version: "2.1.332" }),
+        F.result({ result: "OK", ...usage(20), ...total(1020, 2) }),
+      ]);
+      const { providerTurn } = yield* awaitEventOf(
+        "provider_turn.updated",
+        (event) => event.providerTurn.status === "completed",
+      );
+      assert.include(providerTurn.turnTokenUsage ?? {}, { inputTokens: 20, outputTokens: 1 });
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 });
 
 describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {

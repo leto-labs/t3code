@@ -3426,7 +3426,14 @@ export const layerWithOptions = (
               Effect.flatMap((loaded) =>
                 loaded
                   ? (runtime.resumeLoadedThread?.(input) ?? Effect.succeed(input.providerThread))
-                  : runtime.resumeThread(input),
+                  : input.aheadOfTurn === undefined
+                    ? runtime.resumeThread(input)
+                    : Effect.flatMap(agentFeedbackMode, (agentFeedback) =>
+                        runtime.resumeThread({
+                          ...input,
+                          aheadOfTurn: { ...input.aheadOfTurn!, agentFeedback },
+                        }),
+                      ),
               ),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({

@@ -343,6 +343,9 @@ const makeHarnessWith = Effect.fnUntraced(function* (
   const provided = { opened: [] as Array<string>, loaded: [] as Array<ThreadId> };
   /** Tells when a session begins to open or to load a thread, and when it has closed. */
   const providing = {
+    ahead: undefined as Parameters<
+      ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"]
+    >[0]["aheadOfTurn"],
     opening: yield* Queue.unbounded<void>(),
     loading: yield* Queue.unbounded<void>(),
     closed: yield* Queue.unbounded<void>(),
@@ -386,6 +389,7 @@ const makeHarnessWith = Effect.fnUntraced(function* (
           resumeThread: (input) =>
             Effect.suspend(() => {
               provided.loaded.push(input.threadId ?? session.threadId);
+              providing.ahead = input.aheadOfTurn;
               return Queue.offer(providing.loading, undefined);
             }).pipe(
               Effect.andThen(Effect.suspend(() => speech.script.loadThread)),
@@ -4988,8 +4992,12 @@ it.effect.each(["codex", "claude"] as const)(
       yield* Queue.take(providing.loading);
       yield* TestClock.adjust("1 hour");
       yield* hears(yield* Queue.take(hearing), "And now?");
-      expect((yield* Queue.take(turns)).input.message.text).toContain("And now?");
+      const { input } = yield* Queue.take(turns);
+      expect(input.message.text).toContain("And now?");
       expect(provided).toEqual({ opened: ["approval-required"], loaded: [threadId] });
+      const { agentFeedback, appThread, providerTurnOrdinal } = input;
+      expect(providing.ahead).toMatchObject({ agentFeedback, providerTurnOrdinal });
+      expect(providing.ahead?.appThread.title).toBe(appThread.title);
     }).pipe(Effect.scoped),
 );
 
