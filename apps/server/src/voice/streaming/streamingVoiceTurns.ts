@@ -885,10 +885,9 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     function* (silence: {
       readonly seconds: number;
       readonly isAwaited: boolean;
-      /** False on hold and while the replies are muted. */
-      readonly canSayWorking: boolean;
+      readonly repliesMuted: boolean;
     }) {
-      const { canSayWorking, isAwaited, seconds } = silence;
+      const { isAwaited, repliesMuted, seconds } = silence;
       const turn = Array.from(turns.values()).findLast(({ end }) => end === undefined);
       if (news !== undefined && (seconds >= LONG_SILENCE_S || !(isAwaited || turn !== undefined))) {
         const spoken = news;
@@ -897,7 +896,7 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
         aside = { reply, isNews: true };
         return yield* logNews(spoken, "spoken");
       }
-      if (seconds < LONG_SILENCE_S || !canSayWorking) return;
+      if (seconds < LONG_SILENCE_S || repliesMuted) return;
       if (turn === undefined || turn.saidWorking) return;
       const hasEnded = Array.from(tracks.values()).some(
         ({ run, taken }) => run !== undefined && taken.has(turn),

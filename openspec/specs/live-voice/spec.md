@@ -524,8 +524,8 @@ note, and MUST NOT speak later progress notes.
 ### Requirement: a Streaming call says that the agent still works
 
 After about seven seconds in which nobody said anything, a Streaming call MUST say once per request that the
-agent still works on it. It MUST NOT do so on hold, with muted replies, or while an approval or a question waits
-for the user. A reply that comes before this is heard MUST take its place.
+agent still works on it. It MUST NOT do so with muted replies, or while an approval or a question waits for the
+user. A held call plays it once the user resumes. A reply that comes before this is heard MUST take its place.
 
 #### Scenario: a long task
 

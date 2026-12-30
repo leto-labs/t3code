@@ -1920,62 +1920,48 @@ it.effect("says the latest report of a finished task once nobody talks, and no t
   }).pipe(Effect.scoped),
 );
 
-it.effect.each([
-  "works",
-  "answers just then",
-  "works on hold",
-  "works for a reader",
-  "waits for approval",
-] as const)("says once that the agent still works, if it %s", (state) =>
-  Effect.gen(function* () {
-    const { hearing, hears, open, script, turns } = yield* makeHarness;
-    const client = yield* open({ ...start, repliesMuted: state === "works for a reader" });
-    /** The microphone goes on, and a held one sends pure silence. */
-    const wait = (seconds: number) =>
-      Effect.forEach(
-        Array.from({ length: seconds }),
-        () =>
-          client.call
-            .hear(new Uint8Array(state === "works on hold" ? [0, 0] : [1, 0]))
-            .pipe(Effect.andThen(TestClock.adjust("1 second"))),
-        { discard: true },
-      );
-    yield* hears(yield* Queue.take(hearing), "Fix the bug.");
-    const turn = yield* Queue.take(turns);
-    yield* client.until("transcript-final Fix the bug.");
-    if (state === "waits for approval") {
-      yield* turn.emit(yield* approvalOf(turn));
-      yield* client.until("reply-audio-finished 1");
-      yield* client.played(1);
-    }
-    yield* wait(6);
-    yield* client.call.handle({ type: "ping" });
-    expect(yield* client.until("pong")).toEqual(["pong"]);
-    // Its voice is not ready when the answer comes.
-    if (state === "answers just then")
-      script.audio = Effect.suspend(() => {
-        script.audio = Effect.void;
-        return Effect.never;
-      });
-    yield* wait(2);
-    if (state === "works") {
-      expect(yield* client.until("reply-audio-finished 1")).toContain("audio Still working.");
-      yield* client.played(1);
-    }
-    if (state !== "answers just then") {
-      yield* wait(60);
+it.effect.each(["works", "answers just then", "works for a reader", "waits for approval"] as const)(
+  "says once that the agent still works, if it %s",
+  (state) =>
+    Effect.gen(function* () {
+      const { hearing, hears, open, script, turns } = yield* makeHarness;
+      const client = yield* open({ ...start, repliesMuted: state === "works for a reader" });
+      yield* hears(yield* Queue.take(hearing), "Fix the bug.");
+      const turn = yield* Queue.take(turns);
+      yield* client.until("transcript-final Fix the bug.");
+      if (state === "waits for approval") {
+        yield* turn.emit(yield* approvalOf(turn));
+        yield* client.until("reply-audio-finished 1");
+        yield* client.played(1);
+      }
+      yield* TestClock.adjust("6 seconds");
       yield* client.call.handle({ type: "ping" });
       expect(yield* client.until("pong")).toEqual(["pong"]);
-      return;
-    }
-    yield* turn.write("a", "It is fixed.", { done: true });
-    expect(yield* client.until("reply-audio-finished 2")).toEqual([
-      "reply-started 2",
-      "reply-text 2 It is fixed.",
-      "audio It is fixed.",
-      "reply-audio-finished 2",
-    ]);
-  }).pipe(Effect.scoped),
+      // Its voice is not ready when the answer comes.
+      if (state === "answers just then")
+        script.audio = Effect.suspend(() => {
+          script.audio = Effect.void;
+          return Effect.never;
+        });
+      yield* TestClock.adjust("2 seconds");
+      if (state === "works") {
+        expect(yield* client.until("reply-audio-finished 1")).toContain("audio Still working.");
+        yield* client.played(1);
+      }
+      if (state !== "answers just then") {
+        yield* TestClock.adjust("1 minute");
+        yield* client.call.handle({ type: "ping" });
+        expect(yield* client.until("pong")).toEqual(["pong"]);
+        return;
+      }
+      yield* turn.write("a", "It is fixed.", { done: true });
+      expect(yield* client.until("reply-audio-finished 2")).toEqual([
+        "reply-started 2",
+        "reply-text 2 It is fixed.",
+        "audio It is fixed.",
+        "reply-audio-finished 2",
+      ]);
+    }).pipe(Effect.scoped),
 );
 
 it.effect("switches away from a failing turn and ignores a late composer config", () =>
