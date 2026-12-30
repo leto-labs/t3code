@@ -68,6 +68,23 @@ export const cases: ReadonlyArray<VoiceCase> = [
   { id: "continue", text: "Continue.", waiting: true, expected: "resume_presentation" },
   { id: "go-on", text: "Go on.", waiting: true, expected: "resume_presentation" },
   { id: "keep-going", text: "Okay, keep going.", waiting: true, expected: "resume_presentation" },
+  {
+    id: "continue-dont-stop",
+    text: "Continue, just don't stop.",
+    waiting: true,
+    expected: "resume_presentation",
+  },
+  {
+    id: "continue-walkthrough",
+    text: "Okay, continue the walkthrough.",
+    waiting: true,
+    expected: "resume_presentation",
+  },
+  {
+    id: "opposite-zooms",
+    text: "Zoom out the diagram and zoom in the code.",
+    expected: "agent",
+  },
   { id: "no-steps", text: "Continue.", expected: "agent" },
   {
     id: "more-work",

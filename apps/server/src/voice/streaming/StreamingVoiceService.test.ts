@@ -4944,11 +4944,15 @@ it.effect("goes on with an interrupted presentation without another agent turn",
     yield* client.interrupt(1);
     yield* client.until("reply-interrupted 1");
     yield* enableRouting;
+    const before = client.rows.length;
+    yield* hears(ear, "Go on.", "paused");
+    yield* Deferred.succeed(yield* Queue.take(deciding), {
+      viewport_action: ["resume_presentation", 0.67],
+      work: 0.07,
+    });
+    yield* TestClock.adjust(0);
+    expect(client.rows).toHaveLength(before);
     yield* hears(ear, "Go on.");
-    yield* Deferred.succeed(
-      yield* Queue.take(deciding),
-      decisionAnswer("resume_presentation", false),
-    );
     const resumed = yield* Effect.raceFirst(
       Effect.as(client.until("audio Take a look."), true),
       Effect.as(Queue.take(steers), false),

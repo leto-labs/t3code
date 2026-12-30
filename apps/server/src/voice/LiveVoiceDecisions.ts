@@ -704,7 +704,7 @@ const decisionRequest = (
       ...choose(
         "viewport_action",
         { value: NONE, description: "No listed action" },
-        `Which one action does the user request now on the Stage${resume ? ", presentation" : ""} or sidebar? Act only on a complete instruction. Choose none for an unfinished phrase, a hypothetical or a discussion. The Stage shows code, diffs, pages, and diagrams. Choose none for unlisted actions or files that are not open, and for a request to move the call to another thread or project or to change the model.`,
+        "What single change should happen immediately? Choose none unless the user has finished asking for a specific available action. A pause can come in the middle of a sentence. Questions about how something works require no action.",
       ),
       ...choose(
         "thread",
@@ -733,9 +733,10 @@ const decisionRequest = (
       {
         type: "predicate",
         name: "needs_coding_agent",
-        instructions:
-          // Names the actions: each question is answered without the others.
-          `Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, unfolding, hiding, showing, closing, resizing, or switching open panes, opening the diff,${resume ? " resuming the presentation," : ""} switching the model, speed or reasoning effort, or moving to another thread, such as opening a file, config, or anything not already open, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?`,
+        // Names the actions: each question is answered without the others.
+        instructions: resume
+          ? "Does the request need an agent to answer or do work? A simple command to resume the paused presentation, adjust the view, open the diff or switch threads needs no agent. Any additional work needs one."
+          : "Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, unfolding, hiding, showing, closing, resizing, or switching open panes, opening the diff, switching the model, speed or reasoning effort, or moving to another thread, such as opening a file, config, or anything not already open, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?",
       },
     ],
   };
@@ -908,7 +909,8 @@ const make = Effect.gen(function* () {
                   {
                     value: "resume_presentation",
                     description:
-                      "Continue the waiting presentation from where it stopped. Choose only for a request to go on with it, not to continue other work.",
+                      "Play the remaining steps now. Use for a standalone request to continue the paused walkthrough, such as 'continue', 'go on' or 'keep going'. Never for coding or an explanation.",
+                    minConfidence: UNDOABLE_CONFIDENCE,
                     resume,
                   },
                 ]

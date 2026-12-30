@@ -2065,8 +2065,9 @@ MUST NOT be reported as done. A later prompt MUST NOT repeat the note.
 ### Requirement: continuing a presentation by voice
 
 With fast routing on, both engines MUST offer Decisions a direct resume only when steps are paused or waiting
-on this thread. A complete request just to go on MUST resume them on the same call once the words are final,
-without an agent turn. If nothing can resume, the request MUST go to the agent.
+on this thread. When Decisions chooses resume with at least 0.5 confidence and no work for the agent, the
+call MUST resume once the words are final, without an agent turn. If nothing can resume, the request MUST go
+to the agent.
 
 #### Scenario: the user resumes after a question
 
