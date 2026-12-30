@@ -4511,6 +4511,7 @@ export const layerWithOptions = (
                     ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
                     providerSessionId: input.providerSessionId,
                     ...(turnless ? { turnless } : {}),
+                    ...(input.aheadFor === undefined ? {} : { aheadOfTurn: true }),
                     modelSelection: input.modelSelection,
                     runtimePolicy: reviewRuntimePolicy ?? input.runtimePolicy,
                     initialTurnAllowsPromptSuggestions:

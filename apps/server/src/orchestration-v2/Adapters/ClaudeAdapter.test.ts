@@ -5190,32 +5190,34 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each([
-    { name: "finds it", change: undefined, processes: 1 },
-    { name: "opens another once its permissions changed", change: "mode", processes: 2 },
-    { name: "opens another once a terminal added messages", change: "terminal", processes: 2 },
-  ] as const)("a turn whose query was opened ahead of it $name", ({ change, processes }) =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-ahead-" });
-      const projectDir = path.join(configDir, "projects", "-workspace");
-      yield* fileSystem.makeDirectory(projectDir, { recursive: true });
-      const h = yield* makeClaudeHarness({ environment: { CLAUDE_CONFIG_DIR: configDir } });
-      const main = CLAUDE_TEST_MODEL_SELECTION.model;
-      const usage = (inputTokens: number) => ({
+  /** A conversation whose process has ended, and a new session that is about to load it. */
+  const makeRestedConversation = Effect.fnUntraced(function* (
+    records: (offset: number) => string = () => "",
+  ) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-ahead-" });
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-folder-" });
+    const projectDir = path.join(configDir, "projects", "-workspace");
+    yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+    const h = yield* makeClaudeHarness({
+      environment: { CLAUDE_CONFIG_DIR: configDir },
+      runtimePolicy: { cwd },
+    });
+    const main = CLAUDE_TEST_MODEL_SELECTION.model;
+    const result = (own: number, totalInput: number, totalOutput: number) =>
+      F.result({
+        result: "Done.",
         usage: {
-          input_tokens: inputTokens,
+          input_tokens: own,
           output_tokens: 1,
           cache_creation_input_tokens: 0,
           cache_read_input_tokens: 0,
         },
-      });
-      const total = (inputTokens: number, outputTokens: number) => ({
         modelUsage: {
           [main]: {
-            inputTokens,
-            outputTokens,
+            inputTokens: totalInput,
+            outputTokens: totalOutput,
             cacheReadInputTokens: 0,
             cacheCreationInputTokens: 0,
             webSearchRequests: 0,
@@ -5225,39 +5227,66 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
           },
         },
       });
-      const reply = "00000000-0000-4000-8000-000000000d01";
-      const line = (type: "user" | "assistant", uuid: string, text: string) =>
-        `${encodeJsonString({
-          type,
-          uuid,
-          isSidechain: false,
-          sessionId: NATIVE_SESSION,
-          message: { role: type, content: [{ type: "text", text }] },
-        })}\n`;
+    const reply = "00000000-0000-4000-8000-000000000d01";
+    const line = (type: "user" | "assistant", uuid: string, content: unknown) =>
+      `${encodeJsonString({
+        type,
+        uuid,
+        isSidechain: false,
+        sessionId: NATIVE_SESSION,
+        message: { role: type, content },
+      })}\n`;
+    const text = (text: string) => [{ type: "text", text }];
 
-      yield* h.startTurn("Request 1");
-      yield* h.claude.emitAndWait(F.assistantText("Done.", { uuid: reply }));
-      yield* h.claude.emit(F.result({ result: "Done.", ...usage(1000), ...total(1000, 1) }));
-      yield* h.awaitTerminal(1);
-      const transcript = path.join(projectDir, `${NATIVE_SESSION}.jsonl`);
-      yield* fileSystem.writeFileString(
-        transcript,
-        line("user", h.claude.promptUuid(0), "Request 1") + line("assistant", reply, "Done."),
-      );
-      const providerThread = h.lastProviderThread();
-      const input = yield* h.buildTurnInput("Request 2", {
-        providerThread,
-        nativeThreadHasTurns: true,
-      });
-      const { appThread, modelSelection, providerTurnOrdinal, runtimePolicy, threadId } = input;
-      const load = { providerThread, threadId, modelSelection, runtimePolicy };
-      const openRuntime = (id: string) =>
+    yield* h.startTurn("Request 1");
+    yield* h.claude.emitAndWait(F.assistantText("Done.", { uuid: reply }));
+    yield* h.claude.emit(result(1000, 1000, 1));
+    yield* h.awaitTerminal(1);
+    const transcript = path.join(projectDir, `${NATIVE_SESSION}.jsonl`);
+    const opening =
+      line("user", h.claude.promptUuid(0), text("Request 1")) +
+      // Every transcript names the tools that Claude could call.
+      '{"type":"attachment","attachment":{"addedNames":["CronCreate","Monitor"]}}\n' +
+      '{"type":"api-request-shape","tools":[{"name":"ScheduleWakeup","input_schema":{}}]}\n';
+    yield* fileSystem.writeFileString(
+      transcript,
+      opening + records(opening.length) + line("assistant", reply, text("Done.")),
+    );
+    const providerThread = h.lastProviderThread();
+    const input = yield* h.buildTurnInput("Request 2", {
+      providerThread,
+      nativeThreadHasTurns: true,
+    });
+    const { appThread, modelSelection, providerTurnOrdinal, runtimePolicy, threadId } = input;
+    const load = { providerThread, threadId, modelSelection, runtimePolicy };
+    return {
+      h,
+      input,
+      load,
+      loadAhead: { ...load, aheadOfTurn: { appThread, providerTurnOrdinal } },
+      result,
+      jobsPath: path.join(cwd, ".claude", "scheduled_tasks.json"),
+      addToTranscript: (uuid: string, said: string) =>
+        fileSystem.writeFileString(transcript, line("user", uuid, text(said)), { flag: "a" }),
+      openRuntime: (id: string) =>
         AdapterHarness.open(h.adapter, {
           threadId,
           providerSessionId: ProviderSessionId.make(id),
           modelSelection,
           runtimePolicy,
-        });
+        }),
+    };
+  });
+
+  it.effect.each([
+    { name: "finds it", change: undefined, processes: 1 },
+    { name: "opens another once its permissions changed", change: "mode", processes: 2 },
+    { name: "opens another once a terminal added messages", change: "terminal", processes: 2 },
+    { name: "opens another once a hook or a job began a turn", change: "wake", processes: 2 },
+  ] as const)("a turn whose query was opened ahead of it $name", ({ change, processes }) =>
+    Effect.gen(function* () {
+      const { addToTranscript, h, input, load, loadAhead, openRuntime, result } =
+        yield* makeRestedConversation();
       const usual = yield* openRuntime("usual");
       yield* usual.session.resumeThread(load);
       yield* usual.session.startTurn(input);
@@ -5266,35 +5295,71 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       const before = h.claude.processCount();
       const offers = h.claude.offers().length;
       const { awaitEventOf, session } = yield* openRuntime("ahead");
-      yield* session.resumeThread({ ...load, aheadOfTurn: { appThread, providerTurnOrdinal } });
+      yield* session.resumeThread(loadAhead);
       assert.equal(h.claude.processCount(), before + 1);
       assert.lengthOf(h.claude.offers(), offers);
       assert.equal(encodeJsonString(h.claude.latestOptions()), options);
       assert.isUndefined(session.providerSession.startupPhase);
 
       if (change === "terminal")
-        yield* fileSystem.writeFileString(
-          transcript,
-          line("user", "00000000-0000-4000-8000-000000000d02", "Typed in a terminal"),
-          { flag: "a" },
-        );
+        yield* addToTranscript("00000000-0000-4000-8000-000000000d02", "Typed in a terminal");
+      if (change === "wake") {
+        const closed = h.claude.closeCount();
+        yield* h.claude.emitAndWait(F.init());
+        assert.equal(h.claude.closeCount(), closed + 1);
+      }
       yield* session.startTurn(
         change === "mode"
-          ? { ...input, runtimePolicy: { ...runtimePolicy, runtimeMode: "approval-required" } }
+          ? {
+              ...input,
+              runtimePolicy: { ...input.runtimePolicy, runtimeMode: "approval-required" },
+            }
           : input,
       );
       assert.equal(h.claude.processCount(), before + processes);
       assert.lengthOf(h.claude.offers(), offers + 1);
       if (change !== undefined) return;
-      yield* h.claude.emitAll([
-        F.init({ claude_code_version: "2.1.332" }),
-        F.result({ result: "OK", ...usage(20), ...total(1020, 2) }),
-      ]);
+      yield* h.claude.emitAll([F.init({ claude_code_version: "2.1.332" }), result(20, 1020, 2)]);
       const { providerTurn } = yield* awaitEventOf(
         "provider_turn.updated",
         (event) => event.providerTurn.status === "completed",
       );
       assert.include(providerTurn.turnTokenUsage ?? {}, { inputTokens: 20, outputTokens: 1 });
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each<{ name: string; records: (offset: number) => string; jobs?: string }>([
+    {
+      name: "the conversation scheduled a job",
+      // The call lies across two chunks of the file, which is read in pieces of 64 KB.
+      records: (offset) => {
+        const before = '{"type":"assistant","text":"", ';
+        const padding = " ".repeat(64 * 1024 - offset - before.length - 10);
+        return `${before}${padding}"name":"CronCreate","input":{"cron":"* * * * *"}}\n`;
+      },
+    },
+    {
+      name: "/clear took a job along",
+      records: () => '{"type":"attachment","attachment":{"type":"session_cron_carry"}}\n',
+    },
+    { name: "jobs are saved in its folder", records: () => "", jobs: '{"tasks":[]}' },
+  ])("no process starts ahead of a turn when $name", ({ jobs, records }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { h, input, jobsPath, loadAhead, openRuntime } = yield* makeRestedConversation(records);
+      if (jobs !== undefined) {
+        yield* fileSystem.makeDirectory(path.dirname(jobsPath));
+        yield* fileSystem.writeFileString(jobsPath, jobs);
+      }
+      const before = h.claude.processCount();
+      const { session } = yield* openRuntime("ahead");
+      yield* session.resumeThread(loadAhead);
+      assert.equal(h.claude.processCount(), before);
+      yield* session.startTurn(input);
+      assert.equal(h.claude.processCount(), before + 1);
+      assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
+      assert.equal(h.claude.offers().at(-1)?.message.role, "user");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 });

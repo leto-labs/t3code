@@ -3872,6 +3872,33 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect("does not load a session ahead of a turn while its subagents are at work", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-ahead-");
+      yield* profile.seedSubagent("child-1", { toolCallId: "call_child" });
+      const agy = yield* openAgyHarness({ profileDirectory: profile.dir });
+      const spawned = agy.spawnCount();
+      const session = {
+        threadId: ThreadId.make("thread-antigravity-ahead"),
+        providerSessionId: ProviderSessionId.make("provider-session-ahead"),
+        modelSelection: agy.modelSelection,
+        runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        }),
+        initialNativeThreadId: SESSION_ID,
+      };
+      const refused = yield* Effect.exit(
+        agy.adapter.openSession({ ...session, aheadOfTurn: true }),
+      );
+      assert.isTrue(Exit.isFailure(refused));
+      assert.equal(agy.spawnCount(), spawned);
+      yield* agy.adapter.openSession(session);
+      assert.equal(agy.spawnCount(), spawned + 1);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   // regression: #47620 cancel agy auto-resume before RestartContinuation prompts unless detached subagents run
   it.effect.each([
     {

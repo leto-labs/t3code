@@ -6096,6 +6096,18 @@ function isClaudeActiveSteeringAbortResult(message: SDKResultMessage): boolean {
   );
 }
 
+/**
+ * What a transcript shows of things that can start a turn by themselves once Claude Code resumes it:
+ * calls of the tools that schedule or watch, and jobs that /clear took along. The names alone are in
+ * the tool list of every transcript.
+ */
+const CLAUDE_SELF_WAKING_RECORDS = [
+  ...["CronCreate", "ScheduleWakeup", "Monitor", "Artifact"].map(
+    (tool) => `"name":"${tool}","input":`,
+  ),
+  '"session_cron_carry"',
+].map((record) => Buffer.from(record));
+
 /** What a query reads of the turn it opens for. */
 type ClaudeQueryInput = Omit<
   ProviderAdapter.ProviderAdapterTurnInput,
@@ -7784,6 +7796,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const interruptedTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const steeredTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const queryContext = yield* Ref.make<ClaudeLiveQueryContext | null>(null);
+        /** Whether the query was opened ahead of a turn that has not come yet. */
+        let queryIsAhead = false;
         // The SDK stream can close before the process has flushed its transcript.
         let lastQueryExit: { nativeThreadId: string; exited: Effect.Effect<void> } | undefined;
         // Wake buffers replay result frames, so ledger growth is measured once on arrival.
@@ -18050,6 +18064,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             Stream.runForEach((message) =>
               sdkMessageLock.withPermits(1)(
                 Effect.gen(function* () {
+                  if (queryIsAhead && (context.stopping || isClaudeTurnStartMessage(message))) {
+                    // A hook or a job began a turn nobody asked for. The next turn opens its own query.
+                    if (context.stopping) return;
+                    context.stopping = true;
+                    yield* Effect.logWarning("orchestration-v2.claude-woke-ahead-of-turn", {
+                      threadId: turnInput.threadId,
+                      nativeThreadId,
+                    });
+                    yield* querySession.close.pipe(
+                      Effect.ignore,
+                      Effect.forkIn(sessionScope, { startImmediately: true }),
+                    );
+                    return;
+                  }
                   if (
                     message.type === "system" &&
                     (message.subtype === "task_started" ||
@@ -18314,6 +18342,28 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (recordedLedger !== undefined)
             lastModelLedgerByNativeThread.set(nativeThreadId, recordedLedger);
         };
+        /** Whether Claude could start a turn by itself once it resumes. Not knowing counts as yes. */
+        const mayWakeByItself = Effect.fn("ClaudeAdapter.mayWakeByItself")(
+          function* (nativeThreadId: string, cwd: string) {
+            // Every session in a folder runs the jobs that are saved there.
+            if (yield* fileSystem.exists(path.join(cwd, ".claude", "scheduled_tasks.json")))
+              return true;
+            const transcriptPath = yield* locateClaudeTranscript(nativeThreadId);
+            if (transcriptPath === undefined) return true;
+            let end = Buffer.alloc(0);
+            const wakes = yield* fileSystem.stream(transcriptPath).pipe(
+              Stream.filter((chunk) => {
+                const bytes = Buffer.concat([end, chunk]);
+                // A record can lie across two chunks.
+                end = bytes.subarray(-64);
+                return CLAUDE_SELF_WAKING_RECORDS.some((record) => bytes.includes(record));
+              }),
+              Stream.runHead,
+            );
+            return Option.isSome(wakes);
+          },
+          Effect.orElseSucceed(() => true),
+        );
         /** Opens the query of a thread's next turn, which finds it like one that an earlier turn left. */
         const openQueryAhead = Effect.fn("ClaudeAdapter.openQueryAhead")(function* (
           { aheadOfTurn, modelSelection, runtimePolicy, threadId }: ClaudeResumeInput,
@@ -18326,6 +18376,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const lastMessage = lastModelLedgerByNativeThread.get(nativeThreadId)?.lastMessageUuid;
           // Without it, the turn could not tell that the conversation went on in a terminal since.
           if (!lastMessage || !(yield* Ref.get(openedNativeThreads)).has(nativeThreadId)) return;
+          if ((yield* Ref.get(queryContext)) !== null) return;
+          if (yield* mayWakeByItself(nativeThreadId, runtimePolicy.cwd ?? process.cwd())) return;
           const turn: ClaudeQueryInput = {
             ...aheadOfTurn,
             threadId,
@@ -18336,12 +18388,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             message: { createdBy: "user", creationSource: "web", text: "", attachments: [] },
           };
           modelCatalog = yield* loadModelCatalog;
+          queryIsAhead = true;
           const live = yield* openQuery(turn, nativeThreadId, yield* queryPolicyForTurn(turn));
           live.emittedMessageUuids.add(lastMessage);
           yield* reportStartupPhase(undefined);
         });
         const startTurn = Effect.fn("ClaudeAdapter.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
+            queryIsAhead = false;
             const turnCatalog = yield* loadModelCatalog;
             modelCatalog = turnCatalog;
             const startedAt = yield* DateTime.now;

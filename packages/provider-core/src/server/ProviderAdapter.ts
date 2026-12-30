@@ -729,6 +729,8 @@ export interface ProviderAdapterOpenSessionInput {
   readonly initialProviderItemIdentityVersion?: 2;
   /** Never runs a turn, such as a live call, so an Auto pool's account can open it directly. */
   readonly turnless?: true;
+  /** Nobody has asked for a turn yet. Fail if loading the session would set the agent to work. */
+  readonly aheadOfTurn?: true;
 }
 
 export interface ProviderAdapterEnsureThreadInput {

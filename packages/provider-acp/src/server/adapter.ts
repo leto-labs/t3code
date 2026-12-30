@@ -2874,6 +2874,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
     }),
     openSession: Effect.fn("AcpAdapter.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
+        if (input.aheadOfTurn && input.initialNativeThreadId !== undefined) {
+          // Subagents that outlived the agent's last process go on as soon as it runs again.
+          const subagents = yield* (
+            flavor.outlivingSubagentsAtWork?.({
+              sessionId: input.initialNativeThreadId,
+            }) ?? Effect.succeed([])
+          );
+          if (subagents.some(({ parked }) => parked !== true))
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver,
+              detail: "Subagents of the session are still at work.",
+            });
+        }
         // The workspace's own variables, such as the GitHub login for its repository, reach every
         // process the session starts: the agent, and the terminals it asks for.
         const workspaceEnvironment = ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy);
