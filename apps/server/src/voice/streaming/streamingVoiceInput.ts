@@ -1,4 +1,5 @@
 import { STREAMING_VOICE_MIC_SAMPLE_RATE } from "@t3tools/contracts/streamingVoice";
+import { cloudSpeechLanguages, effectiveSpeechLanguage } from "@t3tools/shared/speech";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Latch from "effect/Latch";
@@ -43,16 +44,18 @@ export const makeMicrophone = () => {
  */
 export const listen = Effect.fn("StreamingVoice.listen")(function* (input: {
   readonly callId: string;
+  readonly speechLanguage: string | undefined;
   readonly microphone: Effect.Effect<Uint8Array>;
   readonly onConnected: Effect.Effect<void>;
   readonly onEvent: (event: StreamingSttEvent) => Effect.Effect<void>;
 }) {
   const stt = yield* StreamingStt;
+  const language = effectiveSpeechLanguage(cloudSpeechLanguages, input.speechLanguage ?? "auto");
   const connection = { count: 0, openedAt: 0 };
   while (true) {
     const { count } = connection;
     const ended = yield* Effect.gen(function* () {
-      const { events, send } = yield* stt.connect();
+      const { events, send } = yield* stt.connect(language === "auto" ? undefined : { language });
       connection.count += 1;
       connection.openedAt = yield* Clock.currentTimeMillis;
       yield* input.onConnected;

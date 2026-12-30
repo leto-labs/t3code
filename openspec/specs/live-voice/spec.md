@@ -2001,6 +2001,18 @@ at once and hand the whole request over.
 - **THEN** the diff closes at once
 - **AND** the thread's agent gets the whole request
 
+### Requirement: Streaming transcription
+
+Streaming calls MUST use an explicit transcription language supported by cloud dictation when supplied by
+the client and otherwise let the provider detect it. ElevenLabs MUST use Scribe v3 Live turn prediction
+without key terms. Only a model access denial at startup MAY switch transcription to Scribe v2 Realtime
+with silence detection for the rest of the server run.
+
+#### Scenario: a speaker continues after a predicted pause
+
+- **WHEN** ElevenLabs predicts the end of a turn and then reports that the speaker resumed
+- **THEN** the server drops the early decision and waits for the rest of the turn
+
 ### Requirement: a Streaming call decides before the text is final
 
 Once the speech provider reports a pause, the server MUST ask Decisions about the words so far, and again

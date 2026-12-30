@@ -43,6 +43,7 @@ import {
   subscribeLocalStorageKey,
   useLocalStorage,
 } from "../hooks/useLocalStorage";
+import { getClientSettings } from "../hooks/useSettings";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
@@ -131,6 +132,7 @@ const streaming: StreamingVoicePlatform<MediaStream> = {
     const output = prepareStreamingVoiceOutput();
     const chime = prepareConnectedChime();
     return {
+      speechLanguage: getClientSettings().speechLanguage,
       microphone: navigator.mediaDevices
         .getUserMedia({ audio: STREAMING_VOICE_MICROPHONE })
         .then((stream) => ({ tracks: stream.getAudioTracks(), stream })),

@@ -121,16 +121,17 @@ const pcm = (...samples: ReadonlyArray<number>) => new Uint8Array(Int16Array.fro
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const audio = (contextId: string, bytes: Uint8Array) => ({ contextId, audio: base64(bytes) });
 
-it.effect("transcribes microphone audio until a pause commits the turn", () =>
+it.effect("predicts a pause, resumes, and commits only the finished turn", () =>
   Effect.gen(function* () {
-    const { socket, connection } = yield* openStt({ language: "en", endOfTurnSilenceMs: 100 });
+    const { socket, connection } = yield* openStt({ language: "en" });
     const url = new URL(socket.url);
     expect(url.origin + url.pathname).toBe("wss://api.elevenlabs.io/v1/speech-to-text/realtime");
     expect(Object.fromEntries(url.searchParams)).toEqual({
-      model_id: "scribe_v2_realtime",
+      model_id: "scribe_v3_live",
       audio_format: "pcm_16000",
-      commit_strategy: "vad",
-      vad_silence_threshold_secs: "0.192",
+      commit_strategy: "turn_prediction",
+      eager_end_of_turn_threshold: "0.6",
+      vad_silence_threshold_secs: "2.5",
       language_code: "en",
     });
     expect(socket.options).toMatchObject({ headers: { "xi-api-key": KEY } });
@@ -145,12 +146,19 @@ it.effect("transcribes microphone audio until a pause commits the turn", () =>
     socket.receive(
       { message_type: "partial_transcript", text: "hel" },
       { message_type: "a_later_type", text: "?" },
-      { message_type: "committed_transcript", text: "hello" },
+      { message_type: "eager_end_of_turn", text: "hello", turn_probability: 0.64 },
+      { message_type: "partial_transcript", text: "hello" },
+      { message_type: "turn_resumed", text: "hello there" },
+      { message_type: "eager_end_of_turn", text: "hello there", turn_probability: 0.72 },
+      { message_type: "committed_transcript", text: "hello there" },
       { message_type: "committed_transcript", text: " " },
     );
-    expect(yield* connection.events.pipe(Stream.take(3), Stream.runCollect)).toEqual([
+    expect(yield* connection.events.pipe(Stream.take(6), Stream.runCollect)).toEqual([
       { type: "partial", text: "hel" },
-      { type: "committed", text: "hello" },
+      { type: "paused", text: "hello" },
+      { type: "partial", text: "hello there" },
+      { type: "paused", text: "hello there" },
+      { type: "committed", text: "hello there" },
       { type: "partial", text: "" },
     ]);
   }),
@@ -226,11 +234,74 @@ const serve = Effect.fnUntraced(function* (options: NodeWS.ServerOptions = {}) {
     Socket.WebSocketConstructor,
     Effect.map(
       Socket.WebSocketConstructor,
-      (open) => (_url, socketOptions) => open(`ws://127.0.0.1:${address.port}`, socketOptions),
+      (open) => (url, socketOptions) =>
+        open(`ws://127.0.0.1:${address.port}/${new URL(url).search}`, socketOptions),
     ),
   ).pipe(Layer.provide(NodeWS.layerWebSocketConstructor));
   return { server, layer: Layer.merge(layerSavedKey, sockets) };
 });
+
+it.effect.each(["handshake", "message", "close"])(
+  "remembers denied model access at %s across calls, but never a dropped connection",
+  (denial) =>
+    Effect.gen(function* () {
+      const queries: URLSearchParams[] = [];
+      const { server, layer } = yield* serve({
+        verifyClient: ({ req }, done) => {
+          queries.push(new URL(req.url!, "http://localhost").searchParams);
+          if (queries.length === 2 && denial === "handshake")
+            return done(false, 403, JSON.stringify({ detail: { code: "model_access_denied" } }));
+          done(true);
+        },
+      });
+      server.on("connection", (client) => {
+        if (queries.length === 1) return client.terminate();
+        if (queries.length === 2) {
+          if (denial === "close") return client.close(1008, "model_access_denied");
+          client.send(JSON.stringify({ message_type: "auth_error", error: "model_access_denied" }));
+          return;
+        }
+        client.send(JSON.stringify({ message_type: "session_started" }));
+      });
+      const stt = yield* StreamingStt.pipe(
+        Effect.provide(ElevenLabsStreamingStt.layer.pipe(Layer.provide(layer))),
+      );
+      expect((yield* Effect.flip(stt.connect()))._tag).toBe("StreamingSpeechConnectionError");
+      yield* Effect.scoped(stt.connect());
+      yield* Effect.scoped(stt.connect({ language: "de", endOfTurnSilenceMs: 100 }));
+      expect(queries.map((query) => query.get("model_id"))).toEqual([
+        "scribe_v3_live",
+        "scribe_v3_live",
+        "scribe_v2_realtime",
+        "scribe_v2_realtime",
+      ]);
+      expect(Object.fromEntries(queries[2]!)).toEqual({
+        model_id: "scribe_v2_realtime",
+        audio_format: "pcm_16000",
+        commit_strategy: "vad",
+        vad_silence_threshold_secs: "0.7",
+      });
+      expect(queries[3]!.get("language_code")).toBe("de");
+      expect(queries[3]!.get("vad_silence_threshold_secs")).toBe("0.192");
+    }),
+);
+
+it.effect("does not downgrade on a 403 without a model access denial", () =>
+  Effect.gen(function* () {
+    let attempts = 0;
+    const { layer } = yield* serve({
+      verifyClient: (_info, done) => {
+        attempts++;
+        done(false, 403, JSON.stringify({ detail: { code: "forbidden" } }));
+      },
+    });
+    const stt = yield* StreamingStt.pipe(
+      Effect.provide(ElevenLabsStreamingStt.layer.pipe(Layer.provide(layer))),
+    );
+    expect((yield* Effect.flip(stt.connect()))._tag).toBe("StreamingSpeechKeyRejectedError");
+    expect(attempts).toBe(1);
+  }),
+);
 
 // `ws` reports the status only in a message, and its error holds the request and so the key.
 it.effect("reports a key the handshake rejects without exposing it", () =>

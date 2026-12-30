@@ -30,6 +30,7 @@ type SessionOptions = Parameters<typeof createStreamingVoiceSession>[0];
 
 /** The microphone and speaker of one call. */
 export interface StreamingVoiceDevices<Stream> {
+  readonly speechLanguage?: string;
   readonly microphone: Promise<LiveVoiceMedia<Stream>>;
   readonly createAudio: (
     stream: Stream,
@@ -168,8 +169,13 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
     const runConfig = dependencies.runConfig();
     if (runConfig === undefined) throw new Error("The call has no run settings.");
     const rejoinOf = dependencies.rejoinOf();
+    const { speechLanguage } = devices;
     const session = createStreamingVoiceSession({
-      start: { ...dependencies.target, ...(rejoinOf === undefined ? {} : { rejoinOf }) },
+      start: {
+        ...dependencies.target,
+        ...(speechLanguage && speechLanguage !== "auto" ? { speechLanguage } : {}),
+        ...(rejoinOf === undefined ? {} : { rejoinOf }),
+      },
       getRunConfig: () => dependencies.runConfig() ?? runConfig,
       onSettingsLost: dependencies.onSettingsLost,
       areRepliesMuted: dependencies.areRepliesMuted,

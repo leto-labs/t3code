@@ -1,6 +1,9 @@
+import * as NodeWS from "@effect/platform-node/NodeWS";
 import type { CloudSpeechError } from "@t3tools/contracts/speech";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
 
 import * as CloudSpeech from "../../speech/CloudSpeech.ts";
@@ -49,6 +52,7 @@ function accountError(code: string, words = code) {
 }
 
 const PROVIDER_CODES = new Set([
+  "model_access_denied",
   "error",
   "internal_error",
   "queue_overflow",
@@ -73,9 +77,17 @@ export const providerError = (code: string, words = code): StreamingSpeechError 
     code: PROVIDER_CODES.has(code) ? code : "unrecognized",
   });
 
-function socketError({ reason }: Socket.SocketError): StreamingSpeechError {
+const denied = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      detail: Schema.Struct({ code: Schema.Literal("model_access_denied") }),
+    }),
+  ),
+);
+
+function socketError({ reason }: Socket.SocketError, refusedStatus?: number): StreamingSpeechError {
   if (reason._tag === "SocketOpenError") {
-    const status = StreamingSpeechSocket.handshakeStatus(reason);
+    const status = refusedStatus ?? StreamingSpeechSocket.handshakeStatus(reason);
     if (status === 401 || status === 403) return new StreamingSpeechKeyRejectedError({ provider });
     if (status === 402) return new StreamingSpeechLimitError({ provider, limit: "quota" });
     if (status === 429) return new StreamingSpeechLimitError({ provider, limit: "rate" });
@@ -85,6 +97,8 @@ function socketError({ reason }: Socket.SocketError): StreamingSpeechError {
       ...(status === undefined ? {} : { status }),
     });
   }
+  if (reason._tag === "SocketCloseError" && reason.closeReason === "model_access_denied")
+    return providerError(reason.closeReason);
   if (reason._tag === "SocketCloseError")
     return (
       accountError(reason.closeReason ?? "") ??
@@ -115,11 +129,37 @@ export const connect = Effect.fn("elevenLabsSocket.connect")(function* <Event>(i
   for (const [name, value] of Object.entries(input.query))
     if (value !== undefined) url.searchParams.set(name, value);
 
+  const open = yield* Socket.WebSocketConstructor;
+  let refusedStatus: number | undefined;
+  let modelDenied = false;
   return yield* StreamingSpeechSocket.connect<Event>({
     provider,
     url: url.toString(),
     headers: { "xi-api-key": Redacted.value(key) },
-    mapError: socketError,
+    mapError: (error) =>
+      modelDenied ? providerError("model_access_denied") : socketError(error, refusedStatus),
     sizeOf: input.sizeOf,
-  });
+  }).pipe(
+    Effect.provideService(Socket.WebSocketConstructor, (address, options) => {
+      const ws = open(address, options);
+      // ws otherwise discards the HTTP body. A 403 alone can also mean a rejected key.
+      if (input.query.model_id === "scribe_v3_live" && ws instanceof NodeWS.WebSocket) {
+        ws.once("unexpected-response", (_request, response) => {
+          refusedStatus = response.statusCode;
+          if (refusedStatus !== 403) return ws.terminate();
+          let body = "";
+          response.setEncoding("utf8").on("data", (chunk: string) => {
+            body += chunk;
+            if (body.length > 8192) ws.terminate();
+          });
+          response.once("error", () => ws.terminate());
+          response.once("end", () => {
+            modelDenied = Option.isSome(denied(body));
+            ws.terminate();
+          });
+        });
+      }
+      return ws;
+    }),
+  );
 });

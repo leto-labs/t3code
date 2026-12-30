@@ -577,7 +577,13 @@ const make = Effect.gen(function* () {
     });
     yield* output.connect.pipe(Effect.ignore, Effect.forkIn(scope));
     yield* prepare(leg, runConfig ?? lastPicks?.pick?.settings);
-    yield* listen({ callId, microphone: microphone.take, onConnected, onEvent }).pipe(
+    yield* listen({
+      callId,
+      microphone: microphone.take,
+      speechLanguage: start.speechLanguage,
+      onConnected,
+      onEvent,
+    }).pipe(
       Effect.provide(callEngine),
       Effect.raceFirst(Effect.as(Deferred.await(overloaded), OVERLOADED)),
       // It runs in the call's scope, which cannot close before it is over.

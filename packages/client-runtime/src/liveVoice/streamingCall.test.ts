@@ -97,6 +97,7 @@ function fakeDevices() {
     fail: () => fail(),
     isPaused: () => paused,
     open: {
+      speechLanguage: "auto",
       microphone: microphone.promise as Promise<{ stream: string; tracks: (typeof track)[] }>,
       createAudio: vi.fn(
         (_stream: string, events: StreamingVoiceAudioEvents, onFailed: () => void) => {
@@ -571,6 +572,7 @@ describe("starting a streaming call", () => {
     // The composer can change while the browser asks.
     registry.configure(request, config("approval-required"));
     await vi.advanceTimersByTimeAsync(60_000);
+    devices[0]!.open.speechLanguage = "de";
     devices[0]!.allow();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(streaming.getUrl).not.toHaveBeenCalled();
@@ -583,6 +585,7 @@ describe("starting a streaming call", () => {
         repliesMuted: false,
         threadId: request.threadId,
         attemptId: expect.any(String),
+        speechLanguage: "de",
         runConfig: config("approval-required"),
       },
     ]);

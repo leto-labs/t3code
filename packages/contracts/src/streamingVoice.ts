@@ -7,6 +7,7 @@ import {
   LiveVoiceModelPick,
   LiveVoiceStartInput,
 } from "./liveVoice.ts";
+import { SpeechLanguage } from "./speech.ts";
 
 /** @public */
 export const STREAMING_VOICE_PATH = "/ws/live-voice";
@@ -35,6 +36,7 @@ export const StreamingVoiceCommand = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("start"),
     ...LiveVoiceAttemptInput.fields,
+    speechLanguage: Schema.optionalKey(SpeechLanguage),
     /**
      * What the user picked, when they press Call. A client whose call comes back by itself leaves them
      * out, only for a server whose `ready` has `reconnects`: those of the lost call go on to count

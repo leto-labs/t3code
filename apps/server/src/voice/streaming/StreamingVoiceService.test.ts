@@ -163,6 +163,7 @@ type SpeechEvents<Event> = Queue.Queue<Event, StreamingSpeechError | Cause.Done>
 const makeSpeech = Effect.gen(function* () {
   const hearing = yield* Queue.unbounded<{
     readonly provider: LiveVoiceStreamingSpeechProvider | null;
+    readonly language: string | undefined;
     readonly events: SpeechEvents<StreamingSttEvent>;
     readonly audio: Queue.Queue<Uint8Array>;
     readonly closed: Deferred.Deferred<void>;
@@ -201,7 +202,7 @@ const makeSpeech = Effect.gen(function* () {
   };
   const stt = (provider: LiveVoiceStreamingSpeechProvider | null) =>
     StreamingStt.of({
-      connect: Effect.fn("StreamingVoiceTest.stt")(function* () {
+      connect: Effect.fn("StreamingVoiceTest.stt")(function* (options) {
         yield* script.connect;
         if (script.refuseHearing) return yield* lost;
         const events = yield* Queue.unbounded<
@@ -214,7 +215,13 @@ const makeSpeech = Effect.gen(function* () {
         yield* Effect.addFinalizer(() =>
           Effect.andThen(disconnect, Deferred.succeed(closed, undefined)),
         );
-        yield* Queue.offer(hearing, { provider, events, audio, closed });
+        yield* Queue.offer(hearing, {
+          provider,
+          language: options?.language,
+          events,
+          audio,
+          closed,
+        });
         return {
           events: Stream.fromQueue(events),
           send: (pcm: Uint8Array) => Queue.offer(audio, pcm).pipe(Effect.asVoid),
@@ -2145,8 +2152,9 @@ it.effect(
 it.effect("reconnects speech that drops, and ends the call when it cannot hear any more", () =>
   Effect.gen(function* () {
     const { hearing, hears, open, script, turns, voices } = yield* makeHarness;
-    const client = yield* open();
+    const client = yield* open({ ...start, speechLanguage: "de" });
     const ear = yield* Queue.take(hearing);
+    expect(ear.language).toBe("de");
     yield* client.until("ready");
     const voice = yield* Queue.take(voices);
     yield* hears(ear, "Tell me a story.");
@@ -2166,6 +2174,7 @@ it.effect("reconnects speech that drops, and ends the call when it cannot hear a
     yield* TestClock.adjust("1 minute");
     yield* Queue.fail(ear.events, lost);
     const secondEar = yield* Queue.take(hearing);
+    expect(secondEar.language).toBe("de");
     yield* hears(secondEar, "Go on, please.");
     yield* client.until("transcript-final Go on, please.");
     script.refuseHearing = true;
