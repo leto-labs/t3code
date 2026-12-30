@@ -2428,12 +2428,18 @@ active call on another device. A call ended by the user MUST clear its recovery 
 
 When the server no longer has the call that a client rejoins, the server MUST begin a fresh one on the
 thread. The client MUST NOT begin one by itself after a rejoin was refused or failed. It MUST show why, and
-MUST try the same call again at the next press of Call.
+MUST try the same call again at the next press of Call. The agent of a request from before the drop MUST
+be able to use the rejoined call as it could the lost one.
 
 #### Scenario: another device has the call
 
 - **WHEN** the server refuses to rejoin because another device is on a call on the thread
 - **THEN** the client says so and starts nothing, and the other call goes on
+
+#### Scenario: the agent presents after a drop
+
+- **WHEN** an agent presents its answer to a request that was spoken before the call dropped and was rejoined
+- **THEN** the rejoined call speaks the steps
 
 ### Requirement: recovering a call that moved
 

@@ -4227,6 +4227,41 @@ it.live("keeps appended Stage cues paused after barge-in until the agent resumes
   }).pipe(Effect.scoped, Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
 });
 
+it.effect("presents on the rejoined call for a request from before the drop", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, orchestrator, presentViaTool, turns } =
+      yield* makeHarness;
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Give me the tour.");
+    const turn = yield* Queue.take(turns);
+    yield* Scope.close(client.scope, Exit.void);
+
+    const again = yield* open({ ...start, rejoinOf: client.call.callId });
+    yield* again.until("ready");
+    const result = yield* presentViaTool({ steps: [{ say: "Step one." }] });
+    expect(result.structuredContent).toMatchObject({ status: "presenting", totalSteps: 1 });
+    yield* again.until("reply-audio-finished 1");
+    yield* again.played(1);
+    // The step was the answer, so this is only for the thread.
+    yield* turn.write("summary", "That was the tour.", { done: true });
+    yield* turn.end("completed");
+    yield* awaitRunEnd(turn);
+    yield* hears(yield* Queue.take(hearing), "What is next?");
+    const next = yield* Queue.take(turns);
+    yield* next.write("answer", "The tests.", { done: true });
+    expect(
+      (yield* again.until("audio The tests.")).filter((frame) => frame.startsWith("audio ")),
+    ).toEqual(["audio The tests."]);
+    expect(yield* chatOn(orchestrator, threadId)).toEqual([
+      "Give me the tour.",
+      "Step one.",
+      "That was the tour.",
+      "What is next?",
+      "The tests.",
+    ]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("cannot use an ended streaming call's request to change its replacement", () =>
   Effect.gen(function* () {
     const { voice, stage, hearing, hears, open, turns, awaitRunEnd, presentViaTool } =

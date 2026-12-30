@@ -114,7 +114,7 @@ export interface StreamingVoiceCall {
   /** Takes microphone audio without waiting. */
   readonly hear: (pcm: Uint8Array) => Effect.Effect<void>;
   readonly handle: (command: Exclude<StreamingVoiceCommand, StartCommand>) => Effect.Effect<void>;
-  /** Whether it was asked for on this call, wherever that was then. */
+  /** Whether it was asked for on this call, or on the one it rejoined, wherever that was then. */
   readonly ownsRequest: (messageId: MessageId) => boolean;
   /**
    * Goes on on another thread, with the same connection, microphone and voice. The caller holds both
@@ -285,6 +285,12 @@ const make = Effect.gen(function* () {
   ) {
     const { rejoinOf } = start;
     const left = owed.get(threadId);
+    // A client that comes back goes on with the same conversation, so its agent can still use the call.
+    const rejoined = new Set(
+      rejoinOf === undefined
+        ? []
+        : left?.threads.flatMap(({ requests }) => requests.map(({ messageId }) => messageId)),
+    );
     const { thread } = yield* threads
       .getThreadRecords(threadId, [])
       .pipe(Effect.mapError(readError(threadId)));
@@ -477,7 +483,7 @@ const make = Effect.gen(function* () {
           : leg.turns
               .requestOf(options.answers)
               .pipe(Effect.flatMap((request) => output.present(play, request, options.onStop))),
-      ownsRequest: requests.owns,
+      ownsRequest: (messageId) => requests.owns(messageId) || rejoined.has(messageId),
       answerFor: (runId) => leg.turns.requestOf(runId),
     };
     calls.set(threadId, call);
