@@ -1067,37 +1067,41 @@ it.effect("repeats no early change when the final text is another one", () =>
     yield* stage.show(threadId, { kind: "diagram", source: "graph LR; A-->B", title: "Plan" });
     const client = yield* open(undefined, true);
     const ear = yield* Queue.take(hearing);
-    const say = Effect.fnUntraced(function* (
-      early: string,
-      action: string,
-      final: string,
-      again: SpokenMeaning,
-    ) {
-      yield* hears(ear, early, "paused");
-      yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer(action, false));
+    const zoom = Effect.fnUntraced(function* (resumed: string) {
+      yield* hears(ear, "Zoom in", "paused");
+      yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("zoom_in", false));
       yield* TestClock.adjust(0);
       const { revision } = yield* stage.get(threadId);
-      yield* hears(ear, final);
-      yield* Deferred.succeed(yield* Queue.take(deciding), again);
+      yield* hears(ear, resumed, "partial");
       return revision;
     });
-    const zoomed = yield* say(
-      "Zoom in",
-      "zoom_in",
-      "Zoom in on it.",
-      decisionAnswer("zoom_in", false),
-    );
+    const zoomed = yield* zoom("Zoom in on");
+    yield* hears(ear, "Zoom in on it.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("zoom_in", false));
     yield* client.until("audio The diagram is larger.");
     expect((yield* stage.get(threadId)).revision).toBe(zoomed);
-    const mixed = yield* say(
-      "Zoom in",
-      "zoom_in",
-      "Zoom in and explain it.",
-      decisionAnswer("zoom_in", true),
+
+    const enlarged = yield* zoom("Zoom in on the diagram and");
+    expect(enlarged).toBe(zoomed + 1);
+    const file = yield* stage.show(threadId, { kind: "file", path: "a.ts", pane: "new" });
+    yield* hears(ear, "Zoom in on the diagram and then close the file.");
+    yield* Deferred.succeed(
+      yield* Queue.take(deciding),
+      decisionAnswer("close_active_pane", false),
     );
+    yield* client.until("audio Closed a.ts.");
+    const closed = yield* stage.get(threadId);
+    expect(closed).toMatchObject({
+      revision: file.revision + 1,
+      panes: [{ items: [{ kind: "diagram" }] }],
+    });
+
+    const mixed = yield* zoom("Zoom in and");
+    yield* hears(ear, "Zoom in and explain it.");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("zoom_in", true));
     expect((yield* Queue.take(turns)).input.message.text).toContain("Zoom in and explain it.");
     expect((yield* stage.get(threadId)).revision).toBe(mixed);
-    expect(mixed).toBe(zoomed + 1);
+    expect(mixed).toBe(closed.revision + 1);
   }).pipe(Effect.scoped),
 );
 

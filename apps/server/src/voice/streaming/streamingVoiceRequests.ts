@@ -406,16 +406,22 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
 
     return {
       /**
-       * Takes the words of a turn whose final text is on its way, or "" without one. Asks the fast
+       * Takes each update of the words, or "" without a turn. At a pause, asks the fast
        * model at once, and makes a change that can be undone, unless something said earlier is still
        * to be done. Untraced: called for every update of the words.
        */
-      foresee: Effect.fnUntraced(function* (said: string) {
+      foresee: Effect.fnUntraced(function* (said: string, isPaused: boolean) {
         const text = said.trim();
-        if (coming?.text === text) return;
+        if (isPaused && coming?.text === text) return;
         const last = coming;
         coming = undefined;
         if (last !== undefined) yield* FiberHandle.clear(asking);
+        if (!isPaused) {
+          // The user goes on, but a change that was made stays made.
+          if (text !== "" && last?.applied)
+            coming = { text: "", threadId: last.threadId, applied: last.applied };
+          return;
+        }
         if (unhandled > 0 || stopped() || !hasWords(text) || isLiveVoiceBackchannel(text)) return;
         const { threadId } = position;
         const applied = last?.threadId === threadId ? last.applied : undefined;

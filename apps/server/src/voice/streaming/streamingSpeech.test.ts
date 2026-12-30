@@ -304,6 +304,20 @@ it.effect("reports a rejected key and retries v3 next time if neither model open
   }),
 );
 
+it.effect("reports model access denied when neither model is available", () =>
+  Effect.gen(function* () {
+    const { server, layer } = yield* serve();
+    server.on("connection", (client) => client.close(1008, "model_access_denied"));
+    const stt = yield* StreamingStt.pipe(
+      Effect.provide(ElevenLabsStreamingStt.layer.pipe(Layer.provide(layer))),
+    );
+    expect(yield* Effect.flip(stt.connect())).toMatchObject({
+      _tag: "StreamingSpeechProviderError",
+      code: "model_access_denied",
+    });
+  }),
+);
+
 // `ws` reports the status only in a message, and its error holds the request and so the key.
 it.effect("reports a key the handshake rejects without exposing it", () =>
   Effect.gen(function* () {

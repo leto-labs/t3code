@@ -568,7 +568,7 @@ const make = Effect.gen(function* () {
         if (isNew) lastWords = { text, at: now };
         // The client has the words already when there is only a pause after them.
         if (isNew || type === "partial") yield* output.hearWords(text, false);
-        return yield* requests.foresee(type === "paused" ? text : "");
+        return yield* requests.foresee(text, type === "paused");
       }
       const speechEndedAt = lastWords.text === "" ? now : lastWords.at;
       lastWords = { text: "", at: 0 };
