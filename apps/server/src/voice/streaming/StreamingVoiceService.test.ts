@@ -1062,7 +1062,8 @@ it.effect("changes the Stage before the text is final, and confirms it once", ()
 
 it.effect("repeats no early change when the final text is another one", () =>
   Effect.gen(function* () {
-    const { deciding, enableRouting, hearing, hears, open, stage, turns } = yield* makeHarness;
+    const { awaitRunEnd, deciding, enableRouting, hearing, hears, open, stage, turns } =
+      yield* makeHarness;
     yield* enableRouting;
     yield* stage.show(threadId, { kind: "diagram", source: "graph LR; A-->B", title: "Plan" });
     const client = yield* open(undefined, true);
@@ -1099,9 +1100,18 @@ it.effect("repeats no early change when the final text is another one", () =>
     const mixed = yield* zoom("Zoom in and");
     yield* hears(ear, "Zoom in and explain it.");
     yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("zoom_in", true));
-    expect((yield* Queue.take(turns)).input.message.text).toContain("Zoom in and explain it.");
+    const turn = yield* Queue.take(turns);
+    const prompt = turn.input.message.text;
+    expect(prompt).toContain("Zoom in and explain it.");
+    expect(prompt).toContain("Zoomed to 125%. Zoomed to 150%.");
+    expect(prompt.split("Zoomed to")).toHaveLength(4);
     expect((yield* stage.get(threadId)).revision).toBe(mixed);
     expect(mixed).toBe(closed.revision + 1);
+    yield* turn.end("completed");
+    yield* awaitRunEnd(turn);
+    yield* hears(ear, "What should I run?");
+    yield* Deferred.succeed(yield* Queue.take(deciding), decisionAnswer("none", true));
+    expect((yield* Queue.take(turns)).input.message.text).not.toContain("Zoomed to");
   }).pipe(Effect.scoped),
 );
 
@@ -4918,6 +4928,33 @@ it.effect.each([
     const resumed = voice.present({ threadId, runId: goOn.input.runId, resume: true });
     if (left === 0) yield* Effect.flip(resumed);
     else expect(yield* resumed).toMatchObject({ status: "presenting", totalSteps: left });
+  }).pipe(Effect.scoped),
+);
+
+it.effect("goes on with an interrupted presentation without another agent turn", () =>
+  Effect.gen(function* () {
+    const { deciding, enableRouting, hearing, hears, open, steers, turns, voice } =
+      yield* makeHarness;
+    const client = yield* open();
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Walk me through it.");
+    const walk = yield* Queue.take(turns);
+    yield* voice.present({ threadId, runId: walk.input.runId, steps: [{ say: "Take a look." }] });
+    yield* client.until("reply-audio-finished 1");
+    yield* client.interrupt(1);
+    yield* client.until("reply-interrupted 1");
+    yield* enableRouting;
+    yield* hears(ear, "Go on.");
+    yield* Deferred.succeed(
+      yield* Queue.take(deciding),
+      decisionAnswer("resume_presentation", false),
+    );
+    const resumed = yield* Effect.raceFirst(
+      Effect.as(client.until("audio Take a look."), true),
+      Effect.as(Queue.take(steers), false),
+    );
+    expect(resumed).toBe(true);
+    expect(Queue.sizeUnsafe(turns)).toBe(0);
   }).pipe(Effect.scoped),
 );
 

@@ -2272,7 +2272,10 @@ it.effect("a request that also needs the agent moves the Stage once and shows th
       ],
     ]);
     // The agent reads what is on screen beside the prompt, which stays the user's own words.
-    assert.equal(sent[0]!.message.text, `Go to the diff and run the tests${VOICE_HANDOFF_CONTEXT}`);
+    assert.include(sent[0]!.message.text, "Showing the diff.");
+    assert.isTrue(
+      sent[0]!.message.text.endsWith(`Go to the diff and run the tests${VOICE_HANDOFF_CONTEXT}`),
+    );
     assert.deepEqual(
       sent[0]!.appContext?.map(({ key }) => key),
       ["t3_stage"],
@@ -5247,6 +5250,26 @@ it.effect("tells the agent of the presentation the user interrupted, whose turn 
     }
     yield* Queue.take(steps);
     yield* release;
+  }).pipe(Effect.scoped),
+);
+
+it.effect("resumes waiting steps directly and sends a later continue to the agent", () =>
+  Effect.gen(function* () {
+    const { ask, connect, events, means, present, sent, speak, told } =
+      yield* makePresentation(false);
+    yield* present({ steps: [{ say: "This was prepared earlier." }] });
+    yield* connect;
+    yield* means(() => ({ viewport_action: "resume_presentation" }));
+    yield* ask("resume", "Continue.", nativeThreadId, true);
+    assert.equal(yield* told, "This was prepared earlier.");
+    assert.lengthOf(sent, 0);
+    yield* speak("assistant", "This was prepared earlier.");
+    yield* handoffResult(events);
+    yield* TestClock.adjust(0);
+    yield* ask("work", "Go on.", nativeThreadId, true);
+    yield* handoffResult(events);
+    assert.lengthOf(sent, 1);
+    assert.include(sent[0]!.message.text, "Resumed the presentation.");
   }).pipe(Effect.scoped),
 );
 

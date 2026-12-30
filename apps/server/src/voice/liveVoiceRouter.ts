@@ -13,6 +13,27 @@ const MAX_CHOICES = 40;
 export const switchedNote = (words: string): string =>
   `[T3 has made the switch that this request asks for, and has told the user: ${JSON.stringify(words)} Do only the rest of the request.]`;
 
+/** One bounded line for the next prompt on this thread, even after several direct requests. */
+export class VoiceActions {
+  private pending: string[] = [];
+
+  record(summary: string) {
+    this.pending = [...this.pending, summary.slice(0, 100).toWellFormed()].slice(-4);
+  }
+
+  take() {
+    const taken = this.pending;
+    if (taken.length === 0) return undefined;
+    this.pending = [];
+    return {
+      text: `[Voice commands already completed these actions: ${JSON.stringify(taken.join(" "))} Do only the remaining work.]`,
+      giveBack: () => {
+        this.pending = [...taken, ...this.pending].slice(-4);
+      },
+    };
+  }
+}
+
 export const makeLiveVoiceRouter = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectStore.ProjectStoreV2;
@@ -63,6 +84,7 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
       readonly previousThreadId: ThreadId | undefined;
       readonly request: string;
       readonly timeoutMs?: number;
+      readonly resume?: Effect.Effect<boolean> | undefined;
     }) =>
       decisions.decide({
         threadId: input.threadId,
@@ -71,7 +93,13 @@ export const makeLiveVoiceRouter = Effect.gen(function* () {
         choices: Effect.all(
           [listThreads(input.threadId, input.previousThreadId), models.list(input.threadId)],
           { concurrency: 2 },
-        ).pipe(Effect.map(([listed, all]) => ({ ...listed, models: all.slice(0, MAX_CHOICES) }))),
+        ).pipe(
+          Effect.map(([listed, all]) => ({
+            ...listed,
+            models: all.slice(0, MAX_CHOICES),
+            resume: input.resume,
+          })),
+        ),
       }),
     applyModel: models.apply,
   };

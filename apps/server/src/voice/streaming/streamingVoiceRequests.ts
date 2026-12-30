@@ -25,7 +25,8 @@ import {
 } from "../LiveVoiceDecisions.ts";
 import type { SpokenModel } from "../liveVoiceModels.ts";
 import { MOVE_REFUSALS, MOVE_WORDS } from "../liveVoiceMove.ts";
-import { makeLiveVoiceRouter, switchedNote } from "../liveVoiceRouter.ts";
+import { takesVoiceContext } from "../liveVoiceContext.ts";
+import { makeLiveVoiceRouter, switchedNote, type VoiceActions } from "../liveVoiceRouter.ts";
 import type { StreamingVoiceOutput } from "./streamingVoiceOutput.ts";
 import {
   confirmationId,
@@ -60,6 +61,7 @@ type Answer =
 interface Route {
   /** The thread that the request was made on, or that the call has moved to for it. */
   readonly threadId: ThreadId;
+  readonly applied?: StageDecision | undefined;
   readonly log: (route: string, status: string) => Effect.Effect<void>;
 }
 
@@ -72,15 +74,6 @@ interface ComingRequest {
   /** The change that was made already, on these words or on fewer of them. */
   applied: StageDecision | undefined;
 }
-
-/** What is to be done about a request once `applied` is. */
-const decisionAfter = (
-  applied: StageDecision | undefined,
-  decision: LiveVoiceDecision | null,
-): LiveVoiceDecision | null =>
-  decision?.kind === "stage" && decision.action === applied?.action
-    ? { ...decision, apply: Effect.undefined }
-    : decision;
 
 const hasWords = (said: string) => /[\p{L}\p{N}]/u.test(said.replace(/\[[^\]]*\]?/gu, ""));
 
@@ -101,6 +94,8 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
     readonly position: CallPosition;
     /** Those of the thread the call is on. */
     readonly turns: () => StreamingVoiceTurns;
+    readonly actions: () => VoiceActions;
+    readonly resume: (now: number) => Effect.Effect<boolean> | undefined;
     /** Outlives the call, since what was said on it is sent in any case. */
     readonly requestScope: Scope.Scope;
     /** Held for each thread while something is sent there, by whichever call. */
@@ -182,6 +177,7 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
             type: "spoken",
             accept: (words, threadId) => {
               movedTo = threadId;
+              if (!left?.needsAgent) input.actions().record(words);
               request.direct.confirmation = words;
               waiting.delete(request);
               rest = left && makeRest(request, words);
@@ -260,7 +256,20 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
         yield* log("agent_only", stopped() ? "stopped" : "moved");
         return "agent";
       }
-      const applied = yield* decision.apply.pipe(
+      const actions = input.actions();
+      if (decision.kind === "resume") {
+        if (!(yield* decision.apply)) {
+          yield* log("agent_only", "resume_failed");
+          return "agent";
+        }
+        actions.record("Resumed the presentation.");
+        waiting.delete(request);
+        yield* log("resume_presentation", "ok");
+        yield* saveRow(threadId, request.messageId, "user", request.text);
+        return "handled";
+      }
+      const alreadyApplied = decision.action === route.applied?.action;
+      const applied = yield* (alreadyApplied ? Effect.undefined : decision.apply).pipe(
         Effect.result,
         Effect.catchDefect(() => Effect.undefined),
       );
@@ -269,6 +278,7 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
         yield* log("agent_only", isStale ? "stale_revision" : "stage_error");
         return "agent";
       }
+      if (!alreadyApplied) actions.record(decision.summary);
       yield* log(decision.needsAgent ? "both" : "stage_only", "ok");
       return decision.needsAgent ? "agent" : { words: decision.confirmation };
     });
@@ -284,13 +294,20 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
             // An agent can move the call at any time.
             if (position.threadId !== threadId) return Effect.succeed(false);
             waiting.delete(request);
+            const actions = takesVoiceContext(request.text) ? input.actions().take() : undefined;
             return input
               .turns()
-              .send(request)
+              .send(
+                actions
+                  ? { ...request, note: [actions.text, request.note].filter(Boolean).join(" ") }
+                  : request,
+              )
               .pipe(
-                Effect.flatMap((isSent) =>
-                  isSent ? Effect.void : saveRow(threadId, request.messageId, "user", request.text),
-                ),
+                Effect.flatMap((isSent) => {
+                  if (isSent) return Effect.void;
+                  actions?.giveBack();
+                  return saveRow(threadId, request.messageId, "user", request.text);
+                }),
                 Effect.as(true),
               );
           }),
@@ -329,7 +346,14 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
     });
 
     const route = (request: string) =>
-      Effect.suspend(() => router.route({ ...position, request, timeoutMs: ROUTING_TIMEOUT_MS }));
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        router.route({
+          ...position,
+          request,
+          timeoutMs: ROUTING_TIMEOUT_MS,
+          resume: input.resume(now),
+        }),
+      );
     const untilEnding = <A>(work: Effect.Effect<A>) =>
       Effect.suspend(() =>
         stopped()
@@ -372,11 +396,11 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
           elapsedMs: (yield* Clock.currentTimeMillis) - started,
         });
       });
-      const decision = decisionAfter(early?.applied, routed?.decision ?? null);
+      const decision = routed?.decision ?? null;
       // Nothing was asked while Decisions is off.
       if (decision === null && routed?.details.decisionsLatencyMs !== null)
         yield* log("agent_only", routed?.details.decisionsStatus ?? "stopped");
-      yield* act(request, decision, { threadId, log });
+      yield* act(request, decision, { threadId, applied: early?.applied, log });
     });
 
     const enqueue = (work: Effect.Effect<void>) => {
@@ -434,11 +458,16 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
             const { decision } = routed;
             const isCurrent = coming === next && position.threadId === threadId && !stopped();
             if (!isCurrent || applied !== undefined || decision?.kind !== "stage") return routed;
-            if (decision.isEarly && !decision.needsAgent)
+            if (decision.isEarly && !decision.needsAgent) {
+              const actions = input.actions();
               yield* decision.apply.pipe(
-                Effect.map(() => (next.applied = decision)),
+                Effect.map(() => {
+                  next.applied = decision;
+                  actions.record(decision.summary);
+                }),
                 Effect.uninterruptible,
               );
+            }
             return routed;
           }),
         );

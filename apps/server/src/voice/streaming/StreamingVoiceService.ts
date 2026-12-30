@@ -34,6 +34,7 @@ import type * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import type * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import type * as LiveVoiceDecisions from "../LiveVoiceDecisions.ts";
 import type * as LiveVoiceHandoffContext from "../LiveVoiceHandoffContext.ts";
+import { VoiceActions } from "../liveVoiceRouter.ts";
 import { MOVE_REFUSALS, MOVE_WORDS, withBothThreads } from "../liveVoiceMove.ts";
 import type { PresentationNote, PresentationStop } from "../liveVoicePresentation.ts";
 import type { StreamingSttEvent } from "./StreamingStt.ts";
@@ -104,6 +105,7 @@ interface CallHooks {
     threadId: ThreadId,
     callId: string,
   ) => Effect.Effect<PresentationNote | undefined>;
+  readonly resume: (call: StreamingVoiceCall, now: number) => Effect.Effect<boolean> | undefined;
   readonly onInterruption: (call: StreamingVoiceCall) => void;
 }
 
@@ -165,6 +167,7 @@ interface Leg {
   readonly threadId: ThreadId;
   readonly scope: Scope.Closeable;
   readonly turns: StreamingVoiceTurns;
+  readonly actions: VoiceActions;
 }
 
 interface ActiveCall extends StreamingVoiceCall {
@@ -368,7 +371,12 @@ const make = Effect.gen(function* () {
         Scope.provide(legScope),
         Effect.onError(() => Scope.close(legScope, Exit.void)),
       );
-      return { threadId: legThreadId, scope: legScope, turns } satisfies Leg;
+      return {
+        threadId: legThreadId,
+        scope: legScope,
+        turns,
+        actions: new VoiceActions(),
+      } satisfies Leg;
     }, Effect.provide(callEngine));
 
     const output = yield* makeStreamingVoiceOutput(
@@ -398,6 +406,8 @@ const make = Effect.gen(function* () {
       output,
       position,
       turns: () => leg.turns,
+      actions: () => leg.actions,
+      resume: (now) => hooks.resume(call, now),
       requestScope: serviceScope,
       sending,
       awaitEarlier: (threadId) =>

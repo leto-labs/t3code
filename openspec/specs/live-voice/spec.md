@@ -2051,6 +2051,28 @@ with silence detection once and keep it until restart only if it opens.
 - **WHEN** ElevenLabs predicts the end of a turn and then reports that the speaker resumed
 - **THEN** the server drops the early decision and waits for the rest of the turn
 
+### Requirement: reporting direct voice actions
+
+Both engines MUST give the next spoken request that reaches the agent a short, bounded note of actions the
+call completed on that thread, including any part of the same request it already handled. A failed action
+MUST NOT be reported as done. A later prompt MUST NOT repeat the note.
+
+#### Scenario: a change followed by a question
+
+- **WHEN** a voice command opens the diff and the next request asks to zoom in and explain it
+- **THEN** the agent gets the request and a single note that the diff opened and the zoom changed
+
+### Requirement: continuing a presentation by voice
+
+With fast routing on, both engines MUST offer Decisions a direct resume only when steps are paused or waiting
+on this thread. A complete request just to go on MUST resume them on the same call once the words are final,
+without an agent turn. If nothing can resume, the request MUST go to the agent.
+
+#### Scenario: the user resumes after a question
+
+- **WHEN** the user says "go on" with steps still waiting after an interruption
+- **THEN** the presentation continues without a separate spoken confirmation
+
 ### Requirement: a Streaming call decides before the text is final
 
 Once the speech provider reports a pause, the server MUST ask Decisions about the words so far, and again
@@ -2065,10 +2087,15 @@ still the same, and MUST be asked about as usual otherwise.
 
 ### Requirement: a Stage change before the text is final
 
-A Stage or sidebar change that the user can undo, with no work for the agent, MUST be made on that early
-answer at once. Closing, switches, a scroll that only a client can make and work for the agent MUST wait for the final text, and so MUST the
-confirmation and the rows in the thread. When the final text is another one, a change that was made MUST NOT
-be made again or taken back.
+Decisions MUST be asked to choose no action for unfinished or hypothetical instructions. A complete request
+for an undoable Stage or sidebar change alone MUST take effect on the early answer at once. Closing, switches,
+client-only scrolling, agent work, confirmations and transcript rows MUST wait for the final text. If that text
+changes, the call MUST NOT repeat or undo an early change.
+
+#### Scenario: a pause inside a question
+
+- **WHEN** the user pauses after "if I want to zoom in on the"
+- **THEN** Decisions should choose no action and the zoom stays the same
 
 #### Scenario: the user zooms in
 

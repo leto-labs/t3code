@@ -81,10 +81,14 @@ export interface StageDecision {
   readonly isEarly: boolean;
   readonly apply: Effect.Effect<number | undefined, StageChoiceError>;
   readonly confirmation: string;
+  readonly summary: string;
   readonly needsAgent: boolean;
 }
 
-export type LiveVoiceDecision = VoiceSwitch | StageDecision;
+export type LiveVoiceDecision =
+  | VoiceSwitch
+  | StageDecision
+  | { readonly kind: "resume"; readonly apply: Effect.Effect<boolean>; readonly needsAgent: false };
 
 export interface ThreadChoice extends LiveVoiceThread {
   /** Whether it is the most recent one of its project. */
@@ -98,6 +102,7 @@ interface SwitchChoices {
   readonly current: ThreadChoice | undefined;
   readonly threads: ReadonlyArray<ThreadChoice>;
   readonly models: ReadonlyArray<ModelChoice>;
+  readonly resume?: Effect.Effect<boolean> | undefined;
 }
 
 export interface DecisionDetails {
@@ -156,6 +161,7 @@ interface Choice {
 
 interface StageChoice extends Choice {
   readonly confirmation: string;
+  readonly summary?: string;
   readonly apply: Effect.Effect<StageSnapshot, StageChoiceError>;
   /**
    * Only a client can make it. It waits for the final text, though the user can take it back: what a
@@ -424,6 +430,7 @@ const viewportChoices = (
         value: "zoom_in",
         description: `Zoom in on ${size} to make it bigger`,
         confirmation: `${sized} is larger.`,
+        summary: `Zoomed to ${Math.round(larger * 100)}%.`,
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(larger),
       },
@@ -432,6 +439,7 @@ const viewportChoices = (
         value: "zoom_out",
         description: `Zoom out of ${size} to make it smaller`,
         confirmation: `${sized} is smaller.`,
+        summary: `Zoomed to ${Math.round(smaller * 100)}%.`,
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(smaller),
       },
@@ -440,6 +448,7 @@ const viewportChoices = (
         value: "zoom_reset",
         description: "Back to normal size: reset the zoom to 100 percent",
         confirmation: `${sized} is at its normal size.`,
+        summary: "Reset zoom to 100%.",
         minConfidence: UNDOABLE_CONFIDENCE,
         apply: zoomTo(1),
       },
@@ -483,6 +492,7 @@ const viewportChoices = (
     value,
     description,
     confirmation: "Scrolled.",
+    summary: `Scrolled to line ${target.scrollToLine}.`,
     minConfidence: UNDOABLE_CONFIDENCE,
     apply: stage.show(threadId, { kind: "file", path, ...target, ...seen }),
   });
@@ -535,6 +545,7 @@ const viewportChoices = (
       value: `stage_scroll_${direction}`,
       description: `Scroll the focused ${SCROLLED[focused.kind]} ${direction} by one page (only a simple scroll, not to the top, bottom, end, or a specific place, section, line, or symbol)`,
       confirmation: "Scrolled.",
+      summary: `Scrolled ${direction} one page.`,
       minConfidence: UNDOABLE_CONFIDENCE,
       byClient: true,
       // The layout stays, and is asked for to check that nothing has changed.
@@ -665,7 +676,7 @@ const decisionRequest = (
   stage: StageSnapshot,
   screen: Screen,
   offered: Readonly<Record<ChoiceName, ReadonlyArray<Choice>>>,
-  current: ThreadChoice | undefined,
+  { current, resume }: SwitchChoices,
   request: string,
 ) => {
   const choose = (name: ChoiceName, nothing: Choice, instructions: string) =>
@@ -693,7 +704,7 @@ const decisionRequest = (
       ...choose(
         "viewport_action",
         { value: NONE, description: "No listed action" },
-        "Which one Stage or sidebar action does the user ask for? The Stage shows code, diffs, pages, and diagrams. An action that is already in effect is not listed. Choose none for unlisted actions or files that are not open, and for a request to move the call to another thread or project or to change the model.",
+        `Which one action does the user request now on the Stage${resume ? ", presentation" : ""} or sidebar? Act only on a complete instruction. Choose none for an unfinished phrase, a hypothetical or a discussion. The Stage shows code, diffs, pages, and diagrams. Choose none for unlisted actions or files that are not open, and for a request to move the call to another thread or project or to change the model.`,
       ),
       ...choose(
         "thread",
@@ -724,7 +735,7 @@ const decisionRequest = (
         name: "needs_coding_agent",
         instructions:
           // Names the actions: each question is answered without the others.
-          "Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, unfolding, hiding, showing, closing, resizing, or switching open panes, opening the diff, switching the model, speed or reasoning effort, or moving to another thread, such as opening a file, config, or anything not already open, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?",
+          `Does the user ask for any work beyond just zooming (making text or diagrams bigger or smaller), scrolling, unfolding, hiding, showing, closing, resizing, or switching open panes, opening the diff,${resume ? " resuming the presentation," : ""} switching the model, speed or reasoning effort, or moving to another thread, such as opening a file, config, or anything not already open, editing, adding/renaming/highlighting nodes, explaining, summarizing, running commands, or answering a question?`,
       },
     ],
   };
@@ -887,15 +898,28 @@ const make = Effect.gen(function* () {
       };
       const started = yield* Clock.currentTimeMillis;
       const response = yield* Effect.gen(function* () {
-        const { current, models, threads } = yield* choices;
+        const available = yield* choices;
+        const { models, threads, resume } = available;
         const offered = {
-          viewport_action: viewportChoices(stage, shown, screen),
+          viewport_action: [
+            ...viewportChoices(stage, shown, screen),
+            ...(resume
+              ? [
+                  {
+                    value: "resume_presentation",
+                    description:
+                      "Continue the waiting presentation from where it stopped. Choose only for a request to go on with it, not to continue other work.",
+                    resume,
+                  },
+                ]
+              : []),
+          ],
           thread: threadChoices(threads),
           model: modelChoices(models),
           speed: optionChoices(models, "speed"),
           effort: optionChoices(models, "effort"),
         };
-        const body = decisionRequest(shown, screen, offered, current, request);
+        const body = decisionRequest(shown, screen, offered, available, request);
         const answers = yield* ask(threadId, body);
         return { answers, offered };
       }).pipe(
@@ -937,19 +961,24 @@ const make = Effect.gen(function* () {
               action.picked !== undefined ||
               (pickedModel === undefined && (model.isUnclear || Boolean(speed ?? effort))),
           }
-        : action.picked
-          ? {
-              kind: "stage",
-              action: action.picked.value,
-              isEarly:
-                action.picked.minConfidence === UNDOABLE_CONFIDENCE && !action.picked.byClient,
-              confirmation: action.picked.confirmation,
-              needsAgent,
-              apply: Effect.map(action.picked.apply, (applied) =>
-                applied.revision === shown.revision ? undefined : applied.revision,
-              ),
-            }
-          : null;
+        : action.picked && "resume" in action.picked
+          ? needsAgent
+            ? null
+            : { kind: "resume", apply: action.picked.resume, needsAgent: false }
+          : action.picked
+            ? {
+                kind: "stage",
+                action: action.picked.value,
+                isEarly:
+                  action.picked.minConfidence === UNDOABLE_CONFIDENCE && !action.picked.byClient,
+                confirmation: action.picked.confirmation,
+                summary: action.picked.summary ?? action.picked.confirmation,
+                needsAgent,
+                apply: Effect.map(action.picked.apply, (applied) =>
+                  applied.revision === shown.revision ? undefined : applied.revision,
+                ),
+              }
+            : null;
       const read =
         switched ??
         (action.picked
