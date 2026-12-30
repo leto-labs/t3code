@@ -871,7 +871,7 @@ from a phone, so that one MUST NOT offer it.
 - **WHEN** all text of a long answer arrives at once on a muted call
 - **THEN** its first 120 letters appear at once, which is about what the captions hold
 - **AND** the rest follows at about 28 letters a second, so that no line goes before it could be read
-- **AND** in a narrow window, where a line holds few letters, the captions have three lines for it
+- **AND** in a narrow window, where a line holds few letters, both sizes of captions have four lines for it
 - **AND** another reply takes its place no sooner than reading all of it takes
 
 #### Scenario: a short muted answer
@@ -885,6 +885,7 @@ from a phone, so that one MUST NOT offer it.
 - **WHEN** a muted reply is over
 - **THEN** its last lines stay until the user speaks or another reply begins
 - **AND** they go within a few seconds once the user unmutes, and when the call ends or leaves the thread
+- **AND** they don't come back, whether the user mutes again, the call returns or the next reply is cancelled
 
 #### Scenario: muting changes no settings
 
@@ -1066,8 +1067,8 @@ layout. In the chat, the collapsed composer MUST show Hold and End too.
 ### Requirement: words over the Stage
 
 While the Stage hides the chat, web, desktop and Android MUST show what is being said in at most two lines,
-or three large or muted ones, at the bottom: the user's words, then the reply's, which take all lines unless the user's
-words fit whole above them. They MUST be the latest words and MUST go away a few seconds after the last
+or more if large or muted, at the bottom: the user's words, then the reply's, which take all lines unless the
+user's words fit whole above them. They MUST be the latest words and MUST go away a few seconds after the last
 one, except a muted reply. They MUST NOT take clicks, appear while the chat is in view, or be read out by a
 screen reader as they arrive.
 
@@ -1096,10 +1097,10 @@ screen reader as they arrive.
 ### Requirement: large captions over the Stage
 
 While the Stage hides the chat during a call, web and desktop MUST offer Large captions, off by default and
-kept on the device. When on, the words of either engine MUST float centered over the end of the Stage in at
-most three lines, on a background nothing shows through, and the strip MUST NOT repeat them. Their size MUST
-follow the window, not the Stage's zoom, so that a capital is at least 3 percent of the height of a 16:9
-picture. Nothing in them moves by itself. Android has no such toggle.
+kept on the device. When on, the words of either engine MUST float centered over the end of the Stage, not in
+the strip, on an opaque background, in at most three lines, or four if muted in a narrow window. Their size
+MUST follow the window, not the Stage's zoom, so that a capital is at least 3 percent of the height of a 16:9
+picture. Nothing in them moves by itself. Android has none.
 
 #### Scenario: a room reads along
 

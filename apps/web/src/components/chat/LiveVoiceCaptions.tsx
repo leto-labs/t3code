@@ -15,8 +15,8 @@ export const useLargeLiveVoiceCaptions = () =>
 
 /**
  * The last lines of what is being said: two beside the call's controls, or floating above them where
- * that is too narrow, and three over the Stage when large. In a narrow window a muted reply gets three
- * too, since a line holds few letters there. Lines move up as they fill, so no word moves sideways.
+ * that is too narrow, and three over the Stage when large. In a narrow window a muted reply gets four,
+ * since a line holds few letters there. Lines move up as they fill, so no word moves sideways.
  * Screen readers find them, but do not talk over the call to read them out. Pass a key for the target.
  */
 export function LiveVoiceCaptions(props: {
@@ -45,7 +45,8 @@ export function LiveVoiceCaptions(props: {
       <div
         className={cn(
           "flex flex-col-reverse flex-wrap overflow-hidden",
-          isLarge ? "max-h-[3.9em]" : isMuted ? "max-h-18 sm:max-h-10" : "max-h-12 sm:max-h-10",
+          isLarge ? "max-h-[3.9em]" : "max-h-12 sm:max-h-10",
+          isMuted && "max-sm:max-h-[4lh]",
         )}
       >
         {user === "" ? null : (

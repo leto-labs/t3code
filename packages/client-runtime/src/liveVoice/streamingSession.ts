@@ -239,8 +239,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let stopTimer: Timer | undefined;
   let incomingReplyId: string | null = null;
   const replies = new Map<string, PendingReply>();
-  /** The reply that was muted to its end last, and how much the user had said by then. */
-  let read: { readonly reply: PendingReply; readonly finals: number } | undefined;
+  /** The last reply, if it was muted to its end and nothing has taken its place since. */
+  let read = "";
   const lifetime = new AbortController();
 
   const notify = () => {
@@ -326,7 +326,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     clearTimeout(interrupt?.timer);
     interrupt = undefined;
     replies.clear();
-    read = undefined;
+    read = "";
     incomingReplyId = null;
     const previous = audio;
     audio = undefined;
@@ -441,6 +441,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
 
   const handleTranscript = (event: Extract<StreamingVoiceEvent, { readonly text: string }>) => {
     const final = event.type === "transcript-final";
+    if (event.text.trim() !== "") read = "";
     if (
       interrupt === undefined &&
       !snapshot.held &&
@@ -521,6 +522,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
         options.onModelPick?.(event);
         break;
       case "switched":
+        read = "";
         // What the user said so far belongs to the thread that the call has left.
         update({
           threadId: event.threadId,
@@ -539,6 +541,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
         // Markers already in flight before the interrupt was handled are canceled too.
         if (interrupt !== undefined) break;
         incomingReplyId = event.replyId;
+        read = "";
         replies.set(event.replyId, {
           threadId: snapshot.threadId,
           text: "",
@@ -612,7 +615,8 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       const reply = replies.get(replyId);
       if (snapshot.status !== "active" || reply?.audioFinished !== true) return;
       replies.delete(replyId);
-      read = options.areRepliesMuted() ? { reply, finals: snapshot.finals } : undefined;
+      if (options.areRepliesMuted() && replies.size === 0 && reply.threadId === snapshot.threadId)
+        read = reply.text.trim();
       // The next reply is silent until it sounds itself.
       if (soundingReplyId === replyId) setSounding(null);
       if (send({ type: "playback-finished", replyId })) showFirstReply();
@@ -655,17 +659,6 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     return text.slice(0, reply.heardLength).trim();
   };
 
-  /** The last reply, if it was muted and nobody has said anything since. */
-  const readReply = (): string =>
-    read !== undefined &&
-    options.areRepliesMuted() &&
-    replies.size === 0 &&
-    read.finals === snapshot.finals &&
-    snapshot.partialTranscript.trim() === "" &&
-    read.reply.threadId === snapshot.threadId
-      ? read.reply.text.trim()
-      : "";
-
   const tellMuted = () => {
     const muted = options.areRepliesMuted();
     if (!serverMutes || snapshot.status !== "active" || muted === toldMuted) return;
@@ -675,7 +668,9 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
 
   /** Silences the reply that sounds now, and has the server speak no others. */
   const syncMuted = () => {
-    audio?.setMuted(options.areRepliesMuted());
+    const muted = options.areRepliesMuted();
+    if (!muted) read = "";
+    audio?.setMuted(muted);
     tellMuted();
   };
 
@@ -752,7 +747,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     configure,
     syncMuted,
     heardReply,
-    readReply,
+    readReply: () => read,
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener);

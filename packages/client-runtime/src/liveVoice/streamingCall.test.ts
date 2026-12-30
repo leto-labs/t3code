@@ -385,16 +385,27 @@ describe("what a streaming call is doing", () => {
     expect((await shown()).reply).toBe("All of them pass.");
     mute(false);
     expect(await shown(4_000)).toEqual(nothing);
+    mute(true);
+    expect(await shown()).toEqual(nothing);
 
+    mute(false);
     play("spoken");
     expect(await shown(4_000)).toEqual(nothing);
     mute(true);
     expect(await shown()).toEqual(nothing);
     play("reply-3");
     expect((await shown()).reply).toBe("All of them pass.");
+    // The next step of a presentation is cancelled before anyone could see it.
+    reply("step");
+    socket.event({ type: "reply-interrupted", replyId: "step" });
+    expect(await shown()).toEqual(nothing);
+    play("reply-4");
+    expect((await shown()).reply).toBe("All of them pass.");
     socket.event({ type: "switched", threadId: ThreadId.make("markets") });
     expect(registry.getLatestWords(on("markets")).read).toBe("");
     expect(await shown(4_000)).toEqual(nothing);
+    socket.event({ type: "switched", threadId: request.threadId });
+    expect(await shown()).toEqual(nothing);
   });
 
   it("does not speak through a silence in the middle of a reply", async () => {
