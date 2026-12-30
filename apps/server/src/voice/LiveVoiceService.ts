@@ -654,8 +654,6 @@ const make = Effect.gen(function* () {
     askedAt: number,
   ) {
     if (deck === undefined) return;
-    // Only then has it saved where it stopped, which the thread is not to show once it goes on.
-    if (deck.fiber !== undefined) yield* Fiber.await(deck.fiber);
     const now = yield* Clock.currentTimeMillis;
     const { highlights, next, progress, steps, threadId } = deck;
     if (stepsLeft(deck).length > 0 && waitingPresentations.get(threadId, now).askedAt < askedAt)
@@ -729,7 +727,8 @@ const make = Effect.gen(function* () {
       noteSpoken(call, { messageId, role, text });
       return threads.dispatch({
         type: "voice.transcript.append",
-        commandId: CommandId.make(`${messageId}:save:${call.saves}`),
+        // The next call can go on with a row of this one, and counts from 1 again.
+        commandId: CommandId.make(`${messageId}:save:${call.callId}:${call.saves}`),
         threadId,
         messageId,
         role,
@@ -3210,6 +3209,7 @@ const make = Effect.gen(function* () {
     runId: RunId | null,
   ): Effect.fn.Return<LiveVoicePresentResult, LiveVoiceRpcError> {
     const { askedAt, mode, resume, stageSince, threadId } = request;
+    const answer = runId === null ? undefined : yield* call.answerFor(runId);
     const state = streamingPresentation(call);
     const previous = state.deck;
     const goesOn = resume || mode === "append";
@@ -3225,7 +3225,6 @@ const make = Effect.gen(function* () {
     const { highlights, next, progress, steps } = yield* joinSteps(request, before);
     const extendsDeck =
       previous !== undefined && goesOn && remaining.length > 0 && (previous.playing || !resume);
-    const answer = runId === null ? undefined : yield* call.answerFor(runId);
     // Resuming paused or queued steps answers the request that starts them again.
     const spoken = resume && !extendsDeck ? steps.map((step) => ({ ...step })) : steps;
     if (answer !== undefined)
@@ -3238,6 +3237,15 @@ const make = Effect.gen(function* () {
         ? PRESENTING_NOTE
         : "The presentation is paused, so these steps are not being said. Reply as usual.",
     });
+    if (!extendsDeck && previous?.fiber !== undefined) {
+      if (previous.playing) previous.stoppedBy = "replaced";
+      yield* Fiber.interrupt(previous.fiber);
+    }
+    const presentationId = yield* random.uuidV4();
+    const userRevision = yield* stage.userRevision(threadId);
+    // It can have ended in all that time, and what it left waits for the next call by now.
+    if (Option.getOrUndefined(yield* streaming.find(threadId)) !== call)
+      return yield* queueForCall(request);
     state.presentedAt = Math.max(state.presentedAt, askedAt);
     if (!goesOn) state.replacedAt = askedAt;
     if (extendsDeck) {
@@ -3245,13 +3253,7 @@ const make = Effect.gen(function* () {
       return result(previous.playing);
     }
 
-    if (previous?.fiber !== undefined) {
-      if (previous.playing) previous.stoppedBy = "replaced";
-      yield* Fiber.interrupt(previous.fiber);
-    }
     waitingPresentations.take(threadId, now);
-    const presentationId = yield* random.uuidV4();
-    const userRevision = yield* stage.userRevision(threadId);
     const playing = userRevision <= stageSince && state.stoppedAt < askedAt;
     const deck: PresentationDeck = {
       presentationId,
@@ -3441,10 +3443,8 @@ const make = Effect.gen(function* () {
       },
       onEnd: (call) => {
         const { deck, presentedAt } = streamingPresentation(call);
-        return keepForNextCall(deck, presentedAt).pipe(
-          Effect.forkIn(serviceScope, { startImmediately: true }),
-          Effect.asVoid,
-        );
+        // Before it has wound up, so that a presentation on the next call can only come later.
+        return keepForNextCall(deck, presentedAt);
       },
     });
   });

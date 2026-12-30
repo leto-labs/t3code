@@ -274,6 +274,10 @@ const StageItemHighlight = Schema.Struct({
 export type StageItemHighlight = typeof StageItemHighlight.Type;
 const isSameHighlight = Schema.toEquivalence(StageItemHighlight);
 
+/** A diff has the same id for every turn. */
+const shownBy = (item: StageItem) =>
+  item.kind === "diff" ? `${item.id} ${item.turnId ?? ""}` : item.id;
+
 /** Whether each pane has the same tabs with the same one in front, however focused, sized or folded. */
 export const showsSame = (
   left: Pick<StageState, "layout" | "panes">,
@@ -286,7 +290,7 @@ export const showsSame = (
     return (
       activeItemId === other.activeItemId &&
       items.length === other.items.length &&
-      items.every(({ id }, tab) => id === other.items[tab]!.id)
+      items.every((item, tab) => shownBy(item) === shownBy(other.items[tab]!))
     );
   });
 

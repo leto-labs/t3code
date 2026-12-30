@@ -1464,14 +1464,22 @@ interruption they are sure of and, on Codex Live, of a hold and its end.
 
 ### Requirement: looking closer does not stop a presentation
 
-Only opening, closing or moving an item by hand, bringing another tab to the front, or changing the layout
-between split, Stage and chat MUST count as the user changing what the Stage shows. Focusing a pane, zooming,
-resizing panes or the chat, changing the rows, selecting, and unfolding lines MUST NOT stop a presentation.
+Only opening, closing or moving an item by hand, choosing another turn of a diff, bringing another tab to the
+front, or changing the layout between split, Stage and chat MUST count as the user changing what the Stage
+shows. Focusing a pane, zooming, resizing panes or the chat, changing the rows, selecting, and unfolding lines
+MUST NOT stop a presentation. A step that names no pane or item MUST be about what the presentation showed or
+focused last.
 
 #### Scenario: the user clicks another pane
 
 - **WHEN** the user clicks pane 2 and zooms in during a step, and the next step shows a file in pane 1
 - **THEN** the presentation goes on, and the file opens in pane 1
+
+#### Scenario: the next step does not name its diagram
+
+- **WHEN** the user clicks the second of two diagrams while the call explains the first, and the next step only
+  names nodes to highlight
+- **THEN** they are highlighted in the first diagram
 
 ### Requirement: the thread keeps what was heard of a presentation
 
@@ -1594,8 +1602,9 @@ even to bring back what it showed, apart from its highlights.
 ### Requirement: a presentation outlives its call
 
 When a call ends, however it ends, the steps of its presentation that were not said to their end MUST wait for
-the next call on the thread, as those of a presentation without a call. A later presentation that waits there
-already MUST stay instead. Resumed, they MUST keep their rows in the thread.
+the next call on the thread, as those of a presentation without a call. So MUST steps that the call ends
+before it could take them. A later presentation MUST take their place, whether it waits there already or is
+made on the next call. Resumed, they MUST keep their rows in the thread.
 
 #### Scenario: the user hangs up in the middle
 

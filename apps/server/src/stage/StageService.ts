@@ -251,6 +251,8 @@ interface ShowOptions extends ChangeOptions {
   /** Without it, a hidden Stage opens beside the chat and a visible one stays as it is. */
   readonly layout?: Exclude<StageLayout, "chat"> | undefined;
   readonly rows?: StageRows | undefined;
+  /** An item that counts as the focused one, wherever the user has clicked since. */
+  readonly focusedItemId?: string | undefined;
 }
 
 interface StageMarkRequest {
@@ -833,10 +835,12 @@ const make = Effect.gen(function* () {
           : yield* quotedMarks(threadId, yield* root, filePath, quoted);
       return yield* commit(
         threadId,
-        (stage) =>
-          Result.map(describedItem(stage, input, filePath, quotes), (item) =>
+        (before) => {
+          const stage = { ...before, ...arrange(before, { itemId: input.focusedItemId }) };
+          return Result.map(describedItem(stage, input, filePath, quotes), (item) =>
             showItem(stage, item, input),
-          ),
+          );
+        },
         {
           ...input,
           highlights:

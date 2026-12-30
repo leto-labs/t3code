@@ -47,8 +47,13 @@ export interface StageProgress {
 /** What a presentation highlights, by item. It is there only while the presentation goes on. */
 export interface StageCueHighlights {
   isShown: boolean;
+  /** The item it showed or focused last, which a change without a target is about. */
+  focused?: string | undefined;
   readonly items: Map<string, StageItemHistory & { readonly own: StageItemHighlight }>;
 }
+
+export const focusedItemOf = ({ activePane, panes }: StageSnapshot): string | undefined =>
+  panes[activePane - 1]?.activeItemId ?? undefined;
 
 export const noHighlights = (): StageCueHighlights => ({ isShown: true, items: new Map() });
 
@@ -138,13 +143,30 @@ export const applyStageStep = Effect.fn("stageCue.applyStageStep")(function* (
           }),
         ),
     );
+  const focusing = ({ expectedRevision, onCommit }: Guard): Guard => ({
+    expectedRevision,
+    onCommit: (after, history) => {
+      onCommit?.(after, history);
+      highlights.focused = focusedItemOf(after);
+    },
+  });
   for (const input of [show ?? []].flat().map(stageShowInput))
     // The contract refuses a request that lacks something.
     if (typeof input === "object")
-      changes.push((guard) => stage.show(threadId, { ...input, ...guard }));
+      changes.push((guard) =>
+        stage.show(threadId, {
+          ...input,
+          ...focusing(guard),
+          focusedItemId: highlights.focused,
+        }),
+      );
   if (layout !== undefined || focus !== undefined)
     changes.push((guard) =>
-      stage.setLayout(threadId, { ...layout, activePane: focus?.pane, ...guard }),
+      stage.setLayout(threadId, {
+        ...layout,
+        activePane: focus?.pane,
+        ...(focus === undefined ? guard : focusing(guard)),
+      }),
     );
 
   while (progress.done < changes.length) {

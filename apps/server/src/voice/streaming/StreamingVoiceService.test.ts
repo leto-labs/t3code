@@ -12,6 +12,7 @@ import {
   ProjectId,
   ProviderTurnId,
   RuntimeRequestId,
+  type RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -5196,6 +5197,74 @@ it.effect.each([
       "Go on.",
       "Step three.",
     ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("leaves steps waiting when the call ends while they are looked up to go on", () =>
+  Effect.gen(function* () {
+    const { hearing, hears, open, turns, voice } = yield* makeHarness;
+    yield* voice.present({ threadId, runId: null, steps: [{ say: "Step one." }] });
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Show me what you found.");
+    const { input } = yield* Queue.take(turns);
+    const { answerFor } = client.call;
+    const [asked, gate] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+    Object.assign(client.call, {
+      answerFor: (runId: RunId) =>
+        Deferred.succeed(asked, undefined).pipe(
+          Effect.andThen(Deferred.await(gate)),
+          Effect.andThen(answerFor(runId)),
+        ),
+    });
+    const resuming = yield* voice
+      .present({ threadId, runId: input.runId, resume: true })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(asked);
+    yield* client.call.handle({ type: "stop" });
+    yield* Deferred.succeed(gate, undefined);
+    const waiting = { status: "queued_for_call", totalSteps: 1 };
+    expect(yield* Fiber.join(resuming)).toMatchObject(waiting);
+    expect(yield* voice.present({ threadId, runId: null, resume: true })).toMatchObject(waiting);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("does not bring back the steps of an earlier call after a newer presentation", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, hearing, hears, open, orchestrator, stage, turns, voice } =
+      yield* makeHarness;
+    const client = yield* open();
+    yield* hears(yield* Queue.take(hearing), "Walk me through it.");
+    const walk = yield* Queue.take(turns);
+    const old = [{ say: "Step one." }, { say: "Step two." }];
+    yield* voice.present({ threadId, runId: walk.input.runId, steps: old });
+    yield* walk.end("completed");
+    yield* awaitRunEnd(walk);
+    yield* client.until("reply-audio-finished 1");
+    // The call takes long to wind up its presentation.
+    const { history } = stage;
+    const [winding, gate] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
+    Object.assign(stage, {
+      history: (id: ThreadId) => {
+        Object.assign(stage, { history });
+        return Deferred.succeed(winding, undefined).pipe(
+          Effect.andThen(Deferred.await(gate)),
+          Effect.andThen(history(id)),
+        );
+      },
+    });
+    yield* client.call.handle({ type: "stop" });
+    yield* Deferred.await(winding);
+
+    const next = yield* open({ ...start, attemptId: otherAttemptId }, true);
+    yield* hears(yield* Queue.take(hearing), "Start over, but shorter.");
+    const { input } = yield* Queue.take(turns);
+    yield* voice.present({ threadId, runId: input.runId, steps: [{ say: "Better so." }] });
+    yield* next.until("audio Better so.");
+    yield* awaitRow(orchestrator, threadId, "Better so.");
+    yield* Deferred.succeed(gate, undefined);
+    yield* TestClock.adjust("1 second");
+    const { message } = yield* Effect.flip(voice.present({ threadId, runId: null, resume: true }));
+    expect(message).toBe("There is no presentation to resume.");
   }).pipe(Effect.scoped),
 );
 

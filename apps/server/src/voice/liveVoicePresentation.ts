@@ -12,6 +12,7 @@ import * as Stream from "effect/Stream";
 
 import {
   applyStageStep,
+  focusedItemOf,
   noHighlights,
   showCueHighlights,
   type StageCueHighlights,
@@ -220,6 +221,8 @@ export const playDeckOnStage = Effect.fn("liveVoicePresentation.playDeckOnStage"
   },
   onStageChange?: (cueId: string, startedAtMs: number, revision: number) => Effect.Effect<void>,
 ) {
+  // It is about what was in front when it began, until it shows something itself.
+  deck.highlights.focused ??= focusedItemOf(yield* stage.get(threadId));
   const highlight = (isShown: boolean) =>
     showCueHighlights(stage, threadId, deck.highlights, isShown).pipe(
       Effect.catch((error) =>

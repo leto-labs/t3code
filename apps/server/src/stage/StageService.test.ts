@@ -1004,8 +1004,8 @@ it.effect("a step leaves the Stage to the user only once they change what it sho
       Effect.flatMap(stage.get(threadId), ({ revision }) =>
         stage.syncFromClient(threadId, { baseRevision: revision, ...change }),
       );
-    const cue = (step: StageCueStep) =>
-      applyStageStep(stage, threadId, step, { done: 0 }, noHighlights(), since);
+    const cue = (step: StageCueStep, from = since) =>
+      applyStageStep(stage, threadId, step, { done: 0 }, noHighlights(), from);
     yield* byHand({ activePane: 1, scale: 1.25, columnRatios: [0.7, 0.3], chatWidthPct: 30 });
     // A click names the panes too, and one on folded lines unfolds them.
     yield* byHand({
@@ -1026,7 +1026,48 @@ it.effect("a step leaves the Stage to the user only once they change what it sho
     const open = (yield* stage.get(threadId)).panes;
     yield* byHand({ panes: [open[0]!, { ...open[1]!, activeItemId: "file:b.ts" }] });
     expect(yield* cue({ close: {} })).toBe("taken");
+    // The changes of another turn are something else, under the same name.
+    const diff = yield* stage.show(threadId, { kind: "diff", pane: 1 });
+    const items = diff.panes[0]!.items.map((item) =>
+      item.kind === "diff" ? { ...item, turnId: RunId.make("run-earlier") } : item,
+    );
+    yield* byHand({ panes: [{ ...diff.panes[0]!, items }, diff.panes[1]!] });
+    expect(yield* cue({ close: {} }, diff.revision)).toBe("taken");
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "a step without a target means what the presentation showed last, not what is focused",
+  () =>
+    Effect.gen(function* () {
+      const stage = yield* StageService.StageService;
+      const source = "graph TD; A-->B";
+      for (const title of ["First", "Second"])
+        yield* stage.show(threadId, { kind: "diagram", title, source, pane: "new" });
+      const highlights = noHighlights();
+      const cue = (step: StageCueStep) =>
+        applyStageStep(stage, threadId, step, { done: 0 }, highlights, Number.MAX_SAFE_INTEGER);
+      const click = (activePane: 1 | 2) =>
+        Effect.flatMap(stage.get(threadId), ({ revision }) =>
+          stage.syncFromClient(threadId, { baseRevision: revision, activePane }),
+        );
+      yield* cue({ show: { kind: "diagram", title: "First", highlightNodes: ["A"] } });
+      yield* click(2);
+      // Nor does a step that only changes the layout choose what is focused.
+      yield* cue({ layout: { rows: 2 } });
+      yield* cue({ show: { kind: "diagram", highlightNodes: ["B"] } });
+      expect(Object.fromEntries(highlightsOf(yield* stage.get(threadId)))).toEqual({
+        "diagram:First": { highlightNodes: ["B"] },
+        "diagram:Second": {},
+      });
+      yield* cue({ focus: { pane: 2 } });
+      yield* click(1);
+      yield* cue({ show: file("new.ts") });
+      expect(outline(yield* stage.get(threadId)).panes).toEqual([
+        "*diagram:First",
+        "diagram:Second *file:new.ts",
+      ]);
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect("clears only what a presentation highlighted, and where nobody has since", () =>

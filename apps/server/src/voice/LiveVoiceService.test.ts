@@ -4970,7 +4970,8 @@ it.effect.each([
   Effect.gen(function* () {
     const harness = yield* makePresentation();
     const { appended, callId, chat, emit, lit, present, service, speak, stage, steps } = harness;
-    const { thread, told } = harness;
+    const { starts, thread, told } = harness;
+    let callOn = nativeThreadId;
     yield* present({ steps: walkthrough });
     yield* told;
     yield* speak("assistant", walkthrough[0]!.say);
@@ -5021,12 +5022,6 @@ it.effect.each([
       yield* Effect.flip(present({ resume: true, threadId }));
       return;
     }
-    if (reason === "call_ended") {
-      // The next call can go on with it.
-      const waiting = yield* present({ resume: true });
-      assert.deepInclude(waiting, { status: "queued_for_call", totalSteps: 2 });
-      return;
-    }
     if (reason === "replaced") {
       assert.equal(yield* told, other.say);
       yield* speak("assistant", other.say);
@@ -5038,8 +5033,12 @@ it.effect.each([
       assert.deepInclude(yield* present({ resume: true }), { status: "paused", totalSteps: 2 });
       yield* report("live");
     }
+    if (reason === "call_ended") {
+      yield* service.start({ ...secondAttempt, threadId: thread, offerSdp });
+      callOn = starts.at(-1)!.providerThreadId;
+    }
     if (reason === "new_request") yield* told;
-    yield* speak("assistant", "Sure, it checks them.");
+    yield* speak("assistant", "Sure, it checks them.", callOn);
     yield* TestClock.adjust("3 minutes");
     assert.equal(yield* Queue.size(appended), 0);
     assert.equal((yield* stage.get(thread)).revision, revision);
@@ -5050,7 +5049,7 @@ it.effect.each([
       if (index === 0) continue;
       assert.equal(yield* told, say);
       assert.include(yield* lit, "B");
-      yield* speak("assistant", say);
+      yield* speak("assistant", say, callOn);
       assert.deepInclude(yield* Queue.take(steps), { stepIndex: index, outcome: "completed" });
     }
     assert.deepEqual(yield* lit, []);
