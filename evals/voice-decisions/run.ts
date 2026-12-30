@@ -177,11 +177,17 @@ const command = Command.make(
         });
         yield* stage.show(threadId, { kind: "file", path: "src/app.ts" });
         const { revision } = yield* stage.setLayout(threadId, { sidebarVisible: true });
+        const windowClient = Symbol();
         for (const fixture of fixtures) {
-          yield* stage.syncFromClient(threadId, {
-            baseRevision: revision,
-            window: { sheet: "none", scalesCode: true, detailsVisible: fixture.detailsVisible },
-          });
+          yield* stage.syncFromClient(
+            threadId,
+            {
+              baseRevision: revision,
+              onCall: true,
+              window: { sheet: "none", scalesCode: true, detailsVisible: fixture.detailsVisible },
+            },
+            windowClient,
+          );
           for (let sample = 1; sample <= samples; sample++) {
             scores = {};
             status = 0;

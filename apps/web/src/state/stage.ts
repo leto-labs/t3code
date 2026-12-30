@@ -106,7 +106,7 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
     const request = snapshot.detailsRequest;
     const window = windows.get(key);
     if (
-      request?.revision === snapshot.revision &&
+      request &&
       previousRevision !== undefined &&
       previousRevision < request.revision &&
       onCall &&

@@ -213,13 +213,17 @@ it.effect("never offers what is already so", () =>
       yield* offered(),
     );
     const { revision } = yield* stage.get(threadId);
-    yield* stage.syncFromClient(threadId, {
+    const desktop = Symbol();
+    const report = {
       baseRevision: revision,
       window: { sheet: "none", scalesCode: true, detailsVisible: false },
-    });
+    } as const;
+    yield* stage.syncFromClient(threadId, { ...report, onCall: false }, desktop);
     const detailsChoices = Effect.fnUntraced(function* () {
       return (yield* offered()).filter((value) => value.startsWith("details_"));
     });
+    expect(yield* detailsChoices()).toEqual([]);
+    yield* stage.syncFromClient(threadId, { ...report, onCall: true }, desktop);
     expect(yield* detailsChoices()).toEqual(["details_show"]);
     means({ viewport_action: "details_show", confidence: 0.9, work: 0.9 });
     const { decision } = yield* decide("Show the details and tell me which branch this is.");

@@ -1703,6 +1703,33 @@ function StageHighlightLabel({ label }: { label: string | undefined }) {
   ) : null;
 }
 
+function useFileFolds(
+  foldedRanges: StageFileItem["foldedRanges"],
+  revealRequestId: number,
+  threadRef: ScopedThreadRef,
+  relativePath: string | null,
+) {
+  const [expanded, setExpanded] = useState<{ request: number; lines: number[] }>({
+    request: revealRequestId,
+    lines: [],
+  });
+  const [previousFolds, setPreviousFolds] = useState(foldedRanges);
+  if (previousFolds !== foldedRanges) {
+    setPreviousFolds(foldedRanges);
+    setExpanded({ request: revealRequestId, lines: [] });
+  }
+  const expandedLines = expanded.request === revealRequestId ? expanded.lines : [];
+  const folds =
+    foldedRanges &&
+    mergeStageFolds(foldedRanges).filter(({ startLine }) => !expandedLines.includes(startLine));
+  const expandFold = (line: number) => {
+    setExpanded({ request: revealRequestId, lines: [...expandedLines, line] });
+    if (relativePath) expandFileFold(threadRef, relativePath, line);
+    noteStageViewChange(threadRef);
+  };
+  return { folds, expandFold };
+}
+
 function SnippetPreview({
   snippet,
   relativePath,
@@ -1718,6 +1745,12 @@ function SnippetPreview({
   snippet: NonNullable<StageFileItem["snippet"]>;
   relativePath: string;
 }) {
+  const { folds, expandFold } = useFileFolds(
+    foldedRanges,
+    revealRequestId,
+    threadRef,
+    relativePath,
+  );
   const revealLines = useFileLineReveal(
     relativePath,
     null,
@@ -1739,9 +1772,8 @@ function SnippetPreview({
       <SourceFilePreview
         name={snippetFileName(snippet.language)}
         text={snippet.source}
-        foldedRanges={foldedRanges}
-        onExpandFold={(line) => expandFileFold(threadRef, relativePath, line)}
-        onRangeChange={(range) => selectStageLines(threadRef, relativePath, range)}
+        foldedRanges={folds}
+        onExpandFold={expandFold}
         onPostRender={(container, instance, phase) => {
           revealLines(container, instance, phase);
           noteStageViewChange(threadRef);
@@ -1816,25 +1848,13 @@ function FilePreviewPanelContent({
   });
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
-  const [expanded, setExpanded] = useState<{ request: number; lines: number[] }>({
-    request: revealRequestId,
-    lines: [],
-  });
-  const [previousFolds, setPreviousFolds] = useState(foldedRanges);
-  if (previousFolds !== foldedRanges) {
-    setPreviousFolds(foldedRanges);
-    setExpanded({ request: revealRequestId, lines: [] });
-  }
-  const expandedLines = expanded.request === revealRequestId ? expanded.lines : [];
-  const folds = selectedFilePending
-    ? undefined
-    : foldedRanges &&
-      mergeStageFolds(foldedRanges).filter(({ startLine }) => !expandedLines.includes(startLine));
-  const expandFold = (line: number) => {
-    setExpanded({ request: revealRequestId, lines: [...expandedLines, line] });
-    if (relativePath && reportStageSelection) expandFileFold(threadRef, relativePath, line);
-    noteStageViewChange(threadRef);
-  };
+  const { folds: visibleFolds, expandFold } = useFileFolds(
+    foldedRanges,
+    revealRequestId,
+    threadRef,
+    reportStageSelection ? relativePath : null,
+  );
+  const folds = selectedFilePending ? undefined : visibleFolds;
   const revealLine = reveal?.line ?? highlight?.startLine ?? requestedRevealLine;
   const reportSelection = useStableCallback((range: FileLineSelectionRange | null) => {
     if (relativePath && reportStageSelection) {

@@ -779,7 +779,7 @@ const make = Effect.gen(function* () {
       foldedRanges,
       reveal,
       dimOthers: dimmed,
-    } = open?.kind === "file" ? open : {};
+    } = open?.kind === "file" && open.snippet?.source === input.snippet?.source ? open : {};
     const marks = first ? ranges : (highlights ?? (highlight ? [highlight] : []));
     const folds =
       input.foldedRanges !== undefined
@@ -1157,11 +1157,11 @@ const make = Effect.gen(function* () {
 
   const shownNow = (threadId: ThreadId): StageShown => {
     const { layout, detailsRequest } = current(threadId);
-    const report = reportOf(threadId);
+    const call = callReportOf(threadId);
+    const report = call ?? reports.get(threadId);
     const {
       sheet,
       scalesCode,
-      detailsVisible,
       revision = 0,
     } = report?.window ?? { sheet: "none" as const, scalesCode: true };
     const closed = sheet === "closed" && revision >= (measurements.get(threadId)?.opened ?? 0);
@@ -1171,9 +1171,11 @@ const make = Effect.gen(function* () {
       scalesCode,
       viewport: measuredIn(threadId, report),
       detailsVisible:
-        detailsVisible !== undefined && detailsRequest && revision < detailsRequest.revision
+        call?.window?.detailsVisible !== undefined &&
+        detailsRequest &&
+        call.window.revision < detailsRequest.revision
           ? detailsRequest.visible
-          : detailsVisible,
+          : call?.window?.detailsVisible,
     };
   };
 
