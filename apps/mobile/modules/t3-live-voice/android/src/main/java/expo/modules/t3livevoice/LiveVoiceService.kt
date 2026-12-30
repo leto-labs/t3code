@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.PowerManager
 import expo.modules.kotlin.Promise
@@ -20,6 +21,7 @@ class LiveVoiceService : Service() {
   private var audio: LiveVoiceAudio? = null
   private var wakeLock: PowerManager.WakeLock? = null
   private var peer: LiveVoicePeer? = null
+  private var streaming: StreamingVoiceAudio? = null
   private var ready = false
   private var held = false
   private var reconnecting = false
@@ -80,6 +82,14 @@ class LiveVoiceService : Service() {
     connection.createOffer(held, promise)
   }
 
+  /** A call on the streaming engine has this in place of a peer. */
+  internal fun openStreaming(report: (Map<String, Any>) -> Unit): StreamingVoiceAudio {
+    check(streaming == null)
+    val main = Handler(mainLooper)
+    return StreamingVoiceAudio(report) { main.post { if (streaming != null) onPeerEvent("failed") } }
+      .also { streaming = it }
+  }
+
   internal fun setLocalDescription(sdp: String, promise: Promise) =
     checkNotNull(peer).setLocalDescription(sdp, promise)
 
@@ -116,6 +126,7 @@ class LiveVoiceService : Service() {
     if (!value && audio?.acquire() != true) return false
     held = value
     peer?.setHeld(held)
+    streaming?.setHeld(held)
     if (held) audio?.release()
     updateNotification()
     return true
@@ -210,8 +221,10 @@ class LiveVoiceService : Service() {
     if (active === this) active = null
     try {
       peer?.close()
+      streaming?.close()
     } finally {
       peer = null
+      streaming = null
       try {
         audio?.release()
       } finally {

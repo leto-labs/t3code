@@ -2,6 +2,10 @@ package expo.modules.t3livevoice
 
 import android.os.Handler
 import android.os.Looper
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.jstasks.HeadlessJsTaskConfig
+import com.facebook.react.jstasks.HeadlessJsTaskContext
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -9,10 +13,12 @@ import expo.modules.kotlin.modules.ModuleDefinition
 
 class T3LiveVoiceModule : Module() {
   private var callId: String? = null
+  @Volatile private var streaming: StreamingVoiceAudio? = null
+  private var timersTask: Int? = null
 
   override fun definition() = ModuleDefinition {
     Name("T3LiveVoice")
-    Events("onCallEvent")
+    Events("onCallEvent", "onStreamingAudio")
 
     OnCreate {
       appContext.reactContext?.let(LiveVoiceCrashStore::install)
@@ -71,6 +77,20 @@ class T3LiveVoiceModule : Module() {
       else call.getPlaybackLevel(promise)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("startStreaming") { id: String ->
+      val call = LiveVoiceService.requireCall(id)
+      streaming = call.openStreaming { sendEvent("onStreamingAudio", it) }
+      keepTimersRunning()
+    }.runOnQueue(Queues.MAIN)
+
+    // These run on the JavaScript thread, as audio must not wait for the main one.
+    Function("playReply") { replyId: String, pcm: ByteArray -> streaming?.play(replyId, pcm) }
+    Function("finishReply") { replyId: String -> streaming?.finish(replyId) }
+    Function("dropReplies") { replyIds: List<String> -> streaming?.drop(replyIds) }
+    Function("setRepliesPaused") { paused: Boolean -> streaming?.setPaused(paused) }
+    Function("setRepliesMuted") { muted: Boolean -> streaming?.setMuted(muted) }
+    Function("getHeardFrame") { streaming?.heardFrame() ?: 0L }
+
     AsyncFunction("setReady") { id: String ->
       LiveVoiceService.call(id)?.setReady()
     }.runOnQueue(Queues.MAIN)
@@ -81,10 +101,32 @@ class T3LiveVoiceModule : Module() {
 
     AsyncFunction("stop") { id: String ->
       LiveVoiceService.stop(id)
+      if (id == callId) endStreaming()
     }.runOnQueue(Queues.MAIN)
 
     OnDestroy {
-      Handler(Looper.getMainLooper()).post { callId?.let(LiveVoiceService::stop) }
+      Handler(Looper.getMainLooper()).post {
+        callId?.let(LiveVoiceService::stop)
+        endStreaming()
+      }
     }
+  }
+
+  /**
+   * React Native runs no JavaScript timers behind a locked screen, except for such a task. The app
+   * registers it, and only `endStreaming` ends it.
+   */
+  private fun keepTimersRunning() {
+    val context = appContext.reactContext as? ReactContext ?: return
+    timersTask = HeadlessJsTaskContext.getInstance(context)
+      .startTask(HeadlessJsTaskConfig("T3LiveVoiceTimers", Arguments.createMap(), 0, true))
+  }
+
+  private fun endStreaming() {
+    streaming = null
+    val task = timersTask ?: return
+    timersTask = null
+    val context = appContext.reactContext as? ReactContext ?: return
+    HeadlessJsTaskContext.getInstance(context).finishTask(task)
   }
 }

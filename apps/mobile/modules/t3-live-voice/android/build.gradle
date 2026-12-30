@@ -14,5 +14,6 @@ android {
 
 dependencies {
   implementation project(':expo-modules-core')
+  implementation 'com.facebook.react:react-android'
   implementation 'io.github.webrtc-sdk:android:144.7559.15'
 }
