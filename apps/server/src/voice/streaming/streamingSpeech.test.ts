@@ -131,6 +131,7 @@ it.effect("predicts a pause, resumes, and commits only the finished turn", () =>
       audio_format: "pcm_16000",
       commit_strategy: "turn_prediction",
       eager_end_of_turn_threshold: "0.6",
+      end_of_turn_silence_ms: "500",
       vad_silence_threshold_secs: "2.5",
       language_code: "en",
     });
@@ -147,7 +148,7 @@ it.effect("predicts a pause, resumes, and commits only the finished turn", () =>
       { message_type: "partial_transcript", text: "hel" },
       { message_type: "a_later_type", text: "?" },
       { message_type: "eager_end_of_turn", text: "hello", turn_probability: 0.64 },
-      { message_type: "partial_transcript", text: "hello" },
+      { message_type: "partial_transcript", text: "Hello," },
       { message_type: "turn_resumed", text: "hello there" },
       { message_type: "eager_end_of_turn", text: "hello there", turn_probability: 0.72 },
       { message_type: "committed_transcript", text: "hello there" },
@@ -249,8 +250,7 @@ it.effect.each(["handshake", "message", "close"])(
       const { server, layer } = yield* serve({
         verifyClient: ({ req }, done) => {
           queries.push(new URL(req.url!, "http://localhost").searchParams);
-          if (queries.length === 2 && denial === "handshake")
-            return done(false, 403, JSON.stringify({ detail: { code: "model_access_denied" } }));
+          if (queries.length === 2 && denial === "handshake") return done(false, 403);
           done(true);
         },
       });
@@ -286,20 +286,21 @@ it.effect.each(["handshake", "message", "close"])(
     }),
 );
 
-it.effect("does not downgrade on a 403 without a model access denial", () =>
+it.effect("reports a rejected key and retries v3 next time if neither model opens", () =>
   Effect.gen(function* () {
-    let attempts = 0;
+    const models: Array<string | null> = [];
     const { layer } = yield* serve({
-      verifyClient: (_info, done) => {
-        attempts++;
-        done(false, 403, JSON.stringify({ detail: { code: "forbidden" } }));
+      verifyClient: ({ req }, done) => {
+        models.push(new URL(req.url!, "http://localhost").searchParams.get("model_id"));
+        done(false, models.length <= 2 ? 403 : 401);
       },
     });
     const stt = yield* StreamingStt.pipe(
       Effect.provide(ElevenLabsStreamingStt.layer.pipe(Layer.provide(layer))),
     );
     expect((yield* Effect.flip(stt.connect()))._tag).toBe("StreamingSpeechKeyRejectedError");
-    expect(attempts).toBe(1);
+    expect((yield* Effect.flip(stt.connect()))._tag).toBe("StreamingSpeechKeyRejectedError");
+    expect(models).toEqual(["scribe_v3_live", "scribe_v2_realtime", "scribe_v3_live"]);
   }),
 );
 

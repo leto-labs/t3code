@@ -2005,8 +2005,8 @@ at once and hand the whole request over.
 
 Streaming calls MUST use an explicit transcription language supported by cloud dictation when supplied by
 the client and otherwise let the provider detect it. ElevenLabs MUST use Scribe v3 Live turn prediction
-without key terms. Only a model access denial at startup MAY switch transcription to Scribe v2 Realtime
-with silence detection for the rest of the server run.
+without key terms. After a 403 or model access denial at startup, the server MUST try Scribe v2 Realtime
+with silence detection once and keep it until restart only if it opens.
 
 #### Scenario: a speaker continues after a predicted pause
 

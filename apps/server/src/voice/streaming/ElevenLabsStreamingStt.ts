@@ -8,12 +8,17 @@ import * as Socket from "effect/socket/Socket";
 
 import * as CloudSpeech from "../../speech/CloudSpeech.ts";
 import * as ElevenLabsSocket from "./elevenLabsSocket.ts";
-import { StreamingSpeechConnectionError } from "./StreamingSpeechError.ts";
+import {
+  StreamingSpeechConnectionError,
+  type StreamingSpeechError,
+  StreamingSpeechKeyRejectedError,
+} from "./StreamingSpeechError.ts";
 import { StreamingStt, type StreamingSttEvent } from "./StreamingStt.ts";
 
 const SAMPLE_RATE = 16_000;
 // VAD still forces a commit with turn prediction, even when the speaker sounds unfinished.
 const PREDICTION_SILENCE_MS = 2_500;
+const SHORT_TURN_SILENCE_MS = 500;
 const VAD_SILENCE_MS = 700;
 // The silence ElevenLabs accepts for `vad_silence_threshold_secs`.
 const MIN_END_OF_TURN_SILENCE_MS = 192;
@@ -30,12 +35,18 @@ const decodeMessage = Schema.decodeUnknownOption(
   ),
 );
 
+const modelDenied = (error: StreamingSpeechError) =>
+  error._tag === "StreamingSpeechProviderError" && error.code === "model_access_denied";
+
 const make = Effect.gen(function* () {
   const cloudSpeech = yield* CloudSpeech.CloudSpeech;
   const webSocketConstructor = yield* Socket.WebSocketConstructor;
-  let useV2 = false;
-  const open: StreamingStt["Service"]["connect"] = Effect.fn("ElevenLabsStreamingStt.open")(
-    function* (options = {}) {
+  const open = Effect.fn("ElevenLabsStreamingStt.open")(
+    function* (
+      model: "scribe_v3_live" | "scribe_v2_realtime",
+      options: Parameters<StreamingStt["Service"]["connect"]>[0] = {},
+    ) {
+      const useV2 = model === "scribe_v2_realtime";
       const silenceMs = Math.min(
         MAX_END_OF_TURN_SILENCE_MS,
         Math.max(
@@ -47,10 +58,12 @@ const make = Effect.gen(function* () {
         path: "/v1/speech-to-text/realtime",
         sizeOf: ({ text }) => text.length * 2,
         query: {
-          model_id: useV2 ? "scribe_v2_realtime" : "scribe_v3_live",
+          model_id: model,
           audio_format: "pcm_16000",
           commit_strategy: useV2 ? "vad" : "turn_prediction",
           eager_end_of_turn_threshold: useV2 ? undefined : "0.6",
+          end_of_turn_silence_ms:
+            !useV2 && silenceMs > SHORT_TURN_SILENCE_MS ? String(SHORT_TURN_SILENCE_MS) : undefined,
           vad_silence_threshold_secs: String(silenceMs / 1000),
           language_code: options.language,
         },
@@ -60,7 +73,7 @@ const make = Effect.gen(function* () {
       );
       const started = yield* Deferred.make<void>();
       let ignored = 0;
-      let paused: string | undefined;
+      let paused = false;
       yield* Effect.addFinalizer(() =>
         Effect.logDebug("Streaming transcription closed.").pipe(
           Effect.annotateLogs({ ignoredMessages: ignored }),
@@ -73,17 +86,16 @@ const make = Effect.gen(function* () {
           case "session_started":
             return Deferred.succeed(started, undefined).pipe(Effect.asVoid);
           case "eager_end_of_turn":
-            paused = text;
+            paused = true;
             return socket.offer({ type: "paused", text });
           case "turn_resumed":
           case "partial_transcript":
-            // A repeated partial during silence must not cancel the early decision.
-            if (message.message_type === "partial_transcript" && text === paused)
-              return Effect.void;
-            paused = undefined;
+            // Punctuation and capitalization can change without a turn_resumed.
+            if (paused && message.message_type === "partial_transcript") return Effect.void;
+            paused = false;
             return socket.offer({ type: "partial", text });
           case "committed_transcript":
-            paused = undefined;
+            paused = false;
             // A noise can commit nothing, which clears the partial but is no turn.
             return socket.offer(
               text.trim() ? { type: "committed", text } : { type: "partial", text: "" },
@@ -113,7 +125,7 @@ const make = Effect.gen(function* () {
       );
       return {
         events: socket.events,
-        send: (pcm) =>
+        send: (pcm: Uint8Array) =>
           pcm.byteLength === 0
             ? Effect.void
             : socket.write({
@@ -126,22 +138,29 @@ const make = Effect.gen(function* () {
               }),
       };
     },
+    (effect, model, _options) =>
+      Effect.mapError(effect, (error) =>
+        model === "scribe_v2_realtime" && modelDenied(error)
+          ? new StreamingSpeechKeyRejectedError({ provider: "elevenlabs" })
+          : error,
+      ),
   );
+  let v2Only = false;
   const connect: StreamingStt["Service"]["connect"] = Effect.fn("ElevenLabsStreamingStt.connect")(
     function* (options) {
-      if (useV2) return yield* open(options);
-      const result = yield* Effect.result(open(options));
-      if (Result.isSuccess(result)) return result.success;
-      const error = result.failure;
-      if (error._tag !== "StreamingSpeechProviderError" || error.code !== "model_access_denied")
-        return yield* error;
-      if (!useV2) {
-        useV2 = true;
+      if (!v2Only) {
+        const result = yield* Effect.result(open("scribe_v3_live", options));
+        if (Result.isSuccess(result)) return result.success;
+        if (!modelDenied(result.failure)) return yield* result.failure;
+      }
+      const connection = yield* open("scribe_v2_realtime", options);
+      if (!v2Only) {
+        v2Only = true;
         yield* Effect.logWarning(
-          "ElevenLabs denied Scribe v3 Live. Using Scribe v2 Realtime until restart.",
+          "ElevenLabs refused Scribe v3 Live. Using Scribe v2 Realtime until restart.",
         );
       }
-      return yield* open(options);
+      return connection;
     },
   );
   return StreamingStt.of({ connect });
