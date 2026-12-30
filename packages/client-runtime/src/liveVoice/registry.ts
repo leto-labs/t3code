@@ -22,6 +22,7 @@ import {
 
 import { toServerClock } from "../clock.ts";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
+import type { PreparedConnection } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import { type LiveVoiceActivity, liveVoiceActivity } from "./activity.ts";
 import { LiveVoiceCall, type LiveVoiceMedia, type LiveVoicePeer, type VoiceCall } from "./call.ts";
@@ -266,7 +267,7 @@ export interface LiveVoiceCallView {
   readonly takesText?: false;
   /** The Codex account the call runs on, once the server says. */
   readonly providerInstanceId: ProviderInstanceId | null;
-  /** The media path or the T3 connection dropped and may come back. */
+  /** The media path dropped and may come back, or T3's connection, which Codex Live needs too. */
   readonly reconnecting: boolean;
 }
 
@@ -360,7 +361,9 @@ export interface StreamingVoicePlatform<Stream> {
   /** Whether this device shows replies without their voice. After a change, `syncRepliesMuted`. */
   readonly areRepliesMuted: () => boolean;
   readonly openDevices: StreamingVoiceCallDependencies<Stream>["openDevices"];
-  readonly getUrl: (environmentId: EnvironmentId, signal: AbortSignal) => Promise<string>;
+  /** Null while T3 is looking for a connection. */
+  readonly getConnection: (environmentId: EnvironmentId) => PreparedConnection | null;
+  readonly getUrl: (prepared: PreparedConnection | null, signal: AbortSignal) => Promise<string>;
   readonly createSocket: StreamingVoiceCallDependencies<Stream>["createSocket"];
   /** One request failed, and the call goes on. */
   readonly reportTurnError: (target: LiveVoiceTarget, message: string) => void;
@@ -593,7 +596,10 @@ export function createLiveVoiceRegistry<Stream>(
     const next: LiveVoiceCallView = {
       state: entry.state,
       providerInstanceId: entry.providerInstanceId,
-      reconnecting: entry.peerReconnecting || linkDown.has(entry.environmentId),
+      // A streaming call can be back over its own socket before T3 is.
+      reconnecting:
+        entry.peerReconnecting ||
+        (entry.streaming === undefined && linkDown.has(entry.environmentId)),
       ...(entry.streaming === undefined ? {} : { takesText: false as const }),
     };
     const previous = entry.view;
@@ -1232,6 +1238,8 @@ export function createLiveVoiceRegistry<Stream>(
               entry.telemetry?.listening(entry.state === "held" ? "held" : "live");
           }
         } else linkDown.add(environmentId);
+        for (const entry of entries.values())
+          if (entry.environmentId === environmentId) entry.streaming?.setLink(connected);
         publish();
       },
       (catalog) => {
@@ -1274,8 +1282,9 @@ export function createLiveVoiceRegistry<Stream>(
     remove(entry);
     const error = streamingVoiceError(last);
     if (error === null) return;
-    // The server still has a call that it did not close itself.
-    if (last.error?.source === "client") droppedStreams.set(entry.key, last.callId);
+    // The server still has a call that it did not close itself, or did not take back.
+    if (last.error?.source === "client" || entry.peerReconnecting)
+      droppedStreams.set(entry.key, last.callId);
     platform.streaming?.reportFailed(
       { environmentId: entry.environmentId, threadId: entry.threadId },
       error,
@@ -1289,6 +1298,7 @@ export function createLiveVoiceRegistry<Stream>(
     if (existing !== undefined) return focus(existing);
     const attempt = { ...target, attemptId: platform.newAttemptId() };
     let entry: Entry<Stream>;
+    let connection: PreparedConnection | null = null;
     const engine =
       platform.streaming?.isChosen(request.environmentId) === true ? platform.streaming : undefined;
     const streaming =
@@ -1304,7 +1314,11 @@ export function createLiveVoiceRegistry<Stream>(
           return handoffConfig;
         },
         areRepliesMuted: engine.areRepliesMuted,
-        getUrl: (signal) => engine.getUrl(target.environmentId, signal),
+        getUrl: (signal) => {
+          // The call can be back over the last one before T3 has found out which one works now.
+          connection = engine.getConnection(target.environmentId) ?? connection;
+          return engine.getUrl(connection, signal);
+        },
         createSocket: engine.createSocket,
         onChange: () => {
           relocate(target.environmentId);
@@ -1313,6 +1327,14 @@ export function createLiveVoiceRegistry<Stream>(
         onModelPick: ({ threadId, pick }) => takeModelPick(entry, threadId, pick),
         onTurnError: (message) =>
           engine.reportTurnError({ ...target, threadId: entry.threadId }, message),
+        onReconnecting: (callId) => {
+          entry.peerReconnecting = callId === null;
+          if (callId !== null) {
+            entry.callId = callId;
+            sendConfig(entry);
+          }
+          publish();
+        },
         onEnded: (last) => endStream(entry, last),
       });
     const call: VoiceCall<Stream> =

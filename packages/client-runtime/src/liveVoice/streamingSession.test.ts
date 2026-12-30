@@ -601,12 +601,17 @@ describe("streaming voice session", () => {
     expect(failed.audio.close).toHaveBeenCalledOnce();
   });
 
-  it("keeps the call and latest thread IDs after a socket drops without closed", async () => {
+  it("keeps the call and latest thread IDs when a lost connection does not come back", async () => {
     using dropped = setup();
     await dropped.connect();
     const threadId = ThreadId.make("latest-thread");
     dropped.socket.event({ type: "switched", threadId });
+    // Every try hangs, as in a tunnel, and the last one begins at 30 seconds.
     dropped.socket.disconnect();
+    await vi.advanceTimersByTimeAsync(37_900);
+    expect(dropped.session.getSnapshot()).toMatchObject({ status: "connecting", callId: "call" });
+    expect(dropped.audio.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
     expect(dropped.session.getSnapshot()).toMatchObject({
       status: "dropped",
       callId: "call",
@@ -614,6 +619,7 @@ describe("streaming voice session", () => {
       error: { source: "client", reason: "transport" },
     });
     expect(dropped.audio.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("sends settings only for the thread that the call is on", async () => {
@@ -717,7 +723,7 @@ describe("streaming voice session", () => {
     expect(shown("hermes")).toEqual(expected);
   });
 
-  it("drops an unresponsive socket instead of resuming after an unacknowledged interrupt", async () => {
+  it("leaves an unresponsive socket instead of resuming after an unacknowledged interrupt", async () => {
     using harness = setup();
     const { session, socket, audio, reply } = harness;
     await harness.connect();
@@ -727,11 +733,12 @@ describe("streaming voice session", () => {
     vi.advanceTimersByTime(4_999);
     expect(audio.paused).toBe(true);
     vi.advanceTimersByTime(1);
-    expect(session.getSnapshot()).toMatchObject({
-      status: "dropped",
-      error: { source: "client", reason: "interrupt-timeout" },
-    });
-    expect(audio.close).toHaveBeenCalledOnce();
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(session.getSnapshot()).toMatchObject({ status: "connecting", isTalkedOver: false });
+    // The next reply is to be heard, and nothing is left of this one.
+    expect(audio.drop).toHaveBeenCalledWith(["reply"]);
+    expect(audio.paused).toBe(false);
+    expect(audio.close).not.toHaveBeenCalled();
   });
 
   it("does not open a socket if stopped while awaiting the ticket", async () => {

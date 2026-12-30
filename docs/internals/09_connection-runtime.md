@@ -9,7 +9,10 @@ consume the runtime. Keeping retry and session ownership here prevents competing
 - The [supervisor](../../packages/client-runtime/src/connection/supervisor.ts) is the sole owner of
   transport retries. Endpoint resolution and opening an RPC session are single attempts. Transient
   failures use jittered, capped exponential backoff that resets only after a connection stays up;
-  offline and auth failures wait for an explicit wakeup.
+  offline and auth failures wait for an explicit wakeup. The one exception is a connected streaming
+  voice call, which has a socket of its own and tries for a short while to get it back, since its
+  microphone cannot be opened again in the background. It follows the supervisor's state, and
+  never the other way round.
 - A better route connects beside the live session, which ends only once the new one is ready. That
   is what makes it safe to reconnect over the last working route first, whatever the saved order:
   otherwise a LAN address the device has left delays every reconnect.

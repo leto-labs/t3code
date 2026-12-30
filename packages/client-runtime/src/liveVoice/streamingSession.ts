@@ -1,3 +1,4 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import {
@@ -16,11 +17,13 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import { executeAuthenticatedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";
+import { sessionDeniesScope } from "../state/session.ts";
 
 export interface StreamingVoiceAudioEvents {
   /** 16 kHz mono little-endian PCM16, at most one second. */
@@ -90,8 +93,11 @@ interface StreamingVoiceSessionOptions {
     Extract<StreamingVoiceCommand, { readonly type: "start" }>,
     "type" | "runConfig" | "repliesMuted"
   >;
-  /** Asked when the call starts on the server, which can be long after it was requested. */
-  readonly getRunConfig: () => LiveVoiceHandoffConfig;
+  /**
+   * Asked whenever the call starts on the server, which can be long after it was requested. None
+   * are known of a thread that the call was moved to and nobody has opened here.
+   */
+  readonly getRunConfig: () => LiveVoiceHandoffConfig | undefined;
   /** Whether the user reads the replies on this device rather than hearing them. */
   readonly areRepliesMuted: () => boolean;
   readonly onModelPick?: (event: Extract<StreamingVoiceEvent, { type: "model-pick" }>) => void;
@@ -108,8 +114,10 @@ type ClientFailure = "audio" | "connect" | "transport" | "interrupt-timeout";
 type CloseReason = NonNullable<Extract<StreamingVoiceEvent, { readonly type: "closed" }>["reason"]>;
 
 export interface StreamingVoiceSnapshot {
+  /** A call that was connected is "connecting" again while it tries to come back by itself. */
   readonly status: "idle" | "connecting" | "active" | "stopping" | "ended" | "failed" | "dropped";
   readonly held: boolean;
+  /** Of the last connection. Null until the first one. */
   readonly callId: string | null;
   readonly threadId: ThreadId;
   readonly partialTranscript: string;
@@ -175,6 +183,14 @@ const UNCONFIRMED_MS = 1_500;
 const WORDS_LATE_MS = 3_000;
 const MAX_SPEECH_PAUSE_MS = 15_000;
 const CONNECT_TIMEOUT_MS = 15_000;
+/** A connected call that lost its connection begins no try to come back later than this. */
+const RECONNECT_MS = 30_000;
+const FIRST_RETRY_MS = 500;
+const LONGEST_RETRY_MS = 4_000;
+/** Without a network a request can hang for long, and the next one gets through once it is back. */
+const REOPEN_TIMEOUT_MS = 8_000;
+/** A server that is still there says something this often, if anyone talks. */
+const SILENT_MS = 2_000;
 const INTERRUPT_ACK_MS = 5_000;
 const STOP_ACK_MS = 5_000;
 
@@ -250,6 +266,10 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let replyPause: Timer | undefined;
   let askedTimer: Timer | undefined;
   let connectTimer: Timer | undefined;
+  let silenceTimer: Timer | undefined;
+  let lastMessageAt = Number.NEGATIVE_INFINITY;
+  let retryUntil = Number.NEGATIVE_INFINITY;
+  let retries = 0;
   let stopTimer: Timer | undefined;
   let incomingReplyId: string | null = null;
   const replies = new Map<string, PendingReply>();
@@ -347,6 +367,20 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     previous?.close();
   };
 
+  const leaveSocket = () => {
+    clearTimeout(silenceTimer);
+    silenceTimer = undefined;
+    startSent = false;
+    if (socket === undefined) return;
+    const previous = socket;
+    socket = undefined;
+    previous.removeEventListener("open", onOpen);
+    previous.removeEventListener("message", onMessage);
+    previous.removeEventListener("close", onTransportEnd);
+    previous.removeEventListener("error", onTransportEnd);
+    previous.close();
+  };
+
   const end = (
     status: "ended" | "failed" | "dropped",
     error: StreamingVoiceSnapshot["error"] = null,
@@ -373,21 +407,48 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     lifetime.abort();
     clearTimeout(connectTimer);
     clearTimeout(stopTimer);
-    if (socket !== undefined) {
-      const previous = socket;
-      socket = undefined;
-      previous.removeEventListener("open", onOpen);
-      previous.removeEventListener("message", onMessage);
-      previous.removeEventListener("close", onTransportEnd);
-      previous.removeEventListener("error", onTransportEnd);
-      previous.close();
-    }
+    leaveSocket();
     releaseAudio();
     notify();
   };
 
-  const fail = (status: "failed" | "dropped", reason: ClientFailure) =>
-    end(status, { source: "client", reason });
+  /**
+   * A connected call that lost its connection keeps its audio, as a phone in the background could
+   * not open the microphone again, and tries for a while to go on. Returns whether it still does.
+   */
+  const reconnect = (): boolean => {
+    const now = performance.now();
+    if (snapshot.status === "active") {
+      // One that is lost again and again must not come back without a pause.
+      if (now >= retryUntil) retries = 0;
+      retryUntil = now + RECONNECT_MS;
+    } else if (!isReconnecting() || now >= retryUntil) return false;
+    leaveSocket();
+    clearTimeout(connectTimer);
+    const pause = Math.min(FIRST_RETRY_MS * 2 ** retries, LONGEST_RETRY_MS, retryUntil - now);
+    connectTimer = after(pause, connectAgain);
+    retries += 1;
+    if (snapshot.status !== "active") return true;
+    clearTimeout(askedTimer);
+    snapshot = { ...snapshot, status: "connecting", partialTranscript: "", isAsked: false };
+    clearSpeechPause();
+    clearTimeout(interrupt?.timer);
+    interrupt = undefined;
+    // The next connection says again what was not heard whole.
+    dropReplies(Array.from(replies.keys()));
+    syncPlayback();
+    showFirstReply();
+    notify();
+    return true;
+  };
+
+  const fail = (status: "failed" | "dropped", reason: ClientFailure) => {
+    if (reason === "audio") return end(status, { source: "client", reason });
+    const wasReconnecting = isReconnecting();
+    if (reconnect()) return;
+    if (wasReconnecting) end("dropped", { source: "client", reason: "transport" });
+    else end(status, { source: "client", reason });
+  };
 
   const send = (frame: StreamingVoiceCommand | Uint8Array<ArrayBuffer>) => {
     if (socket === undefined) return false;
@@ -408,10 +469,18 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     if (snapshot.status !== "connecting" || startSent) return;
     startSent = true;
     toldMuted = options.areRepliesMuted();
+    const { callId, threadId } = snapshot;
+    if (callId !== null) {
+      clearTimeout(connectTimer);
+      connectTimer = after(CONNECT_TIMEOUT_MS, () => fail("failed", "connect"));
+    }
+    const runConfig = options.getRunConfig();
     send({
       ...options.start,
       type: "start",
-      runConfig: options.getRunConfig(),
+      threadId,
+      ...(callId === null ? {} : { rejoinOf: callId }),
+      ...(runConfig === undefined ? {} : { runConfig }),
       repliesMuted: toldMuted,
     });
   }
@@ -497,6 +566,9 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   };
 
   function onMessage({ data }: { readonly data: unknown }) {
+    lastMessageAt = performance.now();
+    clearTimeout(silenceTimer);
+    silenceTimer = undefined;
     if (data instanceof ArrayBuffer) {
       if (
         snapshot.status === "active" &&
@@ -689,9 +761,38 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   };
 
   const isConnecting = () => snapshot.status === "connecting";
+  const isReconnecting = () => isConnecting() && snapshot.callId !== null;
 
   const onAudioFailed = () => {
     if (isConnecting() || snapshot.status === "active") fail("failed", "audio");
+  };
+
+  const connect = async () => {
+    const attempt = connectTimer;
+    const isCurrent = () => isConnecting() && connectTimer === attempt;
+    try {
+      const url = await options.getUrl(lifetime.signal);
+      if (!isCurrent()) return;
+      socket = options.createSocket(url);
+      socket.binaryType = "arraybuffer";
+      socket.addEventListener("open", onOpen);
+      socket.addEventListener("message", onMessage);
+      socket.addEventListener("close", onTransportEnd);
+      socket.addEventListener("error", onTransportEnd);
+    } catch (error) {
+      if (!isCurrent()) return;
+      // The host answered, and will say the same again.
+      if (sessionDeniesScope(AsyncResult.fail(error), AuthOrchestrationOperateScope))
+        end("failed", { source: "client", reason: "connect" });
+      else fail("failed", "connect");
+    }
+  };
+
+  const connectAgain = () => {
+    leaveSocket();
+    clearTimeout(connectTimer);
+    connectTimer = after(REOPEN_TIMEOUT_MS, () => fail("failed", "connect"));
+    void connect();
   };
 
   /** Initializes the transport. The server's ready event marks the call active. */
@@ -713,17 +814,19 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       onAudioFailed();
       return;
     }
-    try {
-      const url = await options.getUrl(lifetime.signal);
-      if (!isConnecting()) return;
-      socket = options.createSocket(url);
-      socket.binaryType = "arraybuffer";
-      socket.addEventListener("open", onOpen);
-      socket.addEventListener("message", onMessage);
-      socket.addEventListener("close", onTransportEnd);
-      socket.addEventListener("error", onTransportEnd);
-    } catch {
-      if (isConnecting()) fail("failed", "connect");
+    await connect();
+  };
+
+  /**
+   * T3's own connection to this server was lost or is back, which can be the first to know: a socket
+   * whose network is gone need not close for minutes.
+   */
+  const setLink = (isConnected: boolean) => {
+    if (isConnected) {
+      if (isReconnecting() && !startSent) connectAgain();
+    } else if (snapshot.status === "active") {
+      const left = Math.max(0, lastMessageAt + SILENT_MS - performance.now());
+      silenceTimer ??= after(left, () => fail("dropped", "transport"));
     }
   };
 
@@ -759,6 +862,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     hold: () => setHeld(true),
     resume: () => setHeld(false),
     configure,
+    setLink,
     syncMuted,
     heardReply,
     readReply: () => read,

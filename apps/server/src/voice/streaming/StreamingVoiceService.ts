@@ -165,6 +165,7 @@ interface Leg {
 }
 
 interface ActiveCall extends StreamingVoiceCall {
+  readonly rejoinOf: string | undefined;
   readonly scope: Scope.Closeable;
   readonly output: StreamingVoiceOutput;
   readonly requests: StreamingVoiceRequests;
@@ -438,6 +439,7 @@ const make = Effect.gen(function* () {
 
     const call: ActiveCall = {
       callId,
+      rejoinOf,
       get threadId() {
         return position.threadId;
       },
@@ -596,8 +598,11 @@ const make = Effect.gen(function* () {
         (left.threadId === start.threadId ||
           calls.has(left.threadId) ||
           (yield* hooks.takesCalls(left.threadId)));
+      // A client whose connection was lost again before it heard of the new call names the old one.
+      const isOwn = (call: ActiveCall) =>
+        rejoinOf !== undefined && (call.callId === rejoinOf || call.rejoinOf === rejoinOf);
       const threadOf = () => {
-        const live = Array.from(calls.values()).find(({ callId }) => callId === rejoinOf);
+        const live = Array.from(calls.values()).find(isOwn);
         const ended = rejoinOf === undefined ? undefined : past.get(rejoinOf);
         // It can move, and end, until its thread is held.
         const last = live ?? (goesOn || ended !== left ? ended : undefined);
@@ -613,7 +618,7 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const current = calls.get(threadId);
             if (current !== undefined) {
-              if (rejoinOf !== undefined && rejoinOf !== current.callId)
+              if (rejoinOf !== undefined && !isOwn(current))
                 return yield* new StreamingVoiceOnAnotherDeviceError({
                   threadId,
                   moved: threadId !== start.threadId,

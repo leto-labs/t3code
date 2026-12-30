@@ -38,6 +38,8 @@ export interface StreamingVoiceDevices<Stream> {
   ) => StreamingVoiceAudio | Promise<StreamingVoiceAudio>;
   /** The call is connected, which is worth a sound if it can be heard. */
   readonly onConnected: (isAudible: () => boolean) => void;
+  /** For what shows the call outside the app. */
+  readonly onReconnecting?: (isReconnecting: boolean) => void;
   /** Releases the speaker. The microphone can still be waiting for permission. */
   readonly close: () => void;
 }
@@ -59,13 +61,18 @@ export interface StreamingVoiceCallDependencies<Stream> {
   readonly onChange: () => void;
   readonly onModelPick?: SessionOptions["onModelPick"];
   readonly onTurnError: (message: string) => void;
+  /** The connected call lost its connection and tries to come back, or is back with this id. */
+  readonly onReconnecting: (callId: string | null) => void;
   /** The connected call is over. */
   readonly onEnded: (last: StreamingVoiceSnapshot) => void;
 }
 
 /** What to tell the user of a call that ended or never connected, or null when nothing went wrong. */
-export function streamingVoiceError({ error }: StreamingVoiceSnapshot): Error | null {
-  if (error === null) return null;
+export function streamingVoiceError({ closeReason, error }: StreamingVoiceSnapshot): Error | null {
+  if (error === null)
+    return closeReason === "on-another-device"
+      ? translatableError(msg("This thread is on a call on another device. End that one first."))
+      : null;
   if (error.source === "server") return new Error(error.message);
   return error.reason === "audio"
     ? translatableError(msg("The microphone or speaker stopped working."))
@@ -82,7 +89,7 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   private stopping: Promise<void> | null = null;
   private held = false;
   private said: LiveVoiceWords | undefined;
-  private readonly phrases = new StreamingVoicePhrases();
+  private phrases = new StreamingVoicePhrases();
   private readonly dependencies: StreamingVoiceCallDependencies<Stream>;
 
   constructor(dependencies: StreamingVoiceCallDependencies<Stream>) {
@@ -157,12 +164,11 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   private open(devices: StreamingVoiceDevices<Stream>, stream: Stream): Promise<string> {
     this.throwIfEnded();
     const { dependencies } = this;
-    const runConfig = dependencies.runConfig();
-    if (runConfig === undefined) throw new Error("The call has no run settings.");
+    if (dependencies.runConfig() === undefined) throw new Error("The call has no run settings.");
     const rejoinOf = dependencies.rejoinOf();
     const session = createStreamingVoiceSession({
       start: { ...dependencies.target, ...(rejoinOf === undefined ? {} : { rejoinOf }) },
-      getRunConfig: () => dependencies.runConfig() ?? runConfig,
+      getRunConfig: dependencies.runConfig,
       areRepliesMuted: dependencies.areRepliesMuted,
       getUrl: dependencies.getUrl,
       createSocket: dependencies.createSocket,
@@ -183,20 +189,23 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
           isConnected = true;
           devices.onConnected(() => !this.held && session.getSnapshot().status === "active");
           connected.resolve(now.callId);
+        } else if (previous.status === "connecting") {
+          // What the server says again has the same rows as before.
+          this.phrases = new StreamingVoicePhrases();
+          this.said = undefined;
+          devices.onReconnecting?.(false);
+          dependencies.onReconnecting(now.callId);
         }
         this.follow(now.callId, previous, now);
+      } else if (now.status === "connecting" && isConnected && now.callId !== null) {
+        this.follow(now.callId, previous, now);
+        if (previous.status === "connecting") return;
+        devices.onReconnecting?.(true);
+        dependencies.onReconnecting(null);
       } else if (now.status === "ended" || now.status === "failed" || now.status === "dropped") {
         over.resolve();
         if (isConnected) dependencies.onEnded(now);
-        else
-          connected.reject(
-            streamingVoiceError(now) ??
-              (now.closeReason === "on-another-device"
-                ? translatableError(
-                    msg("This thread is on a call on another device. End that one first."),
-                  )
-                : new Error("Live voice was ended.")),
-          );
+        else connected.reject(streamingVoiceError(now) ?? new Error("Live voice was ended."));
       }
     });
     void session.start();
@@ -246,6 +255,10 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   /** Whether the settings were sent. They count only while the call is on the thread. */
   configure(threadId: ThreadId, runConfig: LiveVoiceHandoffConfig): boolean {
     return this.session?.configure(threadId, runConfig) === true;
+  }
+
+  setLink(isConnected: boolean): void {
+    this.session?.setLink(isConnected);
   }
 
   syncMuted(): void {

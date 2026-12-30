@@ -3725,6 +3725,25 @@ it.effect("says nothing of an approval that was answered while it was looked up"
   }).pipe(Effect.scoped),
 );
 
+it.effect(
+  "takes back a client that lost its connection again before it heard of the new call",
+  () =>
+    Effect.gen(function* () {
+      const { hearing, hears, open, turns } = yield* makeHarness;
+      const client = yield* open();
+      yield* hears(yield* Queue.take(hearing), "Run the tests.");
+      const turn = yield* Queue.take(turns);
+      // The server has not noticed yet that either connection is gone.
+      const back = { ...start, rejoinOf: client.call.callId };
+      const unheard = yield* open(back);
+      yield* client.until("closed");
+      const again = yield* open(back);
+      yield* unheard.until("closed");
+      yield* turn.write("a", "All tests pass.", { done: true });
+      yield* again.until("audio All tests pass.");
+    }).pipe(Effect.scoped),
+);
+
 it.effect.each(["during", "after"] as const)(
   "rejoins on the latest thread when the network drops %s a move",
   (when) =>

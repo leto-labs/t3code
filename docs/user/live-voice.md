@@ -50,13 +50,15 @@ During a long Codex Live call, say “Refresh context from this thread” to hav
 
 ## If a call drops
 
-Press **Call** on the same thread. T3 tries to recover the previous call and read any result you missed.
+A Streaming call that loses its connection, such as on the way from Wi-Fi to mobile data, tries to come back by itself for about 30 seconds. It shows **Connecting** meanwhile and doesn't hear you, so say again what you said in that time. Hold and **Mute replies** stay as they are, and an answer that was cut off is read again. Press **End call** to stop it.
+
+If the call has dropped, press **Call** on the same thread. T3 tries to recover the previous call and read any result you missed.
 
 ## On Android
 
 A call goes on when you lock the phone or switch to another app. Its notification has **Hold**, **Resume** and **End call**, also on the lock screen, and a bar at the top of T3 Code shows the call from every screen. Swiping T3 Code away from your recent apps ends the call.
 
-When a phone call or another app takes the audio, the call goes on hold until you press **On hold** in the app or **Resume** in the notification. If it disconnects, open its thread and press **Call** again.
+When a phone call or another app takes the audio, the call goes on hold until you press **On hold** in the app or **Resume** in the notification. A Streaming call that loses its connection comes back by itself, also while the phone is locked, and the notification says **Reconnecting** until then. If it disconnects, open its thread and press **Call** again.
 
 A few things differ from web and desktop:
 

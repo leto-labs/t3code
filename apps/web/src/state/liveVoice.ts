@@ -149,8 +149,8 @@ const streaming: StreamingVoicePlatform<MediaStream> = {
       },
     };
   },
-  getUrl: async (environmentId, signal) => {
-    const prepared = readPreparedConnection(environmentId);
+  getConnection: readPreparedConnection,
+  getUrl: async (prepared, signal) => {
     if (prepared === null) throw new Error("The environment is not connected.");
     return runEnvironmentSpeech(getEnvironmentStreamingVoiceUrl(prepared), { signal });
   },

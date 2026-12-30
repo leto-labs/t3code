@@ -35,7 +35,8 @@ export const StreamingVoiceCommand = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("start"),
     ...LiveVoiceAttemptInput.fields,
-    runConfig: LiveVoiceHandoffConfig,
+    /** Without them, the thread's own settings count. */
+    runConfig: Schema.optionalKey(LiveVoiceHandoffConfig),
     /** Continues a dropped call on its latest thread, without replacing any other client's call. */
     rejoinOf: LiveVoiceStartInput.fields.rejoinOf,
     /** As after `mute-replies`. */

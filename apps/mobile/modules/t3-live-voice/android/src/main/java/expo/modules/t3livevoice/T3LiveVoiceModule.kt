@@ -100,6 +100,11 @@ class T3LiveVoiceModule : Module() {
       LiveVoiceService.call(id)?.setReady()
     }.runOnQueue(Queues.MAIN)
 
+    // For a call on the streaming engine, whose connection the app has.
+    AsyncFunction("setReconnecting") { id: String, reconnecting: Boolean ->
+      LiveVoiceService.call(id)?.setReconnecting(reconnecting)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("setHeld") { id: String, held: Boolean ->
       LiveVoiceService.call(id)?.setHeld(held) ?: false
     }.runOnQueue(Queues.MAIN)

@@ -123,6 +123,11 @@ class LiveVoiceService : Service() {
     updateNotification()
   }
 
+  internal fun setReconnecting(value: Boolean) {
+    reconnecting = value
+    updateNotification()
+  }
+
   internal fun setHeld(value: Boolean): Boolean {
     if (!ready) return false
     if (held == value) return true
@@ -145,10 +150,7 @@ class LiveVoiceService : Service() {
       finishCall(event)
       return
     }
-    if (event == "connected" || event == "reconnecting") {
-      reconnecting = event == "reconnecting"
-      updateNotification()
-    }
+    if (event == "connected" || event == "reconnecting") setReconnecting(event == "reconnecting")
     request?.emit?.invoke(event)
   }
 

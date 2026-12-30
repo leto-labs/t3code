@@ -104,6 +104,7 @@ interface NativeLiveVoice extends Partial<Omit<NativeStreamingAudio, "addListene
   setRemoteDescription(id: string, sdp: string): Promise<void>;
   sendRealtimeEvent(id: string, message: string): Promise<void>;
   setReady(id: string): Promise<void>;
+  setReconnecting?(id: string, isReconnecting: boolean): Promise<void>;
   getMicrophoneLevel?(id: string): Promise<number>;
   getPlaybackLevel?(id: string): Promise<number | null>;
   setPlaybackMuted?(id: string, muted: boolean): Promise<void>;
@@ -331,15 +332,20 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
                   });
                 },
                 onConnected: () => {},
+                onReconnecting: (isReconnecting) => {
+                  if (leg === null) return;
+                  void module.setReconnecting?.(leg.id, isReconnecting).catch(() => {});
+                },
                 close: () => lifecycle.abort(),
               };
             },
-            getUrl: (environmentId, signal) => {
+            getConnection: (environmentId) =>
+              Option.getOrNull(
+                appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
+              ),
+            getUrl: (prepared, signal) => {
               // The session can outlast its audio, while it waits for the server to confirm the end.
               signal.addEventListener("abort", () => sessionOver.resolve(), { once: true });
-              const prepared = Option.getOrNull(
-                appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
-              );
               if (prepared === null) throw new Error("The environment is not connected.");
               return runSpeech(getEnvironmentStreamingVoiceUrl(prepared), signal);
             },

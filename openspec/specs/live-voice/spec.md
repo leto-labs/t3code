@@ -2441,6 +2441,45 @@ be able to use the rejoined call as it could the lost one.
 - **WHEN** an agent presents its answer to a request that was spoken before the call dropped and was rejoined
 - **THEN** the rejoined call speaks the steps
 
+### Requirement: a streaming call that comes back by itself
+
+When a connected streaming call loses its connection and nobody ended it, the client MUST rejoin it by
+itself, for about 30 seconds. Meanwhile it MUST show the call as reconnecting, keep the microphone open,
+offer End, and stop what the call was saying. Hold and muted replies MUST stay. It MUST stop trying once the
+call is ended or refused. If the call does not come back, it MUST say that the call dropped.
+
+#### Scenario: a phone changes networks
+
+- **WHEN** a streaming call loses its network for a few seconds, also behind a locked screen
+- **THEN** the call goes on by itself over the same microphone, and says again what was not heard whole
+
+#### Scenario: the network stays away
+
+- **WHEN** the call cannot be rejoined within about 30 seconds
+- **THEN** the call ends as dropped, and the next press of Call rejoins it
+
+#### Scenario: another device takes the call meanwhile
+
+- **WHEN** the server refuses the rejoin because the thread is on a call on another device
+- **THEN** the client says so and does not try again
+
+### Requirement: noticing a lost streaming call
+
+A streaming call MUST NOT depend on T3's own connection to go on or to come back. When that one is lost and
+the server says nothing on the call either, the client MUST take the call's connection for lost too. A rejoin
+MUST NOT take the settings of one thread to another, and the server MUST take back a client that lost its
+connection again before it heard of the rejoined call.
+
+#### Scenario: a network that is gone without a word
+
+- **WHEN** the network disappears without closing the call's connection, and T3 finds its own one lost
+- **THEN** the call reconnects
+
+#### Scenario: only T3's own connection is lost
+
+- **WHEN** T3's connection is lost while the server still speaks on the call
+- **THEN** the call goes on
+
 ### Requirement: recovering a call that moved
 
 A call that had moved MUST be recovered on the thread it moved to, also by a client that missed the

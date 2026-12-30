@@ -1,11 +1,12 @@
 import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthInvalidError } from "@t3tools/contracts/environmentHttp";
 import { liveVoiceMessageId, type LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { StreamingVoiceEvent } from "@t3tools/contracts/streamingVoice";
 import * as Option from "effect/Option";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { BearerConnectionTarget } from "../connection/model.ts";
+import { BearerConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import { chosenLiveVoiceEngine } from "./accounts.ts";
 import { createLiveVoiceCaptions } from "./captions.ts";
@@ -35,6 +36,14 @@ const config = (runtimeMode: LiveVoiceHandoffConfig["runtimeMode"]): LiveVoiceHa
   interactionMode: "default",
 });
 const request = { ...on("thread"), handoffConfig: config("full-access") };
+const connection: PreparedConnection = {
+  environmentId,
+  label: "T3",
+  httpBaseUrl: "https://example.test",
+  socketUrl: "wss://example.test/ws",
+  httpAuthorization: null,
+  target: new BearerConnectionTarget({ environmentId, connectionId: "connection", label: "T3" }),
+};
 
 function fakeSocket() {
   type Listener = (event: { readonly data: unknown }) => void;
@@ -127,6 +136,7 @@ function setup({ client = "web", chosen = () => true }: Partial<Setup> = {}) {
   let setLink = (_connected: boolean) => {};
   let setState: Parameters<LiveVoicePlatform<string>["followServerState"]>[1] = () => {};
   let attempts = 0;
+  let isOnline = true;
   const streaming = {
     isChosen: chosen,
     areRepliesMuted: vi.fn(() => false),
@@ -134,9 +144,11 @@ function setup({ client = "web", chosen = () => true }: Partial<Setup> = {}) {
       devices.push(fakeDevices());
       return devices.at(-1)!.open;
     }),
-    getUrl: vi.fn<StreamingVoicePlatform<string>["getUrl"]>(
-      async () => "wss://example.test/ws/live-voice?wsTicket=ticket",
-    ),
+    getConnection: vi.fn<StreamingVoicePlatform<string>["getConnection"]>(() => connection),
+    getUrl: vi.fn<StreamingVoicePlatform<string>["getUrl"]>(async () => {
+      if (!isOnline) throw new Error("Failed to fetch");
+      return "wss://example.test/ws/live-voice?wsTicket=ticket";
+    }),
     createSocket: () => {
       sockets.push(fakeSocket());
       return sockets.at(-1)!;
@@ -211,6 +223,16 @@ function setup({ client = "web", chosen = () => true }: Partial<Setup> = {}) {
         }),
       ),
     setLink: (connected: boolean) => setLink(connected),
+    setOnline: (online: boolean) => {
+      isOnline = online;
+    },
+    /** Loses the connection until the call has given up. */
+    async drop(socket: ReturnType<typeof fakeSocket>) {
+      isOnline = false;
+      socket.disconnect();
+      await vi.advanceTimersByTimeAsync(30_000);
+      isOnline = true;
+    },
     /** Presses Call, allows the microphone and has the server take the call. */
     async connect(from: Parameters<typeof registry.start>[0] = request) {
       const index = sockets.length;
@@ -618,13 +640,13 @@ describe("the settings a streaming call starts with", () => {
   it.each(["a new call", "a rejoin"])("are those of the moment %s starts", async (what) => {
     using call = setup();
     const { registry, streaming, devices } = call;
-    if (what === "a rejoin") (await call.connect()).socket.disconnect();
+    if (what === "a rejoin") await call.drop((await call.connect()).socket);
     const index = call.sockets.length;
     const ticket = Promise.withResolvers<string>();
-    streaming.getUrl.mockReturnValueOnce(ticket.promise);
+    streaming.getUrl.mockClear().mockReturnValueOnce(ticket.promise);
     const starting = registry.start(request);
     devices.at(-1)!.allow();
-    await vi.waitFor(() => expect(streaming.getUrl).toHaveBeenCalledTimes(index + 1));
+    await vi.waitFor(() => expect(streaming.getUrl).toHaveBeenCalledOnce());
     registry.configure(request, config("auto-accept-edits"));
     ticket.resolve("wss://example.test/ws/live-voice?wsTicket=ticket");
     await vi.waitFor(() => expect(call.sockets.length).toBe(index + 1));
@@ -818,7 +840,7 @@ describe("during a streaming call", () => {
       ["mute-replies", false],
       ["mute-replies", true],
     ]);
-    socket.disconnect();
+    await call.drop(socket);
 
     // It stays muted in the next call. A server that does not know the command would end that one.
     const old = await call.connect({ ...request, ...markets });
@@ -1176,6 +1198,225 @@ describe("during a streaming call", () => {
   });
 });
 
+describe("a streaming call that loses its connection", () => {
+  it.each([1, 10, 29])(
+    "goes on by itself after %s seconds, and after a second loss",
+    async (seconds) => {
+      using call = setup();
+      const { registry, platform, streaming, view } = call;
+      const { devices, socket } = await call.connect();
+      const [{ audio, events }] = devices.audios as [(typeof devices.audios)[number]];
+      let last = socket;
+      for (const [lost, next] of [
+        ["call-1", "call-2"],
+        ["call-2", "call-3"],
+      ] as const) {
+        last.event({ type: "reply-started", replyId: `${lost}:1` });
+        last.binary(48_000);
+        events.onSounding(`${lost}:1`);
+        call.setOnline(false);
+        last.disconnect();
+        expect(view(request)).toMatchObject({ state: "active", reconnecting: true });
+        expect([audio.position(), registry.getActivity(request)]).toEqual([null, "listening"]);
+        const { length } = call.sockets;
+        await vi.advanceTimersByTimeAsync(seconds * 1_000);
+        // Nobody listens, so what is said now is lost.
+        events.onMicrophone(new Uint8Array(2));
+        expect(call.sockets.length).toBe(length);
+        call.setOnline(true);
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(call.sockets.length).toBe(length + 1);
+        last = call.sockets.at(-1)!;
+        last.open();
+        expect(last.sent()).toEqual([
+          expect.objectContaining({
+            type: "start",
+            threadId: request.threadId,
+            rejoinOf: lost,
+            runConfig: request.handoffConfig,
+          }),
+        ]);
+        expect(view(request)?.reconnecting).toBe(true);
+        last.event({ type: "ready", callId: next });
+        expect(view(request)).toMatchObject({ state: "active", reconnecting: false });
+        events.onMicrophone(new Uint8Array([1, 0]));
+        expect(last.sent().at(-1)).toEqual(new Uint8Array([1, 0]));
+      }
+      expect(streaming.openDevices).toHaveBeenCalledOnce();
+      expect(devices.open.createAudio).toHaveBeenCalledOnce();
+      expect(devices.open.onConnected).toHaveBeenCalledOnce();
+      expect(devices.track.stop).not.toHaveBeenCalled();
+      expect(audio.close).not.toHaveBeenCalled();
+      expect(platform.reportDropped).not.toHaveBeenCalled();
+      const stopping = registry.stop(request);
+      last.event({ type: "closed" });
+      await stopping;
+      expectReleased(call, devices, last);
+    },
+  );
+
+  it("stays held and muted, with the settings that were picked meanwhile", async () => {
+    using call = setup();
+    const { registry, streaming } = call;
+    const { devices, socket } = await call.connect();
+    const [{ audio, events }] = devices.audios as [(typeof devices.audios)[number]];
+    socket.disconnect();
+    registry.setHeld(request, true);
+    streaming.areRepliesMuted.mockReturnValue(true);
+    registry.syncRepliesMuted();
+    registry.configure(request, config("auto"));
+    await vi.advanceTimersByTimeAsync(500);
+    const again = await call.socket(1);
+    registry.configure(request, config("approval-required"));
+    again.event({ type: "ready", callId: "call-2" });
+    expect(again.sent()).toMatchObject([
+      { type: "start", runConfig: config("auto"), repliesMuted: true },
+      { type: "configure", runConfig: config("approval-required") },
+    ]);
+    events.onMicrophone(new Uint8Array([1, 0]));
+    expect(again.sent().at(-1)).toEqual(new Uint8Array(2));
+    expect([call.view(request)?.state, devices.isPaused()]).toEqual(["held", true]);
+    expect(audio.setMuted).toHaveBeenLastCalledWith(true);
+  });
+
+  it("never takes one thread's settings to another", async () => {
+    using call = setup();
+    const { socket } = await call.connect();
+    // Nobody has opened this thread here, so nothing is known to be picked for it.
+    const markets = on("markets");
+    socket.event({ type: "switched", threadId: markets.threadId });
+    socket.disconnect();
+    await vi.advanceTimersByTimeAsync(500);
+    const [start] = (await call.socket(1)).sent();
+    expect(start).toMatchObject({ threadId: markets.threadId, rejoinOf: "call-1" });
+    expect(start).not.toHaveProperty("runConfig");
+  });
+
+  it.each(["by the user", "with its environment"])(
+    "ends at once %s while it is away",
+    async (how) => {
+      using call = setup();
+      const { registry, platform, streaming } = call;
+      for (const isAsking of [false, true]) {
+        const { devices, socket } = await call.connect();
+        const { length } = call.sockets;
+        const ticket = Promise.withResolvers<string>();
+        if (isAsking) streaming.getUrl.mockReturnValueOnce(ticket.promise);
+        socket.disconnect();
+        await vi.advanceTimersByTimeAsync(isAsking ? 600 : 100);
+        if (how === "by the user") await registry.stop(request);
+        else call.setCatalog("off");
+        expect(registry.getSnapshot().size).toBe(0);
+        expectReleased(call, devices, socket);
+        ticket.resolve("wss://example.test/late");
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(call.sockets.length).toBe(length);
+        call.setCatalog("on");
+      }
+      expect(platform.reportDropped).not.toHaveBeenCalled();
+      expect((await call.connect()).socket.sent()[0]).not.toHaveProperty("rejoinOf");
+    },
+  );
+
+  it.each([
+    {
+      refusal: "the server says why",
+      refuse: { type: "closed", error: "Your phone has it.", reason: "on-another-device" },
+      told: "Your phone has it.",
+    },
+    {
+      refusal: "the server only says that another device has it",
+      refuse: { type: "closed", reason: "on-another-device" },
+      told: "This thread is on a call on another device. End that one first.",
+    },
+    {
+      refusal: "the device may not call anymore",
+      refuse: undefined,
+      told: "T3 could not be reached for the call. Try again.",
+    },
+  ] as const)("does not try again when $refusal", async ({ refuse, told }) => {
+    using call = setup();
+    const { registry, platform, streaming } = call;
+    const { devices, socket } = await call.connect();
+    if (refuse === undefined)
+      streaming.getUrl.mockRejectedValueOnce(
+        new EnvironmentAuthInvalidError({
+          code: "auth_invalid",
+          reason: "invalid_credential",
+          traceId: "trace",
+        }),
+      );
+    socket.disconnect();
+    await vi.advanceTimersByTimeAsync(500);
+    if (refuse !== undefined) (await call.socket(1)).event(refuse);
+    expect(registry.getSnapshot().size).toBe(0);
+    expectReleased(call, devices, call.sockets.at(-1)!);
+    const { length } = call.sockets;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(call.sockets.length).toBe(length);
+    expect(streaming.reportFailed.mock.calls.map(([, { message }]) => message)).toEqual([told]);
+    expect(platform.reportDropped).not.toHaveBeenCalled();
+    expect((await call.connect()).socket.sent()[0]).toHaveProperty("rejoinOf", "call-1");
+  });
+
+  it("goes by T3's own connection when its socket is dead and does not say so", async () => {
+    using call = setup();
+    const { streaming, view } = call;
+    const { socket } = await call.connect();
+    call.setLink(false);
+    await vi.advanceTimersByTimeAsync(1_900);
+    // Someone is still there.
+    socket.event({ type: "transcript-partial", text: "Hello" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(socket.close).not.toHaveBeenCalled();
+    call.setLink(true);
+    call.setLink(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(view(request)?.reconnecting).toBe(true);
+
+    // T3 has not found another connection yet, and the last one can work again before it has.
+    streaming.getConnection.mockReturnValue(null);
+    streaming.getUrl.mockReturnValue(new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(streaming.getUrl.mock.lastCall?.[0]).toBe(connection);
+    const relay = { ...connection, httpBaseUrl: "https://relay.example.test" };
+    streaming.getConnection.mockReturnValue(relay);
+    streaming.getUrl.mockResolvedValue("wss://relay.example.test/ws/live-voice");
+    call.setLink(true);
+    expect(streaming.getUrl.mock.lastCall?.[0]).toBe(relay);
+    (await call.socket(1)).event({ type: "ready", callId: "call-2" });
+    expect(view(request)?.reconnecting).toBe(false);
+    expect(call.sockets.length).toBe(2);
+  });
+
+  it("shows what the server says again once", async () => {
+    using call = setup();
+    const { registry } = call;
+    const { socket } = await call.connect();
+    const say = (to: typeof socket, replyId: string) => {
+      to.event({ type: "reply-started", replyId });
+      to.event({
+        type: "reply-text",
+        replyId,
+        delta: "All of them pass.",
+        messageId: MessageId.make("answer"),
+      });
+    };
+    say(socket, "call-1:1");
+    socket.disconnect();
+    expect(registry.serverCall(request)?.phrases).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(500);
+    const again = await call.socket(1);
+    again.event({ type: "ready", callId: "call-2" });
+    say(again, "call-2:1");
+    expect(registry.serverCall(request)).toMatchObject({
+      callId: "call-2",
+      phrases: [{ text: "All of them pass.", messageId: "answer" }],
+    });
+  });
+});
+
 describe("the end of a streaming call", () => {
   it("releases the devices at once when the user hangs up, which is no drop", async () => {
     using call = setup();
@@ -1198,7 +1439,7 @@ describe("the end of a streaming call", () => {
   it.each([
     {
       ending: "the connection drops",
-      end: ({ socket }: Connected) => socket.disconnect(),
+      end: ({ socket }: Connected, call: ReturnType<typeof setup>) => call.drop(socket),
       drops: [[on("thread"), undefined]],
       failures: [],
       rejoins: true,
@@ -1228,7 +1469,7 @@ describe("the end of a streaming call", () => {
     using call = setup();
     const { registry, platform, streaming } = call;
     const connected = await call.connect();
-    expected.end(connected);
+    await expected.end(connected, call);
     expectReleased(call, connected.devices, connected.socket);
     expect(registry.getSnapshot().size).toBe(0);
     expect(platform.reportDropped.mock.calls).toEqual(expected.drops);
@@ -1240,7 +1481,7 @@ describe("the end of a streaming call", () => {
     if (expected.rejoins) expect(socket.sent()[0]).toHaveProperty("rejoinOf", "call-1");
     else expect(socket.sent()[0]).not.toHaveProperty("rejoinOf");
     // It has been rejoined, so another drop is of the new call.
-    socket.disconnect();
+    await call.drop(socket);
     await call.connect();
     expect(call.sockets[2]!.sent()[0]).toHaveProperty("rejoinOf", "call-2");
   });
@@ -1250,7 +1491,7 @@ describe("the end of a streaming call", () => {
     const { socket } = await call.connect();
     const markets = on("markets");
     socket.event({ type: "switched", threadId: markets.threadId });
-    socket.disconnect();
+    await call.drop(socket);
     expect(call.platform.reportDropped).toHaveBeenCalledExactlyOnceWith(markets, undefined);
     const again = await call.connect({ ...request, ...markets });
     expect(again.socket.sent()[0]).toMatchObject({
@@ -1280,7 +1521,7 @@ describe("the end of a streaming call", () => {
   ])("begins no call by itself when a rejoin fails and $failure", async ({ end, told }) => {
     using call = setup();
     const { registry, devices } = call;
-    (await call.connect()).socket.disconnect();
+    await call.drop((await call.connect()).socket);
     const starting = registry.start(request);
     const failed = expect(starting).rejects.toThrow(told);
     devices[1]!.allow();
@@ -1306,7 +1547,7 @@ describe("the end of a streaming call", () => {
     streams = true;
     const { socket } = await call.connect();
     expect(socket.sent()[0]).not.toHaveProperty("rejoinOf");
-    socket.disconnect();
+    await call.drop(socket);
     streams = false;
     await registry.start(request);
     expect(platform.start.mock.lastCall?.[1]).not.toHaveProperty("rejoinOf");
