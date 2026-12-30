@@ -216,6 +216,7 @@ export interface StageShown {
   /** Whether the Stage and the chat cannot be in view together. */
   readonly sheet: boolean;
   readonly scalesCode: boolean;
+  readonly detailsVisible?: boolean | undefined;
   /** Measured on that screen since the Stage last changed. */
   readonly viewport: StageViewport | undefined;
 }
@@ -335,6 +336,7 @@ export class StageService extends Context.Service<
       input: StageArrangement &
         ChangeOptions & {
           readonly sidebarVisible?: boolean | undefined;
+          readonly detailsVisible?: boolean | undefined;
           readonly sidebarRequest?: StageSidebarRequest | undefined;
         },
     ) => Mutation;
@@ -875,7 +877,20 @@ const make = Effect.gen(function* () {
         threadId,
         (stage, requestedAt) => {
           const { panes } = stage;
-          const { activePane, itemId, layout, scalePane, swapPanes, sidebarVisible } = input;
+          const {
+            activePane,
+            itemId,
+            layout,
+            scalePane,
+            swapPanes,
+            sidebarVisible,
+            detailsVisible,
+          } = input;
+          if (detailsVisible !== undefined)
+            return Result.succeed({
+              ...stage,
+              detailsRequest: { visible: detailsVisible, revision: stage.revision + 1 },
+            });
           const visible = sidebarVisible ?? input.sidebarRequest?.visible;
           const request = { ...input.sidebarRequest, revision: stage.revision + 1, requestedAt };
           const sidebar =
@@ -1135,18 +1150,25 @@ const make = Effect.gen(function* () {
   );
 
   const shownNow = (threadId: ThreadId): StageShown => {
-    const { layout } = current(threadId);
+    const { layout, detailsRequest } = current(threadId);
     const report = reportOf(threadId);
     const {
       sheet,
       scalesCode,
+      detailsVisible,
       revision = 0,
     } = report?.window ?? { sheet: "none" as const, scalesCode: true };
-    const viewport = measuredIn(threadId, report);
-    if (sheet === "none" || layout === "chat")
-      return { layout, sheet: sheet !== "none", scalesCode, viewport };
     const closed = sheet === "closed" && revision >= (measurements.get(threadId)?.opened ?? 0);
-    return { layout: closed ? "chat" : "stage", sheet: true, scalesCode, viewport };
+    return {
+      layout: sheet === "none" || layout === "chat" ? layout : closed ? "chat" : "stage",
+      sheet: sheet !== "none",
+      scalesCode,
+      viewport: measuredIn(threadId, report),
+      detailsVisible:
+        detailsVisible !== undefined && detailsRequest && revision < detailsRequest.revision
+          ? detailsRequest.visible
+          : detailsVisible,
+    };
   };
 
   const shown: StageService["Service"]["shown"] = Effect.fn("StageService.shown")((threadId) =>

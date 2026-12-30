@@ -176,8 +176,12 @@ const command = Command.make(
           ],
         });
         yield* stage.show(threadId, { kind: "file", path: "src/app.ts" });
-        yield* stage.setLayout(threadId, { sidebarVisible: true });
+        const { revision } = yield* stage.setLayout(threadId, { sidebarVisible: true });
         for (const fixture of fixtures) {
+          yield* stage.syncFromClient(threadId, {
+            baseRevision: revision,
+            window: { sheet: "none", scalesCode: true, detailsVisible: fixture.detailsVisible },
+          });
           for (let sample = 1; sample <= samples; sample++) {
             scores = {};
             status = 0;

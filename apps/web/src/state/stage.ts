@@ -34,6 +34,7 @@ import {
   useRightPanelStore,
   type RightPanelSurface,
 } from "../rightPanelStore";
+import type { ThreadPanelPresentation } from "../rightPanelLayout";
 import { liveVoiceCalls } from "./liveVoice";
 
 export const stageEnvironment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
@@ -45,7 +46,7 @@ type StageSizing = Pick<
 /** Kept apart from `panels`: a thread's panel can mount before its Stage connects. */
 const viewportMeasures = new Map<string, () => StageViewport | null>();
 /** How the window showing a thread shows its Stage. */
-const windows = new Map<string, StageWindow>();
+const windows = new Map<string, { report: StageWindow; presentation: ThreadPanelPresentation }>();
 /** Whether the window showing a thread shows the thread list, with or without anything on its Stage. */
 const sidebars = new Map<string, () => Pick<StageSyncInput, "sidebar" | "sidebarVisible">>();
 
@@ -93,6 +94,7 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
   const isOnCall = () =>
     liveVoiceCalls.getSnapshot().has(liveVoiceKey(ref.environmentId, ref.threadId));
   let onCall = isOnCall();
+  let previousRevision: number | undefined;
   let projecting = false;
   let applyingLocal = false;
   const project = () => {
@@ -101,12 +103,23 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
     projecting = true;
     useRightPanelStore.getState().applyStage(ref, snapshot, !applyingLocal);
     projecting = false;
+    const request = snapshot.detailsRequest;
+    const window = windows.get(key);
+    if (
+      request?.revision === snapshot.revision &&
+      previousRevision !== undefined &&
+      previousRevision < request.revision &&
+      onCall &&
+      window?.report.detailsVisible !== undefined
+    )
+      useRightPanelStore.getState().setThreadPanelOpen(ref, window.presentation, request.visible);
+    previousRevision = snapshot.revision;
   };
   const unfollowViewport = channel.viewport.follow(() => {
     if (!appAtomRegistry.get(stageEnvironment.permissionAtom(ref.environmentId))) return null;
     const viewport = channel.getSnapshot()?.panes.length ? viewportMeasures.get(key)?.() : null;
     const sidebar = sidebars.get(key)?.();
-    const shownIn = windows.get(key);
+    const shownIn = windows.get(key)?.report;
     return viewport || sidebar || shownIn
       ? {
           ...(viewport ? { viewport } : {}),
@@ -338,9 +351,14 @@ export function followStageViewport(ref: ScopedThreadRef, measure: () => StageVi
   };
 }
 
-export function reportStageWindow(ref: ScopedThreadRef, sheet: StageWindow["sheet"]) {
+export function reportStageWindow(
+  ref: ScopedThreadRef,
+  sheet: StageWindow["sheet"],
+  presentation: ThreadPanelPresentation,
+  detailsVisible: boolean | undefined,
+) {
   const key = scopedThreadKey(ref);
-  const shownIn: StageWindow = { sheet, scalesCode: true };
+  const shownIn = { report: { sheet, scalesCode: true, detailsVisible }, presentation };
   windows.set(key, shownIn);
   noteStageViewChange(ref);
   return () => {

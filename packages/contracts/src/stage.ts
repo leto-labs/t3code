@@ -331,6 +331,10 @@ export const StageSnapshot = Schema.Struct({
   // Older clients require visible on sidebarRequest. They can safely ignore a filter or resize.
   sidebarControls: Schema.optional(Schema.Struct(sidebarChange)),
   sidebarRequestAgeMs: Schema.optional(NonNegativeInt),
+  /** Only the window on the call follows this request. */
+  detailsRequest: Schema.optional(
+    Schema.Struct({ visible: Schema.Boolean, revision: NonNegativeInt }),
+  ),
 });
 export type StageSnapshot = typeof StageSnapshot.Type;
 
@@ -365,6 +369,8 @@ export const StageWindow = Schema.Struct({
   sheet: Schema.Literals(["none", "open", "closed"]),
   /** Whether `scale` also sizes the code of a file and an HTML page. It always sizes diagrams. */
   scalesCode: Schema.Boolean,
+  /** Omitted when this window cannot show or hide Thread Details. */
+  detailsVisible: Schema.optional(Schema.Boolean),
 });
 export type StageWindow = typeof StageWindow.Type;
 

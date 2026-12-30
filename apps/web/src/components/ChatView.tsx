@@ -1325,11 +1325,6 @@ export default function ChatView(props: ChatViewProps) {
   const stageInFront =
     rightPanelState.isOpen && isOnStage(rightPanelState, rightPanelState.activeSurfaceId);
   const stageSheet = !prefersPlanSidebarSheet ? "none" : stageInFront ? "open" : "closed";
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether this window's Stage covers the chat
-  useEffect(() => {
-    if (embedded || backgroundThread || routeKind !== "server") return;
-    return reportStageWindow(scopeThreadRef(environmentId, threadId), stageSheet);
-  }, [embedded, backgroundThread, routeKind, environmentId, threadId, stageSheet]);
   const [voiceHost, setVoiceHost] = useState<HTMLElement | null>(null);
   const stageOpen = (rightPanelState.stage?.panes.length ?? 0) > 0;
   const shouldUsePlanSidebarSheet =
@@ -2439,6 +2434,26 @@ export default function ChatView(props: ChatViewProps) {
       threadPanelPresentation,
     ),
   );
+  const detailsVisible = rightPanelMaximized || stageSheet === "open" ? undefined : threadPanelOpen;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the controls the call can change in this window
+  useEffect(() => {
+    if (embedded || backgroundThread || routeKind !== "server") return;
+    return reportStageWindow(
+      scopeThreadRef(environmentId, threadId),
+      stageSheet,
+      threadPanelPresentation,
+      detailsVisible,
+    );
+  }, [
+    embedded,
+    backgroundThread,
+    routeKind,
+    environmentId,
+    threadId,
+    stageSheet,
+    threadPanelPresentation,
+    detailsVisible,
+  ]);
   const supportsThreadPullRequests = serverConfig !== null;
   const visiblePullRequests = visibleThreadPullRequests(
     (activeThreadShell ?? activeThread)?.pullRequests ?? [],

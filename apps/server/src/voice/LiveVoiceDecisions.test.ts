@@ -193,7 +193,7 @@ it.effect("a request that only moves the Stage needs no agent", () =>
 
 it.effect("never offers what is already so", () =>
   Effect.gen(function* () {
-    const { stage, decide, body } = yield* makeHarness({});
+    const { stage, decide, body, means } = yield* makeHarness({});
     const offered = Effect.fnUntraced(function* () {
       yield* decide("Do something");
       return body().questions[0]!.choices!.map(({ value }) => value);
@@ -208,7 +208,40 @@ it.effect("never offers what is already so", () =>
     yield* stage.setLayout(threadId, { layout: "stage", rows: 2, sidebarVisible: true });
     absent(["layout_stage", "layout_two_rows", "sidebar_show"], yield* offered());
     yield* stage.setLayout(threadId, { layout: "chat" });
-    absent(["layout_chat", "zoom_in", "stage_scroll_down"], yield* offered());
+    absent(
+      ["layout_chat", "zoom_in", "stage_scroll_down", "details_show", "details_hide"],
+      yield* offered(),
+    );
+    const { revision } = yield* stage.get(threadId);
+    yield* stage.syncFromClient(threadId, {
+      baseRevision: revision,
+      window: { sheet: "none", scalesCode: true, detailsVisible: false },
+    });
+    const detailsChoices = Effect.fnUntraced(function* () {
+      return (yield* offered()).filter((value) => value.startsWith("details_"));
+    });
+    expect(yield* detailsChoices()).toEqual(["details_show"]);
+    means({ viewport_action: "details_show", confidence: 0.9, work: 0.9 });
+    const { decision } = yield* decide("Show the details and tell me which branch this is.");
+    if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
+    expect(decision).toMatchObject({
+      isEarly: true,
+      needsAgent: true,
+      summary: "Thread details are open.",
+    });
+    yield* decision.apply;
+    expect((yield* stage.get(threadId)).detailsRequest?.visible).toBe(true);
+    expect(yield* detailsChoices()).toEqual(["details_hide"]);
+    yield* stage.syncFromClient(
+      threadId,
+      {
+        baseRevision: revision + 1,
+        onCall: true,
+        window: { sheet: "none", scalesCode: false },
+      },
+      Symbol(),
+    );
+    expect(yield* detailsChoices()).toEqual([]);
   }).pipe(Effect.scoped),
 );
 

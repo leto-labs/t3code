@@ -283,7 +283,7 @@ desktop and the Android app.
 - **WHEN** the user starts a call with Streaming selected and a speech API key configured
 - **THEN** spoken requests go to the thread's selected model
 - **AND** the call speaks the model's reply as it streams
-- **AND** with fast viewport routing on, the call can handle Stage and sidebar changes itself
+- **AND** with fast viewport routing on, the call can handle Stage, sidebar and Thread Details changes itself
 
 ### Requirement: streaming speech provider
 
@@ -2099,7 +2099,7 @@ request was never sent. The check-in is then published unmarked.
 ### Requirement: asking OpenAI about Stage and call actions is opt-in
 
 With the setting on and an OpenAI key saved for speech, the server MUST ask OpenAI's Decisions API which change
-a spoken request wants to the Stage, the sidebar or the call's thread, and whether it asks for more. No rule or word list MAY decide what a user means. The setting MUST be off by
+a spoken request wants to the Stage, the sidebar, Thread Details or the call's thread, and whether it asks for more. No rule or word list MAY decide what a user means. The setting MUST be off by
 default. Codex Live waits 1,500 ms and Streaming 600 ms before the agent gets the request.
 
 #### Scenario: the setting is off
@@ -2114,6 +2114,12 @@ two that would end in the same, because Decisions divides its confidence between
 view MUST NOT be offered to be hidden or closed. Giving the chat and the Stage half the width each and
 moving a background tab into a new Stage pane MUST be separate actions. Zooming needs a file, page or diagram
 in view, and scrolling a client that can do it.
+
+#### Scenario: Thread Details on the calling device
+
+- **WHEN** the window on the call reports that Thread Details is hidden or open
+- **THEN** Decisions can only show it or only hide it, respectively
+- **AND** neither choice is offered when the window cannot control the panel
 
 #### Scenario: the user wants to switch back on a hidden Stage
 
@@ -2199,7 +2205,7 @@ MUST be able to save or clear the same key used by cloud speech.
 
 ### Requirement: requests that only move the Stage
 
-When a request asks only for a Stage or sidebar change, the server MUST make it and have the call
+When a request asks only for a Stage, sidebar or Thread Details change, the server MUST make it and have the call
 confirm it. It MUST save both the request and its confirmation in the thread without starting or
 steering a turn. The first real words interrupt Streaming playback as usual, and any run already
 underway continues. When the request also asks for other work, the server MUST make the change
@@ -2273,7 +2279,7 @@ still the same, and MUST be asked about as usual otherwise.
 ### Requirement: a Stage change before the text is final
 
 Decisions MUST be asked to choose no action for unfinished or hypothetical instructions. A complete request
-for an undoable Stage or sidebar change alone MUST take effect on the early answer at once. Closing, switches,
+for an undoable Stage, sidebar or Thread Details change alone MUST take effect on the early answer at once. Closing, switches,
 client-only scrolling, agent work, confirmations and transcript rows MUST wait for the final text. If that text
 changes, the call MUST NOT repeat or undo an early change.
 

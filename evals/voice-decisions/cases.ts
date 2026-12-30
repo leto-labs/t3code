@@ -6,6 +6,7 @@ export interface VoiceCase {
   readonly expected: string;
   readonly note?: string;
   readonly waiting?: boolean;
+  readonly detailsVisible?: boolean;
 }
 
 export const cases: ReadonlyArray<VoiceCase> = [
@@ -48,6 +49,27 @@ export const cases: ReadonlyArray<VoiceCase> = [
   { id: "zoom", text: "Zoom in.", expected: "zoom_in" },
   { id: "smaller", text: "Make the code smaller.", expected: "zoom_out" },
   { id: "side-bar", text: "Hide the side bar.", expected: "sidebar_hide" },
+  // Live call report .51. Only the opposite of the visible panel state is offered.
+  {
+    id: "details-show",
+    text: "Show the thread details.",
+    detailsVisible: false,
+    expected: "details_show",
+  },
+  { id: "details-hide", text: "Hide the details.", detailsVisible: true, expected: "details_hide" },
+  {
+    id: "details-work",
+    text: "Show the details and tell me which branch this is.",
+    detailsVisible: false,
+    expected: "details_show+agent",
+    note: "Thread details are open.",
+  },
+  {
+    id: "details-explain",
+    text: "Give me more details on that change.",
+    detailsVisible: false,
+    expected: "agent",
+  },
   { id: "diff", text: "Open the diff.", expected: "open_diff" },
   {
     id: "zoom-and-work",
