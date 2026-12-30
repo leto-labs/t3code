@@ -628,9 +628,8 @@ function subscribe(listener: () => void) {
 /** Codex makes the voice of the other calls, so those cannot mute their replies. */
 export const isStreamingCall = (view: LiveVoiceCallView) => view.takesText === false;
 
-/** An app older than its JavaScript can turn off the microphone of streaming calls only. */
-export const canMuteMicrophone = (view: LiveVoiceCallView) =>
-  isStreamingCall(view) || native?.setMicrophoneMuted !== undefined;
+/** Only native code can keep all of a muted moment on the phone, which an older app does not. */
+export const canMuteMicrophone = native?.setMicrophoneMuted !== undefined;
 
 export function useMobileLiveVoice() {
   return useSyncExternalStore(subscribe, () => snapshot);

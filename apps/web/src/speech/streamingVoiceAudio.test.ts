@@ -327,6 +327,37 @@ it.each([
   );
 });
 
+it.each([
+  ["on its way", 60],
+  ["in a chunk that is not full", 0],
+])(
+  "lets nothing out of a muted moment that is still %s when the user unmutes",
+  async (_, delayMs) => {
+    using call = await openCall({ delayMs });
+    const speech = tone(400, 0.5);
+    let isMuted = false;
+    const heard: boolean[] = [];
+    call.onMicrophone.mockImplementation((pcm) => {
+      if (!isMuted) heard.push(new Int16Array(pcm.buffer).some((sample) => Math.abs(sample) > 200));
+    });
+    const mute = (muted: boolean) => {
+      isMuted = muted;
+      call.audio.setMicrophoneMuted(muted);
+    };
+    call.run(1_000, speech);
+    expect(heard).toContain(true);
+    mute(true);
+    call.run(109, speech);
+    mute(false);
+    heard.length = 0;
+    // What was said meanwhile is still on its way, and nothing is said after it.
+    call.run(200);
+    expect(heard).not.toContain(true);
+    call.run(300, speech);
+    expect(heard).toContain(true);
+  },
+);
+
 it("turns a reply down without a click, and back up once the sound is over", async () => {
   using call = await openCall();
   call.onSpeech.mockImplementation((event) => call.audio.setLowered(event !== "stopped"));
@@ -358,18 +389,24 @@ it("falls silent at once when muted, plays on, and then hears a normal voice", a
   expect(lastSound(call.run(48))).toBeGreaterThan(0);
 });
 
-it("learns a loud leak from being turned down for it, and does not go on doing so", async () => {
-  using call = await openCall({ outputLatency: 0.03 });
+it.each([0.15, 0.2])("learns a leak of %d from being turned down for it once", async (share) => {
+  using call = await openCall({ outputLatency: 0.03, delayMs: 5 });
   call.onSpeech.mockImplementation((event) => {
     call.audio.setLowered(event !== "stopped");
     if (event !== "sound") call.audio.setPaused(event === "started");
   });
   call.audio.play("a", reply(20_000, voice(0.5)));
-  const leak = (_: number, output: number) => output * 0.15;
-  call.run(1_500, leak);
+  // From the speaker back into the microphone.
+  const line = new Float32Array(0.04 * 48_000);
+  let at = 0;
+  const leak = (_: number, output: number) => {
+    at = (at + 1) % line.length;
+    const late = line[at]!;
+    line[at] = output;
+    return late * share;
+  };
+  call.run(5_000, leak);
   expect(call.speech()).toEqual(["sound", "stopped"]);
-  call.run(4_000, leak);
-  expect(call.onSpeech).toHaveBeenCalledTimes(2);
   const speech = voice(0.3);
   call.run(200, (seconds, output) => leak(seconds, output) + speech(seconds));
   expect(call.onSpeech).toHaveBeenLastCalledWith("started", expect.any(Number));

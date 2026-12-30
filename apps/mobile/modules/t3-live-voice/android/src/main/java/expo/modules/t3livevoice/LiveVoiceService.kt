@@ -108,7 +108,7 @@ class LiveVoiceService : Service() {
 
   internal fun setPlaybackMuted(muted: Boolean) = peer?.setPlaybackMuted(muted)
 
-  /** Only for a peer. A call on the streaming engine sends silence itself. */
+  /** Only for a peer. Of a call on the streaming engine, the module tells the audio itself. */
   internal fun setMicrophoneMuted(muted: Boolean) {
     microphoneMuted = muted
     peer?.setMicrophoneMuted(muted)

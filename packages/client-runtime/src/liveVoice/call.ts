@@ -67,6 +67,35 @@ export interface LiveVoiceCallDependencies<Stream> {
   readonly stop: (dropped: boolean) => Promise<void>;
 }
 
+/** What the device and the browser still hold of a muted moment is gone by then. */
+const UNMUTE_DELAY_MS = 100;
+
+/** Turns the microphone off at once, and on again only for what is said from then on. */
+export class MicrophoneMute {
+  isMuted = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private readonly apply: () => void;
+
+  constructor(apply: () => void) {
+    this.apply = apply;
+  }
+
+  set(muted: boolean): void {
+    this.cancel();
+    const change = () => {
+      this.isMuted = muted;
+      this.apply();
+    };
+    if (muted) change();
+    // oxlint-disable-next-line effecttsgo/global-timers -- Calls run outside an Effect runtime.
+    else this.timer = setTimeout(change, UNMUTE_DELAY_MS);
+  }
+
+  cancel(): void {
+    clearTimeout(this.timer);
+  }
+}
+
 /** One WebRTC negotiation and teardown; the registry decides when to run it. */
 export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
   private media: LiveVoiceMedia<Stream> | null = null;
@@ -76,7 +105,10 @@ export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
   private serverRequest: Promise<unknown> | null = null;
   private readonly lifecycle = new AbortController();
   private held = false;
-  private microphoneMuted = false;
+  private readonly mute = new MicrophoneMute(() => {
+    this.applyMicrophone();
+    this.peer?.setMicrophoneMuted?.(this.mute.isMuted);
+  });
   private readonly dependencies: LiveVoiceCallDependencies<Stream>;
 
   constructor(dependencies: LiveVoiceCallDependencies<Stream>) {
@@ -134,7 +166,7 @@ export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
       this.peer = peer;
       peer.addMedia(media.stream);
       if (this.held) peer.hold();
-      if (this.microphoneMuted) peer.setMicrophoneMuted?.(true);
+      if (this.mute.isMuted) peer.setMicrophoneMuted?.(true);
       const offer = await peer.createOffer();
       signal.throwIfAborted();
       await peer.setLocalDescription(offer);
@@ -158,14 +190,11 @@ export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
   }
 
   private applyMicrophone(): void {
-    for (const track of this.media?.tracks ?? [])
-      track.enabled = !this.held && !this.microphoneMuted;
+    for (const track of this.media?.tracks ?? []) track.enabled = !this.held && !this.mute.isMuted;
   }
 
   setMicrophoneMuted(muted: boolean): void {
-    this.microphoneMuted = muted;
-    this.applyMicrophone();
-    this.peer?.setMicrophoneMuted?.(muted);
+    this.mute.set(muted);
   }
 
   hold(): void {
@@ -207,6 +236,7 @@ export class LiveVoiceCall<Stream> implements VoiceCall<Stream> {
   /** Releases media and the peer. */
   close(): void {
     this.lifecycle.abort(new Error("Live voice was ended."));
+    this.mute.cancel();
     this.peer?.close();
     for (const track of this.media?.tracks ?? []) track.stop();
     this.peer = null;

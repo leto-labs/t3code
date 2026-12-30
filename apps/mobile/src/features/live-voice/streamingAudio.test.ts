@@ -19,6 +19,7 @@ async function open() {
     setRepliesPaused: vi.fn(),
     setRepliesMuted: vi.fn(),
     setRepliesVolume: vi.fn(),
+    setMicrophoneSilent: vi.fn(),
     getHeardFrame: () => heard,
   } satisfies NativeStreamingAudio;
   const events = {

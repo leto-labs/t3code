@@ -84,6 +84,7 @@ function fakeAudio() {
     }),
     setMuted: vi.fn<(muted: boolean) => void>(),
     setLowered: vi.fn<(lowered: boolean) => void>(),
+    setMicrophoneMuted: vi.fn<(muted: boolean) => void>(),
     position: () => {
       const replyId = queued.values().next().value;
       return replyId === undefined ? null : { replyId, playedMs };
@@ -363,6 +364,47 @@ describe("streaming voice session", () => {
     expect(socket.sent().slice(1)).toEqual([{ type: "interrupt", replyId: "reply", playedMs: 0 }]);
   });
 
+  it("cancels a reply for words too quiet to turn it down, but not for its own", async () => {
+    using harness = setup();
+    const { socket, audio, reply } = harness;
+    await harness.connect();
+    const says = (replyId: string, text: string) => {
+      reply(replyId);
+      socket.event({ type: "reply-text", replyId, delta: text });
+      socket.frame(new ArrayBuffer(text.length * 50 * 48));
+      audio.setPlayedMs(text.length * 50);
+    };
+    says("first", "First the gateway takes the request and checks its token.");
+    socket.event({ type: "transcript-partial", text: "gateway takes" });
+    socket.event({ type: "transcript-partial", text: "gateway takes the request" });
+    socket.event({ type: "transcript-final", text: "Gate, takes the request." });
+    // The last of it is recognized only once the next one is heard.
+    socket.event({ type: "reply-audio-finished", replyId: "first" });
+    audio.heard("first");
+    says("second", "Then a worker picks it up.");
+    socket.event({ type: "transcript-final", text: "Checks its token." });
+    expect(socket.sent().slice(1)).toEqual([{ type: "playback-finished", replyId: "first" }]);
+
+    socket.event({ type: "transcript-partial", text: "Wait, open the worker" });
+    expect(socket.sent().at(-1)).toMatchObject({ type: "interrupt", replyId: "second" });
+  });
+
+  it("does not cancel the next reply for words that a provider only repeats", async () => {
+    using harness = setup();
+    const { socket, audio, reply } = harness;
+    await harness.connect();
+    reply("first");
+    audio.speech("sound");
+    audio.speech("started");
+    socket.event({ type: "transcript-partial", text: "Stop that" });
+    socket.event({ type: "reply-interrupted", replyId: "first" });
+    reply("next");
+    socket.event({ type: "transcript-partial", text: "Stop that" });
+    expect(socket.sent().slice(1)).toEqual([{ type: "interrupt", replyId: "first", playedMs: 0 }]);
+    socket.event({ type: "transcript-partial", text: "Stop that and go back" });
+    expect(socket.sent().at(-1)).toMatchObject({ type: "interrupt", replyId: "next" });
+  });
+
   it("takes nothing in the room for the user while the microphone is muted", async () => {
     using harness = setup();
     const { session, socket, audio, reply } = harness;
@@ -427,6 +469,18 @@ describe("streaming voice session", () => {
     audio.sounds("answer");
     // The detector takes 300 ms to notice that the voice is over.
     expect(onMeasure.mock.calls).toEqual([[{ speechEndToHeardMs: 2_000 }]]);
+
+    // Of quiet words nobody knows when they ended, and the last noise was something else.
+    socket.event({ type: "reply-audio-finished", replyId: "answer" });
+    audio.heard("answer");
+    audio.speech("started", 3);
+    audio.speech("stopped");
+    vi.advanceTimersByTime(15_000);
+    onMeasure.mockClear();
+    socket.event({ type: "transcript-final", text: "Close it again" });
+    reply("closed");
+    audio.sounds("closed");
+    expect(onMeasure).not.toHaveBeenCalled();
   });
 
   it("resumes after quiet, but accepts final words for three seconds after a long utterance", async () => {
@@ -546,9 +600,9 @@ describe("streaming voice session", () => {
     audio.speech("stopped");
     vi.advanceTimersByTime(3_000);
     expect(audio.paused).toBe(false);
-    socket.event({ type: "transcript-final", text: "Try again" });
     socket.event({ type: "reply-audio-finished", replyId: "next" });
     audio.heard("next");
+    socket.event({ type: "transcript-final", text: "Try again" });
     expect(session.getSnapshot()).toMatchObject({
       status: "active",
       turnError: null,

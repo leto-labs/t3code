@@ -17,14 +17,22 @@ export type StreamingVoiceAudioCommand =
   | { readonly type: "lower"; readonly lowered: boolean }
   /** How many seconds after it is rendered a sample is heard. */
   | { readonly type: "latency"; readonly latency: number }
-  /** Forgets the voice it was hearing. Speech reports carry the `epoch` of the latest one. */
-  | { readonly type: "listen-anew"; readonly epoch: number }
+  /**
+   * Forgets the voice it was hearing, and hears the microphone or only silence from here on. What it
+   * reports of the microphone carries the `epoch` of the latest one.
+   */
+  | { readonly type: "listen-anew"; readonly epoch: number; readonly isMuted: boolean }
   | { readonly type: "close" };
 
 /** Every `frame` counts samples of the context, like `currentTime` does in seconds. */
 export type StreamingVoiceAudioReport =
   /** Arrives every 20 ms, so it also tells how far the call has been rendered. */
-  | { readonly type: "microphone"; readonly pcm: Uint8Array; readonly frame: number }
+  | {
+      readonly type: "microphone";
+      readonly pcm: Uint8Array;
+      readonly frame: number;
+      readonly epoch: number;
+    }
   | {
       readonly type: "speech";
       readonly event: Parameters<StreamingVoiceAudioEvents["onSpeech"]>[0];
@@ -106,6 +114,7 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
 
   private readonly detector = new StreamingVoiceDetector(sampleRate);
   private epoch = 0;
+  private isMicrophoneMuted = false;
 
   constructor() {
     super();
@@ -122,6 +131,7 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
       else if (data.type === "latency") this.latency = data.latency * sampleRate;
       else if (data.type === "listen-anew") {
         this.epoch = data.epoch;
+        this.isMicrophoneMuted = data.isMuted;
         this.detector.listenAnew();
       } else this.closed = true;
     };
@@ -254,7 +264,8 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
       this.pcm[this.pcmLength++] = Math.round(samples[i]! * 32_767);
       if (this.pcmLength < this.pcm.length) continue;
       const pcm = new Uint8Array(this.pcm.buffer);
-      this.report({ type: "microphone", pcm, frame: this.renderedTo }, [pcm.buffer]);
+      const { epoch, renderedTo: frame } = this;
+      this.report({ type: "microphone", pcm, frame, epoch }, [pcm.buffer]);
       this.pcm = new Int16Array(MICROPHONE_CHUNK_SAMPLES);
       this.pcmLength = 0;
     }
@@ -276,7 +287,7 @@ class StreamingVoiceProcessor extends AudioWorkletProcessor {
     if (this.closed) return false;
     this.render(outputs[0]![0]!);
     // Without a live track there is no channel. Silence ends what was being said.
-    const microphone = inputs[0]?.[0] ?? this.silence;
+    const microphone = (this.isMicrophoneMuted ? undefined : inputs[0]?.[0]) ?? this.silence;
     this.listen(microphone);
     this.resampler.pushInto(microphone, this.sendMicrophone);
     return true;

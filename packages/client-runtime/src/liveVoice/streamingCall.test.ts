@@ -86,7 +86,10 @@ function fakeSocket() {
 function fakeDevices() {
   const microphone = Promise.withResolvers<{ stream: string; tracks: { enabled: boolean }[] }>();
   const track = { enabled: true, stop: vi.fn() };
-  const audios: { audio: StreamingVoiceAudio; events: StreamingVoiceAudioEvents }[] = [];
+  const audios: {
+    audio: StreamingVoiceAudio & { readonly setMicrophoneMuted: ReturnType<typeof vi.fn> };
+    events: StreamingVoiceAudioEvents;
+  }[] = [];
   let paused = false;
   let fail = () => {};
   return {
@@ -111,6 +114,7 @@ function fakeDevices() {
             },
             setMuted: vi.fn<(muted: boolean) => void>(),
             setLowered: vi.fn<(lowered: boolean) => void>(),
+            setMicrophoneMuted: vi.fn<(muted: boolean) => void>(),
             position: () => {
               const [replyId] = queued;
               return replyId === undefined ? null : { replyId, playedMs: 0 };
@@ -765,9 +769,15 @@ describe("during a streaming call", () => {
     sends(again, new Uint8Array(2));
     expect(platform.startMeter).toHaveBeenCalledOnce();
 
+    expect(audio.setMicrophoneMuted.mock.calls).toEqual([[true]]);
+
     registry.setMicrophoneMuted(markets, false);
     expect(call.view(markets)?.microphoneMuted).toBe(false);
+    // The browser can still hold some of what it heard before.
+    expect(devices.track.enabled).toBe(false);
+    vi.advanceTimersByTime(100);
     expect(devices.track.enabled).toBe(true);
+    expect(audio.setMicrophoneMuted).toHaveBeenLastCalledWith(false);
     expect(platform.startMeter).toHaveBeenCalledTimes(2);
     sends(again, new Uint8Array([1, 0]));
   });

@@ -344,6 +344,19 @@ describe("barge-in", () => {
     expect(call.muted()).toBe(false);
   });
 
+  it("keeps the speaker on when the user mutes while the call finds out if it is heard", async () => {
+    using call = await talk();
+    const level = Promise.withResolvers<number>();
+    call.readPlaybackLevel.mockReturnValueOnce(level.promise);
+    call.events.onSpeech?.("started");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(call.readPlaybackLevel).toHaveBeenCalled();
+    call.registry.setMicrophoneMuted(request(environmentA, threadA), true);
+    level.resolve(0.5);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call.muted()).toBe(false);
+  });
+
   it("silences a reply for good once the user's voice lasts, and not for a click", async () => {
     using call = await talk();
     call.say("assistant", "First, the fee table");
@@ -994,7 +1007,8 @@ describe("createLiveVoiceRegistry", () => {
     expect(media.tracks[0]?.enabled).toBe(false);
     expect(view(environmentA, threadA)).toMatchObject({ state: "active", microphoneMuted: true });
     registry.setMicrophoneMuted(target, false);
-    expect(media.tracks[0]?.enabled).toBe(true);
+    expect(media.tracks[0]?.enabled).toBe(false);
+    await vi.waitFor(() => expect(media.tracks[0]?.enabled).toBe(true));
   });
 
   it.each(["connects", "fails", "ends", "is held"] as const)(

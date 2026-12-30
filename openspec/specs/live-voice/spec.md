@@ -935,10 +935,16 @@ to see, and not only by color.
 - **WHEN** the user holds a call whose microphone is muted, and resumes it
 - **THEN** the call can be heard again, and the microphone is still muted
 
+#### Scenario: the user turns the microphone back on
+
+- **WHEN** something was said while the microphone was muted, and a part of it is still in the device, the
+  browser or a queue when the user turns it back on
+- **THEN** none of it leaves the device, even if the first tenth of a second after that is silent too
+
 #### Scenario: an Android app that is older than its JavaScript
 
-- **WHEN** the native code cannot mute the microphone of a Codex Live call
-- **THEN** the app shows the microphone and does not offer to mute it there
+- **WHEN** the native code cannot silence the microphone where it records
+- **THEN** the app shows the microphone and does not offer to mute it
 
 ### Requirement: muting the spoken replies
 
@@ -1056,10 +1062,27 @@ second of the sound, or after 2.5 seconds if that goes on, and the reply goes on
 - **WHEN** a noise like a voice goes on for ten seconds and no words come of it
 - **THEN** the reply is silent for at most 2.5 seconds, and then goes on over the noise
 
-#### Scenario: one short word
+#### Scenario: a short or a quiet word
 
-- **WHEN** the user says "Stop", too short for a voice, and the word is recognized
+- **WHEN** the user says "Stop", too short for a voice or too quiet to turn the reply down, and the word is
+  recognized
 - **THEN** the reply is cancelled
+
+#### Scenario: the call recognizes itself
+
+- **WHEN** no sound stood out from the reply, and most of the recognized words are ones it has just said
+- **THEN** they are taken for its echo, and it goes on
+
+#### Scenario: words are repeated
+
+- **WHEN** a provider sends the same words again, as it can while it hears a noise after them
+- **THEN** they do not interrupt a reply that began since
+
+#### Scenario: a loud speaker beside the microphone
+
+- **WHEN** a fifth of the reply's loudness gets back into the microphone
+- **THEN** the reply is turned down for it once and not over and over
+- **AND** a voice at normal loudness still turns it down at once and pauses it
 
 ### Requirement: hearing the call again
 
@@ -1560,7 +1583,8 @@ belongs to, and neither its late arrival nor the end of an earlier reply may sto
 
 #### Scenario: only a noise
 
-- **WHEN** a noise is taken for the beginning of a word as a presentation begins, and nothing comes of it
+- **WHEN** a noise is taken for the beginning of a word while a presentation is prepared or as it begins, and
+  nothing comes of it
 - **THEN** the presentation is said from its first step
 
 #### Scenario: an earlier reply ends just after a presentation began

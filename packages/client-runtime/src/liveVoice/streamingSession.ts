@@ -55,6 +55,11 @@ export interface StreamingVoiceAudio {
   readonly setMuted: (muted: boolean) => void;
   /** Plays on more quietly, from one moment to the next. */
   readonly setLowered: (lowered: boolean) => void;
+  /**
+   * Silences the microphone where its sound is captured. Whatever `onMicrophone` still gets after
+   * this returns is from before, and nothing from in between follows once it is back on.
+   */
+  readonly setMicrophoneMuted: (muted: boolean) => void;
   /** The reply being heard and how much of it was, or null when nothing is queued or playing. */
   readonly position: () => { readonly replyId: string; readonly playedMs: number } | null;
   /** Drops these replies' audio, playing or queued. */
@@ -198,6 +203,9 @@ const LETTERS_PER_MS = 0.025;
 /** The first words are there by then, on top of what the detector takes to notice a silence. */
 const UNCONFIRMED_MS = 500;
 const WORDS_LATE_MS = 3_000;
+/** How much of what the call has just said can be recognized as the user's words, besides those. */
+const ECHO_WORDS = 20;
+const ECHO_LETTERS = 1_000;
 /** The first words of someone who goes on talking are there by then. A noise can go on for long. */
 const MAX_SPEECH_PAUSE_MS = 2_500;
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -247,6 +255,21 @@ const wordEndFrom = (text: string, index: number): number => {
   return end + /^[^\s\p{L}\p{N}]*/u.exec(text.slice(end))![0].length;
 };
 
+/** Its words, whatever a provider does with their case and punctuation from one time to the next. */
+const wordsOf = (text: string): ReadonlyArray<string> => {
+  const found: string[] = [];
+  for (let at = 0; at < text.length;) {
+    const end = wordEndFrom(text, at);
+    const word = text
+      .slice(at, end)
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]/gu, "");
+    if (word !== "") found.push(word);
+    at = end;
+  }
+  return found;
+};
+
 export function createStreamingVoiceSession(options: StreamingVoiceSessionOptions) {
   let snapshot: StreamingVoiceSnapshot = {
     status: "idle",
@@ -288,6 +311,11 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   let wordlessPauses = 0;
   /** Words can come after a pause has ended, and it was not without any then. */
   let pauseReport: Timer | undefined;
+  /** The words of the user that are not final yet, and since when there are any. */
+  let saying = "";
+  let sayingSince: number | undefined;
+  /** What was heard of the reply before this one. Its echo can be recognized late. */
+  let lastHeard = "";
   let voiceEndedAt: number | undefined;
   /** When the user's voice ended before the words that nothing was heard after yet. */
   let askedAt: number | undefined;
@@ -564,6 +592,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
   }
 
   const dropReplies = (replyIds: ReadonlyArray<string>) => {
+    lastHeard = heardReply() || lastHeard;
     for (const replyId of replyIds) {
       replies.delete(replyId);
       if (incomingReplyId === replyId) incomingReplyId = null;
@@ -596,25 +625,43 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       showFirstReply();
   };
 
+  /**
+   * Whether the words can be the call's own voice, which a loud speaker leaves in the microphone. A
+   * voice that stands out from that needs no such check.
+   */
+  const isEcho = (said: ReadonlyArray<string>): boolean => {
+    if (options.areRepliesMuted()) return false;
+    const heard = `${lastHeard} ${heardReply()}`.slice(-ECHO_LETTERS);
+    const own = new Set(wordsOf(heard).slice(-said.length - ECHO_WORDS));
+    return said.filter((word) => own.has(word)).length * 2 > said.length;
+  };
+
   const handleTranscript = (event: Extract<StreamingVoiceEvent, { readonly text: string }>) => {
     const final = event.type === "transcript-final";
+    const now = performance.now();
+    const said = wordsOf(event.text);
+    // A provider can repeat words for as long as it hears a noise after them.
+    const isNew = said.join(" ") !== saying;
+    saying = final ? "" : said.join(" ");
     if (event.text.trim() !== "") {
       read = "";
       clearTimeout(pauseReport);
       if (speechPause !== undefined) speechPause.hasWords = true;
+      sayingSince ??= now;
     }
     if (final && !isLiveVoiceBackchannel(event.text)) {
-      askedAt = talking ? undefined : voiceEndedAt;
+      // The last voice can have been an earlier noise, if these words were quiet.
+      const isOfThese =
+        voiceEndedAt !== undefined && voiceEndedAt > (sayingSince ?? now) - WORDS_LATE_MS;
+      askedAt = talking || !isOfThese ? undefined : voiceEndedAt;
       voiceEndedAt = undefined;
     }
-    if (
-      interrupt === undefined &&
-      !snapshot.held &&
-      ((hearing && !isMicrophoneMuted) || performance.now() - lastSpeechStopAt < WORDS_LATE_MS)
-    ) {
-      if (!(final ? isLiveVoiceBackchannel : mayBeLiveVoiceBackchannel)(event.text))
-        interruptReply();
-      else if (final && !talking) resumeUnconfirmed();
+    if (final || event.text.trim() === "") sayingSince = undefined;
+    if (interrupt === undefined && !snapshot.held) {
+      const isLoud = (hearing && !isMicrophoneMuted) || now - lastSpeechStopAt < WORDS_LATE_MS;
+      if ((final ? isLiveVoiceBackchannel : mayBeLiveVoiceBackchannel)(event.text)) {
+        if (final && !talking) resumeUnconfirmed();
+      } else if ((final && isLoud) || (isNew && (isLoud || !isEcho(said)))) interruptReply();
     }
     if (snapshot.status !== "active") return;
     const requestId = final ? event.messageId : undefined;
@@ -809,6 +856,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
       const reply = replies.get(replyId);
       if (snapshot.status !== "active" || reply?.audioFinished !== true) return;
       replies.delete(replyId);
+      lastHeard = reply.text;
       if (options.areRepliesMuted() && replies.size === 0 && reply.threadId === snapshot.threadId)
         read = reply.text.trim();
       // The next reply is silent until it sounds itself.
@@ -835,6 +883,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
     if (muted === isMicrophoneMuted) return;
     if (muted && hearing) lastSpeechStopAt = performance.now();
     isMicrophoneMuted = muted;
+    audio?.setMicrophoneMuted(muted);
     setLowered(hearing && !muted);
     if (muted) awaitWords();
     else pauseForSpeech();
@@ -928,6 +977,7 @@ export function createStreamingVoiceSession(options: StreamingVoiceSessionOption
         return;
       }
       audio = created;
+      if (isMicrophoneMuted) audio.setMicrophoneMuted(true);
       syncMuted();
       syncPlayback();
     } catch {

@@ -99,6 +99,7 @@ class T3LiveVoiceModule : Module() {
     Function("setRepliesPaused") { paused: Boolean -> streaming?.setPaused(paused) }
     Function("setRepliesMuted") { muted: Boolean -> streaming?.setMuted(muted) }
     Function("setRepliesVolume") { volume: Float -> streaming?.setVolume(volume) }
+    Function("setMicrophoneSilent") { isSilent: Boolean -> streaming?.setMicrophoneMuted(isSilent) }
     Function("getHeardFrame") { streaming?.heardFrame() ?: 0L }
 
     AsyncFunction("setReady") { id: String ->

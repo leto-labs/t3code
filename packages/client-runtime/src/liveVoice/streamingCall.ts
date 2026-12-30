@@ -4,7 +4,7 @@ import { msg } from "gt-i18n";
 
 import { translatableError } from "../errors/translatable.ts";
 import { type LiveVoiceActivity, liveVoiceActivity } from "./activity.ts";
-import type { LiveVoiceMedia, VoiceCall } from "./call.ts";
+import { type LiveVoiceMedia, MicrophoneMute, type VoiceCall } from "./call.ts";
 import type { LiveVoiceLatestWords } from "./captions.ts";
 import type { LiveVoiceWords } from "./registry.ts";
 import { StreamingVoicePhrases } from "./streamingPhrases.ts";
@@ -97,6 +97,7 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   private starting: Promise<string> | null = null;
   private stopping: Promise<void> | null = null;
   private held = false;
+  private readonly mute = new MicrophoneMute(() => this.applyMicrophone());
   private microphoneMuted = false;
   private said: LiveVoiceWords | undefined;
   private phrases = new StreamingVoicePhrases();
@@ -261,13 +262,12 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
   }
 
   private applyMicrophone(): void {
-    for (const track of this.media?.tracks ?? [])
-      track.enabled = !this.held && !this.microphoneMuted;
+    for (const track of this.media?.tracks ?? []) track.enabled = !this.held && !this.mute.isMuted;
   }
 
   setMicrophoneMuted(muted: boolean): void {
     this.microphoneMuted = muted;
-    this.applyMicrophone();
+    this.mute.set(muted);
     this.session?.setMicrophoneMuted(muted);
   }
 
@@ -303,6 +303,7 @@ export class StreamingVoiceCall<Stream> implements VoiceCall<Stream> {
       const { promise, resolve } = Promise.withResolvers<void>();
       // Ending the session tells its listener, which can call back in here.
       this.stopping = promise;
+      this.mute.cancel();
       this.session?.stop();
       for (const track of this.media?.tracks ?? []) track.stop();
       this.media = null;

@@ -77,8 +77,8 @@ function Microphone({ call, target, view }: ActiveCall) {
     <Pressable
       accessibilityRole="switch"
       accessibilityLabel={gt`Microphone`}
-      accessibilityState={{ checked: !isMuted, disabled: !canMuteMicrophone(view) }}
-      disabled={!canMuteMicrophone(view)}
+      accessibilityState={{ checked: !isMuted, disabled: !canMuteMicrophone }}
+      disabled={!canMuteMicrophone}
       className="size-11 shrink-0 items-center justify-center gap-0.5 rounded-full active:bg-subtle-strong"
       onPress={() => call.setMicrophoneMuted(!isMuted)}
     >

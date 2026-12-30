@@ -169,6 +169,8 @@ const VOICE_LEVEL = 0.05 / 4;
 const VOICE_OVER_REPLY_LEVEL = 0.15 / 4;
 /** Low, as every short "yes" can pass for an echo, and the user must still be able to interrupt. */
 const HIGHEST_VOICE_LEVEL = VOICE_OVER_REPLY_LEVEL * 1.5;
+/** For what ends as soon as the reply is turned down, which would otherwise go on and on. */
+const HIGHEST_SOUND_LEVEL = VOICE_OVER_REPLY_LEVEL * 2;
 /** A voice stands out this far from steady noise. */
 const ABOVE_NOISE = 3;
 /** How long a room goes on sounding, and capture takes, after the speaker is silent. */
@@ -262,11 +264,15 @@ export class StreamingVoiceDetector {
     // Total silence counts too, as noise suppression leaves it after a voice.
     this.noise += (level - this.noise) * (level < this.noise ? QUICKLY : SLOWLY);
     const overReply = at <= echoUntil;
-    // A voice may trail off, but an echo must not pass for one that goes on.
-    const least = overReply ? this.overReplyLevel : VOICE_LEVEL;
-    const threshold =
-      Math.max(least, this.noise * ABOVE_NOISE) *
-      (this.hearing !== "nothing" && !overReply ? 0.5 : 1);
+    // A voice may trail off, but an echo must not pass for one that goes on. While a sound over a
+    // reply may still be a voice, the reply is turned down, and so is its echo.
+    const isEased = this.hearing === "sound" || (this.hearing === "voice" && !overReply);
+    const least = !overReply
+      ? VOICE_LEVEL * (isEased ? 0.5 : 1)
+      : isEased
+        ? VOICE_OVER_REPLY_LEVEL
+        : this.overReplyLevel;
+    const threshold = Math.max(least, this.noise * ABOVE_NOISE * (isEased ? 0.5 : 1));
     if (level < threshold) {
       if (this.hearing === "nothing") {
         this.loudLevels = 0;
@@ -279,7 +285,7 @@ export class StreamingVoiceDetector {
       // A sound this short, or a voice that ended when the reply did, was probably the reply.
       if (this.beganOverReply && (!isVoice || !isReplySounding) && this.loudAt <= echoUntil)
         this.overReplyLevel = Math.min(
-          HIGHEST_VOICE_LEVEL,
+          Math.max(this.overReplyLevel, isVoice ? HIGHEST_VOICE_LEVEL : HIGHEST_SOUND_LEVEL),
           Math.max(this.overReplyLevel, this.peak * 1.25),
         );
       return "stopped";

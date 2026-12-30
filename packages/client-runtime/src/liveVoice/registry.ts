@@ -856,6 +856,8 @@ export function createLiveVoiceRegistry<Stream>(
   /** Silences the reply the user talks over, whatever the provider goes on to say of it. */
   const interrupt = (entry: Entry<Stream>, confirmed: boolean) => {
     if (entry.state !== "active" || entry.callId === null) return;
+    // A voice from before the microphone was muted, whose end no meter would tell.
+    if (entry.microphoneMuted && !confirmed) return;
     if (entry.bargeIn === undefined) {
       const at = performance.now();
       const peak = entry.voice?.peak ?? 0;

@@ -84,8 +84,9 @@ export function createStreamingVoiceAudio(
   let renderedFrame = 0;
   let sentLatency = 0;
   let hearing: "nothing" | "sound" | "started" = "nothing";
-  /** Counts the times the detector had to begin anew. Reports from before are void. */
+  /** Counts the times the microphone was heard anew or muted. Reports from before are void. */
   let epoch = 0;
+  let isMicrophoneMuted = false;
 
   /** Seconds from rendering a sample until it is heard. */
   const latency = () => context.outputLatency || context.baseLatency || 0;
@@ -110,6 +111,12 @@ export function createStreamingVoiceAudio(
     events.onSpeech(event, loudness);
   };
 
+  const listenAnew = () => {
+    epoch += 1;
+    post({ type: "listen-anew", epoch, isMuted: isMicrophoneMuted });
+    hearSpeech("stopped");
+  };
+
   const settle = () => {
     const seconds = latency();
     if (Math.abs(seconds - sentLatency) >= LATENCY_STEP_SECONDS) {
@@ -123,7 +130,8 @@ export function createStreamingVoiceAudio(
     if (closed) return;
     if (data.type === "microphone") {
       renderedFrame = data.frame;
-      events.onMicrophone(data.pcm);
+      // It can be from a moment that was muted.
+      events.onMicrophone(data.epoch === epoch ? data.pcm : new Uint8Array(data.pcm.length));
       settle();
     } else if (data.type === "speech") {
       if (data.epoch === epoch) hearSpeech(data.event, data.loudness);
@@ -142,9 +150,7 @@ export function createStreamingVoiceAudio(
     if (context.state === "running") return replies.tellSounding();
     if (context.state === "closed") return fail(new Error("Voice audio closed unexpectedly."));
     // No more audio comes to end what the user was saying.
-    epoch += 1;
-    post({ type: "listen-anew", epoch });
-    hearSpeech("stopped");
+    listenAnew();
     settle();
     if (closed) return;
     resume();
@@ -215,6 +221,10 @@ export function createStreamingVoiceAudio(
     setPaused: (paused) => post({ type: "pause", paused }),
     setMuted: (muted) => post({ type: "mute", muted }),
     setLowered: (lowered) => post({ type: "lower", lowered }),
+    setMicrophoneMuted: (muted) => {
+      isMicrophoneMuted = muted;
+      listenAnew();
+    },
     position: () => {
       settle();
       return replies.position();

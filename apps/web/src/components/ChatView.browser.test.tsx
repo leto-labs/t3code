@@ -631,6 +631,7 @@ function fakeLiveVoiceCall(threadId: ThreadId) {
                     state: "active",
                     providerInstanceId: null,
                     reconnecting: false,
+                    microphoneMuted: false,
                     ...view,
                   },
                 ],
@@ -1542,7 +1543,8 @@ it("shows a call's state above the composer and its controls in it", async () =>
   expect(call.setHeld).toHaveBeenLastCalledWith(call.target, true);
 
   for (const [view, status] of [
-    [{}, "Listening"],
+    [{}, "Microphone onListening"],
+    [{ microphoneMuted: true }, "MutedNot listening"],
     [{ state: "starting" }, "Connecting"],
     [{ reconnecting: true }, "Connecting"],
   ] as const) {

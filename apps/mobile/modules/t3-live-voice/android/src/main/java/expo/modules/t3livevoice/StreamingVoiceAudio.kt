@@ -47,6 +47,10 @@ internal class StreamingVoiceAudio(
   private var volume = 1f
   private var fullVolume = 1f
   private var held = false
+  private var microphoneMuted = false
+
+  /** How often the microphone was turned off, so that a chunk that spans one of them can be told. */
+  private var silences = 0
   private var closed = false
 
   @Volatile private var renderedFrame = 0L
@@ -138,13 +142,20 @@ internal class StreamingVoiceAudio(
     held && !closed
   }
 
+  private fun waitWhileSilent(milliseconds: Long): Boolean = synchronized(lock) {
+    if ((held || microphoneMuted) && !closed) lock.wait(milliseconds)
+    (held || microphoneMuted) && !closed
+  }
+
   private fun listen() {
     microphone.startRecording()
     while (!isClosed()) {
-      if (synchronized(lock) { held }) {
+      val before = synchronized(lock) { if (held || microphoneMuted) null else silences }
+      if (before == null) {
         microphone.stop()
         // Speech recognition hears a pause in the audio, not in its absence.
-        while (waitWhileHeld(HELD_CHUNK_MS)) hear(ByteArray(HELD_CHUNK_BYTES))
+        while (waitWhileSilent(HELD_CHUNK_MS)) hear(ByteArray(HELD_CHUNK_BYTES))
+        // This drops what was recorded and not read yet.
         if (!isClosed()) microphone.startRecording()
         continue
       }
@@ -155,6 +166,7 @@ internal class StreamingVoiceAudio(
         check(count > 0) { "The microphone stopped." }
         size += count
       }
+      if (synchronized(lock) { silences != before }) pcm.fill(0)
       hear(pcm)
     }
   }
@@ -309,6 +321,14 @@ internal class StreamingVoiceAudio(
 
   fun setHeld(held: Boolean) = synchronized(lock) {
     this.held = held
+    if (held) silences += 1
+    lock.notifyAll()
+  }
+
+  /** Nothing that is recorded after this returns gets out, until it is turned back on. */
+  fun setMicrophoneMuted(muted: Boolean) = synchronized(lock) {
+    microphoneMuted = muted
+    if (muted) silences += 1
     lock.notifyAll()
   }
 
