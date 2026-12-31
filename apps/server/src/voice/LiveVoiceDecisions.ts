@@ -299,7 +299,7 @@ const zoomPanes = (shown: StageSnapshot, { layout, sheet, viewport }: Screen) =>
   )
     visible.unshift(undefined);
   const rows = viewport?.rowRatios?.length ?? stageTracks(visible.length, shown.rows).rows;
-  const targets: Array<{ pane: StagePane; subject: string; name: string }> = [];
+  const targets: Array<{ pane: StagePane; kind: string; place: string; name: string }> = [];
   // The longer rows come first. The last pane in a row fills the remaining width.
   for (let row = 0, start = 0; row < rows; row++) {
     const count = Math.ceil((visible.length - start) / (rows - row));
@@ -310,7 +310,8 @@ const zoomPanes = (shown: StageSnapshot, { layout, sheet, viewport }: Screen) =>
       const kind = item.kind === "file" ? "the code" : KIND[item.kind];
       targets.push({
         pane,
-        subject: `${kind} ${zoomPosition(row, rows, column, count)}`,
+        kind,
+        place: zoomPosition(row, rows, column, count),
         name: itemName(item),
       });
     }
@@ -482,11 +483,13 @@ const viewportChoices = (
       let description = global;
       if (target) {
         const sizeChange = direction === "in" ? "bigger" : "smaller";
+        const { kind, place } = target;
+        // The place before the kind: the other way round, the model also zoomed what nobody had named.
         const request = combined
-          ? `Reset the zoom to 100 percent. Only ${target.subject} is zoomed`
+          ? `Reset the zoom. Only the pane ${place} showing ${kind} is zoomed`
           : reset
-            ? `Reset the zoom of only ${target.subject} to 100 percent`
-            : `Make only ${target.subject} ${sizeChange}`;
+            ? `Reset only the pane ${place} to normal size. Reset the zoom of ${kind}`
+            : `Make the pane ${place} ${sizeChange}. Zoom ${direction === "in" ? "in on" : "out of"} ${kind} only`;
         description = `${request} (pane ${target.pane.paneIndex}, ${target.name})`;
         if (scalePane) value = `${reset ? "zoom_reset" : `make_${sizeChange}`}_pane_${scalePane}`;
       }

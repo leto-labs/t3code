@@ -482,7 +482,7 @@ it.effect("zooms only the named pane from its own size and never guesses a targe
     expect(decision.summary).toBe("Zoomed pane 2 (app.ts) to 150%.");
     const choices = body().questions[0]!.choices!;
     expect(choices.find(({ value }) => value === "make_bigger_pane_2")?.description).toContain(
-      "code on the right",
+      "the pane on the right bigger. Zoom in on the code",
     );
     expect(choices.filter(({ value }) => value.startsWith("zoom_reset"))).toHaveLength(1);
     means({ viewport_action: "zoom_reset" });
