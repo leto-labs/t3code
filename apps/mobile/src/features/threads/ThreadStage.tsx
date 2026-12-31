@@ -12,16 +12,15 @@ import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { stageScale, type StageItem, type StageSnapshot } from "@t3tools/contracts/stage";
 import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
-import { useGT } from "gt-react-native";
+import { part, plural, useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Pressable, ScrollView, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { Sheet } from "../../components/ui/Sheet";
 import { AppText as Text } from "../../components/ui/AppText";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { cn } from "../../lib/cn";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAssetUrlState } from "../../state/assets";
 import { projectEnvironment } from "../../state/projects";
@@ -30,6 +29,7 @@ import { snippetFileName } from "@t3tools/client-runtime/highlighting-extensions
 import { SourceFileSurface } from "../files/SourceFileSurface";
 import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
 import { prepareSourceFileDocument } from "../files/source-file-document";
+import { useWorkspacePaneState } from "../layout/adaptive-workspace-context";
 import { LiveVoiceCaptions, LiveVoiceCaptionsMenu } from "../live-voice/LiveVoiceCaptions";
 import {
   liveVoiceBlocksDictation,
@@ -39,7 +39,9 @@ import {
 } from "../live-voice/liveVoice";
 import { StageReview } from "../review/ReviewSheet";
 import { HtmlRenderWebView } from "./HtmlRenderWebView";
+import { forgetStage, isStageOpen, setStageOpen, showStage, useIsStageOpen } from "./shownStage";
 import { StageDiagram } from "./StageDiagram";
+import { StageFrame, usesStageColumn } from "./StageFrame";
 
 export const environment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
 
@@ -153,18 +155,21 @@ function StageNotice({ label }: { readonly label: string }) {
 export function ThreadStage({
   threadRef,
   cwd,
+  projectTitle,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly cwd: string | null;
+  readonly projectTitle: string | null;
 }) {
   const gt = useGT();
-  const { bottom } = useSafeAreaInsets();
   const canEdit = useAtomValue(environment.permissionAtom(threadRef.environmentId));
   const focusedThread = useIsFocused();
   const { environmentId, threadId } = threadRef;
+  const threadKey = scopedThreadKey(environmentId, threadId);
   const channel = useRef<ReturnType<typeof environment.acquire> | null>(null);
-  const reported = useRef({ isOpen: false, onCall: false });
-  const [view, setView] = useState<{ snapshot: StageSnapshot; open: boolean } | null>(null);
+  const reported = useRef({ isOpen: false, hasColumn: false, onCall: false });
+  const isOpen = useIsStageOpen(threadKey);
+  const [snapshot, setSnapshot] = useState<StageSnapshot | null>(null);
   const [localItem, setLocalItem] = useState<string | null>(null);
   // A connection that may not change the Stage keeps a zoom of its own.
   const [localScale, setLocalScale] = useState<number | null>(null);
@@ -174,27 +179,27 @@ export function ThreadStage({
     if (!focusedThread) return;
     const current = environment.acquire({ environmentId, threadId });
     channel.current = current;
-    let first = true;
+    let previous: StageSnapshot | null = null;
     const sync = () => {
-      const snapshot = current.getSnapshot();
-      if (!snapshot) {
-        setView(null);
+      const next = current.getSnapshot();
+      const last = previous;
+      previous = next;
+      setSnapshot((shown) => (next === null && last === null ? shown : next));
+      if (next === null) return;
+      if (next.panes.length === 0) {
+        forgetStage(threadKey);
         return;
       }
-      const initial = first;
-      first = false;
-      setView((previous) => ({
-        snapshot,
-        open:
-          initial || !previous || snapshot.panes.length === 0
-            ? false
-            : // Lines selected or panes resized or zoomed on a desktop are nothing new to look at here.
-              onlySizesStage(previous.snapshot, snapshot)
-              ? previous.open
-              : snapshot.layout === "chat"
-                ? previous.snapshot.layout === "chat" && previous.open
-                : true,
-      }));
+      const wasOpen = isStageOpen(threadKey);
+      showStage(
+        threadKey,
+        // Lines selected or panes resized or zoomed on a desktop are nothing new to look at here.
+        last === null || onlySizesStage(last, next)
+          ? wasOpen
+          : next.layout === "chat"
+            ? last.layout === "chat" && wasOpen
+            : true,
+      );
     };
     const unsubscribe = current.subscribe(sync);
     sync();
@@ -202,7 +207,14 @@ export function ThreadStage({
       appAtomRegistry.get(environment.permissionAtom(environmentId))
         ? // Code keeps the size from this app's own settings.
           {
-            window: { sheet: reported.current.isOpen ? "open" : "closed", scalesCode: false },
+            window: {
+              sheet: !reported.current.isOpen
+                ? "closed"
+                : reported.current.hasColumn
+                  ? "none"
+                  : "open",
+              scalesCode: false,
+            },
             onCall: reported.current.onCall,
           }
         : null,
@@ -213,16 +225,18 @@ export function ThreadStage({
       unsubscribe();
       current.release();
     };
-  }, [environmentId, focusedThread, threadId]);
-  const isOpen = view?.open === true;
+  }, [environmentId, focusedThread, threadId, threadKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a thread that is left opens on its messages the next time
+  useEffect(() => () => forgetStage(threadKey), [threadKey]);
   const call = useMobileLiveVoice()?.target;
   const onCall = call?.environmentId === environmentId && call.threadId === threadId;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether this phone's sheet covers the chat, and whether the user is on it
+  const hasColumn = useWorkspacePaneState().fileInspector.supported && usesStageColumn;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether the Stage covers the chat here, and whether the user is on the call
   useEffect(() => {
-    reported.current = { isOpen, onCall };
+    reported.current = { isOpen, hasColumn, onCall };
     channel.current?.viewport.changed();
-  }, [isOpen, onCall]);
-  const stageRevision = view?.snapshot.threadId === threadId ? view.snapshot.revision : undefined;
+  }, [isOpen, hasColumn, onCall]);
+  const stageRevision = snapshot?.threadId === threadId ? snapshot.revision : undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure the frame after this Stage layout has been committed
   useEffect(() => {
     if (!focusedThread || stageRevision === undefined || !liveVoiceBlocksDictation()) return;
@@ -245,15 +259,11 @@ export function ThreadStage({
     });
     return () => cancelAnimationFrame(frame);
   }, [environmentId, focusedThread, threadId]);
-  if (!focusedThread || !view || view.snapshot.panes.length === 0) return null;
-  const { snapshot, open } = view;
+  if (snapshot === null || snapshot.panes.length === 0) return null;
   const items = snapshot.panes.flatMap((pane) => pane.items);
   const focused = focusedStagePane(snapshot)?.activeItemId;
   const item =
     items.find(({ id }) => id === (!canEdit && localItem ? localItem : focused)) ?? items[0];
-  const setOpen = (next: boolean) => {
-    setView((previous) => (previous ? { ...previous, open: next } : previous));
-  };
   if (!item) return null;
   const pane = snapshot.panes.find((entry) => entry.items.includes(item))!;
   const isAlone = pane.scale !== undefined;
@@ -269,23 +279,27 @@ export function ThreadStage({
 
   return (
     <>
-      {!open ? (
+      {!isOpen ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt`Open Stage`}
-          onPress={() => setOpen(true)}
+          onPress={() => setStageOpen(threadKey, true)}
           className="mr-3 min-h-9 justify-center self-end rounded-full border border-border bg-sheet px-3"
         >
           <Text className="text-xs font-t3-semibold text-foreground">{gt`Stage`}</Text>
         </Pressable>
       ) : (
-        <Sheet
+        <StageFrame
           title={gt`Stage`}
-          fullHeight
-          onClose={() => setOpen(false)}
-          onCloseRequest={() => setOpen(false)}
+          subtitle={[
+            projectTitle,
+            gt`${plural({ count: items.length }, { one: part`${{ count: items.length }} tab`, other: part`${{ count: items.length }} tabs` })}`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          onClose={() => setStageOpen(threadKey, false)}
         >
-          <View className="min-h-0 flex-1">
+          <>
             <View className="shrink-0 flex-row items-center border-b border-border">
               <ScrollView
                 horizontal
@@ -365,15 +379,11 @@ export function ThreadStage({
             ) : (
               <StageReview key={item.id} threadRef={threadRef} item={item} />
             )}
-            <View
-              pointerEvents="none"
-              className="absolute inset-x-3"
-              style={{ bottom: bottom + 12 }}
-            >
+            <View pointerEvents="none" className="absolute inset-x-3" style={{ bottom: 12 }}>
               <LiveVoiceCaptions target={threadRef} />
             </View>
-          </View>
-        </Sheet>
+          </>
+        </StageFrame>
       )}
     </>
   );

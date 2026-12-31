@@ -7254,6 +7254,7 @@
   "40fbe6a49d8e0c2b": "Cambios",
   "36eb03dbe62fb67f": "Abrir escenario",
   "667be825b872299d": "Escenario",
+  "751e90c6939d8dee": [["count", "plural", { "one": [["count"], " pestaña"], "other": [["count"], " pestañas"] }]],
   "7f2677966de2725a": ["Flujo de trabajo ", ["label"], ", ", ["status"]],
   "f59949f88261d67a": "Contrae el flujo de trabajo",
   "b176915355b94aa1": "Abre la fase actual",

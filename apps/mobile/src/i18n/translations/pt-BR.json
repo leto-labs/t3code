@@ -7218,6 +7218,7 @@
   "40fbe6a49d8e0c2b": "Alterações",
   "36eb03dbe62fb67f": "Abrir palco",
   "667be825b872299d": "Palco",
+  "751e90c6939d8dee": [["count", "plural", { "one": [["count"], " aba"], "other": [["count"], " abas"] }]],
   "7f2677966de2725a": ["Workflow ", ["label"], ", ", ["status"]],
   "f59949f88261d67a": "Recolhe o workflow",
   "b176915355b94aa1": "Abre a fase atual",

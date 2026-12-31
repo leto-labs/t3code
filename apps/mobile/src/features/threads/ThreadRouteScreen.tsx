@@ -1,4 +1,6 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { BehindStage } from "./BehindStage";
+import { setStageOpen, useIsStageOpen } from "./shownStage";
 import { ThreadStage } from "./ThreadStage";
 import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import { resolveThreadParent } from "@t3tools/client-runtime/state/models";
@@ -742,16 +744,19 @@ function ThreadRouteHeader(
     statusLabel ?? [projectTitle, environmentLabel, originLabel].filter(Boolean).join(" · ");
   return (
     <>
-      <ThreadHeader
-        {...headerProps}
-        subtitle={subtitle}
-        subtitleAccent={statusLabel !== null && statusAccent}
-      />
+      <BehindStage>
+        <ThreadHeader
+          {...headerProps}
+          subtitle={subtitle}
+          subtitleAccent={statusLabel !== null && statusAccent}
+        />
+      </BehindStage>
       {stageRef ? (
         <ThreadStage
           key={scopedThreadKey(stageRef.environmentId, stageRef.threadId)}
           threadRef={stageRef}
           cwd={stageCwd}
+          projectTitle={projectTitle}
         />
       ) : null}
     </>
@@ -766,7 +771,8 @@ function ThreadRouteContent(
 ) {
   const gt = useGT();
   const m = useMessages();
-  const { layout, showInspector, toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
+  const workspace = useAdaptiveWorkspaceLayout();
+  const { layout, toggleAuxiliaryPane } = workspace;
   const onReconnectEnvironment = useRetryEnvironment();
   const {
     selectedThread,
@@ -948,6 +954,17 @@ function ThreadRouteContent(
           : chosenInspectorMode;
     return mode === "files" && selectedThreadCwd === null ? null : mode;
   })();
+  // The Stage takes the column over from what was in it, and gives it up for what is asked for next.
+  const isStageOpen = useIsStageOpen(routeThreadIdentity);
+  const [wasStageOpen, setWasStageOpen] = useState(isStageOpen);
+  if (wasStageOpen !== isStageOpen) {
+    setWasStageOpen(isStageOpen);
+    if (isStageOpen) setChosenInspectorMode(null);
+  }
+  const showInspector = () => {
+    if (routeThreadIdentity !== null) setStageOpen(routeThreadIdentity, false);
+    workspace.showInspector();
+  };
   const revealPreview = useEffectEvent(() => showInspector());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the workspace navigator's inspector pane when route params bring a preview target
   useEffect(() => {
@@ -1671,7 +1688,7 @@ function ThreadRouteContent(
   return (
     <>
       {inspectorHeader}
-      {!props.inspectorPresentation && inspectorContent ? (
+      {!props.inspectorPresentation && inspectorContent && !isStageOpen ? (
         <Inspector
           // A route's own inspector (files) opens once per thread; going back keeps the user's choice.
           revealKey={

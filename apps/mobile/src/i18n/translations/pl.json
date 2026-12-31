@@ -7729,6 +7729,7 @@
   "40fbe6a49d8e0c2b": "Różnice",
   "36eb03dbe62fb67f": "Otwórz scenę",
   "667be825b872299d": "Scena",
+  "751e90c6939d8dee": [["count", "plural", { "one": [["count"], " karta"], "few": [["count"], " karty"], "many": [["count"], " kart"], "other": [["count"], " karty"] }]],
   "7f2677966de2725a": ["Workflow ", ["label"], ", ", ["status"]],
   "f59949f88261d67a": "Zwija workflow",
   "b176915355b94aa1": "Otwiera bieżącą fazę",

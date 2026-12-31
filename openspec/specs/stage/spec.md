@@ -616,7 +616,7 @@ conversation last received the same note. An empty or hidden Stage MUST supply n
 Clients that may change the Stage MUST report changes after the view settles. Reports include
 window width, chat share, pane widths, file tree visibility, HTML height and page or diagram
 readiness. File and diff panes MUST report visible source line bounds and count visible code
-rows, excluding folded gaps and counting split rows once. The Android sheet MUST NOT report measurements.
+rows, excluding folded gaps and counting split rows once. The Android app MUST NOT report measurements.
 
 #### Scenario: a split diff crosses file boundaries
 
@@ -748,25 +748,26 @@ visible and tabs from other panes MUST remain accessible.
 
 ### Requirement: the Stage on Android
 
-The Android app MUST display one item at a time in a sheet, with the items of every pane. The sheet
-MUST stay closed when a thread first opens, until the user taps Stage or a new visible Stage revision
-arrives. Dismissing it MUST leave the shared layout unchanged.
+The Android app MUST display one item at a time, with the items of every pane as tabs, on a page over the
+thread, or beside the thread where the window has a column for it. The page MUST stay in the app's window, so
+that it never covers a call's controls. The Stage MUST stay closed when a thread first opens, until the user
+taps Stage or a new visible Stage revision arrives. Closing it MUST leave the shared layout unchanged.
 
 #### Scenario: a desktop already has a Stage open
 
 - **WHEN** the user opens that thread on Android
 - **THEN** its chat and Stage action are available
-- **AND** opening and dismissing the Android sheet leaves the desktop pane arrangement intact
+- **AND** opening and closing the Stage on Android leaves the desktop pane arrangement intact
 
-### Requirement: a dismissed sheet stays closed
+### Requirement: a closed Stage stays closed
 
-A sheet the user dismissed on Android MUST stay closed when only the user's selected lines, the
+A Stage the user closed on Android MUST stay closed when only the user's selected lines, the
 chat's width, the rows or the sidebar change on another client.
 
 #### Scenario: the user selects lines on their desktop
 
-- **WHEN** the Android sheet was dismissed and the user selects lines in the file on their desktop
-- **THEN** the sheet stays closed, until something else is shown
+- **WHEN** the Stage was closed on Android and the user selects lines in the file on their desktop
+- **THEN** it stays closed, until something else is shown
 
 ### Requirement: panes leave room for what they show
 

@@ -7299,6 +7299,7 @@
   "40fbe6a49d8e0c2b": "Différences",
   "36eb03dbe62fb67f": "Ouvrir la scène",
   "667be825b872299d": "Scène",
+  "751e90c6939d8dee": [["count", "plural", { "one": [["count"], " onglet"], "other": [["count"], " onglets"] }]],
   "7f2677966de2725a": ["Workflow ", ["label"], ", ", ["status"]],
   "f59949f88261d67a": "Réduit le workflow",
   "b176915355b94aa1": "Ouvre la phase actuelle",

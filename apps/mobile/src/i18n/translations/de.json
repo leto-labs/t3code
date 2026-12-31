@@ -7424,6 +7424,7 @@
   "40fbe6a49d8e0c2b": "Diff",
   "36eb03dbe62fb67f": "Bühne öffnen",
   "667be825b872299d": "Bühne",
+  "751e90c6939d8dee": [["count", "plural", { "one": [["count"], " Tab"], "other": [["count"], " Tabs"] }]],
   "7f2677966de2725a": ["Workflow ", ["label"], ", ", ["status"]],
   "f59949f88261d67a": "Klappt den Workflow ein",
   "b176915355b94aa1": "Öffnet die aktuelle Phase",

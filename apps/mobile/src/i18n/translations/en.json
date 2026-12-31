@@ -6776,6 +6776,7 @@
   "40fbe6a49d8e0c2b": "Diff",
   "36eb03dbe62fb67f": "Open Stage",
   "667be825b872299d": "Stage",
+  "751e90c6939d8dee": [["count", "plural", { "one": [["count"], " tab"], "other": [["count"], " tabs"] }]],
   "7f2677966de2725a": [["label"], " workflow, ", ["status"]],
   "f59949f88261d67a": "Collapses the workflow",
   "b176915355b94aa1": "Opens the current phase",
