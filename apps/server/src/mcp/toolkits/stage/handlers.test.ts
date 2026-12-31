@@ -507,6 +507,26 @@ it.effect("changes only the calling window or the sole viewer and keeps pending 
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.effect("says that a phone on the call has the Stage closed, and brings it back", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const phone = Symbol();
+    yield* stage
+      .subscribe(threadId, phone)
+      .pipe(Stream.runDrain, Effect.forkScoped({ startImmediately: true }));
+    const show = { kind: "diagram", title: "Flow", source: "graph TD; A-->B" };
+    yield* call("t3_stage_show", show);
+    const { layout, revision } = yield* stage.get(threadId);
+    const window = { sheet: "closed", scalesCode: false } as const;
+    yield* stage.syncFromClient(threadId, { baseRevision: revision, onCall: true, window }, phone);
+    expect(yield* call("t3_stage_read")).toMatchObject({ layout: "chat" });
+    // It is there already, so this opens nothing.
+    expect(yield* call("t3_stage_show", show)).toMatchObject({ layout: "chat" });
+    expect(yield* call("t3_stage_layout", { layout })).not.toMatchObject({ layout: "chat" });
+    expect(yield* stage.shown(threadId)).toMatchObject({ layout: "stage", isHiddenOnCall: false });
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.effect("reports measured sizing, text capacity and unavailable Labs filters", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;

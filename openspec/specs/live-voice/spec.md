@@ -1050,7 +1050,7 @@ hides sensitive notifications.
 #### Scenario: the user mutes on the lock screen
 
 - **WHEN** the user presses Mute in the notification while the phone is locked
-- **THEN** nothing said from then on leaves the phone, and the notification and the call bar show it as muted
+- **THEN** nothing said from then on leaves the phone, and the notification and the dock show it as muted
 
 #### Scenario: the call moves
 

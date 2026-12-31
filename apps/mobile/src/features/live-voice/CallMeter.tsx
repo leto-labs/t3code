@@ -2,8 +2,8 @@ import { useEffect } from "react";
 import { View } from "react-native";
 import { useSharedValue } from "react-native-reanimated";
 
-import { CompactVoiceWaveform, VoiceWaveform } from "../voice-input/ComposerDictationControl";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "../voice-input/voiceInputMetering";
+import { CompactVoiceWaveform, VoiceWaveform } from "../voice-input/VoiceWaveform";
 import type { ActiveCall } from "./callStatus";
 
 /** How loud the microphone is. An older app cannot tell. */

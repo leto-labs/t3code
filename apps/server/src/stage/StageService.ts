@@ -220,7 +220,7 @@ export interface StageShown {
   readonly sheet: boolean;
   readonly scalesCode: boolean;
   readonly detailsVisible?: boolean | undefined;
-  /** The user on the call has it out of view, as if it were hidden for everyone. */
+  /** Open, but out of view for the user on the call, as if it were hidden for everyone. */
   readonly isHiddenOnCall: boolean;
   /** Measured on that screen since the Stage last changed. */
   readonly viewport: StageViewport | undefined;
@@ -953,7 +953,14 @@ const make = Effect.gen(function* () {
         threadId,
         (stage, requestedAt) => {
           const { panes } = stage;
-          const { activePane, itemId, layout, scalePane, swapPanes, sidebarVisible } = input;
+          const { activePane, itemId, scalePane, swapPanes, sidebarVisible } = input;
+          // A phone that closed its sheet alone opens it for a change, and shows both layouts the same.
+          const layout =
+            input.layout === stage.layout && shownNow(threadId).isHiddenOnCall
+              ? stage.layout === "split"
+                ? "stage"
+                : "split"
+              : input.layout;
           const controls = requestWindow(stage, input);
           if (!controls)
             return Result.fail(
@@ -986,6 +993,7 @@ const make = Effect.gen(function* () {
                   { ...stage, ...sidebar },
                   {
                     ...input,
+                    layout,
                     chatWidthPct:
                       input.chatWidthPct === undefined
                         ? undefined
@@ -1237,7 +1245,7 @@ const make = Effect.gen(function* () {
     const closed = sheet === "closed" && revision >= (measurements.get(threadId)?.opened ?? 0);
     return {
       layout: sheet === "none" || layout === "chat" ? layout : closed ? "chat" : "stage",
-      isHiddenOnCall: call !== undefined && closed,
+      isHiddenOnCall: call !== undefined && closed && layout !== "chat" && stage.panes.length > 0,
       sheet: sheet !== "none",
       scalesCode,
       viewport: measuredIn(threadId, report),

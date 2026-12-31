@@ -666,6 +666,12 @@ thread or its connection is lost.
 - **THEN** a spoken request gets the actions for the phone
 - **AND** the agent hears nothing of the lines in view on the desktop
 
+#### Scenario: the agent brings back a Stage that the phone has closed
+
+- **WHEN** the user on the call closed the Stage on the phone, and the agent asks for the layout it has already
+- **THEN** the Stage opens on the phone
+- **AND** until then the tools say that only the chat is in view
+
 #### Scenario: the phone disappears
 
 - **WHEN** the phone loses its connection during the call and the desktop reports

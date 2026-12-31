@@ -852,6 +852,9 @@ it.effect("tells the agent only of what a phone on the call has in view", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
     const [phone, desktop] = [Symbol("phone"), Symbol("desktop")];
+    yield* stage
+      .subscribe(threadId, phone)
+      .pipe(Stream.runDrain, Effect.forkScoped({ startImmediately: true }));
     const report = Effect.fnUntraced(function* (sheet: "open" | "closed") {
       const { revision } = yield* stage.get(threadId);
       const desktopWindow = {
@@ -895,7 +898,7 @@ it.effect("tells the agent only of what a phone on the call has in view", () =>
     expect(yield* stage.formatPromptContext(threadId)).toContain("a.ts");
     yield* stage.syncFromClient(threadId, { baseRevision: 0, onCall: false }, phone);
     expect(yield* stage.formatPromptContext(threadId)).toContain("visible L50");
-  }).pipe(Effect.provide(layer)),
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
 it.effect("shows only pages that html_render made in the thread", () =>

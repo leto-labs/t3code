@@ -87,6 +87,15 @@ function layoutFeedback(snapshot: StageSnapshot, input: StageArrangement, notes:
   };
 }
 
+/** What the user sees of it. On a call, the phone they are on can have the Stage closed. */
+const summarizeShown = Effect.fnUntraced(function* (
+  stage: StageService.StageService["Service"],
+  snapshot: StageSnapshot,
+) {
+  const { isHiddenOnCall } = yield* stage.shown(snapshot.threadId);
+  return summarize(isHiddenOnCall ? { ...snapshot, layout: "chat" } : snapshot);
+});
+
 /** Runs on the caller's own Stage, which has pushed the change to clients once this returns. */
 const change = Effect.fn("StageToolkit.change")(
   function* <R>(
@@ -112,7 +121,7 @@ const change = Effect.fn("StageToolkit.change")(
             wait: observe,
           });
     return {
-      ...summarize(snapshot),
+      ...(yield* summarizeShown(stage, snapshot)),
       ...((observe || viewport) && showFeedback(snapshot, viewport)),
       ...(yield* sidebarFeedback(stage, snapshot)),
       ...(requested && {
