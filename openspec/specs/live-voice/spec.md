@@ -2165,6 +2165,23 @@ in view, and scrolling a client that can do it.
   nothing and the agent gets the request
 - **AND** neither is offered while the user is on the Android app, whose Stage cannot do it
 
+### Requirement: zooming a named pane by voice
+
+With several zoomable panes in view, Decisions MUST be able to pick one by its content, position or
+number. A zoom or reset for that pane MUST use its own scale and leave the others alone. The confirmation
+and the note to the agent MUST identify the pane. No pane named means a change to all panes. An unclear
+target or different zooms in one request MUST go to the agent without a change.
+
+#### Scenario: a page beside code
+
+- **WHEN** a page has focus at 100 percent, the file beside it is at 125 percent and the user asks to zoom in on the code
+- **THEN** only the file grows to 150 percent and the page keeps focus
+
+#### Scenario: two possible files
+
+- **WHEN** two files are in view and the user asks to zoom in on the code pane
+- **THEN** neither changes and the agent gets the request
+
 ### Requirement: hiding and closing by voice
 
 Hiding MUST keep everything open and take the Stage out of view, and closing MUST remove from the Stage.

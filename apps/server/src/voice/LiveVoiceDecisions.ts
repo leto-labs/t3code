@@ -166,6 +166,15 @@ interface StageChoice extends Choice {
   readonly byClient?: true;
 }
 
+interface ZoomPane {
+  readonly pane: StagePane;
+  readonly item: StageItem;
+}
+
+interface ZoomChoice extends Choice {
+  readonly zoom: (target: ZoomPane | undefined) => StageChoice | undefined;
+}
+
 const ROW_LAYOUTS = [
   { rows: 1, value: "layout_one_row", label: "one row", how: "side by side in one row" },
   {
@@ -276,6 +285,50 @@ const KIND = {
 
 const SCROLLED = { file: "Stage file", diff: "diff", html: "HTML page", diagram: "diagram" };
 
+const NONE = "none";
+
+const position = (index: number, count: number, axis: "row" | "column") => {
+  if (count === 1) return "";
+  if (index === 0) return axis === "row" ? "top" : "left";
+  if (index === count - 1) return axis === "row" ? "bottom" : "right";
+  return `${axis} ${index + 1}`;
+};
+
+/** Separate from the direction so four panes don't compete for the same "zoom in". */
+const zoomPaneChoices = (shown: StageSnapshot, { layout, sheet, viewport, scalesCode }: Screen) => {
+  if (layout === "chat" || sheet || shown.panes.length < 2) return [];
+  const visible = viewport
+    ? viewport.panes.flatMap(({ paneIndex, itemId }) => {
+        const pane = shown.panes[paneIndex - 1];
+        return pane?.activeItemId === itemId ? [pane] : [];
+      })
+    : shown.panes;
+  const rows = viewport?.rowRatios?.length ?? stageTracks(visible.length, shown.rows).rows;
+  const choices: Array<Choice & { target: ZoomPane | undefined }> = [];
+  // The longer rows come first. The last pane in a row fills the remaining width.
+  for (let row = 0, start = 0; row < rows; row++) {
+    const count = Math.ceil((visible.length - start) / (rows - row));
+    for (let column = 0; column < count; column++) {
+      const pane = visible[start++]!;
+      const item = pane.items.find(({ id }) => id === pane.activeItemId);
+      if (!item || (!scalesCode && item.kind !== "diagram")) continue;
+      const place = [position(row, rows, "row"), position(column, count, "column")]
+        .filter(Boolean)
+        .join(" ");
+      choices.push({
+        value: `pane_${pane.paneIndex}`,
+        description: `Pane ${pane.paneIndex} (${place}): ${describeStageItem(item)}`,
+        target: { pane, item },
+      });
+    }
+  }
+  if (choices.length < 2) return [];
+  return [
+    { value: NONE, description: "No pane singled out, or all panes together", target: undefined },
+    ...choices,
+  ];
+};
+
 /**
  * What the request may choose. Each changes what the user sees on this screen, because a model that
  * is offered what is already so picks it, and the call then says that it happened. And no two of
@@ -285,7 +338,8 @@ const viewportChoices = (
   stage: StageService.StageService["Service"],
   shown: StageSnapshot,
   screen: Screen,
-): ReadonlyArray<StageChoice> => {
+  zoomPanes: ReturnType<typeof zoomPaneChoices>,
+): ReadonlyArray<StageChoice | ZoomChoice> => {
   const { threadId, activePane, panes, revision, layout, chatWidthPct } = shown;
   // "The focused pane" means the one the user saw when they spoke.
   const seen = { expectedRevision: revision };
@@ -408,10 +462,6 @@ const viewportChoices = (
     },
   ];
 
-  // Every pane gets the new size, and what the user looks at has to change the way they said.
-  const scale = stageScale(shown, panes[activePane - 1]);
-  const larger = stepStageScale(scale, "in");
-  const smaller = stepStageScale(scale, "out");
   const page = inView && focused?.kind === "html";
   const code = file !== undefined || (inView && focused?.kind === "diff");
   const zooms = code || page ? screen.scalesCode : inView && focused?.kind === "diagram";
@@ -420,36 +470,55 @@ const viewportChoices = (
     : page
       ? ["the page", "The page"]
       : ["the diagram", "The diagram"];
-  const zoomTo = (next: number) => stage.setLayout(threadId, { scale: next, ...seen });
-  const zooming: ReadonlyArray<StageChoice | false> = [
-    zooms &&
-      larger !== scale && {
-        value: "zoom_in",
-        description: `Zoom in on ${size} to make it bigger`,
-        confirmation: `${sized} is larger.`,
-        summary: `Zoomed to ${Math.round(larger * 100)}%.`,
-        minConfidence: UNDOABLE_CONFIDENCE,
-        apply: zoomTo(larger),
+  const zoom = (
+    direction: "in" | "out" | "reset",
+    description: string,
+    change: string,
+  ): ZoomChoice | false => {
+    const next = (target: ZoomPane | undefined) => {
+      // An unqualified step starts from the focused pane and gives every pane the new size.
+      if (!target && !zooms) return undefined;
+      const scale = stageScale(shown, target?.pane ?? focusedPane);
+      if (direction === "reset") {
+        const changed = target ? scale !== 1 : panes.some((pane) => stageScale(shown, pane) !== 1);
+        return changed ? 1 : undefined;
+      }
+      const step = stepStageScale(scale, direction);
+      return step === scale ? undefined : step;
+    };
+    if (
+      next(undefined) === undefined &&
+      !zoomPanes.some(({ target }) => next(target) !== undefined)
+    )
+      return false;
+    const choice = { value: `zoom_${direction}`, description, minConfidence: UNDOABLE_CONFIDENCE };
+    return {
+      ...choice,
+      zoom: (target) => {
+        const scale = next(target);
+        if (scale === undefined) return undefined;
+        const scalePane = target?.pane.paneIndex;
+        const name = target ? `${scalePane} (${itemName(target.item)})` : undefined;
+        const summary =
+          direction === "reset"
+            ? `Reset zoom${name ? ` in pane ${name}` : ""} to 100%.`
+            : `Zoomed${name ? ` pane ${name}` : ""} to ${Math.round(scale * 100)}%.`;
+        return {
+          ...choice,
+          value: target ? `${choice.value}_pane_${scalePane}` : choice.value,
+          confirmation: `${name ? `Pane ${name}` : sized} is ${change}.`,
+          summary,
+          apply: stage.setLayout(threadId, { scale, scalePane, ...seen }),
+        };
       },
-    zooms &&
-      smaller !== scale && {
-        value: "zoom_out",
-        description: `Zoom out of ${size} to make it smaller`,
-        confirmation: `${sized} is smaller.`,
-        summary: `Zoomed to ${Math.round(smaller * 100)}%.`,
-        minConfidence: UNDOABLE_CONFIDENCE,
-        apply: zoomTo(smaller),
-      },
+    };
+  };
+  const subject = zoomPanes.length ? "the content" : size;
+  const zooming = [
+    zoom("in", `Zoom in on ${subject} to make it bigger`, "larger"),
+    zoom("out", `Zoom out of ${subject} to make it smaller`, "smaller"),
     // Also one step away from it, where the model did not take "reset" for a step.
-    zooms &&
-      panes.some((pane) => stageScale(shown, pane) !== 1) && {
-        value: "zoom_reset",
-        description: "Back to normal size: reset the zoom to 100 percent",
-        confirmation: `${sized} is at its normal size.`,
-        summary: "Reset zoom to 100%.",
-        minConfidence: UNDOABLE_CONFIDENCE,
-        apply: zoomTo(1),
-      },
+    zoom("reset", "Back to normal size: reset the zoom to 100 percent", "at its normal size"),
   ];
 
   const tracks = stageTracks(panes.length, shown.rows);
@@ -570,7 +639,7 @@ const viewportChoices = (
       .filter((item) => item !== focused)
       .map((item) => ({ item, paneIndex, isPane: item.id === activeItemId && !screen.sheet })),
   );
-  const choices: ReadonlyArray<StageChoice | false> = [
+  const choices: ReadonlyArray<StageChoice | ZoomChoice | false> = [
     ...(isOpen ? layouts : []),
     ...(inView ? closing : []),
     ...zooming,
@@ -648,9 +717,7 @@ const threadChoices = (threads: SwitchChoices["threads"]) =>
     };
   });
 
-const NONE = "none";
-
-type ChoiceName = "viewport_action" | "thread";
+type ChoiceName = "viewport_action" | "zoom_pane" | "thread";
 
 const decisionRequest = (
   stage: StageSnapshot,
@@ -685,6 +752,14 @@ const decisionRequest = (
         "viewport_action",
         { value: NONE, description: "No listed action" },
         "What single change should happen immediately? Choose none unless the user has finished asking for a specific available action. A pause can come in the middle of a sentence. Questions about how something works require no action.",
+      ),
+      ...choose(
+        "zoom_pane",
+        {
+          value: "unclear",
+          description: "The target is ambiguous, missing, or there are different zoom requests",
+        },
+        "Which single pane does the user ask to zoom by content, position or number? Choose none for a general zoom or no zoom request. Choose unclear if the description fits several panes or no pane, or if the user asks for different zooms. Do not guess from focus.",
       ),
       ...choose(
         "thread",
@@ -866,9 +941,10 @@ const make = Effect.gen(function* () {
       const response = yield* Effect.gen(function* () {
         const available = yield* choices;
         const { threads, resume } = available;
+        const zoomPanes = zoomPaneChoices(shown, screen);
         const offered = {
           viewport_action: [
-            ...viewportChoices(stage, shown, screen),
+            ...viewportChoices(stage, shown, screen, zoomPanes),
             ...(resume
               ? [
                   {
@@ -881,6 +957,7 @@ const make = Effect.gen(function* () {
                 ]
               : []),
           ],
+          zoom_pane: zoomPanes,
           thread: threadChoices(threads),
         };
         const body = decisionRequest(shown, screen, offered, available, request);
@@ -902,6 +979,13 @@ const make = Effect.gen(function* () {
       const { probability } = answers;
       const action = readChoice(answers.choices.get("viewport_action"), offered.viewport_action);
       const thread = readChoice(answers.choices.get("thread"), offered.thread);
+      const pane = readChoice(answers.choices.get("zoom_pane"), offered.zoom_pane);
+      const picked =
+        action.picked && "zoom" in action.picked
+          ? offered.zoom_pane.length && !pane.picked
+            ? undefined
+            : action.picked.zoom(pane.picked?.target)
+          : action.picked;
       const needsAgent = probability >= AGENT_PROBABILITY;
       const decision: LiveVoiceDecision | null = thread.picked
         ? {
@@ -910,20 +994,19 @@ const make = Effect.gen(function* () {
             // The agent there also gets what was understood and is not done here.
             needsAgent: needsAgent || action.picked !== undefined,
           }
-        : action.picked && "resume" in action.picked
+        : picked && "resume" in picked
           ? needsAgent
             ? null
-            : { kind: "resume", apply: action.picked.resume, needsAgent: false }
-          : action.picked
+            : { kind: "resume", apply: picked.resume, needsAgent: false }
+          : picked
             ? {
                 kind: "stage",
-                action: action.picked.value,
-                isEarly:
-                  action.picked.minConfidence === UNDOABLE_CONFIDENCE && !action.picked.byClient,
-                confirmation: action.picked.confirmation,
-                summary: action.picked.summary ?? action.picked.confirmation,
+                action: picked.value,
+                isEarly: picked.minConfidence === UNDOABLE_CONFIDENCE && !picked.byClient,
+                confirmation: picked.confirmation,
+                summary: picked.summary ?? picked.confirmation,
                 needsAgent,
-                apply: Effect.map(action.picked.apply, (applied) =>
+                apply: Effect.map(picked.apply, (applied) =>
                   applied.revision === shown.revision ? undefined : applied.revision,
                 ),
               }
@@ -943,7 +1026,7 @@ const make = Effect.gen(function* () {
           selectedAction: read.skipReason === "no_action" ? NONE : ((read.named && kind) ?? null),
           actionConfidence: read.confidence,
           needsAgentProbability: probability,
-          skipReason: read.skipReason,
+          skipReason: read === action && action.picked && !picked ? "zoom_target" : read.skipReason,
         },
       };
     },

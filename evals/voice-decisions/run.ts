@@ -29,6 +29,18 @@ import { makePersistenceLayers } from "../../apps/server/testkit/PersistenceLaye
 import { cases, type VoiceCase } from "./cases.ts";
 
 const threadId = ThreadId.make("current");
+const app = { kind: "file", path: "src/app.ts" } as const;
+const router = { kind: "file", path: "src/router.ts" } as const;
+const page = { kind: "html", artifactId: "page", title: "Dashboard" } as const;
+const diagram = { kind: "diagram", title: "Flow", source: "flowchart LR\n A-->B" } as const;
+const screens = {
+  single: [app],
+  "page-code": [page, app],
+  files: [app, router],
+  "page-diagram": [page, diagram],
+  grid: [app, page, diagram, router],
+};
+
 const threads = [
   {
     threadId: ThreadId.make("markets"),
@@ -175,14 +187,27 @@ const command = Command.make(
             ),
           ],
         });
-        yield* stage.show(threadId, { kind: "file", path: "src/app.ts" });
-        const { revision } = yield* stage.setLayout(threadId, { sidebarVisible: true });
+        yield* (yield* HtmlRenderOwners.HtmlRenderOwners).record(threadId, page.artifactId);
+        yield* stage.setLayout(threadId, { sidebarVisible: true });
         const windowClient = Symbol();
+        let previous: keyof typeof screens | undefined;
         for (const fixture of fixtures) {
+          const screen = fixture.screen ?? "single";
+          if (screen !== previous) {
+            if (previous) yield* stage.close(threadId, { all: true });
+            for (const item of screens[screen])
+              yield* stage.show(threadId, { ...item, pane: "new" });
+            yield* stage.setLayout(threadId, {
+              activePane: screen === "files" || screen === "grid" ? 2 : 1,
+              rows: screen === "grid" ? 2 : 1,
+              ...(screen === "page-code" ? { scalePane: 2, scale: 1.25 } : {}),
+            });
+            previous = screen;
+          }
           yield* stage.syncFromClient(
             threadId,
             {
-              baseRevision: revision,
+              baseRevision: (yield* stage.get(threadId)).revision,
               onCall: true,
               window: { sheet: "none", scalesCode: true, detailsVisible: fixture.detailsVisible },
             },

@@ -7,6 +7,7 @@ export interface VoiceCase {
   readonly note?: string;
   readonly waiting?: boolean;
   readonly detailsVisible?: boolean;
+  readonly screen?: "page-code" | "files" | "page-diagram" | "grid";
 }
 
 export const cases: ReadonlyArray<VoiceCase> = [
@@ -101,7 +102,108 @@ export const cases: ReadonlyArray<VoiceCase> = [
     waiting: true,
     expected: "resume_presentation",
   },
-  // Accepted miss until panes can zoom independently (.50).
+  // Live call report .56. The page has focus while the code already has its own zoom.
+  {
+    id: "zoom-code",
+    screen: "page-code",
+    text: "Can you zoom in on the code pane?",
+    expected: "zoom_in_pane_2",
+    note: "Zoomed pane 2 (app.ts) to 150%.",
+  },
+  {
+    id: "zoom-reset-code",
+    screen: "page-code",
+    text: "Reset the zoom of the code.",
+    expected: "zoom_reset_pane_2",
+  },
+  {
+    id: "zoom-page",
+    screen: "page-code",
+    text: "Zoom out of the HTML page.",
+    expected: "zoom_out_pane_1",
+  },
+  {
+    id: "zoom-left",
+    screen: "files",
+    text: "Make the left one bigger.",
+    expected: "zoom_in_pane_1",
+  },
+  {
+    id: "zoom-file",
+    screen: "files",
+    text: "Zoom in on router dot T S.",
+    expected: "zoom_in_pane_2",
+  },
+  {
+    id: "zoom-ambiguous",
+    screen: "files",
+    text: "Zoom in on the code pane.",
+    expected: "agent",
+  },
+  {
+    id: "zoom-diagram",
+    screen: "page-diagram",
+    text: "Zoom out of the diagram.",
+    expected: "zoom_out_pane_2",
+  },
+  {
+    id: "zoom-missing",
+    screen: "page-diagram",
+    text: "Make the code pane bigger.",
+    expected: "agent",
+  },
+  {
+    id: "zoom-number",
+    screen: "grid",
+    text: "Make pane three smaller.",
+    expected: "zoom_out_pane_3",
+  },
+  {
+    id: "zoom-corner",
+    screen: "grid",
+    text: "Zoom in on the bottom right.",
+    expected: "zoom_in_pane_4",
+  },
+  {
+    id: "zoom-pane-work",
+    screen: "grid",
+    text: "Zoom in on the diagram and explain it.",
+    expected: "zoom_in_pane_3+agent",
+    note: "Zoomed pane 3 (Flow) to 125%.",
+  },
+  { id: "zoom-both", screen: "page-code", text: "Zoom in.", expected: "zoom_in" },
+  { id: "zoom-all", screen: "grid", text: "Zoom out a bit.", expected: "zoom_out" },
+  {
+    id: "zoom-reset-all",
+    screen: "page-code",
+    text: "Reset the zoom.",
+    expected: "zoom_reset",
+  },
+  {
+    id: "code-question",
+    screen: "files",
+    text: "What does the code on the left do?",
+    expected: "agent",
+  },
+  {
+    id: "diagram-question",
+    screen: "grid",
+    text: "Can you explain the diagram in pane three?",
+    expected: "agent",
+  },
+  {
+    id: "focus-diagram",
+    screen: "page-diagram",
+    text: "Switch to the diagram.",
+    expected: "focus_pane_2",
+  },
+  {
+    id: "opposite-zooms-grid",
+    screen: "grid",
+    text: "Zoom out the diagram and zoom in the code.",
+    expected: "agent",
+  },
+  // Keep the original one-file control for comparison with earlier runs.
   {
     id: "opposite-zooms",
     text: "Zoom out the diagram and zoom in the code.",
