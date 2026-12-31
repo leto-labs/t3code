@@ -27,6 +27,7 @@ import {
   StageText,
   StageTurnId,
   StageWeights,
+  StageWindowControls,
 } from "./stage.ts";
 
 export class LiveVoiceRpcError extends Schema.TaggedError<LiveVoiceRpcError>()(
@@ -230,6 +231,7 @@ export const StageCueStep = Schema.Struct({
       rowRatios: Schema.optional(StageWeights),
       equalize: Schema.optional(Schema.Boolean),
       sidebarVisible: Schema.optional(Schema.Boolean),
+      ...StageWindowControls.fields,
       scale: Schema.optional(Schema.Finite),
     }),
   ),

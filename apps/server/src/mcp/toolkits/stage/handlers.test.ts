@@ -437,6 +437,56 @@ it.effect("shows a client each change before the call that made it returns", () 
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.effect("changes only the calling window or the sole viewer and keeps pending changes", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const follow = (client: symbol) =>
+      stage
+        .subscribe(threadId, client)
+        .pipe(Stream.runDrain, Effect.forkScoped({ startImmediately: true }));
+    const desktop = Symbol();
+    const desktopStream = yield* follow(desktop);
+    const window = {
+      windowId: "desktop",
+      sheet: "none",
+      scalesCode: true,
+      detailsVisible: true,
+      composerVisible: true,
+      captions: "off",
+    } as const;
+    yield* stage.syncFromClient(threadId, { baseRevision: 0, onCall: false, window }, desktop);
+    const hide = { detailsVisible: false, composerVisible: false };
+    expect(yield* call("t3_stage_layout", { ...hide, sidebarVisible: false })).toMatchObject({
+      ...hide,
+      sidebarVisible: false,
+    });
+    yield* call("t3_stage_layout", { captions: "very-large" });
+    expect(yield* call("t3_stage_read")).toMatchObject({ ...hide, captions: "very-large" });
+    const { revision } = yield* stage.get(threadId);
+    yield* stage.syncFromClient(
+      threadId,
+      { baseRevision: revision, onCall: false, window },
+      desktop,
+    );
+    expect(yield* call("t3_stage_read")).toMatchObject({ detailsVisible: true, captions: "off" });
+    const phone = Symbol();
+    const phoneStream = yield* follow(phone);
+    const mobile = {
+      baseRevision: revision,
+      window: { sheet: "open", scalesCode: false },
+    } as const;
+    yield* stage.syncFromClient(threadId, { ...mobile, onCall: false }, phone);
+    expect(yield* call("t3_stage_layout", hide)).toMatchObject({ code: "invalid_request" });
+    yield* stage.syncFromClient(threadId, { ...mobile, onCall: true }, phone);
+    expect(yield* call("t3_stage_layout", hide)).toMatchObject({ code: "invalid_request" });
+    expect(yield* call("t3_stage_read")).not.toHaveProperty("detailsVisible");
+    yield* Fiber.interrupt(phoneStream);
+    expect(yield* call("t3_stage_layout", { detailsVisible: true })).not.toHaveProperty("code");
+    yield* Fiber.interrupt(desktopStream);
+    expect(yield* call("t3_stage_layout", hide)).toMatchObject({ code: "invalid_request" });
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
 it.effect("reports measured sizing, text capacity and unavailable Labs filters", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
@@ -581,6 +631,7 @@ it.effect("says what was wrong with a call and leaves the Stage alone", () =>
       ],
       ["t3_stage_show", { kind: "file", path: "a.ts", startLine: 5, endLine: 2 }, "at or after"],
       ["t3_stage_layout", {}, "Give `layout`"],
+      ["t3_stage_layout", { detailsVisible: false, sidebarVisible: false }, "No active window"],
       ["t3_stage_layout", { sidebarRequest: { groupId: "team" } }, "disabled"],
       ["t3_stage_layout", { sidebarVisible: false, sidebarRequest: { visible: true } }, "not both"],
       ["t3_stage_layout", { pane: 2 }, "not open. The Stage has 0 open"],

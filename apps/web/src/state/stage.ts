@@ -2,6 +2,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { liveVoiceKey } from "@t3tools/client-runtime/live-voice";
 import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
 import {
+  createStageWindowControls,
   expandStageFold,
   focusedStagePane,
   isStageWorkspacePath,
@@ -11,6 +12,7 @@ import {
   splitStageItem,
   zoomStage,
   type StageChange,
+  type StageControlBindings,
 } from "@t3tools/client-runtime/stage";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -28,6 +30,7 @@ import {
 } from "@t3tools/contracts/stage";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   selectThreadRightPanelState,
@@ -46,7 +49,7 @@ type StageSizing = Pick<
 /** Kept apart from `panels`: a thread's panel can mount before its Stage connects. */
 const viewportMeasures = new Map<string, () => StageViewport | null>();
 /** How the window showing a thread shows its Stage. */
-const windows = new Map<string, { report: StageWindow; presentation: ThreadPanelPresentation }>();
+const windows = new Map<string, StageWindow["sheet"]>();
 /** Whether the window showing a thread shows the thread list, with or without anything on its Stage. */
 const sidebars = new Map<string, () => Pick<StageSyncInput, "sidebar" | "sidebarVisible">>();
 
@@ -94,7 +97,7 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
   const isOnCall = () =>
     liveVoiceCalls.getSnapshot().has(liveVoiceKey(ref.environmentId, ref.threadId));
   let onCall = isOnCall();
-  let previousRevision: number | undefined;
+  const controls = createStageWindowControls(randomUUID());
   let projecting = false;
   let applyingLocal = false;
   const project = () => {
@@ -103,23 +106,14 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
     projecting = true;
     useRightPanelStore.getState().applyStage(ref, snapshot, !applyingLocal);
     projecting = false;
-    const request = snapshot.detailsRequest;
-    const window = windows.get(key);
-    if (
-      request &&
-      previousRevision !== undefined &&
-      previousRevision < request.revision &&
-      onCall &&
-      window?.report.detailsVisible !== undefined
-    )
-      useRightPanelStore.getState().setThreadPanelOpen(ref, window.presentation, request.visible);
-    previousRevision = snapshot.revision;
+    controls.receive(snapshot, onCall);
   };
   const unfollowViewport = channel.viewport.follow(() => {
     if (!appAtomRegistry.get(stageEnvironment.permissionAtom(ref.environmentId))) return null;
     const viewport = channel.getSnapshot()?.panes.length ? viewportMeasures.get(key)?.() : null;
     const sidebar = sidebars.get(key)?.();
-    const shownIn = windows.get(key)?.report;
+    const sheet = windows.get(key);
+    const shownIn = sheet && { sheet, scalesCode: true, ...controls.report() };
     return viewport || sidebar || shownIn
       ? {
           ...(viewport ? { viewport } : {}),
@@ -221,6 +215,7 @@ function connectRightPanelStage(ref: ScopedThreadRef) {
   });
   return {
     channel,
+    controls,
     readers: 0,
     /** Keeps the tab the user is on, which need not be the Stage's. */
     arrange(change: StageSizing) {
@@ -351,6 +346,26 @@ export function followStageViewport(ref: ScopedThreadRef, measure: () => StageVi
   };
 }
 
+/** Register while the control is available. Report local changes with noteStageViewChange. */
+export function registerStageWindowControl<K extends keyof StageControlBindings>(
+  ref: ScopedThreadRef,
+  name: K,
+  binding: NonNullable<StageControlBindings[K]>,
+) {
+  const release = followRightPanelStage(ref);
+  const panel = panels.get(scopedThreadKey(ref))!;
+  const { bindings } = panel.controls;
+  bindings[name] = binding;
+  panel.channel.viewport.changed();
+  return () => {
+    if (bindings[name] === binding) {
+      delete bindings[name];
+      panel.channel.viewport.changed();
+    }
+    release();
+  };
+}
+
 export function reportStageWindow(
   ref: ScopedThreadRef,
   sheet: StageWindow["sheet"],
@@ -358,11 +373,14 @@ export function reportStageWindow(
   detailsVisible: boolean | undefined,
 ) {
   const key = scopedThreadKey(ref);
-  const shownIn = { report: { sheet, scalesCode: true, detailsVisible }, presentation };
-  windows.set(key, shownIn);
-  noteStageViewChange(ref);
+  windows.set(key, sheet);
+  const unregister = registerStageWindowControl(ref, "detailsVisible", {
+    get: () => detailsVisible,
+    set: (visible) => useRightPanelStore.getState().setThreadPanelOpen(ref, presentation, visible),
+  });
   return () => {
-    if (windows.get(key) === shownIn) windows.delete(key);
+    windows.delete(key);
+    unregister();
   };
 }
 

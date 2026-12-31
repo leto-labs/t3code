@@ -114,7 +114,10 @@ const change = Effect.fn("StageToolkit.change")(
       ...summarize(snapshot),
       ...((observe || viewport) && showFeedback(snapshot, viewport)),
       ...(yield* sidebarFeedback(stage, snapshot)),
-      ...(requested && layoutFeedback(snapshot, requested)),
+      ...(requested && {
+        ...layoutFeedback(snapshot, requested),
+        ...(yield* stage.windowControls(thread.threadId)),
+      }),
     };
   },
   Effect.mapError((error) =>
@@ -213,7 +216,7 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
             first === undefined &&
             Object.values(arrangement).every((value) => value === undefined)
           )
-            return yield* invalid("Give `layout`, a pane, sizing or a sidebar setting.");
+            return yield* invalid("Give `layout`, a pane, sizing or a window setting.");
           if (request?.groupId) yield* checkGroup(request.groupId);
           return yield* stage.setLayout(threadId, {
             ...arrangement,
@@ -267,6 +270,7 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
         rowRatios: viewport?.rowRatios ?? stageRatios(tracks.rows, snapshot.rowRatios),
         scale,
         ...(yield* sidebarFeedback(stage, snapshot)),
+        ...(yield* stage.windowControls(thread.threadId)),
         ...(stageViewportPending(snapshot, viewport) && { viewportPending: true }),
         ...(viewport && {
           viewport,

@@ -21,6 +21,7 @@ import {
   StageQuote,
   StageRows,
   StageWeights,
+  StageWindowControls,
   StageSidebarRequest,
   StageSidebarReport,
   StageSnapshot,
@@ -229,6 +230,7 @@ const StageLayoutTool = Tool.make("t3_stage_layout", {
       }),
     ),
     sidebarVisible: Schema.optional(Schema.Boolean),
+    ...StageWindowControls.fields,
     sidebarRequest: Schema.optional(
       StageSidebarRequest.annotate({
         description:
@@ -238,6 +240,7 @@ const StageLayoutTool = Tool.make("t3_stage_layout", {
   }),
   success: Schema.Struct({
     ...StageSummary.fields,
+    ...StageWindowControls.fields,
     columnRatios: StageSnapshot.fields.columnRatios,
     rowRatios: StageSnapshot.fields.rowRatios,
     scale: StageSnapshot.fields.scale,
@@ -284,6 +287,7 @@ const StageReadTool = Tool.make("t3_stage_read", {
     scale: StageSnapshot.fields.scale,
     charsPerPane: Schema.optional(Schema.Array(Schema.Int)),
     ...sidebarFeedback,
+    ...StageWindowControls.fields,
     rows: StageSnapshot.fields.rows,
     viewport: Schema.optional(StageViewport),
     viewportPending: Schema.optional(Schema.Boolean),

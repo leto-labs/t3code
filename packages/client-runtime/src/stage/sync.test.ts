@@ -2,7 +2,7 @@ import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { StageSnapshot, StageSyncInput, StageViewport } from "@t3tools/contracts/stage";
 import { expect, it, vi } from "vite-plus/test";
 
-import { settleStagePanes } from "./stage.ts";
+import { createStageWindowControls, settleStagePanes } from "./stage.ts";
 import { createStageSyncManager } from "./sync.ts";
 import { createStageViewportReporter } from "./viewport.ts";
 
@@ -152,6 +152,50 @@ it("keeps a file opened before the server confirms that a stacked Stage was clos
     channel.dispose();
     vi.useRealTimers();
   }
+});
+
+it("applies each new window setting once across skipped snapshots and reloads", () => {
+  const window = createStageWindowControls("desk");
+  const composer = vi.fn();
+  const captions = vi.fn();
+  window.bindings.composerVisible = { get: () => true, set: composer };
+  window.bindings.captions = { get: () => "off", set: captions };
+  expect(window.report()).toMatchObject({ composerVisible: true, captions: "off" });
+  const request = {
+    windowId: "desk",
+    onCall: true,
+    revision: 10,
+    composerVisible: { value: false, revision: 9 },
+    captions: { value: "large", revision: 10 },
+  } as const;
+  const snapshot = { ...stage, revision: 10, windowRequest: request };
+  window.receive(stage, true);
+  window.receive(snapshot, true);
+  window.receive({ ...snapshot, revision: 11 }, true);
+  window.receive(
+    {
+      ...snapshot,
+      revision: 12,
+      windowRequest: {
+        ...request,
+        revision: 12,
+        captions: { value: "normal", revision: 12 },
+      },
+    },
+    true,
+  );
+  expect(composer.mock.calls).toEqual([[false]]);
+  expect(captions.mock.calls).toEqual([["large"], ["normal"]]);
+
+  const reload = createStageWindowControls("desk");
+  reload.bindings.composerVisible = window.bindings.composerVisible;
+  reload.receive(snapshot, true);
+  reload.receive({ ...snapshot, revision: 11 }, true);
+  const other = createStageWindowControls("other");
+  other.bindings.composerVisible = window.bindings.composerVisible;
+  other.receive(stage, true);
+  other.receive(snapshot, true);
+  expect(composer).toHaveBeenCalledOnce();
 });
 
 it("reports a viewport once it is still, and not again until it differs or the server drops it", async () => {

@@ -214,6 +214,11 @@ it.effect("never offers what is already so", () =>
     );
     const { revision } = yield* stage.get(threadId);
     const desktop = Symbol();
+    const phone = Symbol();
+    for (const client of [desktop, phone])
+      yield* stage
+        .subscribe(threadId, client)
+        .pipe(Stream.runDrain, Effect.forkScoped({ startImmediately: true }));
     const report = {
       baseRevision: revision,
       window: { sheet: "none", scalesCode: true, detailsVisible: false },
@@ -243,7 +248,7 @@ it.effect("never offers what is already so", () =>
         onCall: true,
         window: { sheet: "none", scalesCode: false },
       },
-      Symbol(),
+      phone,
     );
     expect(yield* detailsChoices()).toEqual([]);
   }).pipe(Effect.scoped),

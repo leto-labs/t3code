@@ -8,6 +8,7 @@ import {
   stageItemId,
   stageSidebarRequest,
   stageViewportPending,
+  stageWindowChanges,
   type StageAlignment,
   type StageFileItem,
   type StageItem,
@@ -21,6 +22,7 @@ import {
   type StageSyncInput,
   type StageViewport,
   type StageWindow,
+  type StageWindowControls,
 } from "@t3tools/contracts/stage";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
@@ -174,10 +176,11 @@ export class StageArtifactError extends Schema.TaggedError<StageArtifactError>()
 
 export class StageTargetError extends Schema.TaggedError<StageTargetError>()("StageTargetError", {
   threadId: ThreadId,
-  target: Schema.Literals(["pane", "path", "item", "swap", "screen"]),
+  target: Schema.Literals(["pane", "path", "item", "swap", "screen", "window"]),
   openPanes: Schema.Int,
 }) {
   override get message(): string {
+    if (this.target === "window") return "No active window can make that change.";
     const what = {
       pane: "That pane is not open",
       path: "That path is not open",
@@ -226,6 +229,7 @@ export type StageClient = symbol;
 
 /** What a client last said of its window, each part with the revision it was seen on. */
 interface StageClientReport {
+  onCall?: boolean;
   window?: StageWindow & { readonly revision: number };
   sidebar?: {
     readonly revision: number;
@@ -334,9 +338,9 @@ export class StageService extends Context.Service<
     readonly setLayout: (
       threadId: ThreadId,
       input: StageArrangement &
+        StageWindowControls &
         ChangeOptions & {
           readonly sidebarVisible?: boolean | undefined;
-          readonly detailsVisible?: boolean | undefined;
           readonly sidebarRequest?: StageSidebarRequest | undefined;
         },
     ) => Mutation;
@@ -371,6 +375,7 @@ export class StageService extends Context.Service<
      * or as the agent asked since. Undefined when neither happened.
      */
     readonly sidebarVisible: (threadId: ThreadId) => Effect.Effect<boolean | undefined>;
+    readonly windowControls: (threadId: ThreadId) => Effect.Effect<StageWindowControls>;
     readonly sidebar: (threadId: ThreadId) => Effect.Effect<StageSidebarReport | undefined>;
     /** What the user has in view, as far as a client has said how its window shows the Stage. */
     readonly shown: (threadId: ThreadId) => Effect.Effect<StageShown>;
@@ -448,8 +453,8 @@ const make = Effect.gen(function* () {
   >();
   /** Of whichever client reported last. */
   const reports = new Map<ThreadId, StageClientReport>();
-  /** Of clients on the thread's call, for as long as they are and follow the Stage. The last joined last. */
-  const callReports = new Map<ThreadId, Map<StageClient, StageClientReport>>();
+  /** Only live subscriptions can follow window requests. The last to join a call comes last. */
+  const viewers = new Map<ThreadId, Map<StageClient, StageClientReport>>();
   const changes = yield* PubSub.unbounded<StageSnapshot>();
   const changesByHand = yield* PubSub.unbounded<StageSnapshot>();
   const userRevisions = new Map<ThreadId, number>();
@@ -531,13 +536,34 @@ const make = Effect.gen(function* () {
   });
 
   const callReportOf = (threadId: ThreadId) =>
-    Array.from(callReports.get(threadId)?.values() ?? []).at(-1);
+    Array.from(viewers.get(threadId)?.values() ?? []).findLast((report) => report.onCall);
   /** Of the client the user is on, as far as anyone knows. */
   const reportOf = (threadId: ThreadId) => callReportOf(threadId) ?? reports.get(threadId);
-  const leaveCall = (threadId: ThreadId, client: StageClient) => {
-    const clients = callReports.get(threadId);
-    if (clients?.delete(client) && clients.size === 0) callReports.delete(threadId);
+  const targetWindow = (threadId: ThreadId) => {
+    const call = callReportOf(threadId);
+    if (call) return call;
+    const windows = Array.from(viewers.get(threadId)?.values() ?? []).filter(
+      (report) => report.window,
+    );
+    return windows.length === 1 && windows[0]?.window?.windowId ? windows[0] : undefined;
   };
+  const controlsOf = (stage: StageSnapshot, report?: StageClientReport): StageWindowControls => {
+    if (!report?.window) return {};
+    const { windowId, revision, detailsVisible, composerVisible, captions } = report.window;
+    const pending = stageWindowChanges(stage, windowId, !!report.onCall, revision);
+    return {
+      ...(detailsVisible !== undefined && {
+        detailsVisible: pending.detailsVisible ?? detailsVisible,
+      }),
+      ...(composerVisible !== undefined && {
+        composerVisible: pending.composerVisible ?? composerVisible,
+      }),
+      ...(captions !== undefined && { captions: pending.captions ?? captions }),
+    };
+  };
+  const windowControls: StageService["Service"]["windowControls"] = Effect.fn(
+    "StageService.windowControls",
+  )((threadId) => Effect.sync(() => controlsOf(current(threadId), targetWindow(threadId))));
   const measuredIn = (threadId: ThreadId, report: StageClientReport | undefined) =>
     report?.viewport && report.viewport.revision >= (measurements.get(threadId)?.revision ?? 0)
       ? report.viewport.measured
@@ -676,6 +702,10 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Subscribed first, so a change made meanwhile is in the snapshot or follows it.
         const subscription = yield* PubSub.subscribe(changes);
+        if (client !== undefined) {
+          const clients = viewers.get(threadId) ?? new Map<StageClient, StageClientReport>();
+          viewers.set(threadId, clients.set(client, {}));
+        }
         const first = current(threadId);
         const requestedAt = stageSidebarRequest(first)?.requestedAt;
         const initial =
@@ -698,7 +728,9 @@ const make = Effect.gen(function* () {
     ).pipe(
       Stream.ensuring(
         Effect.sync(() => {
-          if (client !== undefined) leaveCall(threadId, client);
+          const clients = viewers.get(threadId);
+          if (client !== undefined && clients?.delete(client) && clients.size === 0)
+            viewers.delete(threadId);
         }),
       ),
     );
@@ -876,6 +908,48 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const requestWindow = (
+    stage: StageSnapshot,
+    { detailsVisible, composerVisible, captions }: StageWindowControls,
+  ): Pick<StageSnapshot, "windowRequest" | "detailsRequest"> | undefined => {
+    if (detailsVisible === undefined && composerVisible === undefined && captions === undefined)
+      return {};
+    const target = targetWindow(stage.threadId);
+    const window = target?.window;
+    if (
+      !window ||
+      (detailsVisible !== undefined && window.detailsVisible === undefined) ||
+      (composerVisible !== undefined && window.composerVisible === undefined) ||
+      (captions !== undefined && window.captions === undefined)
+    )
+      return;
+    const revision = stage.revision + 1;
+    const { windowId } = window;
+    if (!windowId)
+      return detailsVisible === undefined || composerVisible !== undefined || captions !== undefined
+        ? undefined
+        : { windowRequest: undefined, detailsRequest: { visible: detailsVisible, revision } };
+
+    const onCall = !!target.onCall;
+    const previous = stage.windowRequest;
+    return {
+      detailsRequest: undefined,
+      windowRequest: {
+        ...(previous?.windowId === windowId && previous.onCall === onCall && previous),
+        windowId,
+        onCall,
+        revision,
+        ...(detailsVisible !== undefined && {
+          detailsVisible: { value: detailsVisible, revision },
+        }),
+        ...(composerVisible !== undefined && {
+          composerVisible: { value: composerVisible, revision },
+        }),
+        ...(captions !== undefined && { captions: { value: captions, revision } }),
+      },
+    };
+  };
+
   const setLayout: StageService["Service"]["setLayout"] = Effect.fn("StageService.setLayout")(
     function* (threadId, input) {
       yield* openThread(threadId);
@@ -883,20 +957,12 @@ const make = Effect.gen(function* () {
         threadId,
         (stage, requestedAt) => {
           const { panes } = stage;
-          const {
-            activePane,
-            itemId,
-            layout,
-            scalePane,
-            swapPanes,
-            sidebarVisible,
-            detailsVisible,
-          } = input;
-          if (detailsVisible !== undefined)
-            return Result.succeed({
-              ...stage,
-              detailsRequest: { visible: detailsVisible, revision: stage.revision + 1 },
-            });
+          const { activePane, itemId, layout, scalePane, swapPanes, sidebarVisible } = input;
+          const controls = requestWindow(stage, input);
+          if (!controls)
+            return Result.fail(
+              new StageTargetError({ threadId, target: "window", openPanes: panes.length }),
+            );
           const visible = sidebarVisible ?? input.sidebarRequest?.visible;
           const request = { ...input.sidebarRequest, revision: stage.revision + 1, requestedAt };
           const sidebar =
@@ -918,8 +984,9 @@ const make = Effect.gen(function* () {
                     ? "screen"
                     : undefined;
           return missing === undefined
-            ? Result.succeed(
-                arrange(
+            ? Result.succeed({
+                ...controls,
+                ...arrange(
                   { ...stage, ...sidebar },
                   {
                     ...input,
@@ -932,7 +999,7 @@ const make = Effect.gen(function* () {
                           ),
                   },
                 ),
-              )
+              })
             : Result.fail(
                 new StageTargetError({ threadId, target: missing, openPanes: panes.length }),
               );
@@ -1040,7 +1107,6 @@ const make = Effect.gen(function* () {
     const snapshot = current(threadId);
     const { panes: open, revision: latest } = snapshot;
     const measurement = measurements.get(threadId);
-    if (client !== undefined && onCall === false) leaveCall(threadId, client);
     if (baseRevision !== undefined && baseRevision <= latest) {
       const take = (report: StageClientReport): StageClientReport => {
         if (
@@ -1068,9 +1134,13 @@ const make = Effect.gen(function* () {
         return report;
       };
       reports.set(threadId, take(reports.get(threadId) ?? {}));
-      if (client !== undefined && onCall === true) {
-        const clients = callReports.get(threadId) ?? new Map<StageClient, StageClientReport>();
-        callReports.set(threadId, clients.set(client, take(clients.get(client) ?? {})));
+      const clients = viewers.get(threadId);
+      if (client !== undefined && onCall !== undefined && clients?.has(client)) {
+        const report = clients.get(client)!;
+        if (onCall && !report.onCall) clients.delete(client);
+        report.onCall = onCall;
+        if (!window) delete report.window;
+        clients.set(client, take(report));
       }
       if (measurement?.ready && !stageViewportPending(snapshot, measuredNow(threadId))) {
         Deferred.doneUnsafe(measurement.ready, Effect.void);
@@ -1156,7 +1226,8 @@ const make = Effect.gen(function* () {
   );
 
   const shownNow = (threadId: ThreadId): StageShown => {
-    const { layout, detailsRequest } = current(threadId);
+    const stage = current(threadId);
+    const { layout } = stage;
     const call = callReportOf(threadId);
     const report = call ?? reports.get(threadId);
     const {
@@ -1170,12 +1241,7 @@ const make = Effect.gen(function* () {
       sheet: sheet !== "none",
       scalesCode,
       viewport: measuredIn(threadId, report),
-      detailsVisible:
-        call?.window?.detailsVisible !== undefined &&
-        detailsRequest &&
-        call.window.revision < detailsRequest.revision
-          ? detailsRequest.visible
-          : call?.window?.detailsVisible,
+      detailsVisible: controlsOf(stage, call).detailsVisible,
     };
   };
 
@@ -1216,6 +1282,7 @@ const make = Effect.gen(function* () {
     userRevision,
     viewport,
     sidebarVisible,
+    windowControls,
     sidebar,
     shown,
     formatPromptContext,

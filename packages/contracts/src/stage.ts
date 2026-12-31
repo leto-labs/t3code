@@ -304,6 +304,19 @@ const stageSizing = {
   scale: Schema.optional(StageScale),
 };
 
+const StageCaptions = Schema.Literals(["off", "normal", "large", "very-large"]);
+/** Omitted controls are unavailable in this window. */
+export const StageWindowControls = Schema.Struct({
+  detailsVisible: Schema.optional(Schema.Boolean),
+  composerVisible: Schema.optional(Schema.Boolean),
+  captions: Schema.optional(StageCaptions),
+});
+export type StageWindowControls = typeof StageWindowControls.Type;
+
+// A sync reply can overtake several subscription updates. Keep the last change per control.
+const windowChange = <S extends Schema.Top>(value: S) =>
+  Schema.optional(Schema.Struct({ value, revision: NonNegativeInt }));
+
 export const StageSnapshot = Schema.Struct({
   threadId: ThreadId,
   /**
@@ -331,12 +344,46 @@ export const StageSnapshot = Schema.Struct({
   // Older clients require visible on sidebarRequest. They can safely ignore a filter or resize.
   sidebarControls: Schema.optional(Schema.Struct(sidebarChange)),
   sidebarRequestAgeMs: Schema.optional(NonNegativeInt),
-  /** Only the window on the call follows this request. */
+  windowRequest: Schema.optional(
+    Schema.Struct({
+      windowId: StageText,
+      onCall: Schema.Boolean,
+      revision: NonNegativeInt,
+      detailsVisible: windowChange(Schema.Boolean),
+      composerVisible: windowChange(Schema.Boolean),
+      captions: windowChange(StageCaptions),
+    }),
+  ),
+  /** For .11 peers, which can only change details on a call. */
   detailsRequest: Schema.optional(
     Schema.Struct({ visible: Schema.Boolean, revision: NonNegativeInt }),
   ),
 });
 export type StageSnapshot = typeof StageSnapshot.Type;
+
+/** Changes since this window last applied or reported its controls. */
+export function stageWindowChanges(
+  stage: StageSnapshot,
+  windowId: string | undefined,
+  onCall: boolean,
+  since: number,
+): StageWindowControls {
+  const request = stage.windowRequest;
+  if (!request) {
+    const legacy = stage.detailsRequest;
+    return onCall && legacy && legacy.revision > since ? { detailsVisible: legacy.visible } : {};
+  }
+  if (request.windowId !== windowId || request.onCall !== onCall || request.revision <= since)
+    return {};
+  const { detailsVisible, composerVisible, captions } = request;
+  return {
+    ...(detailsVisible &&
+      detailsVisible.revision > since && { detailsVisible: detailsVisible.value }),
+    ...(composerVisible &&
+      composerVisible.revision > since && { composerVisible: composerVisible.value }),
+    ...(captions && captions.revision > since && { captions: captions.value }),
+  };
+}
 
 /** How large a pane is drawn, or without one the Stage. */
 export const stageScale = (stage: Pick<StageSnapshot, "scale">, pane?: Pick<StagePane, "scale">) =>
@@ -369,8 +416,8 @@ export const StageWindow = Schema.Struct({
   sheet: Schema.Literals(["none", "open", "closed"]),
   /** Whether `scale` also sizes the code of a file and an HTML page. It always sizes diagrams. */
   scalesCode: Schema.Boolean,
-  /** Omitted when this window cannot show or hide Thread Details. */
-  detailsVisible: Schema.optional(Schema.Boolean),
+  windowId: Schema.optional(StageText),
+  ...StageWindowControls.fields,
 });
 export type StageWindow = typeof StageWindow.Type;
 

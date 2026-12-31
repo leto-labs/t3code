@@ -4,6 +4,7 @@ import {
   STAGE_MAX_PANES,
   STAGE_MAX_ROWS,
   stageTracks,
+  stageWindowChanges,
   mergeStageFolds,
   type StageFileItem,
   type StageItem,
@@ -13,9 +14,47 @@ import {
   type StagePaneIndex,
   type StageRows,
   type StageSnapshot,
+  type StageWindowControls,
 } from "@t3tools/contracts/stage";
 
 import { sameData } from "../state/sameData.ts";
+
+export type StageControlBindings = {
+  -readonly [K in keyof StageWindowControls]?: {
+    get: () => StageWindowControls[K];
+    set: (value: NonNullable<StageWindowControls[K]>) => void;
+  };
+};
+
+export function createStageWindowControls(windowId: string) {
+  let previousRevision: number | undefined;
+  const bindings: StageControlBindings = {};
+  return {
+    bindings,
+    report() {
+      return {
+        windowId,
+        detailsVisible: bindings.detailsVisible?.get(),
+        composerVisible: bindings.composerVisible?.get(),
+        captions: bindings.captions?.get(),
+      };
+    },
+    receive(snapshot: StageSnapshot, onCall: boolean) {
+      const since = previousRevision;
+      previousRevision = snapshot.revision;
+      if (since === undefined) return;
+      const changes = stageWindowChanges(snapshot, windowId, onCall, since);
+      const apply = <K extends keyof StageWindowControls>(key: K) => {
+        const control = bindings[key];
+        const value = changes[key];
+        if (value !== undefined && control?.get() !== undefined) control.set(value);
+      };
+      apply("detailsVisible");
+      apply("composerVisible");
+      apply("captions");
+    },
+  };
+}
 
 export type StageChange = Partial<
   Pick<

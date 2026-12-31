@@ -738,7 +738,16 @@ it.effect("takes the screen of the client on the call, for as long as it is on i
         {
           baseRevision: revision,
           onCall,
-          window: { sheet: isPhone ? "open" : "none", scalesCode: true },
+          window: isPhone
+            ? { sheet: "open", scalesCode: true }
+            : {
+                sheet: "none",
+                scalesCode: true,
+                windowId: "desktop",
+                detailsVisible: true,
+                composerVisible: true,
+                captions: "normal",
+              },
           sidebarVisible: !isPhone,
           viewport: {
             viewportWidth: isPhone ? 412 : 1600,
@@ -777,6 +786,7 @@ it.effect("takes the screen of the client on the call, for as long as it is on i
     });
     yield* stage.show(threadId, file("a.ts"));
     const phoneStream = yield* follow(phone);
+    yield* follow(desktop);
 
     yield* report(phone, true);
     yield* report(desktop, false);
@@ -796,6 +806,25 @@ it.effect("takes the screen of the client on the call, for as long as it is on i
     yield* report(desktop, true);
     yield* report(phone, true);
     expect(yield* seen).toEqual(["desktop", 50, true]);
+    const layout = {
+      sidebarVisible: false,
+      detailsVisible: false,
+      composerVisible: false,
+      captions: "large",
+    } as const;
+    const { revision } = yield* stage.get(threadId);
+    yield* applyStageStep(stage, threadId, { layout }, { done: 0 }, noHighlights(), revision);
+    expect(yield* stage.get(threadId)).toMatchObject({
+      sidebarRequest: { visible: false },
+      windowRequest: {
+        windowId: "desktop",
+        onCall: true,
+        detailsVisible: { value: false },
+        composerVisible: { value: false },
+        captions: { value: "large" },
+      },
+    });
+    yield* report(phone, true);
     yield* report(desktop, false);
     expect(yield* seen).toEqual(["phone", 1, false]);
 

@@ -72,6 +72,7 @@ export function createStageViewportReporter(
         previous !== undefined &&
         next.revision === previous.revision + 1 &&
         stageSidebarRequest(next)?.revision === stageSidebarRequest(previous)?.revision &&
+        previous.windowRequest?.revision === next.windowRequest?.revision &&
         previous.detailsRequest?.revision === next.detailsRequest?.revision &&
         sameStageArrangement(previous, next)
       )

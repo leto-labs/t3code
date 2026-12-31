@@ -341,6 +341,24 @@ when it asks for the same as the one before. The last action MUST win, the agent
 - **WHEN** the agent hid the sidebar, the user opened it, and the agent hides it again
 - **THEN** it is hidden
 
+### Requirement: controls in one window
+
+The agent and presentation steps MUST be able to set Thread Details, composer visibility and captions
+together with other layout changes. Only the window on the call, or without a call the sole identifiable
+window showing the thread, MAY follow. The tool MUST refuse unavailable controls. Reads MUST reflect
+that window's supported settings and any newer requests.
+
+#### Scenario: a change overtakes another
+
+- **WHEN** the agent hides details and the composer, then enlarges captions before the window reports
+- **THEN** the window follows all three changes once, even if it receives just the last snapshot
+- **AND** reloading the window does not repeat them
+
+#### Scenario: a phone on the call
+
+- **WHEN** only a desktop can show details and the call is on a phone
+- **THEN** the tool says it cannot change details and the desktop stays as it was
+
 ### Requirement: sidebar width
 
 A sidebar request MUST accept a viewport width fraction or a multiplier of the current width.
