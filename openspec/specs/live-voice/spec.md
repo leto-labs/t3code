@@ -1628,7 +1628,8 @@ of the call's client, it MUST be asked to draw diagrams top to bottom.
 An agent MUST be able to present one to twelve steps on the call that asked for its turn, each with words to
 say and optionally a change of the Stage: anything it can show, arrange, focus or close there. For each step
 the Stage MUST change first, then the call says the words. What is said MUST fit one frame and end with a
-sentence or a word. The request MUST return once the presentation has begun.
+sentence or a word. The tool MUST return as playback starts and tell the agent to advance with
+the steps using Mermaid highlights or a change of item, never a page timer.
 
 #### Scenario: the agent explains a flow
 

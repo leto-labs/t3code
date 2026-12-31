@@ -60,12 +60,12 @@ const RefreshContextTool = Tool.make("t3_live_voice_refresh_context", {
 const PresentTool = Tool.make("t3_live_voice_present", {
   ...shared,
   description:
-    "Explain several visual beats on the user's live voice call: each step changes the Stage, then `say` is spoken aloud, and the next waits until that was heard. Returns while the call speaks, so end your turn without a summary. The user can interrupt. `resume: true`, without steps, plays what is left. Without a call, the steps wait for one.",
+    "Present on the live voice call. Each step changes the Stage and waits for `say` to finish. Move the highlight with Mermaid `highlightNodes` or switch items per step. Never let a page advance on its own. Returns while speaking, so end your turn without a summary. After interruption use `resume: true` alone. Without a call, steps wait for one.",
   parameters: Schema.Struct({
     steps: LiveVoicePresentInput.fields.steps.pipe(
       Schema.annotateEncoded({
         description:
-          "In order. `say`: one to three spoken sentences, up to 500 bytes. `stage`: as in t3_stage_show, t3_stage_layout and t3_stage_close (no `pane` closes all). `show` can change several panes in one step, such as a node of the diagram and its code: give each its own `pane`.",
+          "`say`: 1–3 sentences, up to 500 bytes. `stage`: as in t3_stage_show, t3_stage_layout and t3_stage_close (no `pane` closes all). To show several items at once, give `show` a list with a distinct `pane` for each.",
       }),
     ),
     mode: LiveVoicePresentInput.fields.mode.pipe(
