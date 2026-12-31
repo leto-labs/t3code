@@ -629,6 +629,30 @@ note, and MUST NOT speak later progress notes.
 - **WHEN** the agent writes "Let me look at the log." and "Now the diff." as progress notes, and then its answer
 - **THEN** the call speaks the first note and the answer
 
+### Requirement: a spoken request overtakes waiting answers
+
+Streaming MUST hold new answers while routing final words. When it sends a request to the agent, it MUST
+skip earlier answers on that thread still waiting for the server to send their first sound or muted caption.
+It MUST tell the agent with that request, keep the full text in chat and let the work and later replies
+continue. Acknowledgements, noise, unfinished words and requests handled entirely by the call MUST NOT
+discard answers.
+
+#### Scenario: a pause splits a request in two
+
+- **WHEN** the first answer waits while the user finishes and the rest goes to the agent
+- **THEN** the call skips the waiting answer and the next introduction and presentation play as usual
+- **AND** the agent's prompt says the user missed the earlier answer
+
+#### Scenario: the user only changes the view
+
+- **WHEN** the user says "zoom in" and the call handles it alone
+- **THEN** the answer waits for the decision and is still spoken
+
+#### Scenario: work continues
+
+- **WHEN** an introduction is skipped and the same run gives its result later
+- **THEN** the result is still spoken, also after a reconnect
+
 ### Requirement: a Streaming call says that the agent still works
 
 After about seven seconds in which nobody said anything, a Streaming call MUST say once per request that the
@@ -3029,6 +3053,7 @@ call is ended or refused. If the call does not come back, it MUST say that the c
 
 - **WHEN** a streaming call loses its network for a few seconds, also behind a locked screen
 - **THEN** the call goes on by itself over the same microphone, and says again what was not heard whole
+  unless a newer request overtook it
 
 #### Scenario: the network stays away
 

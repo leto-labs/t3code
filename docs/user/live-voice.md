@@ -22,6 +22,8 @@ To present without the pill, press **Hide call controls** at its end, or `mod+al
 
 To interrupt the call, just start talking. It goes silent right away and stays silent for the rest of that reply. You hear it again with its next one. Saying “okay” or “mm-hmm” doesn't interrupt it, though the sound can drop for a moment. On a Streaming call, a short noise such as a cough or a key press only makes the reply quieter for a moment.
 
+On a Streaming call, if another request reaches the agent while an answer is waiting to play, the call skips that answer. Its full text stays in the chat. The agent knows you missed it and keeps working. You still hear later results. If the call handles your request on its own, such as zooming in, the waiting answer still plays.
+
 The call keeps spoken answers short. When there is more, it says so, and the thread has the full answer.
 
 When a task that the agent handed off is finished, a Streaming call tells you the result once nobody is talking. If several finish while the call is busy, you hear the latest, and the thread has them all.

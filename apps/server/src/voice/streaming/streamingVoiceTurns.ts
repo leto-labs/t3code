@@ -19,6 +19,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { isLiveVoiceBackchannel } from "@t3tools/shared/liveVoiceText";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -43,8 +44,13 @@ import { makeStreamingVoiceSettings, type StreamingVoicePicks } from "./streamin
 import type { ReplyOwner, ReplyWriter, StreamingVoiceOutput } from "./streamingVoiceOutput.ts";
 
 /** Adds what this engine needs to the note that every spoken request already carries. */
-const SPOKEN_NOTE =
-  "[The user is talking to you on a live voice call and hears each sentence as you write it. Answer at once and briefly, in plain spoken sentences without markdown, lists or code.]";
+const spokenNote = (skipped: number) => {
+  const missed =
+    skipped === 0
+      ? ""
+      : ` The user did not hear your last ${skipped === 1 ? "reply" : `${skipped} replies`}. Carry over only what matters.`;
+  return `[The user is talking to you on a live voice call and hears each sentence as you write it.${missed} Answer at once and briefly, in plain spoken sentences without markdown, lists or code.]`;
+};
 
 const NOTICES = {
   unsent: "Sorry, that did not reach the thread. Please say it again.",
@@ -104,6 +110,8 @@ export interface SpokenRequest {
 export interface StreamingVoiceTurn extends SpokenRequest, ReplyOwner {
   /** Messages the user has heard whole. */
   readonly heard: Set<MessageId>;
+  /** How far to skip on rejoin. The agent can still add to the same message. */
+  readonly skipped: Map<MessageId, number>;
   sentAt?: number;
   firstTextAt?: number;
   firstSentenceAt?: number;
@@ -118,7 +126,8 @@ export interface StreamingVoiceTurn extends SpokenRequest, ReplyOwner {
 }
 
 /** A request of an earlier call, with what that call knew of the answer if a thread had it. */
-export type OwedRequest = SpokenRequest & Partial<Pick<StreamingVoiceTurn, "heard" | "presented">>;
+export type OwedRequest = SpokenRequest &
+  Partial<Pick<StreamingVoiceTurn, "heard" | "skipped" | "presented">>;
 
 /** The row that holds what the call itself said to a request. */
 export const confirmationId = ({ messageId }: SpokenRequest) =>
@@ -203,6 +212,7 @@ const unheardReason = (turn: StreamingVoiceTurn): string | null => {
   const { end = "call_ended", firstAudioAt, firstSentenceAt, silenced, speechFailed } = turn;
   if (turn.wasHeard) return null;
   if (speechFailed) return "speech_failed";
+  if (turn.skipped.size > 0) return "talked_over";
   if (end === "interrupted") return silenced ? "talked_over" : "stopped";
   if (firstAudioAt !== undefined) return "unconfirmed";
   if (end !== "completed") return end;
@@ -213,16 +223,23 @@ const newMessage = (
   item: AssistantItem,
   turn: StreamingVoiceTurn | undefined,
   state: Pick<SpokenMessage, "done" | "waiting">,
-): SpokenMessage => ({
-  item,
-  turn,
-  filter: makeSpokenTextFilter(),
-  text: "",
-  spoken: false,
-  reply: undefined,
-  speech: undefined,
-  ...state,
-});
+): SpokenMessage => {
+  const skipped = turn?.skipped.get(item.messageId) ?? 0;
+  const text = skipped === 0 ? "" : item.text.trimStart().slice(0, skipped);
+  const filter = makeSpokenTextFilter();
+  if (skipped > 0) filter.push(text);
+  return {
+    item,
+    turn,
+    filter,
+    text,
+    spoken: skipped > 0,
+    reply: undefined,
+    speech: undefined,
+    waiting: state.waiting,
+    done: state.done || (skipped > 0 && !item.streaming && item.text.trimStart().length <= skipped),
+  };
+};
 
 /**
  * Asks a thread's agent what the user says and speaks the answers. An interruption silences a request
@@ -337,6 +354,9 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
       note,
       direct,
       heard: new Set(request.heard),
+      // The call that lost its connection can still be sending the user's last words.
+      skipped: request.skipped ?? new Map(),
+      isAnswer: direct.confirmation === undefined,
       presented: request.presented === true,
       silenced: false,
       onSilenced: () => {
@@ -925,25 +945,57 @@ export const makeStreamingVoiceTurns = Effect.fn("StreamingVoice.makeTurns")(fun
     Effect.catchCause(warn("Streaming voice could not fill a silence.")),
   );
 
+  /** Split at the handoff so later sentences still get a voice, even within the same message. */
+  const waitingAnswers = (text: string) => {
+    const waiting: Array<() => void> = [];
+    const ended = output.hasEnded();
+    if ((!ended && openReplies.size === 0) || isLiveVoiceBackchannel(text)) return waiting;
+    for (const { messages } of tracks.values()) {
+      for (const message of messages.values()) {
+        const { speech, turn, item } = message;
+        if (speech === undefined || turn === undefined || turn.silenced || turn.presented) continue;
+        // A dropped call can have closed its audio while the request was still being routed.
+        const state = speech.state();
+        if (state !== "waiting" && !(ended && state === "unheard")) continue;
+        if (message.reply === speech) {
+          speech.end();
+          message.reply = undefined;
+        }
+        const through = message.text.length;
+        waiting.push(() => {
+          if (message.speech === speech) message.speech = undefined;
+          turn.skipped.set(item.messageId, through);
+          speech.cancel();
+        });
+      }
+    }
+    return waiting;
+  };
+
   const send = Effect.fn("StreamingVoice.send")(function* (turn: StreamingVoiceTurn) {
     const { messageId, note, text } = turn;
     const callNote = yield* input.callNote;
-    const notes = [SPOKEN_NOTE, note, callNote?.text].filter((note) => note);
-    yield* handoffContext.set(messageId, notes.join("\n\n"));
     const commandId = CommandId.make(messageId);
     const { delivery } = yield* settings
       .sendWith((options) =>
-        threads.sendToThread({
-          ...options,
-          projectId,
-          commandId,
-          threadId,
-          messageId,
-          text,
-          attachments: [],
-          mode: "auto",
-          createdBy: "user",
-          creationSource: "web",
+        Effect.gen(function* () {
+          const waiting = waitingAnswers(text);
+          const notes = [spokenNote(waiting.length), note, callNote?.text].filter((note) => note);
+          yield* handoffContext.set(messageId, notes.join("\n\n"));
+          const sent = yield* threads.sendToThread({
+            ...options,
+            projectId,
+            commandId,
+            threadId,
+            messageId,
+            text,
+            attachments: [],
+            mode: "auto",
+            createdBy: "user",
+            creationSource: "web",
+          });
+          for (const skip of waiting) skip();
+          return sent;
         }),
       )
       .pipe(Effect.onError(() => Effect.sync(() => callNote?.giveBack())));

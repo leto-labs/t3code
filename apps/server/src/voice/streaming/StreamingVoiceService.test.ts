@@ -5064,6 +5064,123 @@ it.effect("goes on with an interrupted presentation without another agent turn",
   }).pipe(Effect.scoped),
 );
 
+it.effect("skips an unheard answer when the rest of the request goes to the agent", () =>
+  Effect.gen(function* () {
+    const {
+      awaitRunEnd,
+      deciding,
+      enableRouting,
+      hearing,
+      hears,
+      open,
+      orchestrator,
+      presentViaTool,
+      script,
+      turns,
+    } = yield* makeHarness;
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "How does it work?");
+    const first = yield* Queue.take(turns);
+    yield* hears(ear, "And show", "partial");
+    yield* client.until("transcript-partial And show");
+    const audio = yield* Deferred.make<void>();
+    script.audio = Deferred.await(audio);
+    yield* first.write("intro", "Let me explain.", { done: true });
+    yield* answerWith(first, "There are two parts.", awaitRunEnd);
+    yield* enableRouting;
+    yield* hears(ear, "And show me the changes.");
+    yield* Queue.take(deciding);
+    yield* TestClock.adjust("500 millis");
+    yield* Deferred.succeed(audio, undefined);
+    yield* TestClock.adjust("100 millis");
+    const walk = yield* Queue.take(turns);
+    yield* walk.write("intro", "Here we go.", { done: true });
+    yield* client.until("audio Here we go.");
+    yield* presentViaTool({ steps: [{ say: "Step one." }] });
+    yield* client.until("audio Step one.");
+    expect(client.rows.map(([text]) => text)).toEqual([
+      "How does it work?",
+      "And show me the changes.",
+      "Here we go.",
+      "Step one.",
+    ]);
+    expect(walk.input.message.text).toContain("The user did not hear your last 2 replies");
+    expect((yield* chatOn(orchestrator, threadId)).slice(0, 4)).toEqual([
+      "How does it work?",
+      "Let me explain.",
+      "There are two parts.",
+      "And show me the changes.",
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("still reads what the agent adds after an unheard reply, even on rejoin", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, deciding, enableRouting, hearing, hears, open, turns } =
+      yield* makeHarness;
+    const muted = {
+      ...start,
+      repliesMuted: true,
+      runConfig: { ...start.runConfig, modelSelection: selection("claude") },
+    };
+    const client = yield* open(muted);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Run the tests.");
+    const first = yield* Queue.take(turns);
+    yield* hears(ear, "And the", "partial");
+    yield* client.until("transcript-partial And the");
+    yield* first.write("a", "Running them. ");
+    yield* TestClock.adjust(0);
+    yield* enableRouting;
+    yield* hears(ear, "And the linter.");
+    yield* client.until("transcript-final And the linter.");
+    yield* Queue.take(deciding);
+    expect(client.rows).toHaveLength(2);
+    // The request is sent even if the connection drops during routing.
+    yield* Scope.close(client.scope, Exit.void);
+    const back = yield* open({ ...muted, rejoinOf: client.call.callId }, true);
+    yield* TestClock.adjust("2 minutes");
+    yield* first.write("a", "Running them. All tests pass.", { done: true });
+    yield* first.end("completed");
+    yield* awaitRunEnd(first);
+    const second = yield* Queue.take(turns);
+    expect(second.input.message.text).toContain("The user did not hear your last reply");
+    yield* second.write("b", "The linter is clean.", { done: true });
+    yield* back.until("reply-audio-finished 2");
+    expect(back.rows.map(([text]) => text)).toEqual(["All tests pass.", "The linter is clean."]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a waiting answer when the fast model only changes the zoom", () =>
+  Effect.gen(function* () {
+    const { awaitRunEnd, deciding, enableRouting, hearing, hears, open, stage, turns } =
+      yield* makeHarness;
+    const before = yield* stage.show(threadId, {
+      kind: "diagram",
+      source: "graph LR; A-->B",
+      title: "Plan",
+    });
+    const client = yield* open(undefined, true);
+    const ear = yield* Queue.take(hearing);
+    yield* hears(ear, "Explain the plan.");
+    const first = yield* Queue.take(turns);
+    yield* enableRouting;
+    yield* hears(ear, "Zoom in", "paused");
+    const early = yield* Queue.take(deciding);
+    yield* answerWith(first, "There are two parts.", awaitRunEnd);
+    yield* hears(ear, "Zoom in");
+    yield* client.until("transcript-final Zoom in");
+    yield* TestClock.adjust("400 millis");
+    expect(client.rows).toHaveLength(2);
+    yield* Deferred.succeed(early, decisionAnswer("zoom_in", false));
+    const frames = yield* client.until("audio The diagram is larger.");
+    expect(frames).toContain("audio There are two parts.");
+    expect((yield* stage.get(threadId)).revision).toBe(before.revision + 1);
+    expect(Queue.sizeUnsafe(turns)).toBe(0);
+  }).pipe(Effect.scoped),
+);
+
 it.effect(
   "keeps the first visual back until the earlier answer and the introduction have played",
   () =>
@@ -5074,15 +5191,12 @@ it.effect(
       const ear = yield* Queue.take(hearing);
       yield* hears(ear, "How does it work?");
       const first = yield* Queue.take(turns);
-      const audio = yield* Deferred.make<void>();
-      script.audio = Deferred.await(audio);
-      yield* first.write("answer", "There are two parts.", { done: true });
-      yield* first.end("completed");
-      yield* awaitRunEnd(first);
+      yield* answerWith(first, "There are two parts.", awaitRunEnd);
+      // This answer is playing already. The client does not interrupt it.
+      yield* client.until("reply-audio-finished 1");
       yield* hears(ear, "Show me the changes too.");
       const walk = yield* Queue.take(turns);
-      yield* Deferred.succeed(audio, undefined);
-      yield* client.until("reply-audio-finished 1");
+      expect(walk.input.message.text).not.toContain("The user did not hear");
 
       const ready = yield* Deferred.make<void>();
       const intro = yield* Deferred.make<void>();

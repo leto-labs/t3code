@@ -66,6 +66,8 @@ export interface ReplyOwner {
   wasHeard?: boolean;
   /** Nobody asked for it, so all else goes first until it sounds, and after it from then on. */
   readonly isAside?: boolean;
+  /** An agent's answer can be overtaken until the client gets it. */
+  readonly isAnswer?: boolean;
   readonly onSilenced?: (reason?: PresentationStop) => void;
   readonly onStarted?: (at: number) => void;
   readonly onPlayed?: (messageId: MessageId) => void;
@@ -185,6 +187,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
   let interruptExpected: symbol | undefined;
   /** Set while the user is in the middle of saying something. Nothing begins over that. */
   let talking: symbol | undefined;
+  let routing = 0;
   /** What they have said of it. A provider can repeat that for as long as it hears a noise. */
   let saying = "";
   /** Whether the client was told of any segment of the presentation. */
@@ -294,6 +297,7 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     if (reply.startedAt === undefined) {
       if (!reply.hasAudio || interruptExpected !== undefined || talking !== undefined)
         return undefined;
+      if (routing > 0 && reply.owner.isAnswer) return undefined;
       // An interruption takes along all that the client knows of.
       for (const { owner } of playing.values()) if (owner.isAside) return undefined;
       reply.startedAt = now;
@@ -513,7 +517,11 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       ),
     );
 
-  yield* Queue.take(toSpeak).pipe(Effect.flatMap(speak), Effect.forever, Effect.forkIn(scope));
+  yield* Queue.take(toSpeak).pipe(
+    Effect.flatMap((reply) => (reply.ended === undefined ? speak(reply) : Effect.void)),
+    Effect.forever,
+    Effect.forkIn(scope),
+  );
 
   const enqueue = (reply: Reply) => {
     replies = [...replies, reply];
@@ -596,6 +604,15 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
       muted = next;
     },
     begin,
+    hasEnded: () => ended,
+    /** Final words can still be for the Stage alone. Keep answers here until we know. */
+    holdAnswers: () => {
+      routing += 1;
+      return Effect.sync(() => {
+        routing -= 1;
+        if (routing === 0) sendable.openUnsafe();
+      });
+    },
     /** Whether nothing is being said or about to be. */
     isQuiet: () =>
       presentation === undefined && playing.size === 0 && replies.length === 0 && held.length === 0,

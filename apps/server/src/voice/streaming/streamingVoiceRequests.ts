@@ -456,7 +456,8 @@ export const makeStreamingVoiceRequests = Effect.fn("StreamingVoice.makeRequests
           );
         } else {
           waiting.add(request);
-          enqueue(handle(request, ahead));
+          const release = output.holdAnswers();
+          enqueue(handle(request, ahead).pipe(Effect.ensuring(release)));
         }
         if (
           Math.max(waiting.size + input.turns().openCount(), Queue.sizeUnsafe(asks)) >
