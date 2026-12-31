@@ -448,6 +448,17 @@ show to provide a preview.
 - **WHEN** an agent highlights lines 14 through 17 of a small struct that ends on line 18
 - **THEN** the answer shows lines 14 and 17 and identifies line 18 as outside the highlight
 
+### Requirement: a file keeps its place when it is laid out anew
+
+On web and desktop, when wrapped lines get another width or size, highlighted lines in view MUST stay
+where they are, and otherwise the first line that shows in full. They MUST move up as far as they need to end above
+captions and the call's controls, and back once there is room. A scroll by the user MUST win.
+
+#### Scenario: a third pane opens
+
+- **WHEN** a highlight is in view in one of two panes and a third pane makes it narrower
+- **THEN** its first line stays at the same height, though the lines above it wrap anew
+
 ### Requirement: highlighting quoted code
 
 An agent MUST be able to highlight code by quoting it, alone or in a list with line ranges. The server

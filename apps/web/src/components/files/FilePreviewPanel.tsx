@@ -179,6 +179,7 @@ import {
 import LargeFilePreview from "./LargeFilePreview";
 import { countLineBreaks } from "./fullFileText";
 import { FULL_TEXT_MAX_BYTES } from "./largeTextProtocol";
+import { keepLineInPlace } from "./keepLineInPlace";
 import { markStageLines } from "./stageMarks";
 import { resolveFileLineScrollTop } from "./fileLineReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
@@ -928,6 +929,19 @@ function useFileLineReveal(
     markLines(targetLine);
 
     if (!(instance instanceof VirtualizedFile || instance instanceof VirtualizedFileDiff)) return;
+    if (scrollContainer) {
+      keepLineInPlace(scrollContainer, phase, {
+        measure: () => {
+          // CodeView measures its rows itself when they change their size.
+          if (scroller === "codeView") return;
+          instance.cancelScroll();
+          instance.reconcileHeights();
+        },
+        onMove: (from, to) => {
+          if (state.revealedScrollTop === from) state.revealedScrollTop = to;
+        },
+      });
+    }
 
     if (state.latestRequestId !== revealRequestId) {
       cancelPendingReveal();

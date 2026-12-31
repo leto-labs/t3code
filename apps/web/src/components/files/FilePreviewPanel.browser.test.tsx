@@ -1379,6 +1379,81 @@ describe("source file scroll", () => {
     expect(row(340)?.hasAttribute("data-file-link-reveal")).toBe(true);
   });
 
+  it.each([
+    { viewer: "editable", relativePath: "src/staged.txt" },
+    { viewer: "read-only", relativePath: "/outside/staged.txt" },
+  ])(
+    "keeps what the reader looks at in place in the $viewer viewer when the pane changes its width",
+    async ({ relativePath }) => {
+      using _settings = setup();
+      await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["text"] });
+      const contents = Array.from(
+        { length: 300 },
+        (_, i) => `Line ${i + 1}. ${"words that wrap ".repeat(1 + ((i * 7) % 5) ** 2)}`,
+      ).join("\n");
+      state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+      const pane = (width: number, height = 700) => (
+        <div style={{ width, height, display: "flex", flexDirection: "column" }}>
+          <style>{`${appCss} .file-preview-virtualizer { scroll-padding-bottom: 200px }`}</style>
+          {filePreview(relativePath, null, { line: 150, requestId: 1 }, threadRef, false, {
+            highlight: { startLine: 150, endLine: 152 },
+            reveal: { line: 150, alignment: "center", requestId: 1 },
+          })}
+        </div>
+      );
+      await using screen = await render(pane(1000));
+      const scroller = () =>
+        screen.container.querySelector<HTMLElement>(".file-preview-virtualizer")!;
+      const row = (line: number) =>
+        scroller()
+          .querySelector("diffs-container")
+          ?.shadowRoot?.querySelector(`[data-line="${line}"]`)
+          ?.getBoundingClientRect();
+      const top = (line: number) =>
+        (row(line)?.top ?? Number.NaN) - scroller().getBoundingClientRect().top;
+      const isAt = (line: number, offset: number) =>
+        vi.waitFor(() => expect(Math.abs(top(line) - offset)).toBeLessThanOrEqual(1.5));
+      await vi.waitFor(() => {
+        expect(top(150)).toBeGreaterThan(100);
+        expect(top(150)).toBeLessThan(400);
+      });
+      // The reveal holds its line until the reader takes over.
+      await userEvent.click(scroller());
+      const highlight = top(150);
+
+      await screen.rerender(pane(300));
+      await isAt(150, highlight);
+      await screen.rerender(pane(1000));
+      await isAt(150, highlight);
+
+      // Lower and narrower, all of it still ends above what lies over the end of the file.
+      await screen.rerender(pane(300, 560));
+      await vi.waitFor(() =>
+        expect(row(152)!.bottom).toBeLessThanOrEqual(
+          scroller().getBoundingClientRect().bottom - 199,
+        ),
+      );
+      expect(top(150)).toBeGreaterThanOrEqual(-1);
+      await screen.rerender(pane(1000));
+      await isAt(150, highlight);
+
+      // Without a highlight in view, it is the first line that shows in full.
+      scroller().scrollTop += 2000;
+      const line = await vi.waitFor(() => {
+        // The viewer has moved its window of mounted rows to the new offset.
+        expect(row(150)).toBeUndefined();
+        const found = Array.from({ length: 145 }, (_, i) => 153 + i).find((n) => top(n) >= 0);
+        expect(found).toBeDefined();
+        return found!;
+      });
+      const first = top(line);
+      await screen.rerender(pane(300));
+      await isAt(line, first);
+      await screen.rerender(pane(1000));
+      await isAt(line, first);
+    },
+  );
+
   it("starts a Stage pane that shares its row without the file tree, until the user opens it", async () => {
     using _settings = setup();
     const contents = "one";
