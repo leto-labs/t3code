@@ -19,42 +19,28 @@
 }
 
 /*
- * Captions lie over the Stage and change the size of nothing on it. While they are at its end, what
- * is there can be scrolled this much further, for its last lines to come above them.
+ * How much of the lowest row the controls and the captions of a call lie over: the one place that says
+ * so. Each has a variable for its own part, and the captions set theirs on the panel. They change the
+ * size of nothing there. What scrolls has it as its scroll-padding, which `uncoveredHeight` reads, and
+ * files, diffs and diagrams scroll that much further, for their last lines to come above it.
  */
-[data-preview-panel-mode]:has([data-live-voice-captions-at-end="normal"]) {
-  --captions-room: max(5rem, 9vh);
-}
-[data-preview-panel-mode]:has([data-live-voice-captions-at-end="large"]) {
-  --captions-room: max(8rem, 24vh);
-}
-[data-preview-panel-mode]:has([data-live-voice-captions-at-end="very_large"]) {
-  --captions-room: max(8rem, 34vh);
-}
+[data-preview-panel-mode]:has([data-live-voice-captions-at-end], [data-live-voice-dock])
+  [data-stage-last-row] {
+  --stage-covered: calc(var(--live-voice-room, 0px) + var(--captions-room, 0px));
 
-[data-preview-panel-mode]:has([data-live-voice-captions-at-end]) [data-stage-last-row] {
-  :is([data-stage-diagram-view], .file-preview-virtualizer, .diff-render-surface) {
-    scroll-padding-bottom: var(--captions-room);
+  [aria-keyshortcuts="Space Shift+Space"],
+  .file-preview-virtualizer,
+  .diff-render-surface {
+    scroll-padding-bottom: var(--stage-covered);
   }
 
-  :is(.file-preview-virtualizer, .diff-render-surface) {
-    padding-bottom: calc(var(--captions-room) + 1.5rem);
+  .file-preview-virtualizer,
+  .diff-render-surface {
+    padding-bottom: var(--stage-covered);
   }
 
   /* Not padding around it, which a fitted diagram would shrink for. */
   [data-stage-diagram-canvas] {
-    margin-bottom: var(--captions-room);
-  }
-
-  [data-room-for-captions]::after {
-    content: "";
-    display: block;
-    height: var(--captions-room);
-  }
-
-  /* A page scrolls in its frame as before, and at its end the frame itself moves up. */
-  [data-room-for-captions="page"] {
-    overflow-y: auto;
-    scrollbar-width: none;
+    margin-bottom: var(--stage-covered);
   }
 }

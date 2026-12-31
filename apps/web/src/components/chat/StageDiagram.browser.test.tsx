@@ -1,5 +1,6 @@
 import { STAGE_DIAGRAM_DIMMED_OPACITY } from "@t3tools/client-runtime/stage/diagram";
 import type { StageDiagramItem } from "@t3tools/contracts/stage";
+import { scrollPages } from "@t3tools/shared/scrollPages";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -386,6 +387,21 @@ it("keeps a highlight in view when a call takes the end of the pane", async () =
   await expectInView();
   await screen.rerender(shown(260, 2.25));
   await expectInView();
+
+  // Captions can lie over more than all of a low pane. Half of it still counts.
+  const view = viewOf(screen.container);
+  view.style.scrollPaddingBottom = "300px";
+  view.scrollTo({ top: 0, behavior: "instant" });
+  await screen.rerender(pane({ source: ROWS, scale: 2.25, height: 260, highlightNodes: ["D"] }));
+  await vi.waitFor(() => {
+    settle(screen.container);
+    const { top } = view.getBoundingClientRect();
+    const box = nodeBox(screen.container, "D");
+    expect((box.top + box.bottom) / 2 - top).toBeCloseTo(view.clientHeight / 4, -1);
+  });
+  const { scrollTop } = view;
+  expect(scrollPages(screen.container, { direction: "down", pages: 1 })).toBe(true);
+  await vi.waitFor(() => expect(view.scrollTop).toBeGreaterThan(scrollTop + 50));
 });
 
 it("fits all of a diagram until the user moves it, and moves one that fits", async () => {

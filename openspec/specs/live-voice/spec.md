@@ -1293,8 +1293,8 @@ large again. Android has one size.
 
 On web and desktop, captions MUST have an opaque box that is as wide and as high as the lines in it, up to a
 limit. Text MUST start at a fixed edge, so that no word moves sideways while others come in. Captions MUST NOT
-change the size of anything on the Stage. While they are at its end, what the lowest row shows MUST scroll far
-enough for its last lines to come above them.
+change the size of anything on the Stage. While they are at its end, files, diffs and diagrams in the lowest
+row MUST scroll far enough for their last lines to come above them, and lines under them do not count as shown.
 
 #### Scenario: the user's words no longer fit
 
@@ -1305,13 +1305,18 @@ enough for its last lines to come above them.
 
 - **WHEN** an HTML page and a file are side by side and captions are turned on, change size or go away
 - **THEN** both keep their size, and the page is not cut off
-- **AND** once the page is scrolled to its end, scrolling on moves its last lines above the captions
+- **AND** the user moves the captions away to see what they cover of a page or a table
 
 #### Scenario: a highlight at the end
 
 - **WHEN** the call highlights the last node of a zoomed diagram, or the last lines of a file
 - **THEN** they come into view above the captions
-- **AND** a diff or a table can be scrolled until its last line is above them
+- **AND** a diff can be scrolled until its last line is above them, also when they were moved up a little
+
+#### Scenario: scrolling a file by voice under the captions
+
+- **WHEN** captions lie over lines 34 to 40 of a file and the user says "scroll down"
+- **THEN** the agent has heard that line 33 is the last one in view, and the file goes on from there
 
 ### Requirement: moving the captions
 

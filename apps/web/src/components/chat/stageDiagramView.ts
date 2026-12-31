@@ -1,5 +1,6 @@
 import { stageDiagramReveal } from "@t3tools/client-runtime/stage/diagram";
 import { STAGE_SCALE } from "@t3tools/contracts/stage";
+import { uncoveredHeight } from "@t3tools/shared/scrollPages";
 
 import { observeResize } from "~/lib/observeResize";
 import { STAGE_DIAGRAM_ANIMATION } from "./stageScreenshot";
@@ -61,10 +62,8 @@ export function connectStageDiagram(
   /** Each with the scale it began at. */
   let pinch: { distance: number; from: number; point: Point; held: Point } | null = null;
   let wheel: { end: number; from: number; point: Point; held: Point } | null = null;
-  /** Captions lie over the end of the pane. */
-  const coveredHeight = () =>
-    Number.parseFloat(win.getComputedStyle(view).scrollPaddingBottom) || 0;
-  const freeHeight = () => view.clientHeight - coveredHeight();
+  const freeHeight = () => uncoveredHeight(view);
+  const coveredHeight = () => view.clientHeight - freeHeight();
   /** Of the pane when it last moved. A call's controls take some of it, and a full window gives some. */
   let height = freeHeight();
   let pannedAt = -Infinity;

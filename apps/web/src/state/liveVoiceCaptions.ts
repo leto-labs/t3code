@@ -6,7 +6,7 @@ import {
   writeLocalStorageValue,
 } from "../hooks/useLocalStorage";
 
-export const LiveVoiceCaptionsSize = Schema.Literals(["off", "normal", "large", "very_large"]);
+export const LiveVoiceCaptionsSize = Schema.Literals(["off", "normal", "large", "very-large"]);
 export type LiveVoiceCaptionsSize = typeof LiveVoiceCaptionsSize.Type;
 
 /**

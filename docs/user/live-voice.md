@@ -101,7 +101,7 @@ On web and desktop, press **Captions** beside the call controls, or open **Setti
 
 Drag the captions to where they cover nothing you need. You can also press Tab until they have the focus, then the arrow keys. Double-click them to move them back to the bottom, or press **Captions** and then **Move back**. T3 Code keeps the size and the place on this device.
 
-At the bottom, captions can cover the end of a page, file or diagram. Scroll on to bring its last lines above them.
+At the bottom, captions can cover the end of what the Stage shows. Scroll on to bring the last lines of a file, diff or diagram above them. Move them away from the end of a page or a table.
 
 ### Zoom and move a diagram
 

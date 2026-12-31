@@ -95,6 +95,7 @@ import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestA
 import { draftSendState } from "~/components/chat/chatViewSend";
 import { STREAMING_VOICE_MICROPHONE } from "~/speech/streamingVoiceAudio";
 import { liveVoiceCalls } from "~/state/liveVoice";
+import { setLiveVoiceCaptionsSize } from "~/state/liveVoiceCaptions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
   CLAUDE_PROVIDER,
@@ -1835,6 +1836,27 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
   // What has no room leaves no empty lines behind.
   expect(await say(long, "None.")).toEqual({ question: 0, answer: 1, box: 1 });
   expect(await say("How?", long)).toMatchObject({ question: 0, box: 2 });
+  words.mockReturnValue({
+    saying: "And then?",
+    said: "",
+    reply: "",
+    read: "",
+    isTalkedOver: false,
+  });
+  activity.mockReturnValue("listening");
+  await call.show({});
+  await expect.element(screen.getByText("And then?")).toBeVisible();
+
+  // Words that are talked over go at once, but not from under a user who moves them with the keys.
+  await say("How?", "By its key.");
+  const captions = screen.getByRole("group", { name: "What is being said" });
+  (captions.element() as HTMLElement).focus();
+  await captions.click();
+  words.mockReturnValue({ saying: "", said: "", reply: "", read: "", isTalkedOver: true });
+  await call.show({});
+  await expect.element(captions).toHaveFocus();
+  await act(() => (captions.element() as HTMLElement).blur());
+  await expect.element(captions).not.toBeInTheDocument();
 
   await screen.getByRole("button", { name: "Show chat" }).click();
   await vi.waitFor(() =>
@@ -1846,6 +1868,14 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
 });
 
 it("shows a diff's last lines above the controls of a call on a zoomed Stage", async () => {
+  const [size, place] = ["size", "place"].map((name) => `t3code:live-voice-captions-${name}:v1`);
+  localStorage.setItem(place!, JSON.stringify({ left: 0.2, bottom: 0.08 }));
+  using _kept = {
+    [Symbol.dispose]: () => {
+      localStorage.removeItem(place!);
+      localStorage.removeItem(size!);
+    },
+  };
   const thread = threadWithHistory("thread-voice-diff", 1);
   using _environment = installFakeEnvironment([thread]);
   using call = fakeLiveVoiceCall(thread.id);
@@ -1881,15 +1911,37 @@ it("shows a diff's last lines above the controls of a call on a zoomed Stage", a
   server.agent({ layout: "stage", scale: 2.25 });
   await screen.getByRole("button", { name: "Show file tree" }).click();
   await screen.getByRole("treeitem", { name: files.at(-1)! }).click();
-  await vi.waitFor(() => {
-    const strip = document.querySelector("[data-live-voice-dock]")!.getBoundingClientRect();
+  const expectLastLineAbove = (selector: string) => {
+    const above = document.querySelector(selector)!.getBoundingClientRect();
     const last = [...document.querySelectorAll(".diff-render-surface diffs-container")]
       .flatMap((file) => [...file.shadowRoot!.querySelectorAll('[data-line="2"]')])
       .find((line) => line.textContent?.includes(files.at(-1)!));
     const { bottom, height } = last!.getBoundingClientRect();
     expect(height).toBeGreaterThan(30);
-    expect(bottom).toBeLessThanOrEqual(strip.top);
+    expect(bottom).toBeLessThanOrEqual(above.top);
+  };
+  await vi.waitFor(() => expectLastLineAbove("[data-live-voice-dock]"));
+
+  // Moved up a little, captions still lie over the end, and the agent hears what they leave to see.
+  using _words = vi.spyOn(liveVoiceCalls, "getLatestWords").mockReturnValue({
+    saying: "",
+    said: "",
+    reply: "Which of these steps would charge the same card twice? ".repeat(3),
+    read: "",
+    isTalkedOver: false,
   });
+  using _activity = vi.spyOn(liveVoiceCalls, "getActivity").mockReturnValue("speaking");
+  await call.show({});
+  const surface = document.querySelector(".diff-render-surface")!;
+  await vi.waitFor(() => {
+    surface.scrollTop = surface.scrollHeight;
+    expectLastLineAbove("[data-live-voice-captions-box]");
+  });
+  const rowsInView = () => server.viewports.at(-1)?.panes[0]?.visibleRows ?? 0;
+  await vi.waitFor(() => expect(rowsInView()).toBeGreaterThan(0));
+  const rows = rowsInView();
+  await act(() => setLiveVoiceCaptionsSize("very-large"));
+  await vi.waitFor(() => expect(rowsInView()).toBeLessThan(rows));
 });
 
 it("keeps the call controls and the way back to the chat in reach of a phone's Stage", async () => {

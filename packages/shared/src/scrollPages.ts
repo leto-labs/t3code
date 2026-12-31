@@ -4,6 +4,16 @@ export interface PageScroll {
 }
 
 /**
+ * The height of a scroller without what lies over its end, as captions do. Its `scroll-padding` says
+ * how much that is. It can be more than all of a low one, of which half still counts.
+ */
+export function uncoveredHeight(element: Element): number {
+  const { scrollPaddingBottom } = element.ownerDocument.defaultView!.getComputedStyle(element);
+  const covered = Number.parseFloat(scrollPaddingBottom) || 0;
+  return Math.max(element.clientHeight / 2, element.clientHeight - covered);
+}
+
+/**
  * Scrolls the largest part of `root` that has more than it shows. False if it is at its end, and
  * undefined without one. `turn` can move it itself, and then returns true.
  */
@@ -28,8 +38,7 @@ export function scrollPages(
     )
     .sort((a, b) => area(b) - area(a));
   if (main === undefined) return undefined;
-  const height =
-    main.clientHeight - (Number.parseFloat(view.getComputedStyle(main).scrollPaddingBottom) || 0);
+  const height = uncoveredHeight(main);
   // In a low pane, a tenth is less than a sticky header and the line that is to stay in view.
   const page = Math.max(height / 2, Math.min(height * 0.9, height - 72)) * pages;
   const end = main.scrollHeight - main.clientHeight;

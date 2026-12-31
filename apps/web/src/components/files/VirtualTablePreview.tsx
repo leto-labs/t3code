@@ -2,6 +2,7 @@
 import { foldedStageLines } from "@t3tools/client-runtime/stage";
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { StageAlignment, StageLineRange } from "@t3tools/contracts/stage";
+import { uncoveredHeight } from "@t3tools/shared/scrollPages";
 import { useClientSettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
 import { spaceAboveLine } from "./fileLineReveal";
@@ -739,7 +740,7 @@ function ScaledRows(
     const delta = pending.alignment
       ? bounds.top -
         viewport.top -
-        spaceAboveLine(pending.alignment, node.clientHeight, bounds.height)
+        spaceAboveLine(pending.alignment, uncoveredHeight(node), bounds.height)
       : alignStart || bounds.top < viewport.top
         ? bounds.top - viewport.top
         : Math.min(bounds.bottom, bounds.top + viewport.height) > viewport.bottom
@@ -787,7 +788,6 @@ function ScaledRows(
   return (
     <div
       ref={ref}
-      data-room-for-captions
       tabIndex={0}
       aria-keyshortcuts="Space Shift+Space"
       className="min-h-0 flex-1 overflow-auto"

@@ -108,6 +108,7 @@ import { cn } from "~/lib/utils";
 import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import type { ChatFileAttachment } from "~/types";
 import { isHostPath } from "@t3tools/shared/path";
+import { uncoveredHeight } from "@t3tools/shared/scrollPages";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
@@ -990,13 +991,14 @@ function useFileLineReveal(
       const root = fileContainer.shadowRoot ?? fileContainer;
       const renderedLineElement = root.querySelector<HTMLElement>(`[data-line="${line}"]`);
       const renderedLineRect = renderedLineElement?.getBoundingClientRect();
+      const viewportHeight = uncoveredHeight(scrollContainer);
 
       return resolveFileLineScrollTop({
         alignment,
         scrollTop: scrollContainer.scrollTop,
-        scrollHeight: scrollContainer.scrollHeight,
+        scrollHeight: scrollContainer.scrollHeight - scrollContainer.clientHeight + viewportHeight,
         viewportTop: scrollContainerRect.top,
-        viewportHeight: scrollContainer.clientHeight,
+        viewportHeight,
         fileTop,
         estimatedLine: linePosition,
         ...(renderedLineRect && renderedLineRect.height > 0

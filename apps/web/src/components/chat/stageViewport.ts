@@ -4,6 +4,7 @@ import {
   type StagePaneViewport,
   type StageViewport,
 } from "@t3tools/contracts/stage";
+import { uncoveredHeight } from "@t3tools/shared/scrollPages";
 
 const decodeFolds = Schema.decodeSync(Schema.fromJsonString(StageFoldedRanges));
 const SHOWN_FILE = "[data-right-panel-kept-surface]:not([inert])";
@@ -35,7 +36,8 @@ function visibleLines(pane: HTMLElement) {
   // A file that is folded away has no rows, and that is what there is to tell.
   if (!scroller || !rows) return foldedRanges.length > 0 ? { foldedRanges } : {};
   const visibleHighlights: Array<{ startLine: number; endLine: number }> = [];
-  const { top, bottom } = scroller.getBoundingClientRect();
+  const { top, bottom: end } = scroller.getBoundingClientRect();
+  const bottom = end - scroller.clientHeight + uncoveredHeight(scroller);
   const offsets = new Set<number>();
   let firstVisible: HTMLElement | undefined;
   let multipleFiles = false;

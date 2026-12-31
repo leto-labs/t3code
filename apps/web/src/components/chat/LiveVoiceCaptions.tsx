@@ -18,6 +18,7 @@ import {
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { liveVoiceCalls, useLiveVoiceRepliesMuted } from "../../state/liveVoice";
+import { noteStageViewChange } from "../../state/stage";
 import {
   LiveVoiceCaptionsSize,
   setLiveVoiceCaptionsSize,
@@ -44,16 +45,19 @@ import "./LiveVoiceCaptions.css";
 const LOOKS = {
   normal: {
     width: 36,
+    room: "max(7.5rem, 9vh)",
     className: "text-[max(1rem,min(1.2vw,1.8vh))]/[1.4]",
     lines: "max-h-[2lh]",
   },
   large: {
     width: 30,
+    room: "max(8rem, 24vh)",
     className: "text-[max(1.25rem,min(3vw,4.4vh))]/[1.3]",
     lines: "max-h-[3lh]",
   },
-  very_large: {
+  "very-large": {
     width: 24,
+    room: "max(8rem, 34vh)",
     className: "text-[max(1.25rem,min(4.5vw,6.6vh))]/[1.3]",
     lines: "max-h-[3lh]",
   },
@@ -93,10 +97,11 @@ const within = (area: DOMRect, box: DOMRect, x: number, y: number) => ({
 
 /** What the user said goes where it does not fit whole above the reply, and leaves no space behind. */
 function fitQuestion(lines: HTMLElement | null) {
-  const question = lines?.querySelector<HTMLElement>("[data-question]:not(:only-child)");
+  const question = lines?.querySelector<HTMLElement>("[data-question]");
   if (!lines || !question) return;
+  // The same element can still be hidden from the question before.
   question.hidden = false;
-  question.hidden = lines.scrollHeight > lines.clientHeight + 1;
+  question.hidden = lines.childElementCount > 1 && lines.scrollHeight > lines.clientHeight + 1;
 }
 
 /**
@@ -113,12 +118,33 @@ export function LiveVoiceCaptions(props: {
   const size = useLiveVoiceCaptionsSize();
   const [place, setPlace] = useLiveVoiceCaptionsPlace();
   const isMuted = useLiveVoiceRepliesMuted()[0] && props.canMute;
+  const layer = useRef<HTMLDivElement>(null);
+  const { environmentId, threadId } = props.target;
+  const bottom = place?.bottom ?? 0;
+  // The Stage is no higher than the window.
+  const room =
+    size === "off" || bottom >= AT_END
+      ? null
+      : `calc(${LOOKS[size].room} + ${Math.max(0, bottom) * 100}vh)`;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the panes beside this layer make the room, and the agent hears what is left to see
+  useLayoutEffect(() => {
+    const panel = layer.current?.closest<HTMLElement>("[data-preview-panel-mode]");
+    if (!panel || room === null) return;
+    const target = { environmentId, threadId };
+    panel.style.setProperty("--captions-room", room);
+    noteStageViewChange(target);
+    return () => {
+      panel.style.removeProperty("--captions-room");
+      noteStageViewChange(target);
+    };
+  }, [room, environmentId, threadId]);
   if (size === "off") return null;
   const look = LOOKS[size];
   return (
     <div
+      ref={layer}
       data-live-voice-captions
-      data-live-voice-captions-at-end={place === null || place.bottom < AT_END ? size : undefined}
+      data-live-voice-captions-at-end={room === null ? undefined : true}
       className={cn(
         "pointer-events-none absolute inset-x-0 top-0 z-35 flex flex-col justify-end p-3 after:shrink after:basis-(--end)",
         look.className,
@@ -128,7 +154,7 @@ export function LiveVoiceCaptions(props: {
           "--stage-scale": props.stageScale,
           "--width": `min(${look.width}em, 100%)`,
           "--left": place === null ? "(100% - var(--width)) / 2" : `${place.left * 100}%`,
-          "--end": `${(place?.bottom ?? 0) * 100}%`,
+          "--end": `${bottom * 100}%`,
         } as CSSProperties
       }
     >
@@ -198,8 +224,8 @@ function CaptionsBox(props: {
     const current = drag.current;
     if (current?.id !== event.pointerId) return;
     drag.current = null;
-    setHeld(false);
     const box = event.currentTarget;
+    setHeld(box === box.ownerDocument.activeElement);
     const at = box.getBoundingClientRect();
     box.style.removeProperty("translate");
     box.style.removeProperty("will-change");
@@ -296,7 +322,7 @@ export function useLiveVoiceCaptionsSizeLabels(): Record<LiveVoiceCaptionsSize, 
     off: gt({ context: "no captions of a voice call" })`Off`,
     normal: gt({ context: "size of the captions of a voice call" })`Normal`,
     large: gt({ context: "size of the captions of a voice call" })`Large`,
-    very_large: gt({ context: "size of the captions of a voice call" })`Very large`,
+    "very-large": gt({ context: "size of the captions of a voice call" })`Very large`,
   };
 }
 

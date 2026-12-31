@@ -1272,6 +1272,40 @@ describe("source file scroll", () => {
     await vi.waitFor(() => expect(visible()?.visibleLines?.startLine).toBe(top));
   });
 
+  it("brings a line into view above what lies over the end of a file, and tells no line below", async () => {
+    using _settings = setup();
+    const relativePath = "/outside/covered.txt";
+    const contents = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`).join("\n");
+    state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
+    await using screen = await render(
+      <div data-stage-pane="1" data-stage-item={`file:${relativePath}`}>
+        <style>{`${appCss} .file-preview-virtualizer { scroll-padding-bottom: 200px }`}</style>
+        <div
+          data-right-panel-kept-surface
+          style={{ height: 500, display: "flex", flexDirection: "column" }}
+        >
+          {filePreview(relativePath, null, { line: 150, requestId: 1 }, threadRef, false, {
+            reveal: { line: 150, alignment: "bottom", requestId: 1 },
+          })}
+        </div>
+      </div>,
+    );
+    await expect.element(screen.getByText("row 150", { exact: true })).toBeVisible();
+    await vi.waitFor(() => {
+      expect(measureStageViewport(screen.container, null)?.panes[0]?.visibleLines?.endLine).toBe(
+        150,
+      );
+      const scroller = screen.container.querySelector(".file-preview-virtualizer")!;
+      const row = document
+        .querySelector("diffs-container")!
+        .shadowRoot!.querySelector('[data-line="150"]')!;
+      expect(row.getBoundingClientRect().bottom).toBeCloseTo(
+        scroller.getBoundingClientRect().bottom - 200,
+        0,
+      );
+    });
+  });
+
   it("marks every line of a Stage highlight and shows its label", async () => {
     using _settings = setup();
     const relativePath = "/outside/notes.txt";

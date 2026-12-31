@@ -30,25 +30,15 @@ export async function scrollStagePane(
   const pane = view.document.querySelector(`[data-stage-pane="${index}"]`);
   if (!pane?.clientHeight) return { kind: "error", reason: "missing-pane" };
   const page = pane.querySelector<HTMLIFrameElement>("iframe:not([inert], [inert] *)");
-  const inPane = () =>
+  const moved =
     scrollPages(
       pane,
       target,
       // A table counts in rows of any height, and turns a wheel's pixels into those itself.
       (element, deltaY) =>
         !element.dispatchEvent(new WheelEvent("wheel", { deltaY, cancelable: true })),
-    );
-  const inPage = async () =>
-    page?.contentWindow ? scrollFrame(view, page.contentWindow, target) : undefined;
-  const scroll = async () => {
-    if (!page?.closest("[data-room-for-captions]")) return inPane() ?? inPage();
-    // For captions the frame of a page can move up, once the page itself is at its end.
-    const isDown = /down|bottom/.test(target.direction);
-    const moved = await (isDown ? inPage() : inPane());
-    if (moved && /up|down/.test(target.direction)) return true;
-    return (await (isDown ? inPane() : inPage())) || moved;
-  };
-  const moved = await scroll();
+    ) ??
+    (page?.contentWindow && (await scrollFrame(view, page.contentWindow, target)));
   return moved
     ? { kind: "scroll", direction: target.direction, pane: index }
     : { kind: "error", reason: "at-end" };
