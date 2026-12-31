@@ -3150,8 +3150,8 @@ own action in the app and end with the call.
 The Android app MUST keep the controls of a call in one dock below every page. The dock MUST have room of its
 own, so that it covers nothing and nothing in the window covers it. Its lowest row MUST be Mute, Captions,
 Replies and End. These MUST never move, change places or go. One that cannot be used MUST be dimmed where it
-is. End MUST work in every state. The dock MUST NOT offer to hold a call. Every view MUST have the open controls
-at the same height.
+is. End MUST work in every state. The dock MUST NOT offer to hold a call. The open controls MUST be equally high
+in every view and in every state of the call.
 
 #### Scenario: a call connects
 
@@ -3172,7 +3172,8 @@ at the same height.
 
 While a call hears the user or talks, Mute MUST have the colour of speech, and fill from below with the level of
 the microphone. While the agent works it MUST have the look of the other buttons, and still show the level. Muted
-MUST look as it does without speech. It MUST keep its name. Nothing may move in it while nobody speaks.
+MUST look as it does without speech. Nothing may move in it while nobody speaks. It MUST keep its meaning, with one
+exception: while a call is held, Resume has its place.
 
 #### Scenario: a request during a call
 
@@ -3182,17 +3183,27 @@ MUST look as it does without speech. It MUST keep its name. Nothing may move in 
 
 ### Requirement: the way back to a held call on Android
 
-On Android, only a phone call or another app that takes the sound holds a call. The dock MUST then have one
-wide Resume that says so in plain words, above the other controls, and in the strip while they are put away. It
-MUST be as quiet as they are and 48 dp high.
-The notification MUST have Resume in the place of Mute. The call MUST NOT resume by itself once the sound is
-free, since that would open the microphone without a press.
+On Android, only a phone call or another app that takes the sound holds a call. Resume MUST then have the place of
+Mute, in the look of the other buttons, and in the notification. Beside the handle MUST stand that the call is
+paused, with a symbol if the microphone is muted. The Call view and the screen reader's name of Resume MUST tell
+the reason. The call MUST NOT resume by itself once the sound is free, since that would open the microphone
+without a press.
 
 #### Scenario: a phone call is over
 
 - **WHEN** the user takes a phone call during a call and hangs up
-- **THEN** Resume is in every view and in the notification, with Mute dimmed in its place, and nobody is heard
-  until the user presses it
+- **THEN** Resume is in Mute's place in every view and in the notification, and nobody is heard until the user
+  presses it
+
+#### Scenario: a muted microphone survives the pause
+
+- **WHEN** the microphone was muted before the phone call, and the user presses Resume
+- **THEN** Unmute is in its place, and the microphone is still muted
+
+#### Scenario: a pause while the controls are put away
+
+- **WHEN** the call pauses while only the strip is there, or while the user types
+- **THEN** the strip keeps its height and says Paused, and a tap opens the controls with Resume
 
 #### Scenario: the other app still has the sound
 

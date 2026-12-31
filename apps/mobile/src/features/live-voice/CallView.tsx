@@ -141,7 +141,13 @@ export function CallView({ active }: { readonly active: ActiveCall }) {
           ) : null}
         </View>
         <View accessibilityLiveRegion={callLiveRegion(active)} className="min-h-6 items-center">
-          <CallStatusText active={active} status={status} className="text-lg" />
+          {view.state === "held" ? (
+            <AppText className="text-center text-lg font-t3-medium">
+              {gt`Paused by a phone call or another app`}
+            </AppText>
+          ) : (
+            <CallStatusText active={active} status={status} className="text-lg" />
+          )}
         </View>
         {view.reconnecting ? (
           <AppText className="text-center text-sm text-foreground-muted">

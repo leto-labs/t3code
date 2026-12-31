@@ -72,7 +72,7 @@ A call opens in a view of its own, with the last words in large type. **Mute**, 
 
 A call goes on when you lock the phone or switch to another app. Its notification shows the thread you talk about, whether your microphone is on, and how long the call has lasted. It has buttons to hang up, to **Mute** and **Unmute** your microphone and, on a Streaming call, to **Silence** the replies and let them **Speak** again, also on the lock screen. If you hide sensitive notifications on the lock screen in Android's settings, it shows **Voice call** there instead of the thread's name, and Android asks you to unlock before it shows the buttons. Swiping T3 Code away from your recent apps ends the call.
 
-When a phone call or another app takes the sound, the call pauses. It stays connected, but doesn't hear you. Press **Resume** in the app or in the notification once you are done. It never comes back by itself, so your microphone doesn't open without you. A Streaming call that loses its connection comes back by itself, also while the phone is locked, and the notification says **Reconnecting** until then. If it disconnects, open its thread and press **Call** again.
+When a phone call or another app takes the sound, the call pauses. It stays connected, but doesn't hear you. Press **Resume** once you are done. Until then it has the place of **Mute** in the call's controls and in the notification. It never comes back by itself, so your microphone doesn't open without you. A Streaming call that loses its connection comes back by itself, also while the phone is locked, and the notification says **Reconnecting** until then. If it disconnects, open its thread and press **Call** again.
 
 A few things differ from web and desktop:
 

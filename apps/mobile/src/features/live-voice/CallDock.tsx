@@ -39,7 +39,6 @@ import {
 const STRIP_HEIGHT = 32;
 const MICROPHONE_WIDTH = 18;
 const CONTROL_HEIGHT = 64;
-const RESUME_HEIGHT = 48;
 /** With the slop of its symbols, which ends short of the buttons below, 48 high to the touch. */
 const SWITCHER_HEIGHT = 40;
 const SWITCHER_SLOP = { bottom: 11 };
@@ -86,45 +85,6 @@ const swipe = (onSwipe: (isUp: boolean) => void) =>
     .runOnJS(true)
     .activeOffsetY([-SWIPE_DISTANCE, SWIPE_DISTANCE])
     .onEnd(({ translationY }) => onSwipe(translationY < 0));
-
-/**
- * The one way back for a call whose sound went to a phone call or another app. It is above the
- * controls in every view, and in the strip while they are put away.
- */
-function ResumeButton({ active }: { readonly active: ActiveCall }) {
-  const gt = useGT();
-  const isMuted = active.view.microphoneMuted;
-  const reason = gt`Paused by a phone call or another app`;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={[
-        gt`Resume call`,
-        reason,
-        isMuted ? gt({ context: "microphone state" })`Muted` : null,
-      ]
-        .filter((part) => part !== null)
-        .join(". ")}
-      accessibilityLiveRegion="polite"
-      className="min-w-0 flex-1 flex-row items-center justify-center gap-2.5 rounded-full bg-foreground/8 px-5 py-1 active:opacity-70"
-      style={{ minHeight: RESUME_HEIGHT }}
-      onPress={() => void active.call.resume()}
-    >
-      <SymbolView name="play.fill" size={16} tintColorClassName="accent-icon" type="monochrome" />
-      <View className="min-w-0 shrink">
-        <AppText className="text-sm font-t3-semibold" numberOfLines={1}>
-          {gt({ context: "resume a held call" })`Resume`}
-        </AppText>
-        <AppText className="text-xs text-foreground-muted" numberOfLines={3}>
-          {reason}
-        </AppText>
-      </View>
-      {isMuted ? (
-        <SymbolView name="mic.slash" size={16} tintColorClassName="accent-icon" type="monochrome" />
-      ) : null}
-    </Pressable>
-  );
-}
 
 /**
  * The upper edge of the open controls, as high in every view. Where they can be put away it has the
@@ -232,23 +192,6 @@ function CallStrip(props: {
         ? undefined
         : ({ nativeEvent }: LayoutChangeEvent) => onHeight(nativeEvent.layout.height),
   };
-  if (view.state === "held")
-    return (
-      <View style={{ paddingBottom: props.paddingBottom }}>
-        <View
-          className="w-full max-w-[448px] flex-row items-center self-center py-2 pl-4"
-          {...measured}
-        >
-          <ResumeButton active={active} />
-          <Pressable
-            {...toggle}
-            className="h-12 w-14 flex-row items-center justify-center gap-1.5 active:opacity-70"
-          >
-            {chevron}
-          </Pressable>
-        </View>
-      </View>
-    );
   const isMuted = view.microphoneMuted;
   const microphone = isMuted ? (
     <View className="items-center rounded-full bg-foreground py-0.5" style={{ width: 32 }}>
@@ -471,14 +414,30 @@ function PlaceSwitcher(props: {
 }
 
 /**
- * Mute itself shows that the call hears the user or talks, and how loud the microphone is. Apart from
- * the other controls, so that only it follows the turns of the call.
+ * Mute itself shows that the call hears the user or talks, and how loud the microphone is. Its place
+ * has Resume while a phone call or another app has the sound, since there is nothing to mute then.
+ * Apart from the other controls, so that only it follows the turns of the call.
  */
-function MuteButton({ active }: { readonly active: ActiveCall }) {
+function MicrophoneButton({ active }: { readonly active: ActiveCall }) {
   const gt = useGT();
   const { call, target, view } = active;
   const status = useCallStatus(active);
   const isMuted = view.microphoneMuted;
+  if (view.state === "held")
+    return (
+      <CallPill
+        icon="play.fill"
+        label={gt({ context: "resume a held call" })`Resume`}
+        accessibilityLabel={[
+          gt`Resume call`,
+          gt`Paused by a phone call or another app`,
+          isMuted ? gt({ context: "microphone state" })`Muted` : null,
+        ]
+          .filter((part) => part !== null)
+          .join(". ")}
+        onPress={() => void call.resume()}
+      />
+    );
   const isHearing = isCallConnected(active) && !isMuted;
   const isLive = isHearing && !("isWorking" in status);
   return (
@@ -490,7 +449,7 @@ function MuteButton({ active }: { readonly active: ActiveCall }) {
           : gt({ context: "turn off the microphone of a call" })`Mute`
       }
       accessibilityLabel={gt`Microphone`}
-      checked={!isMuted && view.state !== "held"}
+      checked={!isMuted}
       isLit={isMuted}
       isLive={isLive}
       fill={
@@ -502,7 +461,7 @@ function MuteButton({ active }: { readonly active: ActiveCall }) {
           />
         ) : null
       }
-      disabled={!canMuteMicrophone(view) || view.state === "held" || view.state === "stopping"}
+      disabled={!canMuteMicrophone(view) || view.state === "stopping"}
       onPress={() => call.setMicrophoneMuted(!isMuted)}
     />
   );
@@ -528,7 +487,7 @@ function CallControls({
   } as const;
   return (
     <View className="flex-row gap-2">
-      <MuteButton active={active} />
+      <MicrophoneButton active={active} />
       {place === "call" || place === "stage" ? (
         <LiveVoiceCaptionsMenu
           className="flex-1 rounded-full active:opacity-70"
@@ -611,11 +570,6 @@ export function CallDock(props: {
                 className="w-full max-w-[448px] gap-3 self-center px-4"
                 style={{ paddingBottom: bottomInset + 8 }}
               >
-                {active.view.state === "held" ? (
-                  <View className="flex-row">
-                    <ResumeButton active={active} />
-                  </View>
-                ) : null}
                 <PlaceSwitcher
                   target={active.target}
                   place={place}
