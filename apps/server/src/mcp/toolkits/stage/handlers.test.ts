@@ -480,8 +480,25 @@ it.effect("changes only the calling window or the sole viewer and keeps pending 
     yield* stage.syncFromClient(threadId, { ...mobile, onCall: true }, phone);
     expect(yield* call("t3_stage_layout", hide)).toMatchObject({ code: "invalid_request" });
     expect(yield* call("t3_stage_read")).not.toHaveProperty("detailsVisible");
+    expect(yield* call("t3_stage_layout", { scale: 1.5, composerVisible: false })).toMatchObject({
+      scale: 1.5,
+      notes: [expect.stringContaining("composerVisible")],
+    });
     yield* Fiber.interrupt(phoneStream);
     expect(yield* call("t3_stage_layout", { detailsVisible: true })).not.toHaveProperty("code");
+    yield* stage.syncFromClient(
+      threadId,
+      {
+        baseRevision: (yield* stage.get(threadId)).revision,
+        onCall: true,
+        window: { ...window, captions: undefined },
+      },
+      desktop,
+    );
+    expect(yield* call("t3_stage_layout", { ...hide, captions: "large" })).toMatchObject({
+      ...hide,
+      notes: [expect.stringContaining("captions")],
+    });
     yield* Fiber.interrupt(desktopStream);
     expect(yield* call("t3_stage_layout", hide)).toMatchObject({ code: "invalid_request" });
   }).pipe(Effect.scoped, Effect.provide(layer)),
@@ -631,7 +648,7 @@ it.effect("says what was wrong with a call and leaves the Stage alone", () =>
       ],
       ["t3_stage_show", { kind: "file", path: "a.ts", startLine: 5, endLine: 2 }, "at or after"],
       ["t3_stage_layout", {}, "Give `layout`"],
-      ["t3_stage_layout", { detailsVisible: false, sidebarVisible: false }, "No active window"],
+      ["t3_stage_layout", { detailsVisible: false }, "detailsVisible"],
       ["t3_stage_layout", { sidebarRequest: { groupId: "team" } }, "disabled"],
       ["t3_stage_layout", { sidebarVisible: false, sidebarRequest: { visible: true } }, "not both"],
       ["t3_stage_layout", { pane: 2 }, "not open. The Stage has 0 open"],

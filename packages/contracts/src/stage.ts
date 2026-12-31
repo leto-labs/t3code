@@ -347,7 +347,6 @@ export const StageSnapshot = Schema.Struct({
   windowRequest: Schema.optional(
     Schema.Struct({
       windowId: StageText,
-      onCall: Schema.Boolean,
       revision: NonNegativeInt,
       detailsVisible: windowChange(Schema.Boolean),
       composerVisible: windowChange(Schema.Boolean),
@@ -373,8 +372,7 @@ export function stageWindowChanges(
     const legacy = stage.detailsRequest;
     return onCall && legacy && legacy.revision > since ? { detailsVisible: legacy.visible } : {};
   }
-  if (request.windowId !== windowId || request.onCall !== onCall || request.revision <= since)
-    return {};
+  if (request.windowId !== windowId || request.revision <= since) return {};
   const { detailsVisible, composerVisible, captions } = request;
   return {
     ...(detailsVisible &&

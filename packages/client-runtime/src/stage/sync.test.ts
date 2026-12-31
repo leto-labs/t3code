@@ -163,14 +163,13 @@ it("applies each new window setting once across skipped snapshots and reloads", 
   expect(window.report()).toMatchObject({ composerVisible: true, captions: "off" });
   const request = {
     windowId: "desk",
-    onCall: true,
     revision: 10,
     composerVisible: { value: false, revision: 9 },
     captions: { value: "large", revision: 10 },
   } as const;
   const snapshot = { ...stage, revision: 10, windowRequest: request };
   window.receive(stage, true);
-  window.receive(snapshot, true);
+  window.receive(snapshot, false);
   window.receive({ ...snapshot, revision: 11 }, true);
   window.receive(
     {

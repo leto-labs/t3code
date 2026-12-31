@@ -13,7 +13,7 @@ import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { showFeedback, type StageArrangement } from "../../../stage/stageState.ts";
-import { stageShowInput } from "../../../stage/stageCue.ts";
+import { splitStageLayout, stageShowInput } from "../../../stage/stageCue.ts";
 import * as StageService from "../../../stage/StageService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -58,9 +58,8 @@ const checkGroup = Effect.fnUntraced(function* (groupId: string) {
   if (!threads.length) return yield* invalid("Unknown thread group. Give an active group ID.");
 });
 
-function layoutFeedback(snapshot: StageSnapshot, input: StageArrangement) {
+function layoutFeedback(snapshot: StageSnapshot, input: StageArrangement, notes: string[]) {
   const { columns, rows } = stageTracks(snapshot.panes.length, snapshot.rows);
-  const notes: string[] = [];
   const ratios = (key: "columnRatios" | "rowRatios", count: number) => {
     const requested = input[key];
     const effective = stageRatios(count, snapshot[key]);
@@ -95,13 +94,15 @@ const change = Effect.fn("StageToolkit.change")(
     run: (
       stage: StageService.StageService["Service"],
       threadId: StageSnapshot["threadId"],
+      notes: string[],
     ) => Effect.Effect<StageSnapshot, StageService.StageError | OrchestratorMcpFailure, R>,
     options?: { requested?: StageArrangement; observe?: boolean },
   ) {
     const scope = yield* McpInvocationContext.McpInvocationContext;
     const { thread } = yield* McpInvocationContext.requireThreadScope(scope, tool);
     const stage = yield* StageService.StageService;
-    const snapshot = yield* run(stage, thread.threadId);
+    const notes: string[] = [];
+    const snapshot = yield* run(stage, thread.threadId, notes);
     const { requested, observe } = options ?? {};
     const viewport =
       observe === undefined
@@ -115,7 +116,7 @@ const change = Effect.fn("StageToolkit.change")(
       ...((observe || viewport) && showFeedback(snapshot, viewport)),
       ...(yield* sidebarFeedback(stage, snapshot)),
       ...(requested && {
-        ...layoutFeedback(snapshot, requested),
+        ...layoutFeedback(snapshot, requested, notes),
         ...(yield* stage.windowControls(thread.threadId)),
       }),
     };
@@ -201,7 +202,7 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
   t3_stage_layout: McpToolAccess.actsAsCaller(({ pane, swapPanes, ...arrangement }) =>
     change(
       "t3_stage_layout",
-      (stage, threadId) =>
+      (stage, threadId, notes) =>
         Effect.gen(function* () {
           const [first, second] = swapPanes ?? [];
           const request = arrangement.sidebarRequest;
@@ -211,19 +212,31 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
             return yield* invalid("Give widthRatio or widthScale, not both.");
           if (request?.visible !== undefined && arrangement.sidebarVisible !== undefined)
             return yield* invalid("Give sidebarVisible or sidebarRequest.visible, not both.");
-          if (
-            pane === undefined &&
-            first === undefined &&
-            Object.values(arrangement).every((value) => value === undefined)
-          )
-            return yield* invalid("Give `layout`, a pane, sizing or a window setting.");
-          if (request?.groupId) yield* checkGroup(request.groupId);
-          return yield* stage.setLayout(threadId, {
+          const { arrangement: shared, controls } = splitStageLayout({
             ...arrangement,
             activePane: pane,
             scalePane: pane,
             ...(first === undefined || second === undefined ? {} : { swapPanes: [first, second] }),
           });
+          if (!shared && !controls)
+            return yield* invalid("Give `layout`, a pane, sizing or a window setting.");
+          if (request?.groupId) yield* checkGroup(request.groupId);
+          const arranged = shared && (yield* stage.setLayout(threadId, shared));
+          if (!controls) return arranged!;
+          const available = yield* stage.windowControls(threadId);
+          const missing = (["detailsVisible", "composerVisible", "captions"] as const).filter(
+            (key) => controls[key] !== undefined && available[key] === undefined,
+          );
+          if (missing.length) {
+            const message = `No active window can set ${missing.join(", ")}.`;
+            for (const key of missing) controls[key] = undefined;
+            notes.push(message);
+            if (Object.values(controls).every((value) => value === undefined)) {
+              if (!arranged) return yield* invalid(message);
+              return arranged;
+            }
+          }
+          return yield* stage.setLayout(threadId, controls);
         }),
       { requested: { ...arrangement, scalePane: pane } },
     ),

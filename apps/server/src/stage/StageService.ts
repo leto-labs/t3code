@@ -930,14 +930,12 @@ const make = Effect.gen(function* () {
         ? undefined
         : { windowRequest: undefined, detailsRequest: { visible: detailsVisible, revision } };
 
-    const onCall = !!target.onCall;
     const previous = stage.windowRequest;
     return {
       detailsRequest: undefined,
       windowRequest: {
-        ...(previous?.windowId === windowId && previous.onCall === onCall && previous),
+        ...(previous?.windowId === windowId && previous),
         windowId,
-        onCall,
         revision,
         ...(detailsVisible !== undefined && {
           detailsVisible: { value: detailsVisible, revision },

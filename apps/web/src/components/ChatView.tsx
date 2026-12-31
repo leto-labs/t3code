@@ -2434,7 +2434,7 @@ export default function ChatView(props: ChatViewProps) {
       threadPanelPresentation,
     ),
   );
-  const detailsVisible = rightPanelMaximized || stageSheet === "open" ? undefined : threadPanelOpen;
+  const detailsVisible = !rightPanelMaximized && stageSheet !== "open" && threadPanelOpen;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the controls the call can change in this window
   useEffect(() => {
     if (embedded || backgroundThread || routeKind !== "server") return;

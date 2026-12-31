@@ -370,13 +370,18 @@ export function reportStageWindow(
   ref: ScopedThreadRef,
   sheet: StageWindow["sheet"],
   presentation: ThreadPanelPresentation,
-  detailsVisible: boolean | undefined,
+  detailsVisible: boolean,
 ) {
   const key = scopedThreadKey(ref);
   windows.set(key, sheet);
   const unregister = registerStageWindowControl(ref, "detailsVisible", {
     get: () => detailsVisible,
-    set: (visible) => useRightPanelStore.getState().setThreadPanelOpen(ref, presentation, visible),
+    set: (visible) => {
+      const { setThreadPanelOpen } = useRightPanelStore.getState();
+      setThreadPanelOpen(ref, presentation, visible);
+      if (!visible)
+        setThreadPanelOpen(ref, presentation === "inline" ? "popover" : "inline", false);
+    },
   });
   return () => {
     windows.delete(key);

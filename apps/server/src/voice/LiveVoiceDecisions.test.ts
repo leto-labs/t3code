@@ -230,6 +230,9 @@ it.effect("never offers what is already so", () =>
     expect(yield* detailsChoices()).toEqual([]);
     yield* stage.syncFromClient(threadId, { ...report, onCall: true }, desktop);
     expect(yield* detailsChoices()).toEqual(["details_show"]);
+    yield* stage.setLayout(threadId, { layout: "stage" });
+    expect(yield* detailsChoices()).toEqual([]);
+    yield* stage.setLayout(threadId, { layout: "split" });
     means({ viewport_action: "details_show", confidence: 0.9, work: 0.9 });
     const { decision } = yield* decide("Show the details and tell me which branch this is.");
     if (decision?.kind !== "stage") throw new Error("Expected a Stage decision.");
@@ -239,12 +242,13 @@ it.effect("never offers what is already so", () =>
       summary: "Thread details are open.",
     });
     yield* decision.apply;
-    expect((yield* stage.get(threadId)).detailsRequest?.visible).toBe(true);
+    const requested = yield* stage.get(threadId);
+    expect(requested.detailsRequest?.visible).toBe(true);
     expect(yield* detailsChoices()).toEqual(["details_hide"]);
     yield* stage.syncFromClient(
       threadId,
       {
-        baseRevision: revision + 1,
+        baseRevision: requested.revision,
         onCall: true,
         window: { sheet: "none", scalesCode: false },
       },

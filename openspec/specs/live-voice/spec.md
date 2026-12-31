@@ -1763,6 +1763,11 @@ A spoken request on the thread MUST tell the agent that it waits. It MUST NOT pl
 - **THEN** the first visual is open already
 - **AND** the agent can play all steps by resuming
 
+#### Scenario: the first step needs a window
+
+- **WHEN** the first step only changes a window setting and no window can apply it
+- **THEN** the presentation still waits for the call and the agent learns what could not be shown
+
 #### Scenario: a turn of an ended call presents
 
 - **WHEN** another call has started on the thread since

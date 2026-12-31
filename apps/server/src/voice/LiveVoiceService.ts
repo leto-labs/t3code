@@ -3183,7 +3183,9 @@ const make = Effect.gen(function* () {
       ).pipe(
         Effect.catch((error) => {
           // Asked for again, what it has already closed would be gone twice.
-          if (progress.done === 0) return Effect.fail(voiceError(threadId, error.message));
+          const needsWindow = error._tag === "StageTargetError" && error.target === "window";
+          if (progress.done === 0 && !needsWindow)
+            return Effect.fail(voiceError(threadId, error.message));
           unshown = ` The first step could not show all of its visuals: ${error.message}`;
           return Effect.succeed("failed" as const);
         }),

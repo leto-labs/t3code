@@ -818,7 +818,6 @@ it.effect("takes the screen of the client on the call, for as long as it is on i
       sidebarRequest: { visible: false },
       windowRequest: {
         windowId: "desktop",
-        onCall: true,
         detailsVisible: { value: false },
         composerVisible: { value: false },
         captions: { value: "large" },
@@ -827,6 +826,20 @@ it.effect("takes the screen of the client on the call, for as long as it is on i
     yield* report(phone, true);
     yield* report(desktop, false);
     expect(yield* seen).toEqual(["phone", 1, false]);
+
+    const second = yield* stage.show(threadId, { ...file("b.ts"), pane: "new" });
+    const step = {
+      layout: { layout: "stage", scale: 2, composerVisible: false },
+      focus: { pane: 1 },
+    } as const;
+    const progress = { done: 0 };
+    expect(
+      yield* Effect.flip(
+        applyStageStep(stage, threadId, step, progress, noHighlights(), second.revision),
+      ),
+    ).toMatchObject({ target: "window" });
+    expect(yield* stage.get(threadId)).toMatchObject({ layout: "stage", scale: 2, activePane: 1 });
+    expect(progress.done).toBe(1);
 
     // The phone is gone without a word.
     yield* Fiber.interrupt(phoneStream);

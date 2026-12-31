@@ -344,9 +344,9 @@ when it asks for the same as the one before. The last action MUST win, the agent
 ### Requirement: controls in one window
 
 The agent and presentation steps MUST be able to set Thread Details, composer visibility and captions
-together with other layout changes. Only the window on the call, or without a call the sole identifiable
-window showing the thread, MAY follow. The tool MUST refuse unavailable controls. Reads MUST reflect
-that window's supported settings and any newer requests.
+after shared layout changes. Only the calling window or, if absent or viewing another thread, the sole
+identifiable window showing this thread MAY follow. The tool MUST name unavailable controls and apply
+what it can. Reads MUST reflect that window's supported settings and newer requests.
 
 #### Scenario: a change overtakes another
 
@@ -357,7 +357,14 @@ that window's supported settings and any newer requests.
 #### Scenario: a phone on the call
 
 - **WHEN** only a desktop can show details and the call is on a phone
-- **THEN** the tool says it cannot change details and the desktop stays as it was
+- **THEN** the tool says it cannot change details and leaves the desktop's details alone
+- **AND** a shared layout, focus or zoom requested in the same step still takes effect
+
+#### Scenario: leaving the full Stage
+
+- **WHEN** the Stage fills the window and the agent requests a split with Thread Details open
+- **THEN** the window shows details beside the chat
+- **AND** hiding details closes both the card and the popover, even after resizing
 
 ### Requirement: sidebar width
 

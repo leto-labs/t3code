@@ -122,6 +122,21 @@ export const showCueHighlights = Effect.fn("stageCue.showCueHighlights")(functio
   }
 });
 
+/** Window controls can be refused or retried without repeating the shared arrangement. */
+export function splitStageLayout({
+  detailsVisible,
+  composerVisible,
+  captions,
+  ...arrangement
+}: Parameters<StageService.StageService["Service"]["setLayout"]>[1]) {
+  const controls = { detailsVisible, composerVisible, captions };
+  const specified = (value: unknown) => value !== undefined;
+  return {
+    arrangement: Object.values(arrangement).some(specified) ? arrangement : undefined,
+    controls: Object.values(controls).some(specified) ? controls : undefined,
+  };
+}
+
 /**
  * Makes the changes of a step that `progress` lacks, unless the user changes what the Stage shows after
  * `since`: then it is theirs. Reading files for a change can take time, so each is made only on the
@@ -173,16 +188,21 @@ export const applyStageStep = Effect.fn("stageCue.applyStageStep")(function* (
         }),
       );
   if (layout !== undefined || focus !== undefined) {
-    const { pane, ...arrangement } = layout ?? {};
+    const { pane, ...settings } = layout ?? {};
     const activePane = focus?.pane ?? pane;
-    changes.push((guard) =>
-      stage.setLayout(threadId, {
-        ...arrangement,
-        scalePane: pane,
-        activePane,
-        ...(activePane === undefined ? guard : focusing(guard)),
-      }),
-    );
+    const { arrangement, controls } = splitStageLayout({
+      ...settings,
+      scalePane: pane,
+      activePane,
+    });
+    if (arrangement)
+      changes.push((guard) =>
+        stage.setLayout(threadId, {
+          ...arrangement,
+          ...(activePane === undefined ? guard : focusing(guard)),
+        }),
+      );
+    if (controls) changes.push((guard) => stage.setLayout(threadId, { ...controls, ...guard }));
   }
 
   while (progress.done < changes.length) {

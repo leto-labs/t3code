@@ -5361,6 +5361,12 @@ it.effect("keeps a presentation made without a call for the next one on its thre
       present({ steps: [{ say: "Look.", stage: { show: { kind: "diagram" } } }] }),
     );
     assert.match(missing.message, /needs `source`/);
+    const queued = yield* present({
+      steps: [{ say: "Look.", stage: { layout: { detailsVisible: true } } }],
+    });
+    assert.deepInclude(queued, { status: "queued_for_call", appliedFirstStage: false });
+    assert.include(queued.note, "could not show all");
+    assert.equal((yield* present({ resume: true })).totalSteps, 1);
     assert.deepInclude(yield* present({ steps: walkthrough }), {
       status: "queued_for_call",
       totalSteps: 3,
