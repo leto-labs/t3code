@@ -183,6 +183,8 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
     const show: SharedTooltipApi["show"] = (anchor, content, immediate) => {
       stopSafePolygon();
       clearTimer();
+      // It would cover the trigger's own menu.
+      if (anchor.hasAttribute("data-popup-open")) return;
       const active = current.current?.open ? current.current : null;
       const next = {
         ...content,

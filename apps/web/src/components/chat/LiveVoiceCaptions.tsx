@@ -5,10 +5,11 @@ import {
 } from "@t3tools/client-runtime/live-voice-captions";
 import { textDirection } from "@t3tools/shared/textDirection";
 import { useGT } from "gt-react";
-import { CaptionsIcon, CaptionsOffIcon } from "lucide-react";
+import { CaptionsIcon, CaptionsOffIcon, TypeIcon, Undo2Icon } from "lucide-react";
 import {
   type CSSProperties,
   type PointerEvent,
+  type ReactNode,
   useLayoutEffect,
   useRef,
   useState,
@@ -32,6 +33,7 @@ import {
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
+  MenuRadioItemIndicator,
   MenuSeparator,
   MenuSub,
   MenuSubPopup,
@@ -329,6 +331,26 @@ export function useLiveVoiceCaptionsSizeLabels(): Record<LiveVoiceCaptionsSize, 
   };
 }
 
+/** A letter that grows with the size. */
+const SIZE_SYMBOLS: Record<LiveVoiceCaptionsSize, ReactNode> = {
+  off: <CaptionsOffIcon className="size-4" />,
+  normal: <TypeIcon className="size-3" />,
+  large: <TypeIcon className="size-4" />,
+  "very-large": <TypeIcon className="size-5" />,
+};
+
+/** One column for symbols of any size, for the words beside them to line up. */
+function SymbolColumn(props: { readonly children: ReactNode }) {
+  return (
+    <span
+      aria-hidden
+      className="flex size-5 shrink-0 items-center justify-center text-muted-foreground"
+    >
+      {props.children}
+    </span>
+  );
+}
+
 /** What a menu offers for the captions. */
 function CaptionsMenuItems() {
   const gt = useGT();
@@ -340,12 +362,19 @@ function CaptionsMenuItems() {
       <MenuRadioGroup value={size} onValueChange={setLiveVoiceCaptionsSize}>
         {LiveVoiceCaptionsSize.literals.map((value) => (
           <MenuRadioItem key={value} value={value} closeOnClick>
-            {labels[value]}
+            <span className="flex items-center gap-2">
+              <SymbolColumn>{SIZE_SYMBOLS[value]}</SymbolColumn>
+              <span className="flex-1">{labels[value]}</span>
+              <MenuRadioItemIndicator />
+            </span>
           </MenuRadioItem>
         ))}
       </MenuRadioGroup>
       <MenuSeparator />
       <MenuItem disabled={place === null} onClick={() => setPlace(null)}>
+        <SymbolColumn>
+          <Undo2Icon className="size-4" />
+        </SymbolColumn>
         {gt({ context: "captions the user has moved, to the bottom center" })`Move back`}
       </MenuItem>
     </>
