@@ -1348,7 +1348,7 @@ Web and desktop MUST offer captions off, normal, large and very large, beside th
 Voice settings. The device MUST keep the choice, which starts as normal. Normal ones have two lines, and larger
 ones three, or four if muted in a narrow window. Their size MUST follow the window, not the Stage's zoom. In
 large ones a capital is at least 3 percent of the height of a 16:9 picture, and very large ones are half as
-large again. Android has one size.
+large again.
 
 #### Scenario: a room reads along
 
@@ -1406,6 +1406,23 @@ the menu of the captions, MUST bring it back to the bottom center.
 
 - **WHEN** the last words go away while the user drags the box or it has the focus of the keyboard
 - **THEN** they stay until the user lets go
+
+### Requirement: captions on the phone
+
+While the Stage covers the thread of a call, the Android app MUST offer captions that are off, normal or large,
+normal by default and kept on the device. They MUST always show the last lines whole: two when normal, three when
+large, and four of a muted reply. This holds at every font size of the system and while words come in. What the
+user said stays above the reply only where both fit whole.
+
+#### Scenario: a reply longer than the captions
+
+- **WHEN** a reply of six lines is heard, also at the largest font size of Android
+- **THEN** its last two lines are shown, and a new line moves the first of them out whole
+
+#### Scenario: large captions on a phone
+
+- **WHEN** the user picks large, and a muted reply fills its four lines
+- **THEN** most of the Stage stays free in portrait
 
 ### Requirement: transcripts
 

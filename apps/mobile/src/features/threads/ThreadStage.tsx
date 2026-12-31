@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "react";
 import { AppState, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { Sheet } from "../../components/ui/Sheet";
 import { AppText as Text } from "../../components/ui/AppText";
 import { connectionAtomRuntime } from "../../connection/runtime";
@@ -29,14 +30,12 @@ import { snippetFileName } from "@t3tools/client-runtime/highlighting-extensions
 import { SourceFileSurface } from "../files/SourceFileSurface";
 import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
 import { prepareSourceFileDocument } from "../files/source-file-document";
+import { LiveVoiceCaptions, LiveVoiceCaptionsMenu } from "../live-voice/LiveVoiceCaptions";
 import {
-  isStreamingCall,
   liveVoiceBlocksDictation,
   reportMobileLiveVoiceStagePaint,
   reportMobileLiveVoiceThreadShown,
-  useLiveVoiceRepliesMuted,
   useMobileLiveVoice,
-  useMobileLiveVoiceCaptions,
 } from "../live-voice/liveVoice";
 import { StageReview } from "../review/ReviewSheet";
 import { HtmlRenderWebView } from "./HtmlRenderWebView";
@@ -151,48 +150,6 @@ function StageNotice({ label }: { readonly label: string }) {
   );
 }
 
-/**
- * The last two lines of what is being said, which the Stage would hide with the thread. A muted reply
- * gets four, as on the web in a narrow window.
- */
-function StageCaptions({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
-  const view = useMobileLiveVoice()?.view;
-  const isMuted = useLiveVoiceRepliesMuted() && view !== undefined && isStreamingCall(view);
-  const captions = useMobileLiveVoiceCaptions(threadRef);
-  const { bottom } = useSafeAreaInsets();
-  const [userLines, setUserLines] = useState(1);
-  const [replyLines, setReplyLines] = useState(1);
-  if (captions === null || (captions.user === "" && captions.reply === "")) return null;
-  return (
-    <View
-      pointerEvents="none"
-      className="absolute inset-x-3 rounded-xl border border-border bg-sheet px-3 py-1.5"
-      style={{ bottom: bottom + 12 }}
-    >
-      <View className={cn("justify-end overflow-hidden", isMuted ? "max-h-24" : "max-h-12")}>
-        {/* Above a reply, the user's words stay only where both fit whole. */}
-        {captions.user === "" ||
-        (captions.reply !== "" && userLines + replyLines > (isMuted ? 4 : 2)) ? null : (
-          <Text
-            className="shrink-0 text-base leading-6 text-foreground-muted"
-            onTextLayout={({ nativeEvent }) => setUserLines(nativeEvent.lines.length)}
-          >
-            {captions.user}
-          </Text>
-        )}
-        {captions.reply === "" ? null : (
-          <Text
-            className="shrink-0 text-base leading-6 text-foreground"
-            onTextLayout={({ nativeEvent }) => setReplyLines(nativeEvent.lines.length)}
-          >
-            {captions.reply}
-          </Text>
-        )}
-      </View>
-    </View>
-  );
-}
-
 export function ThreadStage({
   threadRef,
   cwd,
@@ -201,6 +158,7 @@ export function ThreadStage({
   readonly cwd: string | null;
 }) {
   const gt = useGT();
+  const { bottom } = useSafeAreaInsets();
   const canEdit = useAtomValue(environment.permissionAtom(threadRef.environmentId));
   const focusedThread = useIsFocused();
   const { environmentId, threadId } = threadRef;
@@ -328,9 +286,10 @@ export function ThreadStage({
           onCloseRequest={() => setOpen(false)}
         >
           <View className="min-h-0 flex-1">
-            <View className="shrink-0 border-b border-border">
+            <View className="shrink-0 flex-row items-center border-b border-border">
               <ScrollView
                 horizontal
+                className="flex-1"
                 showsHorizontalScrollIndicator={false}
                 contentContainerClassName="gap-1 px-3 py-1.5"
               >
@@ -354,6 +313,18 @@ export function ThreadStage({
                   </Pressable>
                 ))}
               </ScrollView>
+              {onCall ? (
+                <LiveVoiceCaptionsMenu>
+                  <View className="size-11 items-center justify-center">
+                    <SymbolView
+                      name="captions.bubble"
+                      size={20}
+                      tintColorClassName="accent-icon"
+                      type="monochrome"
+                    />
+                  </View>
+                </LiveVoiceCaptionsMenu>
+              ) : null}
             </View>
             {item.kind === "file" ? (
               <StageFile
@@ -394,7 +365,13 @@ export function ThreadStage({
             ) : (
               <StageReview key={item.id} threadRef={threadRef} item={item} />
             )}
-            <StageCaptions threadRef={threadRef} />
+            <View
+              pointerEvents="none"
+              className="absolute inset-x-3"
+              style={{ bottom: bottom + 12 }}
+            >
+              <LiveVoiceCaptions target={threadRef} />
+            </View>
           </View>
         </Sheet>
       )}

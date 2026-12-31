@@ -185,6 +185,8 @@ export interface Preferences {
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
   readonly dictationEnabled?: boolean;
   readonly liveVoiceRepliesMuted?: boolean;
+  /** Unset means normal. */
+  readonly liveVoiceCaptionsSize?: "off" | "normal" | "large";
   readonly rawAudioEnabled?: boolean;
   readonly projectGroupingEnabled?: boolean;
   readonly projectGroupingMode?: SidebarProjectGroupingMode;
@@ -312,6 +314,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     microphones?: ReadonlyArray<MicrophoneEntry>;
     dictationEnabled?: boolean;
     liveVoiceRepliesMuted?: boolean;
+    liveVoiceCaptionsSize?: "off" | "normal" | "large";
     rawAudioEnabled?: boolean;
     projectGroupingEnabled?: boolean;
     projectGroupingMode?: SidebarProjectGroupingMode;
@@ -495,6 +498,13 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.language === "string") preferences.language = parsed.language;
   if (typeof parsed.liveVoiceRepliesMuted === "boolean") {
     preferences.liveVoiceRepliesMuted = parsed.liveVoiceRepliesMuted;
+  }
+  if (
+    parsed.liveVoiceCaptionsSize === "off" ||
+    parsed.liveVoiceCaptionsSize === "normal" ||
+    parsed.liveVoiceCaptionsSize === "large"
+  ) {
+    preferences.liveVoiceCaptionsSize = parsed.liveVoiceCaptionsSize;
   }
   if (typeof parsed.dictationEnabled === "boolean") {
     preferences.dictationEnabled = parsed.dictationEnabled;

@@ -153,6 +153,22 @@ export const useLiveVoiceRepliesMuted = () => useAtomValue(repliesMutedAtom);
 export const setLiveVoiceRepliesMuted = (liveVoiceRepliesMuted: boolean) =>
   void run(saveMobilePreferences, { liveVoiceRepliesMuted }).catch(() => undefined);
 
+/** Named as on the web, which also has a very large size for a room. */
+export const LIVE_VOICE_CAPTIONS_SIZES = ["off", "normal", "large"] as const;
+type LiveVoiceCaptionsSize = (typeof LIVE_VOICE_CAPTIONS_SIZES)[number];
+
+const captionsSizeAtom = Atom.make((get): LiveVoiceCaptionsSize => {
+  const preferences = get(mobilePreferencesAtom);
+  return (
+    (AsyncResult.isSuccess(preferences) && preferences.value.liveVoiceCaptionsSize) || "normal"
+  );
+});
+
+/** The size of the captions of calls on this device. */
+export const useLiveVoiceCaptionsSize = () => useAtomValue(captionsSizeAtom);
+export const setLiveVoiceCaptionsSize = (liveVoiceCaptionsSize: LiveVoiceCaptionsSize) =>
+  void run(saveMobilePreferences, { liveVoiceCaptionsSize }).catch(() => undefined);
+
 async function run<W, A, E>(command: AtomCommand<W, A, E>, value: W): Promise<A> {
   const result = await runAtomCommand(appAtomRegistry, command, value, { reportFailure: false });
   if (result._tag === "Failure") throw squashAtomCommandFailure(result);
