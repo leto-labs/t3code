@@ -42,10 +42,13 @@ export function ComposerDictationLevelPill(props: {
   );
 }
 
-function VoiceActionButton(props: {
+/** The bare symbol that Dictate and Call share, so the two look alike. */
+export function VoiceActionButton(props: {
   readonly size?: "regular" | "large";
   readonly accessibilityLabel: string;
   readonly disabled?: boolean;
+  /** Dims the button like `disabled`, but it can still be pressed to say why. */
+  readonly unavailableReason?: string | undefined;
   readonly icon: AppSymbolName;
   readonly loading?: boolean;
   readonly onPress: () => void;
@@ -54,6 +57,7 @@ function VoiceActionButton(props: {
   const { scale } = useAndroidControlSizing();
   const gt = useGT();
   const loading = props.loading === true;
+  const dimmed = (props.disabled && !loading) || props.unavailableReason !== undefined;
   const touchIcon = useRef<AppSymbolName | null>(null);
   const iconSize = Math.round((props.size === "large" ? 24 : 20) * scale);
 
@@ -61,7 +65,8 @@ function VoiceActionButton(props: {
     <Pressable
       accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
-      accessibilityState={{ busy: props.loading, disabled: props.disabled && !loading }}
+      accessibilityHint={props.unavailableReason}
+      accessibilityState={{ busy: props.loading, disabled: dimmed }}
       className={cn(
         "size-[44px] shrink-0 items-center justify-center",
         !props.disabled && "active:opacity-70",
@@ -83,7 +88,7 @@ function VoiceActionButton(props: {
           return;
         if (!props.disabled) props.onPress();
       }}
-      style={{ opacity: props.disabled && !props.loading ? 0.4 : 1 }}
+      style={{ opacity: dimmed ? 0.4 : 1 }}
     >
       {props.loading ? (
         <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />

@@ -1182,6 +1182,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   {
                     minWidth:
                       compactEditor.isExpanded ||
+                      // With Call in the row, a fixed share would cut off the model picker's arrow.
+                      supportsLiveVoice ||
                       stripAttachments.length > 0 ||
                       compactControl !== null
                         ? 0

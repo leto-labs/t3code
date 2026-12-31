@@ -4,7 +4,7 @@ Talk about a thread and hear replies aloud. Codex Live and the experimental Stre
 
 ## Start a call
 
-Press **Call** beside the microphone in the composer. In a narrow window and on Android it shows only a phone in a circle. The microphone itself doesn't call: it [writes what you say](./voice-input.md) into your message. If **Call** is dimmed, point at it, or press it on Android, to see why. With Codex Live, the environment needs a Codex account signed in with ChatGPT. On a new thread, the call sets up the workspace first.
+Press **Call** beside the microphone in the composer. In a narrow window and on Android it shows only a phone. The microphone itself doesn't call: it [writes what you say](./voice-input.md) into your message. If **Call** is dimmed, point at it, or press it on Android, to see why. With Codex Live, the environment needs a Codex account signed in with ChatGPT. On a new thread, the call sets up the workspace first.
 
 What you both say is saved in the thread once. When you ask for work, your words become the message the agent answers, with the model and permissions the composer shows. The call tells you the result, even while your phone is locked. In a phone's browser that works as long as the phone keeps the call itself alive. The Android app keeps it going, see [On Android](#on-android).
 

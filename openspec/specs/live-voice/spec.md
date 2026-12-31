@@ -357,10 +357,10 @@ reconnect, and the call's state MUST name it.
 ### Requirement: dictation and Call in the composer
 
 The composer MUST offer Call beside the dictation microphone, as bright as it while both can be used. The
-microphone MUST stay bare. Call MUST have a neutral shape of its own, quieter than Send: a pill with its
-name on web and desktop, without the name in a narrow composer, and a circle on Android. Either MUST be
-dimmed only while it cannot be used, and MUST then say why. During a call, dictation MUST NOT be shown. An
-empty Send MUST NOT turn into Call.
+microphone MUST stay bare. On web and desktop, Call MUST be a neutral pill, quieter than Send, with its name,
+or without it in a narrow composer. On Android, Call MUST be as bare as the microphone, in the same size and
+weight. Either MUST be dimmed only while it cannot be used, and MUST then say why. During a call, dictation
+MUST NOT be shown. An empty Send MUST NOT turn into Call.
 
 #### Scenario: a recording runs
 
