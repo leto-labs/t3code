@@ -14,11 +14,10 @@ import { stageScale, type StageItem, type StageSnapshot } from "@t3tools/contrac
 import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 import { part, plural, useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
-import { AppState, Pressable, ScrollView, View } from "react-native";
+import { AppState, Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { connectionAtomRuntime } from "../../connection/runtime";
-import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAssetUrlState } from "../../state/assets";
@@ -28,6 +27,7 @@ import { snippetFileName } from "@t3tools/client-runtime/highlighting-extensions
 import { SourceFileSurface } from "../files/SourceFileSurface";
 import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
 import { prepareSourceFileDocument } from "../files/source-file-document";
+import { useWorkspacePaneState } from "../layout/adaptive-workspace-context";
 import { LiveVoiceCaptions } from "../live-voice/LiveVoiceCaptions";
 import {
   liveVoiceBlocksDictation,
@@ -42,6 +42,7 @@ import { HtmlRenderWebView } from "./HtmlRenderWebView";
 import { forgetStage, isStageOpen, setStageOpen, showStage, useIsStageOpen } from "./shownStage";
 import { StageDiagram } from "./StageDiagram";
 import { StageFrame } from "./StageFrame";
+import { StageItemName, StageTabs } from "./StageTabs";
 
 export const environment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
 
@@ -225,6 +226,8 @@ export function ThreadStage({
   /** The highest so far, so that the end of an item stays where it is as words come and go. */
   const [captionsHeight, setCaptionsHeight] = useState(0);
   const coveredBottom = onCall && captionsSize !== "off" ? captionsHeight : 0;
+  const isColumn = useWorkspacePaneState().fileInspector.supported;
+  const isCompact = onCall && !isColumn;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether the Stage is in view here, and whether the user is on the call
   useEffect(() => {
     reported.current = { isOpen, onCall };
@@ -270,6 +273,26 @@ export function ThreadStage({
           ? (entry.title ?? gt`Diagram`)
           : (entry.title ?? entry.path);
 
+  const hasTabs = items.length > 1;
+  const tabs = items.map((entry) => ({ id: entry.id, name: name(entry) }));
+  const select = (id: string) => {
+    if (canEdit) channel.current?.update(focusStageItem(snapshot, id));
+    else setLocalItem(id);
+  };
+  const captions = (
+    <View
+      pointerEvents="none"
+      // One further down than the item goes, whose last row of pixels else shows at some densities.
+      className="absolute inset-x-0 -bottom-px"
+      onLayout={({ nativeEvent }) => {
+        const { height } = nativeEvent.layout;
+        setCaptionsHeight((highest) => Math.max(highest, height));
+      }}
+    >
+      <LiveVoiceCaptions target={threadRef} />
+    </View>
+  );
+
   return (
     <>
       {!isOpen ? (
@@ -291,77 +314,57 @@ export function ThreadStage({
             .filter(Boolean)
             .join(" · ")}
           onClose={() => setStageOpen(threadKey, false)}
+          isCompact={isCompact}
         >
           <>
-            <View className="shrink-0 border-b border-border">
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerClassName="gap-1 px-3 py-1.5"
-              >
-                {items.map((entry) => (
-                  <Pressable
-                    key={entry.id}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: entry.id === item.id }}
-                    className={cn(
-                      "min-h-9 max-w-48 justify-center rounded-full px-3",
-                      entry.id === item.id && "bg-primary/10",
-                    )}
-                    onPress={() => {
-                      if (canEdit) channel.current?.update(focusStageItem(snapshot, entry.id));
-                      else setLocalItem(entry.id);
-                    }}
-                  >
-                    <Text numberOfLines={1} className="text-xs font-t3-semibold text-foreground">
-                      {name(entry)}
-                    </Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            </View>
-            {item.kind === "file" ? (
-              <StageFile
-                key={item.id}
-                threadRef={threadRef}
-                cwd={cwd}
-                item={item}
-                coveredBottom={coveredBottom}
-                onExpandFold={(line) => {
-                  if (canEdit) channel.current?.update(expandStageFold(snapshot, item.path, line));
-                }}
-              />
-            ) : item.kind === "html" ? (
-              <StageHtml key={item.id} threadRef={threadRef} item={item} />
-            ) : item.kind === "diagram" ? (
-              <StageDiagram
-                key={item.id}
-                item={item}
-                coveredBottom={coveredBottom}
-                scale={(!canEdit && localScale) || stageScale(snapshot, pane)}
-                onScale={(scale) => {
-                  if (!canEdit) setLocalScale(scale);
-                  else channel.current?.update(zoomStagePane(snapshot, pane.paneIndex, scale));
-                }}
-              />
-            ) : (
-              <StageReview
-                key={item.id}
-                threadRef={threadRef}
-                item={item}
-                coveredBottom={coveredBottom}
-              />
+            {isCompact ? null : (
+              <StageTabs items={tabs} selected={item.id} onSelect={select} isForThumb={false} />
             )}
-            <View
-              pointerEvents="none"
-              className="absolute inset-x-0 bottom-0"
-              onLayout={({ nativeEvent }) => {
-                const { height } = nativeEvent.layout;
-                setCaptionsHeight((highest) => Math.max(highest, height));
-              }}
-            >
-              <LiveVoiceCaptions target={threadRef} />
+            <View className="min-h-0 flex-1">
+              {item.kind === "file" ? (
+                <StageFile
+                  key={item.id}
+                  threadRef={threadRef}
+                  cwd={cwd}
+                  item={item}
+                  coveredBottom={coveredBottom}
+                  onExpandFold={(line) => {
+                    if (canEdit)
+                      channel.current?.update(expandStageFold(snapshot, item.path, line));
+                  }}
+                />
+              ) : item.kind === "html" ? (
+                <StageHtml key={item.id} threadRef={threadRef} item={item} />
+              ) : item.kind === "diagram" ? (
+                <StageDiagram
+                  key={item.id}
+                  item={item}
+                  coveredBottom={coveredBottom}
+                  captions={captions}
+                  nameBelow={isCompact ? (hasTabs ? null : name(item)) : undefined}
+                  scale={(!canEdit && localScale) || stageScale(snapshot, pane)}
+                  onScale={(scale) => {
+                    if (!canEdit) setLocalScale(scale);
+                    else channel.current?.update(zoomStagePane(snapshot, pane.paneIndex, scale));
+                  }}
+                />
+              ) : (
+                <StageReview
+                  key={item.id}
+                  threadRef={threadRef}
+                  item={item}
+                  coveredBottom={coveredBottom}
+                />
+              )}
+              {item.kind === "diagram" ? null : captions}
             </View>
+            {!isCompact ? null : hasTabs ? (
+              <StageTabs items={tabs} selected={item.id} onSelect={select} isForThumb />
+            ) : item.kind === "diagram" ? null : (
+              <View className="border-t border-border bg-sheet-solid px-4 py-1.5">
+                <StageItemName name={name(item)} className="text-center" />
+              </View>
+            )}
           </>
         </StageFrame>
       )}

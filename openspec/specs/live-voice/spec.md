@@ -3232,6 +3232,28 @@ it. While the user types, the strip alone MUST lie between the composer and the 
 - **WHEN** the user taps a fold, a page or a diagram on the Stage
 - **THEN** the dock stays as it is
 
+### Requirement: the Stage during a call on Android
+
+During a call, the Stage's page on Android MUST have no bar at its top. From top to bottom it MUST have the item,
+the captions, a diagram's zoom buttons, the tabs and the call's controls. The tabs MUST be 48 dp high to the
+touch, and stay where they are while captions come and go. An item alone MUST have its name in their place. A
+Stage beside the thread, and one without a call, MUST keep its bar and its tabs at the top.
+
+#### Scenario: the agent goes to another item
+
+- **WHEN** the agent shows an item whose tab is out of view
+- **THEN** its tab comes into view, so that the name of what the user looks at is there
+
+#### Scenario: leaving the Stage
+
+- **WHEN** the user goes back, or picks another view in the call's controls, also with a screen reader
+- **THEN** the Stage closes
+
+#### Scenario: a screen whose density is no whole number
+
+- **WHEN** captions lie over code on a phone with 2.625 pixels per dp
+- **THEN** no row of the code shows between the captions and what is below them
+
 ### Requirement: the strip of a call on Android
 
 The strip MUST have the microphone, its level and what is going on together in the middle of the window, and the

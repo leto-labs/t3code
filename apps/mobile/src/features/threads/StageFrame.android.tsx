@@ -41,6 +41,17 @@ function StagePage(props: StageFrameProps) {
     appAtomRegistry.set(isCoveredAtom, true);
     return () => appAtomRegistry.set(isCoveredAtom, false);
   }, []);
+  const { top } = useSafeAreaInsets();
+  if (props.isCompact)
+    return (
+      <View
+        collapsable={false}
+        className="absolute inset-0 z-10 bg-sheet-solid"
+        style={{ paddingTop: top }}
+      >
+        {props.children}
+      </View>
+    );
   return (
     <View collapsable={false} className="absolute inset-0 z-10 bg-header">
       <AppBar embedded title={props.title} subtitle={props.subtitle} onBack={props.onClose} />
