@@ -72,6 +72,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -321,8 +322,8 @@ interface Call {
   deck: PresentationDeck | undefined;
   /** Follows the call's words while a presentation waits for them. */
   hearing: Queue.Queue<HeardReply> | undefined;
-  /** Whether it is in the middle of a reply. */
-  replying: boolean;
+  /** Closed from the first words of a Codex reply until its transcript ends. */
+  readonly betweenReplies: Latch.Latch;
   /** The step it is to say now, the one its latest reply began in, and those its replies were about. */
   step: StepSpeech | undefined;
   replyStep: StepSpeech | undefined;
@@ -1851,7 +1852,7 @@ const make = Effect.gen(function* () {
         return Clock.currentTimeMillis.pipe(
           Effect.flatMap((at) => {
             const { threadId, transcript } = call.destination;
-            if (role === "assistant" && !call.replying) {
+            if (role === "assistant" && call.betweenReplies.isOpen()) {
               call.replyStep = call.step;
               if (call.step?.isUnsaid) transcript.beginAnew();
             }
@@ -1876,8 +1877,10 @@ const make = Effect.gen(function* () {
             if (role === "assistant") {
               if (done) step = stepOf(call, row);
               else call.replyStep?.hear(text);
-              call.replying = !done && (call.replying || !isLiveVoiceHum(text));
-              if (call.hearing !== undefined) Queue.offerUnsafe(call.hearing, { text, done });
+              const { hearing } = call;
+              if (done) call.betweenReplies.openUnsafe();
+              else if (!isLiveVoiceHum(text)) call.betweenReplies.closeUnsafe();
+              if (hearing !== undefined) Queue.offerUnsafe(hearing, { text, done });
             }
             const followed =
               role === "user" && userTalks(call, event, at, row !== null)
@@ -2528,7 +2531,7 @@ const make = Effect.gen(function* () {
             held: false,
             deck: undefined,
             hearing: undefined,
-            replying: false,
+            betweenReplies: Latch.makeUnsafe(true),
             step: undefined,
             replyStep: undefined,
             stepReplies: new Map(),
@@ -2977,7 +2980,7 @@ const make = Effect.gen(function* () {
         speakAndWait: Effect.fnUntraced(
           function* (step) {
             const { accepted, say } = step;
-            const { replying } = call;
+            const replying = !call.betweenReplies.isOpen();
             const speech = (call.step = new StepSpeech(deck, step));
             // Heard from here on, since the voice can begin before Codex confirms the text.
             const hearing = (call.hearing = yield* Queue.unbounded<HeardReply>());
@@ -3012,9 +3015,11 @@ const make = Effect.gen(function* () {
         }),
     );
     const { owners } = deck;
+    // Codex acknowledges queued speech before it finishes speaking. Its final transcript can be lost.
+    const ready = call.betweenReplies.await.pipe(Effect.timeoutOption("1 minute"));
     // Held to the end, so no other result is said between two steps or taken for one of them.
     deck.fiber = yield* call.giving
-      .withPermits(1)(play)
+      .withPermits(1)(Effect.andThen(ready, play))
       .pipe(Effect.ensuring(refuseRest(owners)), Effect.forkIn(call.scope));
   });
 

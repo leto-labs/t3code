@@ -3238,8 +3238,9 @@ it.effect("says nothing between the steps of a presentation, nor its request's f
         { answers: turn.input.runId },
       )
       .pipe(Effect.forkScoped);
-    yield* client.until("reply-audio-finished 2");
+    yield* client.until("reply-audio-finished 1");
     yield* client.played(1);
+    yield* client.until("reply-audio-finished 2");
     yield* client.played(2);
     yield* turn.write("final", "I showed you two steps.", { done: true });
     yield* turn.end("completed");
@@ -5063,6 +5064,48 @@ it.effect("goes on with an interrupted presentation without another agent turn",
   }).pipe(Effect.scoped),
 );
 
+it.effect(
+  "keeps the first visual back until the earlier answer and the introduction have played",
+  () =>
+    Effect.gen(function* () {
+      const { awaitRunEnd, hearing, hears, open, presentViaTool, script, stage, turns } =
+        yield* makeHarness;
+      const client = yield* open();
+      const ear = yield* Queue.take(hearing);
+      yield* hears(ear, "How does it work?");
+      const first = yield* Queue.take(turns);
+      const audio = yield* Deferred.make<void>();
+      script.audio = Deferred.await(audio);
+      yield* first.write("answer", "There are two parts.", { done: true });
+      yield* first.end("completed");
+      yield* awaitRunEnd(first);
+      yield* hears(ear, "Show me the changes too.");
+      const walk = yield* Queue.take(turns);
+      yield* Deferred.succeed(audio, undefined);
+      yield* client.until("reply-audio-finished 1");
+
+      const ready = yield* Deferred.make<void>();
+      const intro = yield* Deferred.make<void>();
+      script.audio = Deferred.succeed(ready, undefined).pipe(Effect.andThen(Deferred.await(intro)));
+      yield* walk.write("intro", "Here we go.", { done: true });
+      yield* Deferred.await(ready);
+      const step = { say: "Step one.", stage: { show: { kind: "diff", path: "src/a.ts" } } };
+      const result = yield* presentViaTool({ steps: [step] });
+      expect(result.structuredContent).toMatchObject({ status: "presenting" });
+      yield* TestClock.adjust("30 seconds");
+      expect((yield* stage.get(threadId)).panes).toHaveLength(0);
+      yield* client.played(1);
+      yield* TestClock.adjust(0);
+      expect((yield* stage.get(threadId)).panes).toHaveLength(0);
+      yield* Deferred.succeed(intro, undefined);
+      yield* client.until("reply-audio-finished 2");
+      expect((yield* stage.get(threadId)).panes).toHaveLength(0);
+      yield* client.played(2);
+      yield* client.until("audio Step one.");
+      expect((yield* stage.get(threadId)).panes).toHaveLength(1);
+    }).pipe(Effect.scoped),
+);
+
 it.effect.each([
   "an earlier reply ends",
   "an interruption of an earlier reply comes late",
@@ -5106,7 +5149,7 @@ it.effect.each([
   }).pipe(Effect.scoped),
 );
 
-it.effect.each(["before it was asked for", "before its first step is spoken"] as const)(
+it.effect.each(["before it was asked for", "before it was spoken", "over earlier audio"] as const)(
   "keeps a presentation back while the user talks, when they began %s",
   (when) =>
     Effect.gen(function* () {
@@ -5121,6 +5164,11 @@ it.effect.each(["before it was asked for", "before its first step is spoken"] as
         runId: walk.input.runId,
         steps: [{ say: "Step one.", stage: { show: { kind: "diff", path: "src/a.ts" } } }],
       });
+      if (when.includes("earlier")) {
+        yield* walk.write("intro", "Here we go.", { done: true });
+        yield* client.until("reply-audio-finished 1");
+        yield* present;
+      }
       const synthesized = yield* Deferred.make<void>();
       const reached = yield* Deferred.make<void>();
       script.audio = Deferred.succeed(reached, undefined).pipe(
@@ -5132,12 +5180,16 @@ it.effect.each(["before it was asked for", "before its first step is spoken"] as
       }
       yield* hears(ear, "And the", "partial");
       yield* client.until("transcript-partial And the");
+      if (when.includes("earlier")) {
+        yield* client.interrupt(1);
+        yield* client.until("reply-interrupted 1");
+      }
       if (when.includes("asked")) expect(yield* present).toMatchObject({ status: "presenting" });
       yield* Deferred.succeed(synthesized, undefined);
       // They pause in the middle of the sentence, which a provider commits only after this long.
       yield* TestClock.adjust("2500 millis");
       // The Stage does not change under someone who talks either.
-      if (when.includes("asked")) expect((yield* stage.get(threadId)).panes).toHaveLength(0);
+      if (!when.includes("spoken")) expect((yield* stage.get(threadId)).panes).toHaveLength(0);
       yield* hears(ear, "And the tests, please.");
       const next = yield* Queue.take(steers);
       expect(next.message.text).toContain("Your presentation stopped before step 1 of 1,");

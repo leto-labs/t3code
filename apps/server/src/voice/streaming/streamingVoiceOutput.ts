@@ -710,10 +710,6 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
     ): Effect.Effect<"finished" | "stopped", E, R> =>
       Effect.suspend(() => {
         if (ended) return Effect.succeed("stopped" as const);
-        change(() => {
-          silence(presentation, "replaced");
-          dropWaitingAsides();
-        });
         const stopped = Deferred.makeUnsafe<void>();
         const owner: ReplyOwner = {
           silenced: false,
@@ -722,8 +718,13 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
             Deferred.doneUnsafe(stopped, Effect.void);
           },
         };
-        presentation = owner;
-        hasBegun = false;
+        // Take over before the previous presentation can release the replies held behind it.
+        change(() => {
+          silence(presentation, "replaced");
+          dropWaitingAsides();
+          presentation = owner;
+          hasBegun = false;
+        });
         const isOver = (presented = Deferred.makeUnsafe<void>());
         const say: Say = Effect.fnUntraced(function* (text, step) {
           const reply = yield* begin(owner, step?.messageId, {
@@ -738,7 +739,12 @@ export const makeStreamingVoiceOutput = Effect.fn("StreamingVoice.makeOutput")(f
           );
           return outcome === "interrupted" ? yield* Effect.never : outcome;
         });
-        return silent.await.pipe(
+        // A reply can still be waiting for audio, or entirely at the client. New replies are held.
+        const earlier = new Set([...playing.values(), ...replies]);
+        return Effect.forEach(earlier, (reply) => Deferred.await(reply.outcome), {
+          discard: true,
+        }).pipe(
+          Effect.andThen(silent.await),
           Effect.andThen(play(say)),
           Effect.raceFirst(Deferred.await(stopped)),
           Effect.andThen(Effect.sync(() => (owner.silenced ? "stopped" : "finished"))),

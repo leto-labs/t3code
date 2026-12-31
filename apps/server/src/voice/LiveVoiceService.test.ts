@@ -4893,10 +4893,16 @@ it.effect("a presentation shows and says each step only once the one before it w
   Effect.gen(function* () {
     const { appended, begins, events, present, shown, speak, stage, steps, thread, told } =
       yield* makePresentation();
+    yield* begins("The build is green.");
     assert.deepInclude(yield* present({ steps: walkthrough }), {
       status: "presenting",
       totalSteps: 3,
     });
+    yield* TestClock.adjust("2 seconds");
+    assert.lengthOf((yield* shown).items, 0);
+    assert.equal(yield* Queue.size(appended), 0);
+    yield* speak("assistant", "");
+    yield* takeUntil(events, (event) => event.type === "transcript" && event.done);
     assert.equal(yield* told, walkthrough[0]!.say);
     const isWaiting = Effect.gen(function* () {
       yield* TestClock.adjust("2 seconds");

@@ -1628,8 +1628,8 @@ of the call's client, it MUST be asked to draw diagrams top to bottom.
 An agent MUST be able to present one to twelve steps on the call that asked for its turn, each with words to
 say and optionally a change of the Stage: anything it can show, arrange, focus or close there. For each step
 the Stage MUST change first, then the call says the words. What is said MUST fit one frame and end with a
-sentence or a word. The tool MUST return as playback starts and tell the agent to advance with
-the steps using Mermaid highlights or a change of item, never a page timer.
+sentence or a word. The tool MUST return once the call accepts it, and tell the agent to advance with the
+steps by Mermaid highlights or a change of item, never a page timer.
 
 #### Scenario: the agent explains a flow
 
@@ -1684,6 +1684,23 @@ cut off, resumed or stopped by the user. The last one has the focus unless the s
 
 - **WHEN** the second of three things a step shows quotes code that its file lacks
 - **THEN** the first stays, the third is not shown, and the step is still said
+
+### Requirement: the first visual waits for earlier speech
+
+Before showing or resuming a step, Streaming MUST wait for the client to finish playing earlier replies,
+including those still being prepared, unless they fail or are interrupted. Codex Live MUST wait for the
+end of a reply it reports in progress, with a limit in case that report never comes. An idle call MUST
+begin at once.
+
+#### Scenario: a second turn presents while the first answer plays
+
+- **WHEN** an earlier answer is playing and an introduction is queued ahead of the first step
+- **THEN** the Stage stays as it is until both have played, then shows the step before its words
+
+#### Scenario: the user interrupts while the first step waits
+
+- **WHEN** the user asks a new question or changes what the Stage shows before the earlier reply ends
+- **THEN** the Stage stays as the user left it and the presentation can resume from its first step
 
 ### Requirement: a presentation waits for the voice
 

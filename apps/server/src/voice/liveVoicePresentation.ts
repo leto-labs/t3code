@@ -221,6 +221,13 @@ export const playDeckOnStage = Effect.fn("liveVoicePresentation.playDeckOnStage"
   },
   onStageChange?: (cueId: string, startedAtMs: number, revision: number) => Effect.Effect<void>,
 ) {
+  const taken = Effect.sync(() => {
+    deck.playing = false;
+    deck.stoppedBy = "stage_changed";
+  });
+  // The user can take the Stage while an earlier reply plays, before we even restore highlights.
+  if ((yield* stage.userRevision(threadId)) > deck.stageSince) return yield* taken;
+  if (!voice.mayGoOn()) return;
   // It is about what was in front when it began, until it shows something itself.
   deck.highlights.focused ??= focusedItemOf(yield* stage.get(threadId));
   const highlight = (isShown: boolean) =>
@@ -269,15 +276,7 @@ export const playDeckOnStage = Effect.fn("liveVoicePresentation.playDeckOnStage"
       }),
     ),
   });
-  const stageTaken = stage.userChanges(threadId).pipe(
-    Stream.runHead,
-    Effect.andThen(
-      Effect.sync(() => {
-        deck.playing = false;
-        deck.stoppedBy = "stage_changed";
-      }),
-    ),
-  );
+  const stageTaken = stage.userChanges(threadId).pipe(Stream.runHead, Effect.andThen(taken));
   // What an interruption took away is back for the step that goes on.
   const goOn = highlight(true).pipe(Effect.andThen(saveSteps(deck, saveRow)), Effect.andThen(play));
   yield* Effect.raceFirst(goOn, stageTaken).pipe(
