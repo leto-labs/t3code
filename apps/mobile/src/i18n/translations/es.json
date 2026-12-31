@@ -6347,7 +6347,7 @@
   "cf9d9599532a1fc9": ["Se usa para: ", ["features"]],
   "dcf68ff070acc5d2": ["Se necesita para: ", ["features"]],
   "1aef171b27f84543": ["Deja de funcionar: ", ["features"], "."],
-  "b4ab89fe5e2d4951": ["Continúa con ", ["other"], ": ", ["feature"], "."],
+  "f793302df18bcca8": [["feature"], " pasará a usar ", ["other"], "."],
   "4e4ef450bd66348e": ["Los demás dispositivos que usan ", ["company"], " a través de ", ["environment"], " también pierden el acceso."],
   "b7eb8ff141703f0e": ["Se necesita una clave de API para ", ["name"], "."],
   "c21607007b5b0c65": "Transcribe y reproduce voz en las llamadas en streaming. El modo automático prefiere ElevenLabs si ambas claves están guardadas.",

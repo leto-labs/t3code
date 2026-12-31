@@ -1744,6 +1744,19 @@ it("keeps End call on the screen over suggestions and a tall draft in a low wind
   await expect.element(list).toBeVisible();
   await expect.element(end).toBeVisible();
   expect(isInReach()).toBeLessThanOrEqual(list.element().getBoundingClientRect().top);
+  // What a row cuts off shows above the pill, or not at all where there is no room.
+  const tooltip = () => document.querySelector('[data-slot="tooltip-popup"]')!;
+  const isShown = () => tooltip().checkVisibility({ visibilityProperty: true });
+  await vi.waitFor(() => expect(isShown()).toBe(false));
+  await page.viewport(400, 800);
+  await vi.waitFor(() => {
+    expect(isShown()).toBe(true);
+    expect(tooltip().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      page.getByRole("group", { name: "Voice call" }).element().getBoundingClientRect().top,
+    );
+  });
+  await page.viewport(400, 360);
+  await vi.waitFor(() => expect(isShown()).toBe(false));
   const composerTop = () =>
     document.querySelector('[data-chat-composer-main-surface="true"]')!.getBoundingClientRect().top;
   const top = composerTop();

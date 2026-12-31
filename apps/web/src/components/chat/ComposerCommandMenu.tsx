@@ -417,7 +417,16 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           >
             {props.item.description}
           </TooltipTrigger>
-          <TooltipPopup dir={props.item.type === "path" ? "ltr" : undefined}>
+          <TooltipPopup
+            // Outside the whole layer, as a call's pill sits on top of the list. Below it is the message.
+            anchor={() =>
+              descriptionRef.current?.closest('[data-composer-drawer-layer="true"]') ??
+              descriptionRef.current
+            }
+            align="start"
+            className="data-[side=bottom]:invisible"
+            dir={props.item.type === "path" ? "ltr" : undefined}
+          >
             {props.item.description}
           </TooltipPopup>
         </Tooltip>

@@ -6499,7 +6499,7 @@
   "cf9d9599532a1fc9": ["Verwendet für: ", ["features"]],
   "dcf68ff070acc5d2": ["Benötigt für: ", ["features"]],
   "1aef171b27f84543": ["Funktioniert dann nicht mehr: ", ["features"], "."],
-  "b4ab89fe5e2d4951": ["Läuft mit ", ["other"], " weiter: ", ["feature"], "."],
+  "f793302df18bcca8": [["feature"], " wechselt zu ", ["other"], "."],
   "4e4ef450bd66348e": ["Auch andere Geräte, die ", ["company"], " über ", ["environment"], " verwenden, verlieren den Zugriff."],
   "b7eb8ff141703f0e": ["Für ", ["name"], " ist ein API-Schlüssel erforderlich."],
   "c21607007b5b0c65": "Transkribiert und spricht in Streaming-Anrufen. Automatisch wird ElevenLabs bevorzugt, wenn beide Schlüssel gespeichert sind.",

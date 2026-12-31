@@ -9238,7 +9238,7 @@
   "cf9d9599532a1fc9": ["Utilisée pour : ", ["features"]],
   "dcf68ff070acc5d2": ["Nécessaire pour : ", ["features"]],
   "1aef171b27f84543": ["Ne fonctionnera plus : ", ["features"], "."],
-  "b4ab89fe5e2d4951": ["Continue avec ", ["other"], " : ", ["feature"], "."],
+  "f793302df18bcca8": [["feature"], " passera à ", ["other"], "."],
   "4e4ef450bd66348e": ["Les autres appareils qui utilisent ", ["company"], " via ", ["environment"], " perdent aussi l’accès."],
   "550c4a94853f22b5": ["Ajouter une clé ", ["name"]],
   "044791624e18a3af": "Enregistrée",

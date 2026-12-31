@@ -6392,7 +6392,7 @@
   "cf9d9599532a1fc9": ["Utilisée pour : ", ["features"]],
   "dcf68ff070acc5d2": ["Nécessaire pour : ", ["features"]],
   "1aef171b27f84543": ["Ne fonctionnera plus : ", ["features"], "."],
-  "b4ab89fe5e2d4951": ["Continue avec ", ["other"], " : ", ["feature"], "."],
+  "f793302df18bcca8": [["feature"], " passera à ", ["other"], "."],
   "4e4ef450bd66348e": ["Les autres appareils qui utilisent ", ["company"], " via ", ["environment"], " perdent aussi l’accès."],
   "b7eb8ff141703f0e": ["Une clé API est requise pour ", ["name"], "."],
   "c21607007b5b0c65": "Transcrit et restitue la parole pendant les appels en streaming. Le mode automatique privilégie ElevenLabs si les deux clés sont enregistrées.",

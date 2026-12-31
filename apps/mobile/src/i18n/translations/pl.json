@@ -6781,7 +6781,7 @@
   "cf9d9599532a1fc9": ["Używają go: ", ["features"]],
   "dcf68ff070acc5d2": ["Wymagają go: ", ["features"]],
   "1aef171b27f84543": ["Przestanie działać: ", ["features"], "."],
-  "b4ab89fe5e2d4951": ["Będzie działać dalej z ", ["other"], ": ", ["feature"], "."],
+  "f793302df18bcca8": [["feature"], " przełączy się na ", ["other"], "."],
   "4e4ef450bd66348e": ["Inne urządzenia, które używają ", ["company"], " przez ", ["environment"], ", też stracą dostęp."],
   "b7eb8ff141703f0e": ["Klucz API dostawcy ", ["name"], " jest wymagany."],
   "c21607007b5b0c65": "Rozpoznaje mowę i odczytuje odpowiedzi w połączeniach strumieniowych. Tryb automatyczny wybiera ElevenLabs, gdy oba klucze są zapisane.",

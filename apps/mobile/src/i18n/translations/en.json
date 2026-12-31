@@ -5869,7 +5869,7 @@
   "cf9d9599532a1fc9": ["Used for ", ["features"]],
   "dcf68ff070acc5d2": ["Needed for ", ["features"]],
   "1aef171b27f84543": ["Stops working: ", ["features"], "."],
-  "b4ab89fe5e2d4951": ["Goes on with ", ["other"], ": ", ["feature"], "."],
+  "f793302df18bcca8": [["feature"], " will switch to ", ["other"], "."],
   "4e4ef450bd66348e": ["Other devices that use ", ["company"], " through ", ["environment"], " lose access too."],
   "b7eb8ff141703f0e": ["An API key is required for ", ["name"], "."],
   "c21607007b5b0c65": "Transcribes and speaks during Streaming calls. Automatic prefers ElevenLabs when both keys are saved.",

@@ -152,7 +152,7 @@ export function voiceApiKeyRemoval(
     ...(stopping.length > 0
       ? [m(msg`Stops working: ${{ features: formatConjunctionList(stopping, locale, m) }}.`)]
       : []),
-    ...moving.map((feature) => m(msg`Goes on with ${{ other: names.other }}: ${{ feature }}.`)),
+    ...moving.map((feature) => m(msg`${{ feature }} will switch to ${{ other: names.other }}.`)),
     m(
       msg`Other devices that use ${{ company: names.company }} through ${{ environment }} lose access too.`,
     ),

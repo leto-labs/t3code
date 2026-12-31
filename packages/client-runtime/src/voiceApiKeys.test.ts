@@ -121,7 +121,7 @@ describe("voiceApiKeyRemoval", () => {
     expect(
       removal("elevenlabs", streaming, { readAloud: { provider: "elevenlabs", environmentId } }),
     ).toBe(
-      `Stops working: read aloud. Goes on with OpenAI: Streaming speech. ${others("ElevenLabs")}`,
+      `Stops working: read aloud. Streaming speech will switch to OpenAI. ${others("ElevenLabs")}`,
     );
   });
 
@@ -143,7 +143,7 @@ describe("voiceApiKeyRemoval", () => {
         },
       }),
     ).toBe(
-      `Stops working: Streaming speech in some projects. Goes on with OpenAI: Streaming speech. ${others("ElevenLabs")}`,
+      `Stops working: Streaming speech in some projects. Streaming speech will switch to OpenAI. ${others("ElevenLabs")}`,
     );
   });
 

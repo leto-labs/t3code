@@ -9420,7 +9420,7 @@
   "cf9d9599532a1fc9": ["Verwendet für: ", ["features"]],
   "dcf68ff070acc5d2": ["Benötigt für: ", ["features"]],
   "1aef171b27f84543": ["Funktioniert dann nicht mehr: ", ["features"], "."],
-  "b4ab89fe5e2d4951": ["Läuft mit ", ["other"], " weiter: ", ["feature"], "."],
+  "f793302df18bcca8": [["feature"], " wechselt zu ", ["other"], "."],
   "4e4ef450bd66348e": ["Auch andere Geräte, die ", ["company"], " über ", ["environment"], " verwenden, verlieren den Zugriff."],
   "550c4a94853f22b5": [["name"], "-Schlüssel hinzufügen"],
   "044791624e18a3af": "Gespeichert",

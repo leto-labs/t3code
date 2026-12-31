@@ -8895,7 +8895,7 @@
   "cf9d9599532a1fc9": ["Används för: ", ["features"]],
   "dcf68ff070acc5d2": ["Behövs för: ", ["features"]],
   "1aef171b27f84543": ["Slutar fungera: ", ["features"], "."],
-  "b4ab89fe5e2d4951": ["Fortsätter med ", ["other"], ": ", ["feature"], "."],
+  "f793302df18bcca8": [["feature"], " byter till ", ["other"], "."],
   "4e4ef450bd66348e": ["Andra enheter som använder ", ["company"], " via ", ["environment"], " förlorar också åtkomsten."],
   "550c4a94853f22b5": ["Lägg till nyckel för ", ["name"]],
   "044791624e18a3af": "Sparad",

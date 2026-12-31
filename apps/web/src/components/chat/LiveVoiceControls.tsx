@@ -488,7 +488,11 @@ function PutAway(props: {
       <VoiceLevelPill
         className={cn(
           "pointer-events-auto relative h-auto px-0",
-          isPeeking ? "opacity-0 delay-150" : "opacity-60",
+          isPeeking
+            ? "opacity-0 delay-150"
+            : call.state === "held" || call.microphoneMuted
+              ? "opacity-100"
+              : "opacity-60",
         )}
       >
         <Button
@@ -498,7 +502,7 @@ function PutAway(props: {
           aria-label={gt`Show call controls`}
           aria-description={state}
           onClick={props.onBringBack}
-          className="w-7"
+          className="w-7 sm:h-6"
         >
           {icon}
         </Button>

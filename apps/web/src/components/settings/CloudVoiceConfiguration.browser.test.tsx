@@ -245,7 +245,7 @@ it("updates the automatic streaming provider when Read aloud saves a key", async
         await expect
           .element(
             dialog.getByText(
-              "Stops working: read aloud. Goes on with OpenAI: Streaming speech. Other devices that use ElevenLabs through Laptop lose access too.",
+              "Stops working: read aloud. Streaming speech will switch to OpenAI. Other devices that use ElevenLabs through Laptop lose access too.",
             ),
           )
           .toBeVisible();
