@@ -3,7 +3,7 @@ import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/stat
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { textDirection } from "@t3tools/shared/textDirection";
 import { useGT } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { BackHandler, ScrollView, type ScrollViewInstance, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -22,7 +22,7 @@ import {
   useCallStatus,
   useCallThreadName,
 } from "./callStatus";
-import { useLiveVoiceCaptionsSize, useMobileLiveVoiceCaptions } from "./liveVoice";
+import { useLiveVoiceCaptionsSize } from "./liveVoice";
 
 /** The project, the agent and its model, as far as they are known. */
 function useCallSubtitle({ target, view }: ActiveCall): string {
@@ -47,15 +47,10 @@ function useCallSubtitle({ target, view }: ActiveCall): string {
 const side = (words: string) => (textDirection(words) === "rtl" ? "right" : undefined);
 
 /** The last exchange, which stays until there is something new to read. */
-function CallCaptions({ call, target }: ActiveCall) {
+function CallCaptions({ call }: ActiveCall) {
   const isLarge = useLiveVoiceCaptionsSize() === "large";
-  const captions = useMobileLiveVoiceCaptions(target);
-  const [shown, setShown] = useState(() => {
-    const { said, reply } = call.getLatestWords(target);
-    return { user: said, reply };
-  });
-  if (captions !== null && captions !== shown && (captions.user !== "" || captions.reply !== ""))
-    setShown(captions);
+  const [exchange] = useState(() => call.getExchange());
+  const shown = useSyncExternalStore(exchange.subscribe, exchange.getSnapshot);
   const scroll = useRef<ScrollViewInstance>(null);
   const isAtEnd = useRef(true);
   const text = isLarge ? "text-3xl" : "text-xl";

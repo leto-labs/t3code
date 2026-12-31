@@ -5,7 +5,7 @@ import {
   focusedStagePane,
   focusStageItem,
   loadedStageFile,
-  onlySizesStage,
+  opensStage,
   zoomStage,
 } from "@t3tools/client-runtime/stage";
 import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
@@ -28,19 +28,19 @@ import { snippetFileName } from "@t3tools/client-runtime/highlighting-extensions
 import { SourceFileSurface } from "../files/SourceFileSurface";
 import { nativeSourceRowId } from "../files/nativeSourceFileAdapter";
 import { prepareSourceFileDocument } from "../files/source-file-document";
-import { useWorkspacePaneState } from "../layout/adaptive-workspace-context";
 import { LiveVoiceCaptions } from "../live-voice/LiveVoiceCaptions";
 import {
   liveVoiceBlocksDictation,
   reportMobileLiveVoiceStagePaint,
   reportMobileLiveVoiceThreadShown,
+  takeMobileLiveVoiceArrival,
   useMobileLiveVoice,
 } from "../live-voice/liveVoice";
 import { StageReview } from "../review/ReviewSheet";
 import { HtmlRenderWebView } from "./HtmlRenderWebView";
 import { forgetStage, isStageOpen, setStageOpen, showStage, useIsStageOpen } from "./shownStage";
 import { StageDiagram } from "./StageDiagram";
-import { StageFrame, usesStageColumn } from "./StageFrame";
+import { StageFrame } from "./StageFrame";
 
 export const environment = createStageEnvironment(connectionAtomRuntime, appAtomRegistry);
 
@@ -166,7 +166,7 @@ export function ThreadStage({
   const { environmentId, threadId } = threadRef;
   const threadKey = scopedThreadKey(environmentId, threadId);
   const channel = useRef<ReturnType<typeof environment.acquire> | null>(null);
-  const reported = useRef({ isOpen: false, hasColumn: false, onCall: false });
+  const reported = useRef({ isOpen: false, onCall: false });
   const isOpen = useIsStageOpen(threadKey);
   const [snapshot, setSnapshot] = useState<StageSnapshot | null>(null);
   const [localItem, setLocalItem] = useState<string | null>(null);
@@ -185,20 +185,14 @@ export function ThreadStage({
       previous = next;
       setSnapshot((shown) => (next === null && last === null ? shown : next));
       if (next === null) return;
+      const isCallArriving =
+        last === null && takeMobileLiveVoiceArrival({ environmentId, threadId });
       if (next.panes.length === 0) {
         forgetStage(threadKey);
         return;
       }
       const wasOpen = isStageOpen(threadKey);
-      showStage(
-        threadKey,
-        // Lines selected or panes resized or zoomed on a desktop are nothing new to look at here.
-        last === null || onlySizesStage(last, next)
-          ? wasOpen
-          : next.layout === "chat"
-            ? last.layout === "chat" && wasOpen
-            : true,
-      );
+      showStage(threadKey, opensStage(last, next, { wasOpen, isCallArriving }));
     };
     const unsubscribe = current.subscribe(sync);
     sync();
@@ -206,14 +200,8 @@ export function ThreadStage({
       appAtomRegistry.get(environment.permissionAtom(environmentId))
         ? // Code keeps the size from this app's own settings.
           {
-            window: {
-              sheet: !reported.current.isOpen
-                ? "closed"
-                : reported.current.hasColumn
-                  ? "none"
-                  : "open",
-              scalesCode: false,
-            },
+            // One item at a time, beside the chat too, and nothing of how a desktop arranges them.
+            window: { sheet: reported.current.isOpen ? "open" : "closed", scalesCode: false },
             onCall: reported.current.onCall,
           }
         : null,
@@ -229,16 +217,16 @@ export function ThreadStage({
   useEffect(() => () => forgetStage(threadKey), [threadKey]);
   const call = useMobileLiveVoice()?.target;
   const onCall = call?.environmentId === environmentId && call.threadId === threadId;
-  const hasColumn = useWorkspacePaneState().fileInspector.supported && usesStageColumn;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether the Stage covers the chat here, and whether the user is on the call
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether the Stage is in view here, and whether the user is on the call
   useEffect(() => {
-    reported.current = { isOpen, hasColumn, onCall };
+    reported.current = { isOpen, onCall };
     channel.current?.viewport.changed();
-  }, [isOpen, hasColumn, onCall]);
+  }, [isOpen, onCall]);
   const stageRevision = snapshot?.threadId === threadId ? snapshot.revision : undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure the frame after this Stage layout has been committed
   useEffect(() => {
-    if (!focusedThread || stageRevision === undefined || !liveVoiceBlocksDictation()) return;
+    if (!focusedThread || !isOpen || stageRevision === undefined || !liveVoiceBlocksDictation())
+      return;
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         if (AppState.currentState === "active")
@@ -246,7 +234,7 @@ export function ThreadStage({
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [environmentId, focusedThread, stageRevision, threadId]);
+  }, [environmentId, focusedThread, isOpen, stageRevision, threadId]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure the frame that first shows the thread a call has moved to
   useEffect(() => {
     if (!focusedThread || !liveVoiceBlocksDictation()) return;

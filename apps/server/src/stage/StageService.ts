@@ -220,6 +220,8 @@ export interface StageShown {
   readonly sheet: boolean;
   readonly scalesCode: boolean;
   readonly detailsVisible?: boolean | undefined;
+  /** The user on the call has it out of view, as if it were hidden for everyone. */
+  readonly isHiddenOnCall: boolean;
   /** Measured on that screen since the Stage last changed. */
   readonly viewport: StageViewport | undefined;
 }
@@ -568,11 +570,7 @@ const make = Effect.gen(function* () {
     report?.viewport && report.viewport.revision >= (measurements.get(threadId)?.revision ?? 0)
       ? report.viewport.measured
       : undefined;
-  /** For the agent, which has another client's screen where the one on the call never measures. */
-  const measuredNow = (threadId: ThreadId) => {
-    const call = callReportOf(threadId);
-    return measuredIn(threadId, call?.viewport ? call : reports.get(threadId));
-  };
+  const measuredNow = (threadId: ThreadId) => measuredIn(threadId, reportOf(threadId));
 
   /** Pages the thread has on its Stage already were checked when they were opened. */
   const requireOwnPage = Effect.fnUntraced(function* (threadId: ThreadId, artifactId: string) {
@@ -1187,6 +1185,9 @@ const make = Effect.gen(function* () {
       const measurement = measurements.get(threadId);
       if (!measurement || snapshot.layout === "chat" || snapshot.panes.length === 0) return null;
       if (observation && observation.revision < measurement.revision) return null;
+      // The mobile app, which alone draws code at a size of its own, never measures.
+      if (shownNow(threadId).isHiddenOnCall || callReportOf(threadId)?.window?.scalesCode === false)
+        return null;
       if (
         observation?.wait &&
         stageViewportPending(snapshot, measuredNow(threadId)) &&
@@ -1236,6 +1237,7 @@ const make = Effect.gen(function* () {
     const closed = sheet === "closed" && revision >= (measurements.get(threadId)?.opened ?? 0);
     return {
       layout: sheet === "none" || layout === "chat" ? layout : closed ? "chat" : "stage",
+      isHiddenOnCall: call !== undefined && closed,
       sheet: sheet !== "none",
       scalesCode,
       viewport: measuredIn(threadId, report),
@@ -1252,8 +1254,8 @@ const make = Effect.gen(function* () {
   )(function* (threadId) {
     return yield* Effect.sync(() => {
       const stage = current(threadId);
-      if (stage.panes.length === 0 || stage.layout === "chat") return null;
-      const { sheet } = shownNow(threadId);
+      const { isHiddenOnCall, sheet } = shownNow(threadId);
+      if (stage.panes.length === 0 || stage.layout === "chat" || isHiddenOnCall) return null;
       const place = sheet
         ? "over the chat, on a screen too narrow for both"
         : stage.layout === "split"

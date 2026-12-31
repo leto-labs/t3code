@@ -656,13 +656,15 @@ pane. The agent's note MUST then say that the screen has no room for both.
 
 While a client is on a thread's live call and follows its Stage, what it reports of its window, its
 sidebar and the lines in view MUST be taken for what the user sees, whatever the thread's other clients
-report. That MUST end when the call ends or goes on at another client, and when the client leaves the
+report. What it does not measure MUST count as unknown, and a Stage out of view on it as hidden, for the
+agent too. That MUST end when the call ends or goes on at another client, and when the client leaves the
 thread or its connection is lost.
 
 #### Scenario: a call from a phone while a desktop shows the thread
 
 - **WHEN** the phone on the call shows the Stage in a sheet, and the desktop reports after it
 - **THEN** a spoken request gets the actions for the phone
+- **AND** the agent hears nothing of the lines in view on the desktop
 
 #### Scenario: the phone disappears
 
@@ -751,7 +753,7 @@ visible and tabs from other panes MUST remain accessible.
 The Android app MUST display one item at a time, with the items of every pane as tabs, on a page over the
 thread, or beside the thread where the window has a column for it. The page MUST stay in the app's window, so
 that it never covers a call's controls. The Stage MUST stay closed when a thread first opens, until the user
-taps Stage or a new visible Stage revision arrives. Closing it MUST leave the shared layout unchanged.
+taps Stage, a call moves there, or a new visible revision arrives. Closing it MUST leave the shared layout alone.
 
 #### Scenario: a desktop already has a Stage open
 
@@ -759,15 +761,25 @@ taps Stage or a new visible Stage revision arrives. Closing it MUST leave the sh
 - **THEN** its chat and Stage action are available
 - **AND** opening and closing the Stage on Android leaves the desktop pane arrangement intact
 
+#### Scenario: Back beside the thread
+
+- **WHEN** the Stage is in a column beside the thread and the user goes back
+- **THEN** the Stage closes, and the thread stays
+
 ### Requirement: a closed Stage stays closed
 
 A Stage the user closed on Android MUST stay closed when only the user's selected lines, the
-chat's width, the rows or the sidebar change on another client.
+chat's width, the rows or the sidebar change on another client, or when highlights only go away.
 
 #### Scenario: the user selects lines on their desktop
 
 - **WHEN** the Stage was closed on Android and the user selects lines in the file on their desktop
 - **THEN** it stays closed, until something else is shown
+
+#### Scenario: a presentation ends while the user types
+
+- **WHEN** the user went back to the chat, and the agent takes its highlights off the Stage
+- **THEN** the chat stays in view
 
 ### Requirement: panes leave room for what they show
 

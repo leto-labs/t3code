@@ -1,5 +1,6 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { BehindStage } from "./BehindStage";
+import { usesStageColumn } from "./StageFrame";
 import { setStageOpen, useIsStageOpen } from "./shownStage";
 import { ThreadStage } from "./ThreadStage";
 import { isThreadDelegationSealed } from "@t3tools/client-runtime/state/orchestration-v2-projection";
@@ -955,14 +956,14 @@ function ThreadRouteContent(
     return mode === "files" && selectedThreadCwd === null ? null : mode;
   })();
   // The Stage takes the column over from what was in it, and gives it up for what is asked for next.
-  const isStageOpen = useIsStageOpen(routeThreadIdentity);
+  const isStageOpen = useIsStageOpen(routeThreadIdentity) && usesStageColumn;
   const [wasStageOpen, setWasStageOpen] = useState(isStageOpen);
   if (wasStageOpen !== isStageOpen) {
     setWasStageOpen(isStageOpen);
     if (isStageOpen) setChosenInspectorMode(null);
   }
   const showInspector = () => {
-    if (routeThreadIdentity !== null) setStageOpen(routeThreadIdentity, false);
+    if (routeThreadIdentity !== null && isStageOpen) setStageOpen(routeThreadIdentity, false);
     workspace.showInspector();
   };
   const revealPreview = useEffectEvent(() => showInspector());

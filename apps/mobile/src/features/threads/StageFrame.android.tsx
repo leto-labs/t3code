@@ -19,6 +19,10 @@ export const usesStageColumn = true;
 
 /** The Stage beside the thread where the window has a column for it, and else a page over it. */
 export function StageFrame(props: StageFrameProps) {
+  useHardwareBack(true, () => {
+    props.onClose();
+    return true;
+  });
   return useWorkspacePaneState().fileInspector.supported ? (
     <StageColumn {...props} />
   ) : (
@@ -31,10 +35,6 @@ export function StageFrame(props: StageFrameProps) {
  * where it was underneath.
  */
 function StagePage(props: StageFrameProps) {
-  useHardwareBack(true, () => {
-    props.onClose();
-    return true;
-  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the keyboard and screen readers leave the thread below this page
   useLayoutEffect(() => {
     void KeyboardController.dismiss();

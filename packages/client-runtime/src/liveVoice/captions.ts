@@ -34,6 +34,30 @@ const LINGER_MS = 4_000;
 /** A reply's words can all be here long before its voice, which tells nobody how far it is. */
 const VOICE_CHECK_MS = 300;
 
+/**
+ * What was last said on a call, for a view of its own, which has it also after the captions are gone
+ * and after the user has looked elsewhere. Follows the call until `stop`.
+ */
+export function keepLiveVoiceExchange(calls: CaptionedCalls, target: LiveVoiceTarget) {
+  const captions = createLiveVoiceCaptions(calls, target);
+  const listeners = new Set<() => void>();
+  let last = NO_CAPTIONS;
+  const stop = captions.subscribe(() => {
+    const now = captions.getSnapshot();
+    if (now.user === "" && now.reply === "") return;
+    last = now;
+    for (const listener of listeners) listener();
+  });
+  return {
+    getSnapshot: (): LiveVoiceCaptions => last,
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    stop,
+  };
+}
+
 /** The words of a call for a view that does not show the thread. Runs while someone subscribes. */
 export function createLiveVoiceCaptions(calls: CaptionedCalls, target: LiveVoiceTarget) {
   const listeners = new Set<() => void>();

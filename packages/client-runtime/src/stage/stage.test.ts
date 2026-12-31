@@ -1,8 +1,13 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { mergeStageFolds, type StageLineRange, type StageSnapshot } from "@t3tools/contracts/stage";
+import {
+  mergeStageFolds,
+  type StageFileItem,
+  type StageLineRange,
+  type StageSnapshot,
+} from "@t3tools/contracts/stage";
 import { expect, it } from "vite-plus/test";
 
-import { expandStageFold, foldedStageLines, loadedStageFile } from "./stage.ts";
+import { expandStageFold, foldedStageLines, loadedStageFile, opensStage } from "./stage.ts";
 
 const touching = [
   { startLine: 21, endLine: 46 },
@@ -84,4 +89,44 @@ it("marks no loaded line for a highlight past the loaded part of a large file", 
     marks: [],
     missing: false,
   });
+});
+
+it("opens a phone's Stage for what is new to look at, and for nothing else", () => {
+  const stage = (
+    item: Partial<StageFileItem> = {},
+    change: Partial<StageSnapshot> = {},
+  ): StageSnapshot => ({
+    threadId: ThreadId.make("opens"),
+    revision: 1,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    layout: "split",
+    activePane: 1,
+    panes: [
+      {
+        paneIndex: 1,
+        activeItemId: "file:a.ts",
+        items: [{ id: "file:a.ts", kind: "file", path: "a.ts", ...item }],
+      },
+    ],
+    selection: null,
+    ...change,
+  });
+  const mark = { startLine: 4, endLine: 7 };
+  const other = { startLine: 9, endLine: 9 };
+  const marked = stage({ highlight: mark, dimOthers: true });
+  const closed = { wasOpen: false };
+
+  // A thread that the user opens shows its messages, one that the call moves to what is shown there.
+  expect(opensStage(null, stage(), closed)).toBe(false);
+  expect(opensStage(null, stage(), { ...closed, isCallArriving: true })).toBe(true);
+  expect(opensStage(null, stage({}, { layout: "chat" }), { ...closed, isCallArriving: true })).toBe(
+    false,
+  );
+
+  // A presentation marks lines as it goes on, and takes its marks away at the end.
+  expect(opensStage(stage(), marked, closed)).toBe(true);
+  expect(opensStage(marked, stage({ highlight: other }), closed)).toBe(true);
+  expect(opensStage(marked, stage(), closed)).toBe(false);
+  expect(opensStage(marked, stage(), { wasOpen: true })).toBe(true);
+  expect(opensStage(marked, stage({}, { layout: "stage" }), closed)).toBe(true);
 });

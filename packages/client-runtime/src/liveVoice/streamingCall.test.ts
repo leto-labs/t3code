@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { BearerConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import { chosenLiveVoiceEngine } from "./accounts.ts";
-import { createLiveVoiceCaptions } from "./captions.ts";
+import { createLiveVoiceCaptions, keepLiveVoiceExchange } from "./captions.ts";
 import {
   createLiveVoiceRegistry,
   followLiveVoiceActivity,
@@ -388,6 +388,8 @@ describe("what a streaming call is doing", () => {
     };
     const captions = createLiveVoiceCaptions(registry, request);
     using _captions = { [Symbol.dispose]: captions.subscribe(() => undefined) };
+    const exchange = keepLiveVoiceExchange(registry, request);
+    using _exchange = { [Symbol.dispose]: exchange.stop };
     const shown = async (ms = 60_000) => {
       await vi.advanceTimersByTimeAsync(ms);
       return captions.getSnapshot();
@@ -413,6 +415,8 @@ describe("what a streaming call is doing", () => {
     expect((await shown()).reply).toBe("All of them pass.");
     mute(false);
     expect(await shown(4_000)).toEqual(nothing);
+    // The view of the call keeps it, for the user who comes back to it.
+    expect(exchange.getSnapshot()).toEqual({ user: "And the linter", reply: "All of them pass." });
     mute(true);
     expect(await shown()).toEqual(nothing);
 

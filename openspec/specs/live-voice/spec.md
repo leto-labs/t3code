@@ -3107,8 +3107,9 @@ and MUST never end the call.
 
 On the Stage and in the chat, the dock MUST start as a strip without buttons that says whether the microphone
 is on and what is going on. A tap or a swipe up MUST open it, and a tap on the strip or a swipe down MUST close
-it. Neither time nor a touch on the page may. Muted, On hold and Reconnecting MUST be plain in the strip too.
-While the user types, the strip MUST lie between the composer and the keyboard.
+it. Neither time nor a touch on the page may. Muted, On hold and Reconnecting MUST be plain in the strip too, as
+MUST a request in the chat, a child agent's too, while the chat is out of view. While the user types, the strip
+MUST lie between the composer and the keyboard.
 
 #### Scenario: the user types during a call
 
@@ -3120,15 +3121,26 @@ While the user types, the strip MUST lie between the composer and the keyboard.
 - **WHEN** the user taps a fold, a page or a diagram on the Stage
 - **THEN** the dock stays as it is
 
+#### Scenario: an agent asks for approval while the Stage is up
+
+- **WHEN** the call's agent or one of its child agents asks for approval
+- **THEN** the strip has a dot, and screen readers hear that the chat is waiting
+
 ### Requirement: a call away from its thread on Android
 
-Away from the call's thread, the strip MUST stay at the bottom, above the tab bar. A tap on it MUST lead to that
-thread and the Call view.
+Away from the call's thread, the strip MUST stay at the bottom, above the tab bar. A tap or a swipe up MUST open
+the controls there, without leaving the page, so that Mute and End are in reach on a page that asks before it is
+left. They take the tab bar's place until they close. Call and Chat in them MUST lead back to the thread.
 
 #### Scenario: the user looks something up in Settings
 
 - **WHEN** a call is on and the user opens Settings
 - **THEN** the strip lies above the tab bar and still says whether the microphone is muted
+
+#### Scenario: a page with changes that are not saved
+
+- **WHEN** the user taps the strip on such a page
+- **THEN** the controls open below it, and nothing asks about the changes
 
 ### Requirement: streaming calls on Android
 

@@ -19,6 +19,7 @@ import {
 import { chosenLiveVoiceEngine } from "@t3tools/client-runtime/live-voice-accounts";
 import {
   createLiveVoiceCaptions,
+  keepLiveVoiceExchange,
   type LiveVoiceCaptions,
 } from "@t3tools/client-runtime/live-voice-captions";
 import { getEnvironmentStreamingVoiceUrl } from "@t3tools/client-runtime/live-voice-streaming";
@@ -522,8 +523,14 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
   const stopMuting = appAtomRegistry.subscribe(repliesMutedAtom, registry.syncRepliesMuted);
   const getView = () =>
     registry.getSnapshot().get(liveVoiceKey(target.environmentId, target.threadId)) ?? null;
+  let exchange = keepLiveVoiceExchange(registry, target);
+  /** The thread that the call has moved to, until the app shows it. */
+  let arrival: LiveVoiceTarget | null = null;
   registry.subscribeMoves(({ show, ...moved }) => {
     target = moved;
+    exchange.stop();
+    exchange = keepLiveVoiceExchange(registry, moved);
+    arrival = show ? moved : null;
     if (show) showThread(moved);
   });
   const subscription = module.addListener("onCallEvent", ({ id, event }) => {
@@ -607,7 +614,14 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       if (leg !== null) void module.setThread?.(leg.id, name).catch(() => {});
     },
     captionsFor: (on: LiveVoiceTarget) => createLiveVoiceCaptions(registry, on),
-    getLatestWords: (on: LiveVoiceTarget) => registry.getLatestWords(on),
+    /** What was last said on the thread where the call is now. */
+    getExchange: () => exchange,
+    takeArrival: (on: LiveVoiceTarget) => {
+      const isArriving =
+        arrival?.environmentId === on.environmentId && arrival.threadId === on.threadId;
+      if (isArriving) arrival = null;
+      return isArriving;
+    },
     reportStagePaint: registry.reportStagePaint,
     reportThreadShown: registry.reportThreadShown,
     configure: registry.configure,
@@ -619,6 +633,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
     },
     start: () => connect(() => registry.start(request)),
     stop: () => {
+      exchange.stop();
       subscription.remove();
       stopMuting();
       endNativeCall(leg);
@@ -743,6 +758,11 @@ export function useMobileLiveVoiceCaptions(target: LiveVoiceTarget): LiveVoiceCa
 
 export function reportMobileLiveVoiceStagePaint(target: LiveVoiceTarget, revision: number): void {
   current?.reportStagePaint(target, revision);
+}
+
+/** Whether the call has just moved to this thread, rather than the user having opened it. Tells once. */
+export function takeMobileLiveVoiceArrival(target: LiveVoiceTarget): boolean {
+  return current?.takeArrival(target) === true;
 }
 
 export function reportMobileLiveVoiceThreadShown(target: LiveVoiceTarget): void {

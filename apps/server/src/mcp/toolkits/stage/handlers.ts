@@ -264,7 +264,9 @@ export const layer = McpToolAccess.toLayer(StageToolkit, {
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_stage_read");
       const stage = yield* StageService.StageService;
       const snapshot = yield* stage.get(thread.threadId);
-      const { layout, activePane, panes, selection, rows, scale = 1 } = snapshot;
+      const { activePane, panes, selection, rows, scale = 1 } = snapshot;
+      const { isHiddenOnCall } = yield* stage.shown(thread.threadId);
+      const layout = isHiddenOnCall ? "chat" : snapshot.layout;
       const tracks = stageTracks(panes.length, rows);
       const viewport = yield* stage.viewport(thread.threadId, {
         revision: snapshot.revision,

@@ -109,6 +109,55 @@ export function onlySizesStage(previous: StageSnapshot, next: StageSnapshot): bo
   );
 }
 
+const marksOf = (item: StageItem) => {
+  if (item.kind === "file") return [item.highlight, item.highlights, item.dimOthers];
+  return item.kind === "diagram" ? [item.highlightNodes] : [];
+};
+const unmarked = ({ panes, ...stage }: StageSnapshot): StageSnapshot => ({
+  ...stage,
+  panes: panes.map((pane) => ({
+    ...pane,
+    items: pane.items.map((item) => ({
+      ...item,
+      ...(item.kind === "file" && {
+        highlight: undefined,
+        highlights: undefined,
+        dimOthers: undefined,
+      }),
+      ...(item.kind === "diagram" && { highlightNodes: undefined }),
+    })),
+  })),
+});
+
+/** Whether a change has at most taken marks away, as the end of a presentation does. */
+function onlyUnmarksStage(previous: StageSnapshot, next: StageSnapshot): boolean {
+  if (!onlySizesStage(unmarked(previous), unmarked(next))) return false;
+  const before = new Map(
+    previous.panes.flatMap(({ items }) => items.map((item) => [item.id, marksOf(item)] as const)),
+  );
+  return next.panes.every(({ items }) =>
+    items.every((item) => {
+      const marks = marksOf(item);
+      return marks.every((mark) => mark === undefined) || sameData(marks, before.get(item.id));
+    }),
+  );
+}
+
+/**
+ * Whether the Stage is in view after a change, where it covers the chat. `last` is null when the
+ * window has just come to the thread. One that the user opens shows its messages. One that their
+ * call has moved to shows what is on its Stage.
+ */
+export function opensStage(
+  last: StageSnapshot | null,
+  next: StageSnapshot,
+  { wasOpen, isCallArriving }: { readonly wasOpen: boolean; readonly isCallArriving?: boolean },
+): boolean {
+  if (last === null) return wasOpen || (isCallArriving === true && next.layout !== "chat");
+  if (onlyUnmarksStage(last, next)) return wasOpen;
+  return next.layout === "chat" ? last.layout === "chat" && wasOpen : true;
+}
+
 export function isStageWorkspacePath(path: string): boolean {
   return (
     path.length > 0 &&

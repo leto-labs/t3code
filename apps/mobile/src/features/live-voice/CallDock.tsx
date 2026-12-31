@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT } from "gt-react-native";
-import { type ReactNode, useLayoutEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardController, KeyboardStickyView } from "react-native-keyboard-controller";
@@ -12,6 +12,7 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useQuietThreadShellSelector } from "../../state/entities";
+import { childThreadApprovalsAtom } from "../../state/threads";
 import { useSoftKeyboardShowing } from "../keyboard/useSoftKeyboardShowing";
 import { CallMeter } from "./CallMeter";
 import { LiveVoiceCaptionsMenu } from "./LiveVoiceCaptions";
@@ -30,6 +31,7 @@ import {
   isStreamingCall,
   setLiveVoiceRepliesMuted,
   showCalledThread,
+  useLiveVoiceBlocksDictation,
   useLiveVoiceCaptionsSize,
   useLiveVoiceRepliesMuted,
   useMobileLiveVoice,
@@ -38,6 +40,31 @@ import {
 const STRIP_HEIGHT = 32;
 /** As far as a finger moves without meaning to. */
 const SWIPE_DISTANCE = 12;
+
+type DockPlace = CallPlace | "away";
+
+/** Where the user has the controls open, until they go elsewhere. The call view always has them. */
+const openAtAtom = Atom.make<DockPlace | null>(null).pipe(Atom.keepAlive);
+const setOpenAt = (place: DockPlace | null) => appAtomRegistry.set(openAtAtom, place);
+
+/** Whether the controls are open away from the call's thread, where they take a tab bar's place. */
+export function useIsCallDockOpenAway(): boolean {
+  const isOpenAway = useAtomValue(openAtAtom) === "away";
+  return useLiveVoiceBlocksDictation() && isOpenAway;
+}
+
+/** Whether Chat has a card up that waits for an answer, from the thread's agent or one below it. */
+function useIsChatWaiting(target: ActiveCall["target"]): boolean {
+  const isAsking = useQuietThreadShellSelector(
+    target,
+    (thread) => thread !== null && (thread.hasPendingApprovals || thread.hasPendingUserInput),
+  );
+  return useAtomValue(childThreadApprovalsAtom(target)).length > 0 || isAsking;
+}
+
+function WaitingDot({ className }: { readonly className?: string }) {
+  return <View className={cn("h-2 w-2 rounded-full bg-warning-foreground", className)} />;
+}
 
 const swipe = (onSwipe: (isUp: boolean) => void) =>
   Gesture.Pan()
@@ -49,7 +76,8 @@ const swipe = (onSwipe: (isUp: boolean) => void) =>
 function CallStrip(props: {
   readonly active: ActiveCall;
   readonly isOpen: boolean;
-  readonly accessibilityLabel: string;
+  /** Chat shows the card that asks. The other pages hide it. */
+  readonly isChat?: boolean;
   readonly paddingBottom?: number;
   readonly onHeight?: (height: number) => void;
   readonly onPress: () => void;
@@ -58,13 +86,15 @@ function CallStrip(props: {
   const { active, onHeight } = props;
   const { view } = active;
   const status = useCallStatus(active);
+  const isWaiting = useIsChatWaiting(active.target) && !props.isChat;
   const hasBadge = view.microphoneMuted || view.state === "held";
   const isLive = isCallConnected(active) && !view.microphoneMuted;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={[
-        props.accessibilityLabel,
+        gt`Call controls`,
+        isWaiting ? gt`Chat, waiting for you` : null,
         view.state === "held" ? gt`On hold` : null,
         view.microphoneMuted ? gt({ context: "microphone state" })`Muted` : null,
         status.words,
@@ -99,6 +129,7 @@ function CallStrip(props: {
         <View className="min-w-0 flex-1">
           <CallStatusText active={active} status={status} className="text-sm" />
         </View>
+        {isWaiting ? <WaitingDot /> : null}
         <SymbolView
           name={props.isOpen ? "chevron.down" : "chevron.up"}
           size={18}
@@ -187,18 +218,21 @@ function CallPill({
 
 function PlaceSwitcher(props: {
   readonly target: ActiveCall["target"];
-  readonly place: CallPlace;
+  readonly place: DockPlace;
   readonly hasStage: boolean;
   readonly onSelect: (place: CallPlace) => void;
 }) {
   const gt = useGT();
-  // The other two views hide the card that asks.
-  const isChatWaiting = useQuietThreadShellSelector(
-    props.target,
-    (thread) => thread !== null && (thread.hasPendingApprovals || thread.hasPendingUserInput),
-  );
+  const isChatWaiting = useIsChatWaiting(props.target);
   const places = [
-    { place: "call", icon: "phone", label: gt({ context: "view of a voice call" })`Call` },
+    {
+      place: "call",
+      icon: "phone",
+      label:
+        props.place === "away"
+          ? gt`Back to the call`
+          : gt({ context: "view of a voice call" })`Call`,
+    },
     {
       place: "stage",
       icon: "rectangle.inset.filled.and.person.filled",
@@ -242,7 +276,7 @@ function PlaceSwitcher(props: {
               type="monochrome"
             />
             {place === "chat" && isChatWaiting ? (
-              <View className="absolute top-1 h-2 w-2 translate-x-3.5 rounded-full bg-warning-foreground" />
+              <WaitingDot className="absolute top-1 translate-x-3.5" />
             ) : null}
           </Pressable>
         );
@@ -311,7 +345,7 @@ function CallControls(props: {
               : gt({ context: "turn off the microphone of a call" })`Mute`
           }
           accessibilityLabel={gt`Microphone`}
-          checked={!view.microphoneMuted}
+          checked={!view.microphoneMuted && !isHeld}
           isLit={view.microphoneMuted}
           disabled={!canMuteMicrophone(view) || isHeld || isLeaving}
           onPress={() => call.setMicrophoneMuted(!view.microphoneMuted)}
@@ -345,40 +379,38 @@ function CallControls(props: {
 /** The one set of controls of a call, below every page. It rides on the keyboard. */
 export function CallDock(props: {
   readonly active: ActiveCall;
-  /** Null away from the call's thread, where the dock is only the way back. */
+  /** Null away from the call's thread. The controls open there too, whatever that page allows. */
   readonly place: CallPlace | null;
   readonly hasStage: boolean;
   readonly bottomInset: number;
   /** Tells how much of the keyboard's upper edge the strip takes, which grows with the font. */
   readonly onStripHeight: (height: number) => void;
 }) {
-  const gt = useGT();
-  const { active, place, bottomInset } = props;
+  const { active, bottomInset } = props;
+  const place = props.place ?? "away";
   const isKeyboardShowing = useSoftKeyboardShowing();
-  const [shown, setShown] = useState({
-    place,
-    isKeyboardShowing,
-    isOpen: false,
-    isMore: place === "call",
-  });
-  if (shown.place !== place || shown.isKeyboardShowing !== isKeyboardShowing)
-    // Each view starts out with the controls that it has room for.
-    setShown({
-      place,
-      isKeyboardShowing,
-      isOpen: shown.place === place && !isKeyboardShowing && shown.isOpen,
-      isMore: shown.place === place ? shown.isMore : place === "call",
-    });
-  const isOpen = place === "call" || (place !== null && shown.isOpen);
-  const isMore = shown.isMore || active.view.state === "held";
+  // Each view starts out with the controls that it has room for.
+  const [more, setMore] = useState({ place, isMore: place === "call" });
+  if (more.place !== place) setMore({ place, isMore: place === "call" });
+  const isMore = more.isMore || active.view.state === "held";
+  const isOpen = useAtomValue(openAtAtom) === place || place === "call";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the controls close behind the user, for the tab bar inside the navigator too
+  useEffect(
+    () => () => appAtomRegistry.update(openAtAtom, (at) => (at === place ? null : at)),
+    [place],
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the keyboard takes the controls' room
+  useEffect(() => {
+    if (isKeyboardShowing) setOpenAt(null);
+  }, [isKeyboardShowing]);
 
   const setOpen = (next: boolean) => {
-    if (place === null) {
-      if (next) showCall(active);
-      return;
-    }
     if (next) void KeyboardController.dismiss();
-    setShown((current) => ({ ...current, isOpen: next }));
+    setOpenAt(next ? place : null);
+  };
+  const goTo = (next: CallPlace) => {
+    setCallPlace(active.target, next);
+    if (place === "away") showCalledThread(active.target);
   };
   return (
     <KeyboardStickyView offset={{ closed: 0, opened: bottomInset }}>
@@ -390,13 +422,13 @@ export function CallDock(props: {
             <CallStrip
               active={active}
               isOpen={isOpen}
-              accessibilityLabel={place === null ? gt`Back to the call` : gt`Call controls`}
+              isChat={place === "chat"}
               {...(isOpen ? {} : { paddingBottom: bottomInset })}
               onHeight={props.onStripHeight}
               onPress={() => setOpen(!isOpen)}
             />
           )}
-          {isOpen && place !== null ? (
+          {isOpen ? (
             <Animated.View
               entering={FadeInDown.duration(160)}
               className="w-full max-w-[448px] gap-3 self-center px-4"
@@ -406,12 +438,12 @@ export function CallDock(props: {
                 target={active.target}
                 place={place}
                 hasStage={props.hasStage}
-                onSelect={(next) => setCallPlace(active.target, next)}
+                onSelect={goTo}
               />
               <CallControls
                 active={active}
                 isMore={isMore}
-                onMore={(next) => setShown((current) => ({ ...current, isMore: next }))}
+                onMore={(next) => setMore({ place, isMore: next })}
               />
             </Animated.View>
           ) : null}
@@ -421,21 +453,14 @@ export function CallDock(props: {
   );
 }
 
-function showCall({ target }: ActiveCall) {
-  void KeyboardController.dismiss();
-  setCallPlace(target, "call");
-  showCalledThread(target);
-}
-
 /** One tab bar can take over from another before that one is gone. */
 const tabBarStripsAtom = Atom.make(0).pipe(Atom.keepAlive);
 
 /** Whether the tab bar on screen has the strip above it, in place of the dock below the app. */
 export const useHasTabBarStrip = () => useAtomValue(tabBarStripsAtom) > 0;
 
-/** The way back to a call, where a tab bar ends the screen. */
+/** The strip of a call, where a tab bar ends the screen. The open controls take the place of both. */
 export function TabBarCallStrip(): ReactNode {
-  const gt = useGT();
   const active = useMobileLiveVoice();
   const isShown = useIsOnTop() && active !== null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the dock outside the navigator gives way to this strip in the same frame
@@ -446,13 +471,10 @@ export function TabBarCallStrip(): ReactNode {
   }, [isShown]);
   if (!isShown) return null;
   return (
-    <View className="border-t border-header-border">
-      <CallStrip
-        active={active}
-        isOpen={false}
-        accessibilityLabel={gt`Back to the call`}
-        onPress={() => showCall(active)}
-      />
-    </View>
+    <GestureDetector gesture={swipe((isUp) => setOpenAt(isUp ? "away" : null))}>
+      <View collapsable={false} className="border-t border-header-border">
+        <CallStrip active={active} isOpen={false} onPress={() => setOpenAt("away")} />
+      </View>
+    </GestureDetector>
   );
 }

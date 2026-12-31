@@ -848,6 +848,56 @@ it.effect("takes the screen of the client on the call, for as long as it is on i
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.effect("tells the agent only of what a phone on the call has in view", () =>
+  Effect.gen(function* () {
+    const stage = yield* StageService.StageService;
+    const [phone, desktop] = [Symbol("phone"), Symbol("desktop")];
+    const report = Effect.fnUntraced(function* (sheet: "open" | "closed") {
+      const { revision } = yield* stage.get(threadId);
+      const desktopWindow = {
+        baseRevision: revision,
+        onCall: false,
+        window: { sheet: "none", scalesCode: true },
+        viewport: {
+          viewportWidth: 1600,
+          chatWidthPct: 35,
+          panes: [
+            {
+              paneIndex: 1,
+              itemId: "file:a.ts",
+              widthPx: 400,
+              visibleLines: { startLine: 50, endLine: 90 },
+            },
+          ],
+        },
+      } as const;
+      yield* stage.syncFromClient(threadId, desktopWindow, desktop);
+      // The Android app never measures.
+      yield* stage.syncFromClient(
+        threadId,
+        { baseRevision: revision, onCall: true, window: { sheet, scalesCode: false } },
+        phone,
+      );
+    });
+    yield* stage.show(threadId, file("a.ts"));
+
+    yield* report("open");
+    expect(yield* stage.formatPromptContext(threadId)).toContain("too narrow for both");
+    expect(yield* stage.formatPromptContext(threadId)).not.toContain("visible L50");
+    expect(yield* stage.viewport(threadId)).toBeNull();
+    // The user is in the call's own view, or back in the chat.
+    yield* report("closed");
+    expect(yield* stage.formatPromptContext(threadId)).toBeNull();
+
+    // Something new opens it there, and the call ends.
+    yield* stage.show(threadId, { ...file("a.ts"), highlights: [{ startLine: 3, endLine: 4 }] });
+    yield* report("open");
+    expect(yield* stage.formatPromptContext(threadId)).toContain("a.ts");
+    yield* stage.syncFromClient(threadId, { baseRevision: 0, onCall: false }, phone);
+    expect(yield* stage.formatPromptContext(threadId)).toContain("visible L50");
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("shows only pages that html_render made in the thread", () =>
   Effect.gen(function* () {
     const stage = yield* StageService.StageService;
