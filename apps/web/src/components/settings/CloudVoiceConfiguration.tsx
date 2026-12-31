@@ -38,6 +38,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useId, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   inEnvironmentSpeechRuntime,
   runEnvironmentSpeech,
@@ -80,6 +81,13 @@ export function useCloudRead<A, E>(
   const [current, setCurrent] = useState(() => make(prepared));
   if (current.prepared !== prepared) setCurrent(make(prepared));
   return [useAtomValue(current.atom), useAtomRefresh(current.atom)] as const;
+}
+const keySavesAtom = Atom.make(0).pipe(Atom.keepAlive);
+/** Changes when this window saves a key, as a replaced key looks the same in the settings. */
+export const useCloudSpeechKeySaves = () => useAtomValue(keySavesAtom);
+export async function saveCloudSpeechKey(...args: Parameters<typeof setCloudSpeechKey>) {
+  await runEnvironmentSpeech(setCloudSpeechKey(...args));
+  appAtomRegistry.update(keySavesAtom, (saves) => saves + 1);
 }
 const isApiKey = Schema.is(CloudSpeechApiKey);
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
@@ -252,7 +260,7 @@ export function CloudVoiceConfiguration({
     setBusy(true);
     try {
       const commit = thenEnable ? pendingCloudAudioChoice(destination()) : null;
-      await runEnvironmentSpeech(setCloudSpeechKey(prepared, provider, value));
+      await saveCloudSpeechKey(prepared, provider, value);
       refresh();
       commit?.();
       close();

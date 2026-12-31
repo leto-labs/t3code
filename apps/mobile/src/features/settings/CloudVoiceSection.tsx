@@ -159,10 +159,13 @@ export function CloudVoiceSheet({
   active,
   onClose,
   manageKey,
+  removal,
 }: Props & {
   onClose: () => void;
   /** Opens on this provider's key alone. */
   manageKey?: LiveVoiceStreamingSpeechProvider;
+  /** What removing that key does. */
+  removal?: string;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -501,9 +504,7 @@ export function CloudVoiceSheet({
                   onPress={() =>
                     Dialog.confirm({
                       title: gt`Remove the ${{ provider: label }} key from ${{ environment: environment.label }}?`,
-                      message: manageKey
-                        ? gt`Every voice feature that uses ${{ company }} on ${{ environment: environment.label }} stops working, for everyone.`
-                        : gt`Everyone using it for dictation will lose access.`,
+                      message: removal ?? gt`Everyone using it for dictation will lose access.`,
                       confirmText: gt`Remove key`,
                       destructive: true,
                       onConfirm: () => void changeKey(provider, null),

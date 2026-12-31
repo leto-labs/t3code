@@ -75,6 +75,7 @@ import { ModelCatalogToolbar } from "./ModelCatalogToolbar";
 import { orderSpeechLanguages, useSpeechModelSizeFormatter } from "./SpeechModelComparison";
 import { preferredSpeechLanguages } from "../../speech/preferredSpeechLanguages";
 import { ReadAloudKeyDialog } from "./ReadAloudKeyDialog";
+import { useCloudSpeechKeySaves } from "./CloudVoiceConfiguration";
 import { useVoiceApiKeySaved } from "./VoiceApiKeysSection";
 import { SpeechProviderIcon } from "./SpeechProviderIcon";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -598,7 +599,13 @@ export function ReadAloudSettingsSection() {
   const keySaved = useVoiceApiKeySaved(selectedEnvironment, cloudProvider);
   const keyMissing = cloudProvider !== null && keySaved === false;
   // The key counts too: a hosted provider lists its models once it has one.
-  const catalogKey = JSON.stringify([settings.environmentId, settings.provider, keySaved]);
+  const keySaves = useCloudSpeechKeySaves();
+  const catalogKey = JSON.stringify([
+    settings.environmentId,
+    settings.provider,
+    keySaved,
+    keySaves,
+  ]);
   const [catalogState, setCatalogState] = useState<{
     key: string;
     version: number;

@@ -24,7 +24,7 @@ vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   EnvironmentMachineSymbol: () => null,
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => AsyncResult.success({ readAloud: mocks.settings }),
+  useAtomValue: () => AsyncResult.success({ readAloud: mocks.settings }, { timestamp: 0 }),
 }));
 // Its provider logo loads Expo's image module, which this test environment does not run.
 vi.mock("./OpenRouterSignIn", () => ({ OpenRouterSignIn: () => null }));
@@ -118,6 +118,7 @@ vi.mock("../../components/ui/Dialog", () => ({
   confirm: (request: { onConfirm(): void }) => request.onConfirm(),
 }));
 vi.mock("../voice-input/voiceDestination", () => ({
+  cloudVoiceKeysAtom: () => null,
   runSpeech: async (operation: string) => {
     if (operation === "catalog")
       return {

@@ -1,6 +1,8 @@
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Option from "effect/Option";
 import * as Speech from "expo-speech";
 import { plural, part, T, useGT } from "gt-react-native";
@@ -43,7 +45,7 @@ import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { OpenRouterSignIn } from "./OpenRouterSignIn";
 import { CatalogPicker } from "./CatalogPicker";
-import { runSpeech } from "../voice-input/voiceDestination";
+import { cloudVoiceKeysAtom, runSpeech } from "../voice-input/voiceDestination";
 import { readAloudController } from "../read-aloud/playback";
 import { useReadAloudSettings } from "../read-aloud/useReadAloudSettings";
 
@@ -65,7 +67,13 @@ export function ReadAloudSection() {
     [],
   );
   const [catalogVersion, setCatalogVersion] = useState(0);
-  const catalogKey = JSON.stringify([settings.environmentId, settings.provider]);
+  // Read again after every saved or removed key, also from another sheet or device.
+  const savedKeys = useAtomValue(cloudVoiceKeysAtom(settings.environmentId));
+  const catalogKey = JSON.stringify([
+    settings.environmentId,
+    settings.provider,
+    AsyncResult.isSuccess(savedKeys) ? savedKeys.timestamp : null,
+  ]);
   const [catalogState, setCatalogState] = useState<{
     key: string;
     version: number;

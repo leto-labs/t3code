@@ -239,8 +239,11 @@ const speechAtom = <A, E>(
   id: EnvironmentId,
   read: (prepared: PreparedConnection) => Effect.Effect<A, E, HttpClient.HttpClient>,
   connectionAtom = voiceConnectionAtom,
+  /** Reads again when this changes. */
+  changes?: Atom.Atom<unknown>,
 ) =>
   Atom.make((get) => {
+    if (changes) get(changes);
     const prepared = get(connectionAtom(id));
     return prepared
       ? Effect.tryPromise({
@@ -257,8 +260,19 @@ const speechAtom = <A, E>(
 export const voiceSpeechStatusAtom = Atom.family((id: EnvironmentId) =>
   speechAtom(id, getEnvironmentSpeechStatus),
 );
-export const cloudVoiceKeysAtom = Atom.family((id: EnvironmentId) =>
-  speechAtom(id, getCloudSpeechKeys, cloudVoiceConnectionAtom),
+// Which keys the settings say are saved, as one string so other changes to them pass by.
+const savedKeyFlagsAtom = Atom.family((id: EnvironmentId) =>
+  Atom.make((get) => {
+    const settings = get(environmentPresentations.presentationAtom(id))?.serverConfig?.settings;
+    return Object.entries(settings?.cloudSpeechCredentials ?? {})
+      .map(([provider, value]) => `${provider}:${Boolean(value)}`)
+      .join();
+  }),
+);
+export const cloudVoiceKeysAtom = Atom.family((id: EnvironmentId | null) =>
+  id === null
+    ? Atom.make(Effect.succeed(null))
+    : speechAtom(id, getCloudSpeechKeys, cloudVoiceConnectionAtom, savedKeyFlagsAtom(id)),
 );
 export const cloudVoiceModelsAtom = Atom.family((id: EnvironmentId | null) =>
   id === null

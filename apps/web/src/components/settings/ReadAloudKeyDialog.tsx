@@ -3,8 +3,12 @@ import {
   secretRequestReference,
 } from "@t3tools/client-runtime/secret-request";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
-import { getCloudSpeechKeys, setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
-import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { getCloudSpeechKeys } from "@t3tools/client-runtime/voice-input";
+import {
+  AuthOrchestrationOperateScope,
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+} from "@t3tools/contracts/auth";
 import { READ_ALOUD_LABELS, type CloudSpeechSynthesisProvider } from "@t3tools/contracts/readAloud";
 import type { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
@@ -17,7 +21,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useId, useState } from "react";
-import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { Button } from "../ui/button";
@@ -32,7 +35,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
-import { useCloudRead } from "./CloudVoiceConfiguration";
+import { saveCloudSpeechKey, useCloudRead } from "./CloudVoiceConfiguration";
 import { OpenRouterSignIn } from "./OpenRouterSignIn";
 import { SecretInput } from "./SecretInput";
 import { SecretSourceSelect } from "./SecretSourceInput";
@@ -44,7 +47,7 @@ export function ReadAloudKeyDialog({
   environment,
   provider,
   active,
-  shared = false,
+  removal,
   onEnable,
   close,
 }: {
@@ -52,8 +55,8 @@ export function ReadAloudKeyDialog({
   provider: CloudSpeechSynthesisProvider | "openai";
   /** Read-aloud already uses this provider here, so the dialog only manages its key. */
   active: boolean;
-  /** Opened for the key itself rather than from read aloud. */
-  shared?: boolean;
+  /** What removing the key does, when opened for the key itself rather than from read aloud. */
+  removal?: string;
   onEnable: () => void;
   close: () => void;
 }) {
@@ -66,6 +69,7 @@ export function ReadAloudKeyDialog({
   const prepared = Option.getOrNull(usePreparedConnection(id));
   const canUse = useEnvironmentScope(id, AuthOrchestrationOperateScope);
   const canManage = useEnvironmentScope(id, AuthSettingsWriteScope);
+  const canUseReferences = useEnvironmentScope(id, AuthProvidersManageScope);
   const [presence, refresh] = useCloudRead(canUse ? prepared : null, getCloudSpeechKeys);
   const [remove, setRemove] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -73,6 +77,7 @@ export function ReadAloudKeyDialog({
   const saved = AsyncResult.isSuccess(presence) ? presence.value?.[provider] : undefined;
   const existing = environment.serverConfig?.settings?.cloudSpeechCredentials?.[provider];
   const sources =
+    canUseReferences &&
     hasFeatureFlag(environment.serverConfig, "secretProviders") &&
     environment.serverConfig?.secretReferences
       ? configuredSecretSources(environment.serverConfig.settings?.secretProviders ?? {}, messages)
@@ -98,7 +103,7 @@ export function ReadAloudKeyDialog({
     setError("");
     setBusy(true);
     try {
-      await runEnvironmentSpeech(setCloudSpeechKey(prepared, provider, value));
+      await saveCloudSpeechKey(prepared, provider, value);
       refresh();
       if (thenEnable) onEnable();
       close();
@@ -125,15 +130,9 @@ export function ReadAloudKeyDialog({
                 : gt`Read replies aloud with ${{ name }}?`}
           </DialogTitle>
           <DialogDescription>
-            {shared ? (
+            {removal !== undefined ? (
               remove ? (
-                <T>
-                  Every voice feature that uses <Var>{company}</Var> on{" "}
-                  <strong className="font-medium text-foreground">
-                    <Var>{environment.label}</Var>
-                  </strong>{" "}
-                  stops working, for everyone.
-                </T>
+                removal
               ) : (
                 <T>
                   Every voice feature that uses <Var>{company}</Var> on{" "}
@@ -253,7 +252,7 @@ export function ReadAloudKeyDialog({
                       {source?.invalidReferenceMessage ??
                         gt`Enter an API key, not a URL or secret reference.`}
                     </p>
-                  ) : active && !shared ? (
+                  ) : active && removal === undefined ? (
                     <p className="text-sm text-muted-foreground">
                       {gt`Updating the key keeps read aloud on.`}
                     </p>

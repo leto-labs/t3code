@@ -3,7 +3,7 @@ import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts
 import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
-import { voiceApiKeyUse, type VoiceApiKeyScope } from "./voiceApiKeys.ts";
+import { voiceApiKeyRemoval, voiceApiKeyUse, type VoiceApiKeyScope } from "./voiceApiKeys.ts";
 
 const environmentId = EnvironmentId.make("laptop");
 const elsewhere = EnvironmentId.make("desktop");
@@ -13,20 +13,22 @@ const BOTH = { elevenlabs: true, openai: true };
 const streaming = { liveVoiceEngine: "streaming" } as const;
 const unused = "Not used right now";
 
-const use = (
+const makeScope = (
   settings: Partial<ServerSettings> | ReadonlyArray<Partial<ServerSettings>>,
   scope: Partial<Omit<VoiceApiKeyScope, "settings">> = {},
-) => {
-  const full: VoiceApiKeyScope = {
-    environmentId,
-    capabilities: { streamingVoice: true },
-    settings: [settings].flat().map((patch) => ({ ...DEFAULT_SERVER_SETTINGS, ...patch })),
-    isProject: false,
-    keys: BOTH,
-    dictation: null,
-    readAloud: { provider: "off", environmentId: null },
-    ...scope,
-  };
+): VoiceApiKeyScope => ({
+  environmentId,
+  capabilities: { streamingVoice: true },
+  settings: [settings].flat().map((patch) => ({ ...DEFAULT_SERVER_SETTINGS, ...patch })),
+  isProject: false,
+  keys: BOTH,
+  dictation: null,
+  readAloud: { provider: "off", environmentId: null },
+  ...scope,
+});
+
+const use = (...args: Parameters<typeof makeScope>) => {
+  const full = makeScope(...args);
   return [
     voiceApiKeyUse("elevenlabs", full, "en", mSource),
     voiceApiKeyUse("openai", full, "en", mSource),
@@ -106,5 +108,46 @@ describe("voiceApiKeyUse", () => {
     ],
   ])("%s", (_, actual, expected) => {
     expect(actual).toEqual(expected);
+  });
+});
+
+describe("voiceApiKeyRemoval", () => {
+  const others = (company: string) =>
+    `Other devices that use ${company} through Laptop lose access too.`;
+  const removal = (provider: "elevenlabs" | "openai", ...args: Parameters<typeof makeScope>) =>
+    voiceApiKeyRemoval(provider, makeScope(...args), "Laptop", "en", mSource);
+
+  it("says that Automatic goes on with the other provider", () => {
+    expect(
+      removal("elevenlabs", streaming, { readAloud: { provider: "elevenlabs", environmentId } }),
+    ).toBe(
+      `Stops working: read aloud. Goes on with OpenAI: Streaming speech. ${others("ElevenLabs")}`,
+    );
+  });
+
+  it.each([
+    ["a chosen provider", { ...streaming, liveVoiceStreamingSpeechProvider: "elevenlabs" }, BOTH],
+    ["Automatic without another key", streaming, { ...NONE, elevenlabs: true }],
+  ] as const)("says that %s stops", (_, settings, keys) => {
+    expect(removal("elevenlabs", settings, { keys })).toBe(
+      `Stops working: Streaming speech. ${others("ElevenLabs")}`,
+    );
+  });
+
+  it("tells a project's own choice from its environment's", () => {
+    expect(
+      removal("elevenlabs", {
+        ...streaming,
+        projectSettingsOverrides: {
+          [projectId]: { liveVoiceStreamingSpeechProvider: "elevenlabs" },
+        },
+      }),
+    ).toBe(
+      `Stops working: Streaming speech in some projects. Goes on with OpenAI: Streaming speech. ${others("ElevenLabs")}`,
+    );
+  });
+
+  it("leaves out calls that already run on the other provider", () => {
+    expect(removal("openai", streaming)).toBe(others("OpenAI"));
   });
 });

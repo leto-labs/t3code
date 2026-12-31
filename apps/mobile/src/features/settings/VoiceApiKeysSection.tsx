@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { VOICE_API_KEY_PROVIDERS, voiceApiKeyUse } from "@t3tools/client-runtime/voice-api-keys";
+import {
+  VOICE_API_KEY_PROVIDERS,
+  voiceApiKeyRemoval,
+  voiceApiKeyUse,
+} from "@t3tools/client-runtime/voice-api-keys";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import {
@@ -27,6 +31,27 @@ function useVoiceApiKeys({ environmentId }: EnvironmentPresentation) {
   return AsyncResult.isSuccess(keys) ? (keys.value ?? undefined) : undefined;
 }
 
+/** What the shared key texts need to know about the environment and this device. */
+function useVoiceApiKeyScope(environment: EnvironmentPresentation) {
+  const { environmentId, serverConfig } = environment;
+  const keys = useVoiceApiKeys(environment);
+  const grant = useAtomValue(voiceGrantAtom);
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const readAloud = useReadAloudSettings();
+  if (!keys || !serverConfig) return null;
+  const dictates =
+    !AsyncResult.isSuccess(preferences) || preferences.value.dictationEnabled !== false;
+  return {
+    environmentId,
+    capabilities: serverConfig.environment.capabilities,
+    settings: [serverConfig.settings],
+    isProject: false,
+    keys,
+    dictation: dictates ? (grant?.destination ?? null) : null,
+    readAloud,
+  };
+}
+
 /** A row that opens the key's sheet, or only informs those who may not change it. */
 function VoiceApiKeyRow(props: {
   readonly environment: EnvironmentPresentation;
@@ -45,6 +70,9 @@ function VoiceApiKeyRow(props: {
       environment.serverConfig?.managedPolicy,
       `cloudSpeechCredentials.${provider}`,
     );
+  const m = useMessages();
+  const locale = useLocale();
+  const scope = useVoiceApiKeyScope(environment);
   const [open, setOpen] = useState(false);
   return (
     <View className={props.separated ? "border-t border-border-subtle" : undefined}>
@@ -55,11 +83,12 @@ function VoiceApiKeyRow(props: {
       ) : (
         <VoiceStatusRow label={label} description={description} />
       )}
-      {open ? (
+      {open && scope ? (
         <CloudVoiceSheet
           environment={environment}
           active={null}
           manageKey={provider}
+          removal={voiceApiKeyRemoval(provider, scope, environment.label, locale, m)}
           onClose={() => setOpen(false)}
         />
       ) : null}
@@ -97,14 +126,9 @@ function EnvironmentVoiceApiKeys(props: {
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
-  const { environmentId, serverConfig } = props.environment;
-  const keys = useVoiceApiKeys(props.environment);
-  const grant = useAtomValue(voiceGrantAtom);
-  const preferences = useAtomValue(mobilePreferencesAtom);
-  const readAloud = useReadAloudSettings();
-  if (!keys || !serverConfig) return null;
-  const dictates =
-    !AsyncResult.isSuccess(preferences) || preferences.value.dictationEnabled !== false;
+  const scope = useVoiceApiKeyScope(props.environment);
+  if (scope === null) return null;
+  const { keys } = scope;
   // A server from before a provider does not report its key.
   const providers = VOICE_API_KEY_PROVIDERS.filter((provider) => keys[provider] !== undefined);
   return (
@@ -120,20 +144,7 @@ function EnvironmentVoiceApiKeys(props: {
             keys[provider]
               ? gt({ context: "an API key is stored" })`Saved`
               : gt({ context: "no API key is stored" })`Not saved`,
-            voiceApiKeyUse(
-              provider,
-              {
-                environmentId,
-                capabilities: serverConfig.environment.capabilities,
-                settings: [serverConfig.settings],
-                isProject: false,
-                keys,
-                dictation: dictates ? (grant?.destination ?? null) : null,
-                readAloud,
-              },
-              locale,
-              m,
-            ),
+            voiceApiKeyUse(provider, scope, locale, m),
           ]
             .filter((part) => part !== null)
             .join(" · ")}
@@ -147,12 +158,22 @@ export function VoiceApiKeysSections(props: {
   readonly environments: ReadonlyArray<EnvironmentPresentation>;
 }) {
   const gt = useGT();
-  return props.environments.map((environment) => (
+  // The address tells environments of the same name apart, as in the other lists.
+  const environments = props.environments.map((environment) =>
+    environment.displayUrl &&
+    props.environments.some(
+      ({ environmentId, label }) =>
+        environmentId !== environment.environmentId && label === environment.label,
+    )
+      ? { ...environment, label: `${environment.label} · ${environment.displayUrl}` }
+      : environment,
+  );
+  return environments.map((environment) => (
     <EnvironmentVoiceApiKeys
       key={environment.environmentId}
       environment={environment}
       title={
-        props.environments.length === 1
+        environments.length === 1
           ? gt`Voice API keys`
           : gt`Voice API keys · ${{ environment: environment.label }}`
       }

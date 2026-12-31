@@ -1,4 +1,9 @@
-import { VOICE_API_KEY_PROVIDERS, voiceApiKeyUse } from "@t3tools/client-runtime/voice-api-keys";
+import {
+  VOICE_API_KEY_PROVIDERS,
+  voiceApiKeyRemoval,
+  voiceApiKeyUse,
+} from "@t3tools/client-runtime/voice-api-keys";
+import { getCloudSpeechKeys } from "@t3tools/client-runtime/voice-input";
 import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import {
@@ -7,6 +12,7 @@ import {
   type LiveVoiceStreamingSpeechProvider,
 } from "@t3tools/contracts/speech";
 import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useLocale, useMessages } from "gt-react";
 import { type ReactNode, useState } from "react";
 
@@ -19,9 +25,11 @@ import {
   usePreparedConnection,
 } from "../../state/session";
 import { Button } from "../ui/button";
+import { useCloudRead } from "./CloudVoiceConfiguration";
 import { ReadAloudKeyDialog } from "./ReadAloudKeyDialog";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 import { useSearchableSetting } from "./settingsSearch";
 
 /** Whether the environment has the provider's key; undefined while this client may not know. */
@@ -39,6 +47,23 @@ export function useVoiceApiKeySaved(
   return credentials && provider ? Boolean(credentials[provider]) : undefined;
 }
 
+/** What the shared key texts need to know about the environment and this device. */
+function useVoiceApiKeyScope({ environmentId, serverConfig }: EnvironmentPresentation) {
+  const choice = useAudioChoice();
+  const readAloud = useClientSettings((settings) => settings.readAloud);
+  if (!serverConfig) return null;
+  const { elevenlabs, openai } = serverConfig.settings.cloudSpeechCredentials;
+  return {
+    environmentId,
+    capabilities: serverConfig.environment.capabilities,
+    settings: [serverConfig.settings],
+    isProject: false,
+    keys: { elevenlabs: Boolean(elevenlabs), openai: Boolean(openai) },
+    dictation: choice === "off" ? null : (choice?.destination ?? null),
+    readAloud,
+  };
+}
+
 /** Opens the key's dialog, for those who may change it. */
 function VoiceApiKeyButton({
   environment,
@@ -53,10 +78,14 @@ function VoiceApiKeyButton({
   const id = environment.environmentId;
   const connected = Option.isSome(usePreparedConnection(id));
   const canWrite = useEnvironmentScope(id, AuthSettingsWriteScope);
+  const m = useMessages();
+  const locale = useLocale();
+  const scope = useVoiceApiKeyScope(environment);
   const [open, setOpen] = useState(false);
   const name = CLOUD_SPEECH_PROVIDER_NAMES[provider];
   if (
     !connected ||
+    scope === null ||
     !canWrite ||
     isManagedSettingPath(
       environment.serverConfig?.managedPolicy,
@@ -74,7 +103,7 @@ function VoiceApiKeyButton({
           environment={environment}
           provider={provider}
           active
-          shared
+          removal={voiceApiKeyRemoval(provider, scope, environment.label, locale, m)}
           onEnable={() => {}}
           close={() => setOpen(false)}
         />
@@ -82,6 +111,15 @@ function VoiceApiKeyButton({
     </>
   );
 }
+
+/** Tells environments of the same name apart, as the scope picker does. */
+const withDistinctLabel = (
+  environment: EnvironmentPresentation,
+  environments: ReadonlyArray<EnvironmentPresentation>,
+): EnvironmentPresentation => ({
+  ...environment,
+  label: settingsScopeEnvironmentLabel(environment, environments),
+});
 
 /** A line under a feature's row, with the way to its key when that is missing. */
 export function VoiceApiKeyNotice({
@@ -91,8 +129,9 @@ export function VoiceApiKeyNotice({
   missing: LiveVoiceStreamingSpeechProvider | null;
   children: ReactNode;
 }) {
-  const { environment, connectedEnvironments } = useSettingsScope();
-  if (environment === null) return null;
+  const { environment: shown, connectedEnvironments } = useSettingsScope();
+  if (shown === null) return null;
+  const environment = withDistinctLabel(shown, connectedEnvironments);
   return (
     <div className="flex items-center justify-between gap-2 pb-3.5 text-xs text-muted-foreground">
       <span>
@@ -126,12 +165,15 @@ function VoiceApiKeyRow({
   const m = useMessages();
   const locale = useLocale();
   const { targets } = useSettingsScope();
-  const choice = useAudioChoice();
-  const readAloud = useClientSettings((settings) => settings.readAloud);
-  const { environmentId, serverConfig } = environment;
-  if (!serverConfig) return null;
-  const { elevenlabs, openai } = serverConfig.settings.cloudSpeechCredentials;
-  const keys = { elevenlabs: Boolean(elevenlabs), openai: Boolean(openai) };
+  const { environmentId } = environment;
+  const scope = useVoiceApiKeyScope(environment);
+  const connection = Option.getOrNull(usePreparedConnection(environmentId));
+  const [known] = useCloudRead(connection, getCloudSpeechKeys);
+  // A server from before a provider leaves its key out of this answer.
+  const isUnsupported =
+    AsyncResult.isSuccess(known) && known.value !== null && known.value[provider] === undefined;
+  if (scope === null || isUnsupported) return null;
+  const { keys } = scope;
   const own = targets.filter((target) => target.environmentId === environmentId);
   const name = CLOUD_SPEECH_PROVIDER_NAMES[provider];
   return (
@@ -140,13 +182,9 @@ function VoiceApiKeyRow({
       description={voiceApiKeyUse(
         provider,
         {
-          environmentId,
-          capabilities: serverConfig.environment.capabilities,
+          ...scope,
           settings: own.map(({ settings }) => settings),
           isProject: own.some(({ projectId }) => projectId !== null),
-          keys,
-          dictation: choice === "off" ? null : (choice?.destination ?? null),
-          readAloud,
         },
         locale,
         m,
@@ -169,11 +207,13 @@ function VoiceApiKeyRow({
 export function useVoiceApiKeyEnvironments(): ReadonlyArray<EnvironmentPresentation> {
   const connected = useOptionalSettingsScope()?.connectedEnvironments ?? [];
   const readable = useEnvironmentsWithScope(connected, AuthOrchestrationOperateScope);
-  return connected.filter(
-    ({ environmentId, serverConfig }) =>
-      readable.has(environmentId) &&
-      serverConfig?.environment.capabilities.cloudVoiceTranscription === true,
-  );
+  return connected
+    .filter(
+      ({ environmentId, serverConfig }) =>
+        readable.has(environmentId) &&
+        serverConfig?.environment.capabilities.cloudVoiceTranscription === true,
+    )
+    .map((environment) => withDistinctLabel(environment, connected));
 }
 
 /** The one place for the ElevenLabs and OpenAI keys, and which features use them. */

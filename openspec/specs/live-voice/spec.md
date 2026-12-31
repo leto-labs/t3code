@@ -2251,6 +2251,12 @@ about keys MUST NOT show the section. No key or part of one is ever shown.
 - **THEN** ElevenLabs reads as saved and used for Streaming speech
 - **AND** OpenAI reads as not saved and needed for Fast viewport routing
 
+#### Scenario: a key is removed while Automatic uses it
+
+- **WHEN** both keys are saved, Streaming speech is Automatic and the user removes the ElevenLabs key
+- **THEN** the confirmation says that Streaming speech goes on with OpenAI
+- **AND** it names the features on this device that stop working
+
 #### Scenario: a project has its own provider
 
 - **WHEN** a project chooses OpenAI for Streaming speech and its environment ElevenLabs

@@ -11,6 +11,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import "~/index.css";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { chooseAudioDestination } from "../../speech/voiceConsent";
 import {
   useEnvironmentScope,
@@ -56,7 +57,11 @@ vi.mock("../../state/environments", async (importOriginal) => {
             },
             environment: {
               platform: { os: "linux", arch: "x64" },
-              capabilities: { voiceTranscription: true, cloudVoiceTranscription: true },
+              capabilities: {
+                voiceTranscription: true,
+                cloudVoiceTranscription: true,
+                streamingVoice: true,
+              },
             },
           },
         },
@@ -101,9 +106,11 @@ async function withVoicePanel(
             () => prepared,
             async () => {
               await using screen = await render(
-                <SettingsScopeProvider search={{}} onChange={() => {}}>
-                  <VoiceSettingsPanel />
-                </SettingsScopeProvider>,
+                <AppAtomRegistryProvider>
+                  <SettingsScopeProvider search={{}} onChange={() => {}}>
+                    <VoiceSettingsPanel />
+                  </SettingsScopeProvider>
+                </AppAtomRegistryProvider>,
               );
               await body(screen);
             },
@@ -129,7 +136,7 @@ it("manages the OpenAI key under Voice API keys, and asks for it where it is mis
   await withVoicePanel(
     (url, request, init) => {
       if (url.pathname === "/api/voice/cloud/keys")
-        return Promise.resolve(Response.json({ openai: saved, xai: false }));
+        return Promise.resolve(Response.json({ openai: saved, xai: false, elevenlabs: false }));
       if (url.pathname !== "/api/voice/cloud/openai/key") return null;
       return new Request(request, init).json().then((body) => {
         writes.push(body);
@@ -164,6 +171,7 @@ it("manages the OpenAI key under Voice API keys, and asks for it where it is mis
 });
 
 it("updates the automatic streaming provider when Read aloud saves a key", async () => {
+  let catalogReads = 0;
   using cleanup = new DisposableStack();
   cleanup.defer(() => {
     publishSettings(DEFAULT_SERVER_SETTINGS);
@@ -201,6 +209,7 @@ it("updates the automatic streaming provider when Read aloud saves a key", async
           return Promise.resolve(new Response(null, { status: 204 }));
         }
         if (url.pathname === "/api/voice/synthesis/elevenlabs/models") {
+          catalogReads += 1;
           return Promise.resolve(
             Response.json({ ...EMPTY_SPEECH_SYNTHESIS_CATALOG, apiKeyProvider: "elevenlabs" }),
           );
@@ -221,6 +230,25 @@ it("updates the automatic streaming provider when Read aloud saves a key", async
         await expect.element(dialog).not.toBeInTheDocument();
 
         await expect.element(screen.getByText("Uses ElevenLabs.", { exact: true })).toBeVisible();
+
+        const manage = screen.getByRole("button", { name: "Manage ElevenLabs key" });
+        await manage.click();
+        await expect.poll(() => catalogReads).toBeGreaterThan(0);
+        const before = catalogReads;
+        await dialog.getByLabelText("ElevenLabs API key", { exact: true }).fill("replaced-key");
+        await dialog.getByRole("button", { name: "Save key" }).click();
+        await expect.element(dialog).not.toBeInTheDocument();
+        await expect.poll(() => catalogReads).toBeGreaterThan(before);
+
+        await manage.click();
+        await dialog.getByRole("button", { name: "Remove key…" }).click();
+        await expect
+          .element(
+            dialog.getByText(
+              "Stops working: read aloud. Goes on with OpenAI: Streaming speech. Other devices that use ElevenLabs through Laptop lose access too.",
+            ),
+          )
+          .toBeVisible();
       },
     );
   } finally {

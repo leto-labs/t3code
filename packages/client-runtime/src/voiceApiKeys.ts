@@ -3,6 +3,7 @@ import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/enviro
 import type { ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
+  CLOUD_SPEECH_PROVIDER_NAMES,
   resolveStreamingSpeechProvider,
   type CloudSpeechKeys,
   type CloudSpeechProvider,
@@ -47,40 +48,44 @@ export interface VoiceApiKeyScope {
   readonly readAloud: Pick<ReadAloudSettings, "provider" | "environmentId">;
 }
 
-/** What `provider`'s key does now, in the features' names in Settings. Null where it is mixed. */
-export function voiceApiKeyUse(
-  provider: LiveVoiceStreamingSpeechProvider,
+type StreamingChoice = LiveVoiceStreamingSpeechProvider | null;
+
+/** Streaming speech as Settings names it where a choice matches; null where checkouts differ. */
+function streamingFeatures(
   scope: VoiceApiKeyScope,
-  locale: string,
   m: M,
-): string | null {
-  const { dictation, environmentId, keys, readAloud } = scope;
-  const usesProvider = (chosen: LiveVoiceStreamingSpeechProvider | null | undefined) =>
-    resolveStreamingSpeechProvider(chosen ?? null, keys) === provider;
+  matches: (chosen: StreamingChoice) => boolean,
+): ReadonlyArray<string> | null {
   const streaming = scope.settings.filter(
     (settings) =>
       settings.liveVoiceEnabled &&
       chosenLiveVoiceEngine(settings, scope.capabilities) === "streaming",
   );
-  const speaking = streaming.filter((settings) =>
-    usesProvider(settings.liveVoiceStreamingSpeechProvider),
+  const matching = streaming.filter((settings) =>
+    matches(settings.liveVoiceStreamingSpeechProvider ?? null),
   );
-  const isMixed = speaking.length > 0 && speaking.length < streaming.length;
-  const features: string[] = [];
-  if (speaking.length > 0 && !isMixed) features.push(m(msg("Streaming speech")));
-  else if (
+  if (matching.length > 0)
+    return matching.length === streaming.length ? [m(msg("Streaming speech"))] : null;
+  const inProjects =
     !scope.isProject &&
     streaming.some(({ projectSettingsOverrides }) =>
       Object.values(projectSettingsOverrides).some(
-        ({ liveVoiceStreamingSpeechProvider: chosen }) =>
-          chosen !== undefined && usesProvider(chosen),
+        ({ liveVoiceStreamingSpeechProvider: chosen }) => chosen !== undefined && matches(chosen),
       ),
-    )
-  )
-    features.push(m(msg("Streaming speech in some projects")));
+    );
+  return inProjects ? [m(msg("Streaming speech in some projects"))] : [];
+}
+
+/** The features that only ever run on `provider`'s key. */
+function boundFeatures(
+  provider: LiveVoiceStreamingSpeechProvider,
+  { dictation, environmentId, readAloud, settings }: VoiceApiKeyScope,
+  m: M,
+): ReadonlyArray<string> {
+  const features: string[] = [];
   if (
     provider === "openai" &&
-    scope.settings.some(
+    settings.some(
       ({ liveVoiceDecisionsEnabled, liveVoiceEnabled }) =>
         liveVoiceEnabled && liveVoiceDecisionsEnabled,
     )
@@ -94,9 +99,62 @@ export function voiceApiKeyUse(
     features.push(m(msg({ context: "a feature that uses an API key" })`dictation`));
   if (readAloud.provider === provider && readAloud.environmentId === environmentId)
     features.push(m(msg({ context: "a feature that uses an API key" })`read aloud`));
-  if (features.length === 0) return isMixed ? null : m(msg("Not used right now"));
+  return features;
+}
+
+/** What `provider`'s key does now, in the features' names in Settings. Null where it is mixed. */
+export function voiceApiKeyUse(
+  provider: LiveVoiceStreamingSpeechProvider,
+  scope: VoiceApiKeyScope,
+  locale: string,
+  m: M,
+): string | null {
+  const streaming = streamingFeatures(
+    scope,
+    m,
+    (chosen) => resolveStreamingSpeechProvider(chosen, scope.keys) === provider,
+  );
+  const features = [...(streaming ?? []), ...boundFeatures(provider, scope, m)];
+  if (features.length === 0) return streaming === null ? null : m(msg("Not used right now"));
   const list = formatConjunctionList(features, locale, m);
-  return keys[provider]
+  return scope.keys[provider]
     ? m(msg`Used for ${{ features: list }}`)
     : m(msg`Needed for ${{ features: list }}`);
+}
+
+/**
+ * What removing `provider`'s key does. Automatic goes on with the other provider when that has a
+ * key, so audio starts going there. Takes the whole environment's scope, as every project loses it.
+ */
+export function voiceApiKeyRemoval(
+  provider: LiveVoiceStreamingSpeechProvider,
+  scope: VoiceApiKeyScope,
+  environment: string,
+  locale: string,
+  m: M,
+): string {
+  const other = provider === "openai" ? "elevenlabs" : "openai";
+  const uses = (chosen: StreamingChoice) =>
+    resolveStreamingSpeechProvider(chosen, scope.keys) === provider;
+  const movesOn = (chosen: StreamingChoice) =>
+    uses(chosen) &&
+    resolveStreamingSpeechProvider(chosen, { ...scope.keys, [provider]: false }) === other;
+  const moving = streamingFeatures(scope, m, movesOn) ?? [];
+  const stopping = [
+    ...(streamingFeatures(scope, m, (chosen) => uses(chosen) && !movesOn(chosen)) ?? []),
+    ...boundFeatures(provider, scope, m),
+  ];
+  const names = {
+    company: CLOUD_SPEECH_PROVIDER_NAMES[provider],
+    other: CLOUD_SPEECH_PROVIDER_NAMES[other],
+  };
+  return [
+    ...(stopping.length > 0
+      ? [m(msg`Stops working: ${{ features: formatConjunctionList(stopping, locale, m) }}.`)]
+      : []),
+    ...moving.map((feature) => m(msg`Goes on with ${{ other: names.other }}: ${{ feature }}.`)),
+    m(
+      msg`Other devices that use ${{ company: names.company }} through ${{ environment }} lose access too.`,
+    ),
+  ].join(" ");
 }
