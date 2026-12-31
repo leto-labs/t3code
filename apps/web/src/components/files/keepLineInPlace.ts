@@ -13,6 +13,8 @@ interface Place {
 interface Viewer {
   /** Has the viewer measure its rows, if it only does so in its next render. */
   readonly measure: () => void;
+  /** Scrolls to a line whose row is not drawn. It does not arrive if the user or a reveal scrolls. */
+  readonly bring: (line: number, onDone: (arrived: boolean) => void) => void;
   /** Hears of a scroll position that shows the same place. */
   readonly onMove: (from: number, to: number) => void;
 }
@@ -22,9 +24,13 @@ const watched = new WeakMap<HTMLElement, (viewer: Viewer, mounted: boolean) => v
 const rootOf = (scroller: HTMLElement) =>
   scroller.querySelector("diffs-container")?.shadowRoot ?? null;
 
-/** What wraps lines anew or gives them another height. */
+/** What wraps lines anew, gives them another height, or leaves another room for them. */
 const layoutOf = (scroller: HTMLElement) =>
-  `${scroller.clientWidth} ${getComputedStyle(scroller).getPropertyValue("--diffs-line-height")}`;
+  [
+    scroller.clientWidth,
+    scroller.clientHeight,
+    getComputedStyle(scroller).getPropertyValue("--diffs-line-height"),
+  ].join(" ");
 
 /** The marked lines that show in full, or else the first line that does. Null if none wraps. */
 function findPlace(scroller: HTMLElement): Place | null {
@@ -51,7 +57,9 @@ function watch(scroller: HTMLElement, viewer: Viewer) {
   let offset = 0;
   let layout = layoutOf(scroller);
   let scrollTop = scroller.scrollTop;
-  let scrolling = false;
+  /** Who scrolls: the reader or a reveal, or else the viewer, for a layout that is new to it. */
+  let scrolling: "reader" | "viewer" | null = null;
+  let bringing = false;
   let frame: number | null = null;
 
   const moved = () => {
@@ -75,46 +83,63 @@ function watch(scroller: HTMLElement, viewer: Viewer) {
     offset = next?.offset ?? 0;
     scrollTop = scroller.scrollTop;
   };
-  /** False while the viewer has yet to draw the rows. */
+  /** Takes the layout there is, and what shows in it, for what the reader looks at. */
+  const accept = () => {
+    layout = layoutOf(scroller);
+    look();
+  };
+  /** Whether it is as this left it. Only then, or where a scroll ends, is what shows what is looked at. */
+  const isAsLeft = () => layoutOf(scroller) === layout && scroller.scrollTop === scrollTop;
+  const rowOf = (line: number) => rootOf(scroller)?.querySelector(`[data-line="${line}"]`);
   const putBack = () => {
-    const root = rootOf(scroller);
-    const first = root?.querySelector(`[data-line="${place?.first}"]`);
-    const last = root?.querySelector(`[data-line="${place?.last}"]`);
-    if (!place || !first || !last) return false;
+    // Closed, or hidden behind another tab.
+    if (scroller.clientWidth === 0 || !rootOf(scroller)) return;
+    if (!place) return accept();
+    const first = rowOf(place.first);
+    if (!first) {
+      // The viewer has drawn the new layout before this could, for the lines at the old position.
+      if (bringing) return;
+      bringing = true;
+      viewer.bring(place.first, (arrived) => {
+        if (!bringing) return;
+        bringing = false;
+        if (arrived && place && rowOf(place.first)) putBack();
+        else accept();
+      });
+      return;
+    }
+    bringing = false;
     layout = layoutOf(scroller);
     // Or its next render takes the lines for this scroll position from the heights they had.
     viewer.measure();
     const { top } = first.getBoundingClientRect();
-    const height = last.getBoundingClientRect().bottom - top;
+    // A last row that is not drawn is further away than the pane is high.
+    const height = (rowOf(place.last)?.getBoundingClientRect().bottom ?? Infinity) - top;
     offset = Math.min(place.offset, Math.max(0, uncoveredHeight(scroller) - height));
     scroller.scrollTop += top - scroller.getBoundingClientRect().top - offset;
     moved();
-    return true;
   };
   scroller.addEventListener(
     "scroll",
     () => {
-      if (scroller.scrollTop !== scrollTop && layoutOf(scroller) === layout) scrolling = true;
+      if (scroller.scrollTop === scrollTop || scrolling === "reader") return;
+      scrolling = layoutOf(scroller) === layout ? "reader" : "viewer";
     },
     { passive: true },
   );
   scroller.addEventListener("scrollend", () => {
     // The viewer draws the rows for its new position in this frame, and shows the old ones until then.
     requestAnimationFrame(() => {
-      if (scrolling || layoutOf(scroller) === layout || !putBack()) {
-        layout = layoutOf(scroller);
-        look();
-      }
-      scrolling = false;
+      if (scrolling === "reader") accept();
+      // The new layout can be gone again before the observer hears of it.
+      else if (scrolling === "viewer" || layoutOf(scroller) !== layout) putBack();
+      scrolling = null;
     });
   });
   const resized = () => {
     if (scroller.clientWidth === 0 || layoutOf(scroller) === layout) return;
-    if (place && !scrolling) putBack();
-    else {
-      layout = layoutOf(scroller);
-      look();
-    }
+    if (scrolling === "reader") accept();
+    else putBack();
   };
   let observer: ResizeObserver | null = null;
 
@@ -130,14 +155,13 @@ function watch(scroller: HTMLElement, viewer: Viewer) {
     }
     frame ??= requestAnimationFrame(() => {
       frame = null;
-      // Rows with a new layout are not where the reader had them; the observer puts them back.
-      if (!scrolling && layoutOf(scroller) === layout) look();
+      if (!scrolling && isAsLeft()) look();
     });
   };
 }
 
 /**
- * Keeps what the reader looks at in a file in place when it gets another width or line height.
+ * Keeps what the reader looks at in a file in place when it gets another size or line height.
  * Viewers hold the first line at best, and lines between it and a highlight can grow too. Call it
  * after each of a viewer's renders. Diffs have no highlight, and their viewer holds the first line.
  */

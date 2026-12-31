@@ -466,7 +466,7 @@ show to provide a preview.
 
 ### Requirement: a file keeps its place when it is laid out anew
 
-On web and desktop, when wrapped lines get another width or size, highlighted lines in view MUST stay
+On web and desktop, when a pane with wrapped lines gets another size or zoom, highlighted lines in view MUST stay
 where they are, and otherwise the first line that shows in full. They MUST move up as far as they need to end above
 captions and the call's controls, and back once there is room. A scroll by the user MUST win.
 

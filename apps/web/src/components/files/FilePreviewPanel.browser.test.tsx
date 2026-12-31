@@ -1426,8 +1426,17 @@ describe("source file scroll", () => {
       await screen.rerender(pane(1000));
       await isAt(150, highlight);
 
-      // Lower and narrower, all of it still ends above what lies over the end of the file.
-      await screen.rerender(pane(300, 560));
+      // Lower and narrower, all of it still ends above what lies over the end of the file. The next
+      // width comes with the scroll event of the last correction, before the viewer draws its rows.
+      await screen.rerender(pane(300));
+      await isAt(150, highlight);
+      const resized = new Promise((resolve) =>
+        scroller().addEventListener("scroll", () => resolve(screen.rerender(pane(300, 560))), {
+          once: true,
+        }),
+      );
+      await screen.rerender(pane(1000));
+      await resized;
       await vi.waitFor(() =>
         expect(row(152)!.bottom).toBeLessThanOrEqual(
           scroller().getBoundingClientRect().bottom - 199,

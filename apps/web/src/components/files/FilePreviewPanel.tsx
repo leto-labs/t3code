@@ -937,6 +937,8 @@ function useFileLineReveal(
           instance.cancelScroll();
           instance.reconcileHeights();
         },
+        bring: (line, onDone) =>
+          instance.scrollToLine(line, "start", (result) => onDone(result === "settled")),
         onMove: (from, to) => {
           if (state.revealedScrollTop === from) state.revealedScrollTop = to;
         },
