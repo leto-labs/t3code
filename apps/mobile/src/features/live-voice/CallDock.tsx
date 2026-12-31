@@ -16,13 +16,12 @@ import { childThreadApprovalsAtom } from "../../state/threads";
 import { useSoftKeyboardShowing } from "../keyboard/useSoftKeyboardShowing";
 import { CallMeter } from "./CallMeter";
 import { LiveVoiceCaptionsMenu } from "./LiveVoiceCaptions";
-import { type CallPlace, setCallPlace, useIsOnTop } from "./callPlace";
+import { areControlsOpenAtom, type CallPlace, setCallPlace, useIsOnTop } from "./callPlace";
 import {
   type ActiveCall,
   callLiveRegion,
   CallStatusText,
   isCallConnected,
-  MutedBadge,
   useCallStatus,
 } from "./callStatus";
 import {
@@ -48,13 +47,12 @@ const SWIPE_DISTANCE = 12;
 
 type DockPlace = CallPlace | "away";
 
-/** Where the user has the controls open, until they go elsewhere. The call view always has them. */
-const openAtAtom = Atom.make<DockPlace | null>(null).pipe(Atom.keepAlive);
-const setOpenAt = (place: DockPlace | null) => appAtomRegistry.set(openAtAtom, place);
+/** Away from the call's thread the controls take a tab bar's place, so they close behind the user. */
+const isOpenAwayAtom = Atom.make(false).pipe(Atom.keepAlive);
+const setOpenAway = (isOpen: boolean) => appAtomRegistry.set(isOpenAwayAtom, isOpen);
 
-/** Whether the controls are open away from the call's thread, where they take a tab bar's place. */
 export function useIsCallDockOpenAway(): boolean {
-  const isOpenAway = useAtomValue(openAtAtom) === "away";
+  const isOpenAway = useAtomValue(isOpenAwayAtom);
   return useLiveVoiceBlocksDictation() && isOpenAway;
 }
 
@@ -139,8 +137,7 @@ function CallStrip(props: {
   const { view } = active;
   const status = useCallStatus(active);
   const isWaiting = useIsChatWaiting(active.target) && !props.isChat;
-  const isLive = isCallConnected(active) && !view.microphoneMuted;
-  const isHeld = view.state === "held";
+  const isConnected = isCallConnected(active);
   const toggle = {
     accessibilityRole: "button",
     accessibilityLabel: [
@@ -171,7 +168,7 @@ function CallStrip(props: {
         ? undefined
         : ({ nativeEvent }: LayoutChangeEvent) => onHeight(nativeEvent.layout.height),
   };
-  if (isHeld)
+  if (view.state === "held")
     return (
       <View style={{ paddingBottom: props.paddingBottom }}>
         <View
@@ -188,6 +185,32 @@ function CallStrip(props: {
         </View>
       </View>
     );
+  const isMuted = view.microphoneMuted;
+  const microphone = isMuted ? (
+    <View className="rounded-full bg-foreground px-2 py-0.5">
+      <SymbolView name="mic.slash" size={16} tintColorClassName="accent-screen" type="monochrome" />
+    </View>
+  ) : (
+    <SymbolView
+      name="mic"
+      size={18}
+      tintColorClassName={isConnected ? "accent-primary-text" : "accent-icon-muted"}
+      type="monochrome"
+    />
+  );
+  const words = (
+    <>
+      {isMuted ? (
+        <AppText className="text-sm font-t3-semibold" numberOfLines={1}>
+          {gt({ context: "microphone state" })`Muted`}
+          {status.words === null ? null : " · "}
+        </AppText>
+      ) : null}
+      <View className="min-w-0 shrink">
+        <CallStatusText active={active} status={status} className="text-sm" />
+      </View>
+    </>
+  );
   return (
     <Pressable
       {...toggle}
@@ -196,25 +219,31 @@ function CallStrip(props: {
       style={{ paddingBottom: props.paddingBottom }}
     >
       <View
-        className="w-full max-w-[640px] flex-row items-center gap-2 self-center px-4 py-1"
+        className="w-full max-w-[640px] flex-row items-center justify-center gap-2 self-center px-4 py-1"
         style={{ minHeight: STRIP_HEIGHT }}
         {...measured}
       >
-        {view.microphoneMuted ? (
-          <MutedBadge />
+        {isConnected ? (
+          // Either side of the middle, so that nothing moves when the word on the right changes.
+          <>
+            <View className="min-w-0 flex-1 flex-row items-center justify-end gap-2">
+              {microphone}
+              <CallMeter
+                key={isMuted ? "muted" : "live"}
+                call={active.call}
+                target={active.target}
+                size="strip"
+              />
+            </View>
+            <View className="min-w-0 flex-1 flex-row items-center pr-8">{words}</View>
+          </>
         ) : (
-          <SymbolView
-            name="mic"
-            size={18}
-            tintColorClassName={isLive ? "accent-primary-text" : "accent-icon-muted"}
-            type="monochrome"
-          />
+          <View className="min-w-0 shrink flex-row items-center gap-2 px-8">
+            {microphone}
+            {words}
+          </View>
         )}
-        {isLive ? <CallMeter call={active.call} target={active.target} size="strip" /> : null}
-        <View className="min-w-0 flex-1">
-          <CallStatusText active={active} status={status} className="text-sm" />
-        </View>
-        {chevron}
+        <View className="absolute inset-y-0 right-4 flex-row items-center gap-2">{chevron}</View>
       </View>
     </Pressable>
   );
@@ -420,24 +449,23 @@ export function CallDock(props: {
   const { active, bottomInset } = props;
   const place = props.place ?? "away";
   const isKeyboardShowing = useSoftKeyboardShowing();
-  const isOpen = useAtomValue(openAtAtom) === place || place === "call";
+  const isAway = place === "away";
+  const isChosenOpen = useAtomValue(isAway ? isOpenAwayAtom : areControlsOpenAtom);
+  // The keyboard takes the controls' room for as long as it is there.
+  const isOpen = place === "call" || (isChosenOpen && !isKeyboardShowing);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the controls close behind the user, for the tab bar inside the navigator too
-  useEffect(
-    () => () => appAtomRegistry.update(openAtAtom, (at) => (at === place ? null : at)),
-    [place],
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the keyboard takes the controls' room
   useEffect(() => {
-    if (isKeyboardShowing) setOpenAt(null);
-  }, [isKeyboardShowing]);
+    if (isAway) return () => setOpenAway(false);
+  }, [isAway]);
 
   const setOpen = (next: boolean) => {
+    if (place === "call") return;
     if (next) void KeyboardController.dismiss();
-    setOpenAt(next ? place : null);
+    appAtomRegistry.set(isAway ? isOpenAwayAtom : areControlsOpenAtom, next);
   };
   const goTo = (next: CallPlace) => {
     setCallPlace(active.target, next);
-    if (place === "away") showCalledThread(active.target);
+    if (isAway) showCalledThread(active.target);
   };
   return (
     <KeyboardStickyView offset={{ closed: 0, opened: bottomInset }}>
@@ -496,9 +524,9 @@ export function TabBarCallStrip(): ReactNode {
   }, [isShown]);
   if (!isShown) return null;
   return (
-    <GestureDetector gesture={swipe((isUp) => setOpenAt(isUp ? "away" : null))}>
+    <GestureDetector gesture={swipe(setOpenAway)}>
       <View collapsable={false} className="border-t border-header-border">
-        <CallStrip active={active} isOpen={false} onPress={() => setOpenAt("away")} />
+        <CallStrip active={active} isOpen={false} onPress={() => setOpenAway(true)} />
       </View>
     </GestureDetector>
   );

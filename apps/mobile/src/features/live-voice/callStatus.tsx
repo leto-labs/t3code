@@ -102,6 +102,8 @@ export function CallStatusText(props: {
         props.className,
       )}
       style={{ fontVariant: ["tabular-nums"] }}
+      adjustsFontSizeToFit
+      minimumFontScale={0.6}
       numberOfLines={1}
     >
       {words}

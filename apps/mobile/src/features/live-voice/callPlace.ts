@@ -17,12 +17,21 @@ export type CallPlace = "call" | "stage" | "chat";
 /** Where the user lands when the Stage closes. */
 const homeAtom = Atom.make<Exclude<CallPlace, "stage">>("call").pipe(Atom.keepAlive);
 
+/** The user's choice for the Stage and the chat. The Call view always has the controls. */
+export const areControlsOpenAtom = Atom.make(true).pipe(Atom.keepAlive);
+
 export const threadPlaceKey = ({ environmentId, threadId }: LiveVoiceTarget) =>
   scopedThreadKey(environmentId, threadId);
 
 export function setCallPlace(target: LiveVoiceTarget, place: CallPlace) {
   setStageOpen(threadPlaceKey(target), place === "stage");
   if (place !== "stage") appAtomRegistry.set(homeAtom, place);
+}
+
+/** A call starts in its own view, with its controls open wherever the user goes from there. */
+export function beginCallPlace(target: LiveVoiceTarget) {
+  setCallPlace(target, "call");
+  appAtomRegistry.set(areControlsOpenAtom, true);
 }
 
 const subscribeRoute = (listener: () => void) => rootNavigationRef.addListener("state", listener);

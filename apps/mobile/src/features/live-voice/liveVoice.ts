@@ -61,7 +61,7 @@ import { environmentSession } from "../../state/session";
 import { useThreadStructureValue } from "../../state/use-thread-detail";
 import { runSpeech } from "../voice-input/voiceDestination";
 import { createVoiceRecordingPermission } from "../voice-input/voiceRecordingPermission";
-import { setCallPlace } from "./callPlace";
+import { beginCallPlace } from "./callPlace";
 import { createNativeCrashReport, parseNativeCrash } from "./nativeCrash";
 import { type NativeStreamingAudio, openStreamingAudio } from "./streamingAudio";
 
@@ -848,7 +848,7 @@ export async function startCall(request: MobileLiveVoiceRequest) {
   if (native === null || current !== null) return;
   const call = createCall(native, request);
   current = call;
-  setCallPlace(request, "call");
+  beginCallPlace(request);
   unsubscribe = call.subscribe(publish);
   await connect(call, call.start);
 }

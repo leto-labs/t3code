@@ -3211,21 +3211,38 @@ and MUST never end the call.
 
 ### Requirement: the dock makes room for the page
 
-On the Stage and in the chat, the dock MUST start as a strip without buttons that says whether the microphone
-is on and what is going on. A tap or a swipe up MUST open it, and a tap on the strip or a swipe down MUST close
-it. Neither time nor a touch on the page may. Muted, held and reconnecting MUST be plain in the strip too, as
-MUST a request in the chat, a child agent's too, while the chat is out of view. While the user types, the strip
-MUST lie between the composer and the keyboard.
+On the Stage and in the chat, a tap on the strip above the controls or a swipe down MUST put them away, so that
+only the strip is left. Another tap or a swipe up MUST bring them back. A call MUST start with them open, and
+the user's choice MUST hold for both views until the call ends. Neither time nor a touch on the page may change
+it. While the user types, the strip alone MUST lie between the composer and the keyboard.
+
+#### Scenario: from one view to the next
+
+- **WHEN** the user puts the controls away in the chat and goes to the Call view and to the Stage
+- **THEN** the Call view has the controls, and the Stage has only the strip
 
 #### Scenario: the user types during a call
 
-- **WHEN** the keyboard opens in the chat while the dock is open
-- **THEN** the dock is a strip again, directly above the keyboard and below the composer
+- **WHEN** the keyboard opens in the chat while the controls are open
+- **THEN** only the strip is left, directly above the keyboard and below the composer
+- **AND** the controls are back once the keyboard is gone
 
 #### Scenario: a tap on the Stage
 
 - **WHEN** the user taps a fold, a page or a diagram on the Stage
 - **THEN** the dock stays as it is
+
+### Requirement: the strip of a call on Android
+
+The strip MUST have the microphone, its level and what is going on together in the middle of the window, and the
+arrow at the edge. The microphone and the level MUST keep their places while the words change. Muted, held and
+reconnecting MUST be plain in it, as MUST a request in the chat, a child agent's too, while the chat is out of
+view.
+
+#### Scenario: a turn of the call
+
+- **WHEN** a call listens, works for a while and speaks, also in a language with longer words
+- **THEN** only the words change, and they begin at the same place
 
 #### Scenario: an agent asks for approval while the Stage is up
 
@@ -3236,7 +3253,8 @@ MUST lie between the composer and the keyboard.
 
 Away from the call's thread, the strip MUST stay at the bottom, above the tab bar. A tap or a swipe up MUST open
 the controls there, without leaving the page, so that Mute and End are in reach on a page that asks before it is
-left. They take the tab bar's place until they close. Call and Chat in them MUST lead back to the thread.
+left. They take the tab bar's place, and close behind the user. Call and Chat in them MUST lead back to the
+thread.
 
 #### Scenario: the user looks something up in Settings
 
