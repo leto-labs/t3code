@@ -148,8 +148,8 @@ to change the Stage, a client's zoom MUST stay its own.
 
 A diagram MUST have a labeled control that draws all of it as large as fits its pane, in its middle. It
 MUST stay so while the pane is resized or the diagram is redrawn, until the user moves it or anyone
-zooms. A fit, and the user's zoom from there, MUST stay in that window and change no shared scale. A
-reset or another shared scale MUST end both.
+zooms. A fit MUST stay in that window and change no shared scale. The user's zoom from there MUST be the
+scale of the pane.
 
 #### Scenario: a fitted diagram in a pane that shrinks
 
@@ -271,14 +271,19 @@ order when available, excluding the file tree and gutter.
 
 A pane MAY have a scale of its own, set by the agent, a presentation's step or the user, and shared like
 the Stage's. Everything in the pane MUST then be drawn at it. A change of the Stage's scale MUST give all
-panes that scale again. With several panes, the zoom controls MUST have a labeled toggle that makes them
-act on their pane alone, and that returns it to the Stage's scale. Zooming a pane MUST NOT stop a
-presentation or change the tab a client shows.
+panes that scale again. The zoom controls and gestures in a pane MUST change that pane alone, and their
+reset MUST set it to 100 percent. With one pane open, a call's controls MUST follow its scale. Zooming a
+pane MUST NOT stop a presentation or change the tab a client shows.
 
 #### Scenario: a diagram for the back row
 
-- **WHEN** the user turns on the toggle over one of two panes and presses the zoom control there
-- **THEN** only that pane is larger, on every client, and turning the toggle off gives both one size
+- **WHEN** the user presses the zoom control over one of two panes
+- **THEN** only that pane is larger, on every client
+
+#### Scenario: back to normal in a zoomed Stage
+
+- **WHEN** a call has set the Stage to 150 percent and the user presses the percentage of one pane
+- **THEN** that pane is at 100 percent and the others stay at 150
 
 #### Scenario: a reset for all
 
@@ -313,7 +318,7 @@ change the Stage, MUST NOT get them.
 #### Scenario: sizing code without a call or an agent
 
 - **WHEN** the user presses the zoom control in the header of a file or diff on the Stage
-- **THEN** the shared scale takes its next step, as with the control of a diagram
+- **THEN** the scale of its pane takes its next step, as with the control of a diagram
 
 ### Requirement: a Stage starts with one row
 

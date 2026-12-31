@@ -205,15 +205,11 @@ export default function StageDiagram({
   sketch,
   scale,
   onScale,
-  isAlone,
-  onAlone,
   onDraw,
 }: Pick<StageDiagramItem, "source" | "highlightNodes" | "sketch"> & {
   /** How much larger it is drawn than fits the pane. */
   readonly scale: number;
   readonly onScale: (scale: number) => void;
-  readonly isAlone?: boolean | undefined;
-  readonly onAlone?: ((alone: boolean) => void) | undefined;
   /** Called once the pane shows another drawing. */
   readonly onDraw: () => void;
 }) {
@@ -224,8 +220,8 @@ export default function StageDiagram({
   const lit = useRef<readonly SVGElement[]>([]);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [expandHost, setExpandHost] = useState<HTMLElement | null>(null);
-  /** Of this window alone, once the diagram was fitted to the pane. */
-  const [ownScale, setOwnScale] = useState<number | null>(null);
+  /** Of this window alone, from when the diagram is fitted to the pane until it is zoomed. */
+  const [fitScale, setFitScale] = useState<number | null>(null);
   // The last drawing stays while the parts another kind of diagram needs are loaded.
   const shownSource = useDeferredValue(source);
   const previous = useRef<{
@@ -251,7 +247,7 @@ export default function StageDiagram({
         canvas,
         scale,
         zoomed,
-        setOwnScale,
+        setFitScale,
         () => lit.current,
       ));
       const redrawn = before?.source === shownSource;
@@ -310,14 +306,12 @@ export default function StageDiagram({
         className="flex shrink-0 items-center justify-end px-1 pt-1 pointer-coarse:gap-4 pointer-coarse:px-2.5 pointer-coarse:pt-2.5 pointer-fine:@md:absolute pointer-fine:@md:top-1 pointer-fine:@md:right-3 pointer-fine:@md:z-10 pointer-fine:@md:rounded-md pointer-fine:@md:bg-background/80 pointer-fine:@md:p-0"
       >
         <StageZoom
-          scale={ownScale ?? scale}
+          scale={fitScale ?? scale}
           onScale={(next) => {
-            if (ownScale === null) onScale(next);
-            else viewer.current?.zoomOwn(next);
+            // From a fit, this can be the scale the pane has already.
+            viewer.current?.zoomTo(next);
+            if (next !== scale) onScale(next);
           }}
-          onReset={ownScale === null ? undefined : () => viewer.current?.zoomTo(scale)}
-          isAlone={isAlone}
-          onAlone={onAlone}
         />
         <SharedTooltipTrigger
           label={gt`Fit diagram`}

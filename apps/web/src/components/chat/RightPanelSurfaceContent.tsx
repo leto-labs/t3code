@@ -292,8 +292,6 @@ function ScaledStageDiagram({
         if (canEdit) zoom?.onScale(scale);
         else setOwn({ over: shared, scale });
       }}
-      isAlone={zoom?.isAlone}
-      onAlone={canEdit ? zoom?.onAlone : undefined}
       onDraw={() => noteStageViewChange(threadRef)}
     />
   );

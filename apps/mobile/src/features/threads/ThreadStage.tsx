@@ -6,7 +6,7 @@ import {
   focusStageItem,
   loadedStageFile,
   opensStage,
-  zoomStage,
+  zoomStagePane,
 } from "@t3tools/client-runtime/stage";
 import { createStageEnvironment } from "@t3tools/client-runtime/state/stage";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -261,8 +261,6 @@ export function ThreadStage({
     items.find(({ id }) => id === (!canEdit && localItem ? localItem : focused)) ?? items[0];
   if (!item) return null;
   const pane = snapshot.panes.find((entry) => entry.items.includes(item))!;
-  const isAlone = pane.scale !== undefined;
-  const zoom = (change: ReturnType<typeof zoomStage>) => channel.current?.update(change);
   const name = (entry: StageItem) =>
     entry.kind === "diff"
       ? (entry.path ?? gt`Diff`)
@@ -343,22 +341,8 @@ export function ThreadStage({
                 scale={(!canEdit && localScale) || stageScale(snapshot, pane)}
                 onScale={(scale) => {
                   if (!canEdit) setLocalScale(scale);
-                  else if (isAlone) zoom(zoomStage(snapshot, scale, pane.paneIndex));
-                  else zoom(zoomStage(snapshot, scale));
+                  else channel.current?.update(zoomStagePane(snapshot, pane.paneIndex, scale));
                 }}
-                isAlone={isAlone}
-                onAlone={
-                  canEdit && (isAlone || snapshot.panes.length > 1)
-                    ? (alone) =>
-                        zoom(
-                          zoomStage(
-                            snapshot,
-                            alone ? stageScale(snapshot) : undefined,
-                            pane.paneIndex,
-                          ),
-                        )
-                    : undefined
-                }
               />
             ) : (
               <StageReview

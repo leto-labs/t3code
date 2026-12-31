@@ -3,6 +3,7 @@ import {
   STAGE_MAX_PANE_ITEMS,
   STAGE_MAX_PANES,
   STAGE_MAX_ROWS,
+  stageScale,
   stageTracks,
   stageWindowChanges,
   mergeStageFolds,
@@ -345,32 +346,25 @@ export function splitStageItem(
   };
 }
 
-/**
- * Zooms the whole Stage, whose panes then all have one size again, or with `paneIndex` that pane
- * alone. Without a scale the pane goes back to the Stage's.
- */
-export function zoomStage(stage: StageSnapshot, scale: number): StageChange;
-export function zoomStage(
+/** Zooms one pane. The Stage's own scale, which gives all panes one size, is for the agent and calls. */
+export function zoomStagePane(
   stage: StageSnapshot,
-  scale: number | undefined,
   paneIndex: StagePaneIndex,
-): StageChange;
-export function zoomStage(
-  stage: StageSnapshot,
-  scale: number | undefined,
-  paneIndex?: StagePaneIndex,
+  scale: number,
 ): StageChange {
-  if (paneIndex === undefined) {
-    const wasMixed = stage.panes.some((pane) => pane.scale !== undefined);
-    return { scale: scale ?? 1, ...(wasMixed ? { panes: unscaled(stage.panes) } : {}) };
-  }
   return {
     panes: stage.panes.flatMap((pane) => {
       if (pane.paneIndex !== paneIndex) return [pane];
-      return unscaled([pane]).map((rest) => (scale === undefined ? rest : { ...rest, scale }));
+      return unscaled([pane]).map((rest) =>
+        scale === stageScale(stage) ? rest : { ...rest, scale },
+      );
     }),
   };
 }
+
+/** How large a call's controls are over the Stage: with one pane open, as that is zoomed. */
+export const stageControlsScale = (stage: Pick<StageSnapshot, "scale" | "panes"> | undefined) =>
+  stage ? stageScale(stage, stage.panes.length === 1 ? stage.panes[0] : undefined) : 1;
 
 export function expandStageFold(stage: StageSnapshot, path: string, line: number): StageChange {
   return {

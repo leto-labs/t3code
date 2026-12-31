@@ -10,7 +10,7 @@ import {
   replaceStagePaneItems,
   settleStagePanes,
   splitStageItem,
-  zoomStage,
+  zoomStagePane,
   type StageChange,
   type StageControlBindings,
 } from "@t3tools/client-runtime/stage";
@@ -44,7 +44,7 @@ export const stageEnvironment = createStageEnvironment(connectionAtomRuntime, ap
 const panels = new Map<string, ReturnType<typeof connectRightPanelStage>>();
 type StageSizing = Pick<
   StageChange,
-  "chatWidthPct" | "rows" | "columnRatios" | "rowRatios" | "scale" | "panes"
+  "chatWidthPct" | "rows" | "columnRatios" | "rowRatios" | "panes"
 >;
 /** Kept apart from `panels`: a thread's panel can mount before its Stage connects. */
 const viewportMeasures = new Map<string, () => StageViewport | null>();
@@ -257,18 +257,9 @@ export function arrangeStage(ref: ScopedThreadRef, change: StageSizing) {
   panels.get(scopedThreadKey(ref))?.arrange(change);
 }
 
-/** Zooms one pane with `paneIndex`, which without a scale goes back to the Stage's, or all of them. */
-export function zoomStagePanes(
-  ref: ScopedThreadRef,
-  scale: number | undefined,
-  paneIndex: StagePaneIndex | undefined,
-) {
+export function zoomPaneOfStage(ref: ScopedThreadRef, paneIndex: StagePaneIndex, scale: number) {
   const stage = panels.get(scopedThreadKey(ref))?.channel.getSnapshot();
-  if (!stage) return;
-  arrangeStage(
-    ref,
-    paneIndex === undefined ? zoomStage(stage, scale ?? 1) : zoomStage(stage, scale, paneIndex),
-  );
+  if (stage) arrangeStage(ref, zoomStagePane(stage, paneIndex, scale));
 }
 
 /** The shell owns the list across route changes. A fresh request can beat the first subscription. */

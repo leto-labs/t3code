@@ -3,6 +3,7 @@ import {
   resolveMaxStageColumns,
   resolveStageChatWidthPct,
   resolveStageGrid,
+  stageControlsScale,
 } from "@t3tools/client-runtime/stage";
 import {
   STAGE_MAX_ROWS,
@@ -243,7 +244,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
           columnRatios={columnRatios}
           rowRatios={rowRatios}
           codeFontPx={codeFontPx}
-          scale={stage?.scale ?? 1}
+          scale={stageControlsScale(stage)}
           onChange={(change) => {
             if (shareRatios) arrangeStage(threadRef, change);
             else if (stage)

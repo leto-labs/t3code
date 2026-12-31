@@ -420,6 +420,7 @@ import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
+import { stageControlsScale } from "@t3tools/client-runtime/stage";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
 import { useRemoteOpenState } from "~/remoteOpen";
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
@@ -4668,7 +4669,7 @@ export default function ChatView(props: ChatViewProps) {
                                 isHiddenDuringCall={composerHidden}
                                 awaitsUser={awaitingUser !== null}
                                 liveVoiceStageScale={
-                                  stageInFront ? (rightPanelState.stage?.scale ?? 1) : null
+                                  stageInFront ? stageControlsScale(rightPanelState.stage) : null
                                 }
                                 onPromptEdit={prepareWorktreeOnEdit}
                                 canOperateThread={canOperateThread}

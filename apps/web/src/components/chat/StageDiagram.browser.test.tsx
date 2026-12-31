@@ -469,11 +469,12 @@ it("fits all of a diagram until the user moves it, and moves one that fits", asy
   await screen.rerender(shown({ width: 260, height: 400 }));
   expect(drawing().width).toBeCloseTo(own, 0);
 
-  // A step from what fits here would shrink the rest of the Stage, so it is for this window alone.
+  // What fits here is for this window alone, and a step from there is the zoom of the pane.
+  expect(onScale).not.toHaveBeenCalled();
   await screen.getByRole("button", { name: "Zoom in" }).click();
   settle(screen.container);
   expect(drawing().width).toBeGreaterThan(own);
-  expect(onScale).not.toHaveBeenCalled();
+  expect(onScale).toHaveBeenCalledOnce();
   await screen.rerender(shown({ width: 700, height: 320 }));
   await screen.getByRole("button", { name: "Fit diagram" }).click();
   await expectFitted();
@@ -482,7 +483,7 @@ it("fits all of a diagram until the user moves it, and moves one that fits", asy
   expect(drawing().height).toBeGreaterThan(320);
 });
 
-it("keeps the zoom from a fit to itself, and publishes no gesture that something overtook", async () => {
+it("zooms its pane on from a fit, and publishes no gesture that something overtook", async () => {
   const onScale = vi.fn();
   const shown = (scale: number, height = 320) => pane({ source: ROWS, scale, height, onScale });
   await using screen = await render(shown(1.8));
@@ -494,20 +495,22 @@ it("keeps the zoom from a fit to itself, and publishes no gesture that something
   const percent = (value: number) =>
     expect.element(screen.getByRole("button", { name: `Reset zoom (${value}%)` })).toBeVisible();
 
-  // Past 100 percent, and past the Stage's own scale in both directions.
   await click("Fit diagram");
-  for (const value of [75, 100, 125, 150, 180, 225]) {
-    await click("Zoom in");
-    await percent(value);
-  }
-  for (const value of [180, 150]) {
-    await click("Zoom out");
-    await percent(value);
-  }
   expect(onScale).not.toHaveBeenCalled();
+  await click("Zoom in");
+  expect(onScale).toHaveBeenCalledExactlyOnceWith(0.75);
+  await screen.rerender(shown(0.75));
+  await percent(75);
+  // It fits at less than 75 percent, so this step comes to the scale that the pane still has.
+  await click("Fit diagram");
+  await click("Zoom in");
+  await percent(75);
+  expect(onScale).toHaveBeenCalledOnce();
+  await click("Fit diagram");
   await click(/^Reset zoom/);
-  await percent(180);
-  expect(onScale).not.toHaveBeenCalled();
+  expect(onScale).toHaveBeenLastCalledWith(1);
+  await screen.rerender(shown(1.8));
+  onScale.mockClear();
 
   await click("Fit diagram");
   turnWheel(false);

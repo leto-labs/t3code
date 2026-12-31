@@ -1295,7 +1295,10 @@ it.each(["reveal then scale", "scale then reveal"])("Stage keeps line 700 (%s)",
   await vi.waitFor(() => expect(server.viewports.at(-1)?.panes[0]?.fileTreeVisible).toBe(true));
   expect(server.viewports.at(-1)?.panes[0]?.codeWidthPx).toBeLessThan(scaled.codeWidthPx! - 100);
   await _app.getByRole("button", { name: "Zoom out" }).click();
-  await vi.waitFor(() => expect(server.current().scale).toBe(1.8));
+  // The button is the pane's, and leaves the Stage at what the agent chose.
+  await vi.waitFor(() =>
+    expect(server.current()).toMatchObject({ scale: 2, panes: [{ scale: 1.8 }] }),
+  );
 });
 
 it("sizes the chat beside a Stage by its share, and hides and shows it with one button", async () => {
