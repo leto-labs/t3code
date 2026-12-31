@@ -17,7 +17,7 @@ export type CallPlace = "call" | "stage" | "chat";
 /** Where the user lands when the Stage closes. */
 const homeAtom = Atom.make<Exclude<CallPlace, "stage">>("call").pipe(Atom.keepAlive);
 
-/** The user's choice for the Stage and the chat. The Call view always has the controls. */
+/** The user's choice for all three views of a call. */
 export const areControlsOpenAtom = Atom.make(true).pipe(Atom.keepAlive);
 
 export const threadPlaceKey = ({ environmentId, threadId }: LiveVoiceTarget) =>

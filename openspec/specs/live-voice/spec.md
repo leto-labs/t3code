@@ -3184,10 +3184,9 @@ exception: while a call is held, Resume has its place.
 ### Requirement: the way back to a held call on Android
 
 On Android, only a phone call or another app that takes the sound holds a call. Resume MUST then have the place of
-Mute, in the look of the other buttons, and in the notification. Beside the handle MUST stand that the call is
-paused, with a symbol if the microphone is muted. The Call view and the screen reader's name of Resume MUST tell
-the reason. The call MUST NOT resume by itself once the sound is free, since that would open the microphone
-without a press.
+Mute, in the look of the other buttons, and in the notification. Nothing else in the open controls may change. The
+Call view and the screen reader's name of Resume MUST tell the reason. The call MUST NOT resume by itself once the
+sound is free, since that would open the microphone without a press.
 
 #### Scenario: a phone call is over
 
@@ -3203,7 +3202,8 @@ without a press.
 #### Scenario: a pause while the controls are put away
 
 - **WHEN** the call pauses while only the strip is there, or while the user types
-- **THEN** the strip keeps its height and says Paused, and a tap opens the controls with Resume
+- **THEN** the strip says Paused where it says Listening, with the microphone grey and its level still
+- **AND** a tap opens the controls with Resume
 
 #### Scenario: the other app still has the sound
 
@@ -3242,15 +3242,15 @@ and MUST never end the call.
 
 ### Requirement: the dock makes room for the page
 
-On the Stage and in the chat, a tap on the handle above the controls or a swipe down MUST put them away, so that
-only the strip is left. A tap on that or a swipe up MUST bring them back. A call MUST start with them open, and
-the user's choice MUST hold for both views until the call ends. Neither time nor a touch on the page may change
+In every view of a call, a tap on the handle above the controls or a swipe down MUST put them away, so that only
+the strip is left. A tap on that or a swipe up MUST bring them back. A call MUST start with them open, and the
+user's choice MUST hold for all three views until the call ends. Neither time nor a touch on the page may change
 it. While the user types, the strip alone MUST lie between the composer and the keyboard.
 
 #### Scenario: from one view to the next
 
 - **WHEN** the user puts the controls away in the chat and goes to the Call view and to the Stage
-- **THEN** the Call view has the controls, and the Stage has only the strip
+- **THEN** both have only the strip, and the words of the Call view use the room
 
 #### Scenario: the user types during a call
 
@@ -3262,6 +3262,7 @@ it. While the user types, the strip alone MUST lie between the composer and the 
 
 - **WHEN** the call connects, reconnects or ends, or has worked for ten seconds, while the controls are open
 - **THEN** the handle's row says so beside the handle, and nothing moves
+- **AND** in the Call view, which says it itself, the row stays empty and screen readers hear it once
 - **AND** the row is empty in all other states
 
 #### Scenario: a tap on the Stage

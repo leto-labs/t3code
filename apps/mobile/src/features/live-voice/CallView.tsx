@@ -74,6 +74,12 @@ function CallCaptions({ call }: ActiveCall) {
         onContentSizeChange={() => {
           if (isAtEnd.current) scroll.current?.scrollToEnd({ animated: true });
         }}
+        onLayout={() => {
+          // The controls below take room and give it back. Android scrolls in the old height until the
+          // next frame.
+          if (isAtEnd.current)
+            requestAnimationFrame(() => scroll.current?.scrollToEnd({ animated: false }));
+        }}
       >
         {shown.user === "" ? null : (
           <AppText

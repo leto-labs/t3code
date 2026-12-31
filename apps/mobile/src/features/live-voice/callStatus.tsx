@@ -132,19 +132,8 @@ function LongWork(props: Parameters<typeof CallStatusText>[0]) {
 /** Only what the call's buttons cannot show: a call that is not on, and work that takes long. */
 export function CallStatusExceptions(props: Parameters<typeof CallStatusText>[0]) {
   if ("isWorking" in props.status) return <LongWork {...props} />;
-  if (isCallConnected(props.active)) return null;
-  const { state, microphoneMuted } = props.active.view;
-  return (
-    <View className="flex-row items-center gap-1">
-      {/* Resume has the place of the button that shows it. */}
-      {state === "held" && microphoneMuted ? (
-        <SymbolView name="mic.slash" size={13} tintColorClassName="accent-icon" type="monochrome" />
-      ) : null}
-      <View className="min-w-0 shrink">
-        <CallStatusText {...props} />
-      </View>
-    </View>
-  );
+  const { state } = props.active.view;
+  return isCallConnected(props.active) || state === "held" ? null : <CallStatusText {...props} />;
 }
 
 /** Says in every view that the other side hears nothing. */

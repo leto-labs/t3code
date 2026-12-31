@@ -46,7 +46,12 @@ const SWITCHER_SLOP = { bottom: 11 };
  * The handle's touch goes on above the dock, up to the composer's field, which would take the same tap,
  * and in the Stage only into the edge of the tabs.
  */
-const HANDLE_SLOP = { chat: { top: 24 }, stage: { top: 8 }, away: { top: 24 } };
+const HANDLE_SLOP = {
+  call: { top: 24 },
+  chat: { top: 24 },
+  stage: { top: 8 },
+  away: { top: 24 },
+};
 /** As far as a finger moves without meaning to. */
 const SWIPE_DISTANCE = 12;
 
@@ -87,18 +92,19 @@ const swipe = (onSwipe: (isUp: boolean) => void) =>
     .onEnd(({ translationY }) => onSwipe(translationY < 0));
 
 /**
- * The upper edge of the open controls, as high in every view. Where they can be put away it has the
- * handle for that, and beside it the few words that cannot wait, which so move nothing.
+ * The upper edge of the open controls: the handle that puts them away, and beside it the few words
+ * that cannot wait, which so move nothing.
  */
 function DockEdge(props: {
   readonly active: ActiveCall;
-  /** Null in the Call view, which has the words itself and always has the controls. */
-  readonly place: Exclude<DockPlace, "call"> | null;
+  readonly place: DockPlace;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const { active, place, onClose } = props;
   const status = useCallStatus(active);
+  // The Call view shows and announces the state itself.
+  const isCallView = place === "call";
   return (
     <View className="w-full max-w-[448px] self-center">
       <AppText
@@ -109,37 +115,38 @@ function DockEdge(props: {
       >
         {" "}
       </AppText>
-      {place === null ? null : (
-        <>
-          <View
-            pointerEvents="none"
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-            className="absolute inset-y-0 left-0 right-1/2 mr-9 justify-center pl-7"
-          >
-            <CallStatusExceptions active={active} status={status} className="text-xs" />
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={[
+      {isCallView ? null : (
+        <View
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          className="absolute inset-y-0 left-0 right-1/2 mr-9 justify-center pl-7"
+        >
+          <CallStatusExceptions active={active} status={status} className="text-xs" />
+        </View>
+      )}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={(isCallView
+          ? [gt`Call controls`]
+          : [
               gt`Call controls`,
               active.view.microphoneMuted ? gt({ context: "microphone state" })`Muted` : null,
               status.words,
             ]
-              .filter((part) => part !== null)
-              .join(". ")}
-            accessibilityState={{ expanded: true }}
-            accessibilityLiveRegion={callLiveRegion(active)}
-            accessibilityActions={[{ name: "activate", label: gt`Put away` }]}
-            onAccessibilityAction={onClose}
-            className="absolute inset-y-0 left-1/2 -ml-9 w-18 items-center justify-center active:opacity-50"
-            hitSlop={HANDLE_SLOP[place]}
-            onPress={onClose}
-          >
-            <View className="h-1 w-9 rounded-full bg-foreground/30" />
-          </Pressable>
-        </>
-      )}
+        )
+          .filter((part) => part !== null)
+          .join(". ")}
+        accessibilityState={{ expanded: true }}
+        accessibilityLiveRegion={isCallView ? "none" : callLiveRegion(active)}
+        accessibilityActions={[{ name: "activate", label: gt`Put away` }]}
+        onAccessibilityAction={onClose}
+        className="absolute inset-y-0 left-1/2 -ml-9 w-18 items-center justify-center active:opacity-50"
+        hitSlop={HANDLE_SLOP[place]}
+        onPress={onClose}
+      >
+        <View className="h-1 w-9 rounded-full bg-foreground/30" />
+      </Pressable>
     </View>
   );
 }
@@ -150,8 +157,7 @@ function DockEdge(props: {
  */
 function CallStrip(props: {
   readonly active: ActiveCall;
-  /** Chat shows the card that asks. The other pages hide it. */
-  readonly isChat?: boolean;
+  readonly place: DockPlace;
   readonly paddingBottom?: number;
   readonly onHeight?: (height: number) => void;
   readonly onPress: () => void;
@@ -160,15 +166,18 @@ function CallStrip(props: {
   const { active, onHeight } = props;
   const { view } = active;
   const status = useCallStatus(active);
-  const isWaiting = useIsChatWaiting(active.target) && !props.isChat;
+  // Chat shows the card that asks. The other pages hide it.
+  const isWaiting = useIsChatWaiting(active.target) && props.place !== "chat";
+  // The Call view shows and announces the state itself.
+  const isCallView = props.place === "call";
   const isConnected = isCallConnected(active);
   const toggle = {
     accessibilityRole: "button",
     accessibilityLabel: [
       gt`Call controls`,
       isWaiting ? gt`Chat, waiting for you` : null,
-      view.microphoneMuted ? gt({ context: "microphone state" })`Muted` : null,
-      status.words,
+      !isCallView && view.microphoneMuted ? gt({ context: "microphone state" })`Muted` : null,
+      isCallView ? null : status.words,
     ]
       .filter((part) => part !== null)
       .join(". "),
@@ -221,7 +230,7 @@ function CallStrip(props: {
   return (
     <Pressable
       {...toggle}
-      accessibilityLiveRegion={callLiveRegion(active)}
+      accessibilityLiveRegion={isCallView ? "none" : callLiveRegion(active)}
       className="active:bg-foreground/5"
       style={{ paddingBottom: props.paddingBottom }}
     >
@@ -230,7 +239,7 @@ function CallStrip(props: {
         style={{ minHeight: STRIP_HEIGHT }}
         {...measured}
       >
-        {isConnected ? (
+        {isConnected || view.state === "held" ? (
           // The word that is there most is laid out unseen, which puts the microphone, the level and
           // it in the middle. What is said instead begins where it does, so that nothing else moves.
           <>
@@ -240,7 +249,7 @@ function CallStrip(props: {
                 {microphone}
               </View>
               <CallMeter
-                key={isMuted ? "muted" : "live"}
+                key={isConnected && !isMuted ? "live" : "still"}
                 call={active.call}
                 target={active.target}
                 size="strip"
@@ -538,15 +547,15 @@ export function CallDock(props: {
   const isKeyboardShowing = useSoftKeyboardShowing();
   const isAway = place === "away";
   const isChosenOpen = useAtomValue(isAway ? isOpenAwayAtom : areControlsOpenAtom);
-  // The keyboard takes the controls' room for as long as it is there.
-  const isOpen = place === "call" || (isChosenOpen && !isKeyboardShowing);
+  // The keyboard takes the controls' room for as long as it is there. The Call view has none, only one
+  // that is still leaving.
+  const isOpen = isChosenOpen && (place === "call" || !isKeyboardShowing);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the controls close behind the user, for the tab bar inside the navigator too
   useEffect(() => {
     if (isAway) return () => setOpenAway(false);
   }, [isAway]);
 
   const setOpen = (next: boolean) => {
-    if (place === "call") return;
     if (next) void KeyboardController.dismiss();
     appAtomRegistry.set(isAway ? isOpenAwayAtom : areControlsOpenAtom, next);
   };
@@ -561,11 +570,7 @@ export function CallDock(props: {
           {isOpen ? (
             // Without an animation, as one that never ran has left End invisible.
             <>
-              <DockEdge
-                active={active}
-                place={place === "call" ? null : place}
-                onClose={() => setOpen(false)}
-              />
+              <DockEdge active={active} place={place} onClose={() => setOpen(false)} />
               <View
                 className="w-full max-w-[448px] gap-3 self-center px-4"
                 style={{ paddingBottom: bottomInset + 8 }}
@@ -582,7 +587,7 @@ export function CallDock(props: {
           ) : (
             <CallStrip
               active={active}
-              isChat={place === "chat"}
+              place={place}
               paddingBottom={bottomInset}
               onHeight={props.onStripHeight}
               onPress={() => setOpen(true)}
@@ -614,7 +619,7 @@ export function TabBarCallStrip(): ReactNode {
   return (
     <GestureDetector gesture={swipe(setOpenAway)}>
       <View collapsable={false} className="border-t border-header-border">
-        <CallStrip active={active} onPress={() => setOpenAway(true)} />
+        <CallStrip active={active} place="away" onPress={() => setOpenAway(true)} />
       </View>
     </GestureDetector>
   );
