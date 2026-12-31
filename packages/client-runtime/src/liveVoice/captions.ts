@@ -45,7 +45,9 @@ export function keepLiveVoiceExchange(calls: CaptionedCalls, target: LiveVoiceTa
   const stop = captions.subscribe(() => {
     const now = captions.getSnapshot();
     if (now.user === "" && now.reply === "") return;
-    last = now;
+    // Captions let go of a question after a while, but an answer can take longer, or be put on hold.
+    const isAnswering = now.user === "" && now.reply.startsWith(last.reply);
+    last = isAnswering ? { ...now, user: last.user } : now;
     for (const listener of listeners) listener();
   });
   return {

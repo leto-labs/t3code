@@ -1442,6 +1442,12 @@ user said stays above the reply only where both fit whole.
 - **WHEN** a reply of six lines is heard, also at the largest font size of Android
 - **THEN** its last two lines are shown, and a new line moves the first of them out whole
 
+#### Scenario: code under the captions
+
+- **WHEN** captions are over a file, a diff or a tall diagram on the phone
+- **THEN** they fill the lower edge from side to side, and nothing shows through or below them
+- **AND** the last lines can be scrolled above them, and stay there when the words go away
+
 #### Scenario: large captions on a phone
 
 - **WHEN** the user picks large, and a muted reply fills its four lines
@@ -3097,6 +3103,17 @@ and MUST never end the call.
 - **WHEN** the agent opens a file on the Stage while the user is in the Call view
 - **THEN** the Stage takes the page, with the dock below it
 - **AND** Back returns to the Call view
+
+#### Scenario: an answer that takes its time
+
+- **WHEN** an answer starts long after the question, or the user holds the call in the middle of it or looks at
+  the chat
+- **THEN** the Call view has the question above the answer until something new is said
+
+#### Scenario: a long answer in the Call view
+
+- **WHEN** the words scroll in the Call view
+- **THEN** the call's state keeps its distance from them
 
 #### Scenario: nothing is on the Stage
 

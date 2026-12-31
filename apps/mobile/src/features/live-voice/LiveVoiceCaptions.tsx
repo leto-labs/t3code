@@ -48,7 +48,7 @@ export function LiveVoiceCaptions({ target }: { readonly target: LiveVoiceTarget
     </>
   );
   return (
-    <View pointerEvents="none" className="rounded-xl border border-border bg-sheet px-3 py-1.5">
+    <View pointerEvents="none" className="border-t border-border bg-sheet-solid px-4 py-2">
       <View className="overflow-hidden">
         {/*
          * Only makes the box as high as the lines it has, at any font size. A maximum height would cut

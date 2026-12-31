@@ -40,6 +40,8 @@ const MAX_DRAWN_SIDE = 8192;
 interface StageDiagramProps {
   readonly item: StageDiagramItem;
   readonly scale: number;
+  /** How much of its lower edge something else covers, which the end of a tall one can scroll clear of. */
+  readonly coveredBottom: number;
   readonly onScale: (scale: number) => void;
   /** Whether the pane has a zoom of its own, which the controls then change. */
   readonly isAlone: boolean;
@@ -167,6 +169,7 @@ const NOWHERE = { pane: 0, content: 0, offset: 0, drawing: 0 };
 function DrawnDiagram({
   item,
   scale,
+  coveredBottom,
   onFitted,
 }: StageDiagramProps & {
   /** Draws all of it into the pane instead of at `scale`, and is told what scale that is. */
@@ -316,7 +319,10 @@ function DrawnDiagram({
     <ScrollView
       ref={rows}
       className="flex-1"
-      contentContainerStyle={{ flexGrow: 1 }}
+      contentContainerStyle={{
+        flexGrow: 1,
+        paddingBottom: pane !== null && height + 2 * PADDING > pane.height ? coveredBottom : 0,
+      }}
       scrollEventThrottle={16}
       onLayout={({ nativeEvent: { layout } }) =>
         setPane((previous) =>

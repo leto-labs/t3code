@@ -34,6 +34,7 @@ import {
   reportMobileLiveVoiceStagePaint,
   reportMobileLiveVoiceThreadShown,
   takeMobileLiveVoiceArrival,
+  useLiveVoiceCaptionsSize,
   useMobileLiveVoice,
 } from "../live-voice/liveVoice";
 import { StageReview } from "../review/ReviewSheet";
@@ -48,8 +49,10 @@ function StageFile({
   threadRef,
   cwd,
   item,
+  coveredBottom,
   onExpandFold,
 }: {
+  readonly coveredBottom: number;
   readonly onExpandFold: (line: number) => void;
   readonly threadRef: ScopedThreadRef;
   readonly cwd: string | null;
@@ -107,6 +110,7 @@ function StageFile({
         selectedRowIds={selectedRowIds}
         marks={marks}
         dimOthers={item.dimOthers}
+        coveredBottom={coveredBottom}
         embedded
       />
     </View>
@@ -170,6 +174,7 @@ export function ThreadStage({
   const isOpen = useIsStageOpen(threadKey);
   const [snapshot, setSnapshot] = useState<StageSnapshot | null>(null);
   const [localItem, setLocalItem] = useState<string | null>(null);
+  const captionsSize = useLiveVoiceCaptionsSize();
   // A connection that may not change the Stage keeps a zoom of its own.
   const [localScale, setLocalScale] = useState<number | null>(null);
 
@@ -217,6 +222,9 @@ export function ThreadStage({
   useEffect(() => () => forgetStage(threadKey), [threadKey]);
   const call = useMobileLiveVoice()?.target;
   const onCall = call?.environmentId === environmentId && call.threadId === threadId;
+  /** The highest so far, so that the end of an item stays where it is as words come and go. */
+  const [captionsHeight, setCaptionsHeight] = useState(0);
+  const coveredBottom = onCall && captionsSize !== "off" ? captionsHeight : 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server whether the Stage is in view here, and whether the user is on the call
   useEffect(() => {
     reported.current = { isOpen, onCall };
@@ -320,6 +328,7 @@ export function ThreadStage({
                 threadRef={threadRef}
                 cwd={cwd}
                 item={item}
+                coveredBottom={coveredBottom}
                 onExpandFold={(line) => {
                   if (canEdit) channel.current?.update(expandStageFold(snapshot, item.path, line));
                 }}
@@ -330,6 +339,7 @@ export function ThreadStage({
               <StageDiagram
                 key={item.id}
                 item={item}
+                coveredBottom={coveredBottom}
                 scale={(!canEdit && localScale) || stageScale(snapshot, pane)}
                 onScale={(scale) => {
                   if (!canEdit) setLocalScale(scale);
@@ -351,9 +361,21 @@ export function ThreadStage({
                 }
               />
             ) : (
-              <StageReview key={item.id} threadRef={threadRef} item={item} />
+              <StageReview
+                key={item.id}
+                threadRef={threadRef}
+                item={item}
+                coveredBottom={coveredBottom}
+              />
             )}
-            <View pointerEvents="none" className="absolute inset-x-3" style={{ bottom: 12 }}>
+            <View
+              pointerEvents="none"
+              className="absolute inset-x-0 bottom-0"
+              onLayout={({ nativeEvent }) => {
+                const { height } = nativeEvent.layout;
+                setCaptionsHeight((highest) => Math.max(highest, height));
+              }}
+            >
               <LiveVoiceCaptions target={threadRef} />
             </View>
           </>

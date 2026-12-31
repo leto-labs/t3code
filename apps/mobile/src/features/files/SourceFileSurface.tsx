@@ -56,6 +56,8 @@ interface SourceFileSurfaceProps {
   readonly contents: string;
   readonly path: string;
   readonly embedded?: boolean;
+  /** How much of its lower edge something else covers. Its last lines can scroll clear of that. */
+  readonly coveredBottom?: number;
   readonly onExpandFold?: ((line: number) => void) | undefined;
   readonly foldedRanges?: readonly StageLineRange[] | undefined;
   readonly initialLine?: number | null;
@@ -275,7 +277,10 @@ function NativeSourceFileSurface(
         contentResetKey={props.path}
         contentWidth={contentWidth}
         contentInsetTop={props.embedded ? 0 : (props.headerInsetTop ?? safeArea.top)}
-        contentInsetBottom={props.embedded ? 0 : safeArea.bottom + (hasSelection ? 128 : 8)}
+        contentInsetBottom={
+          (props.coveredBottom ?? 0) +
+          (props.embedded ? 0 : safeArea.bottom + (hasSelection ? 128 : 8))
+        }
         initialRowIndex={targetIndex ?? -1}
         rowHeight={nativeSourceStyle.rowHeight ?? codeSurface.rowHeight}
         rowsJson={rowsJson}
@@ -301,6 +306,7 @@ function NativeSourceFileSurface(
 
 function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
   const gt = useGT();
+  const { coveredBottom = 0 } = props;
   const usesAutomaticInsets = Platform.OS === "ios" && !props.embedded;
   const insets = useSafeAreaInsets();
   const appTheme = useUniwindTheme();
@@ -515,6 +521,7 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
       contentContainerStyle={{
         minWidth: codeWordBreak ? undefined : "100%",
         paddingBottom:
+          coveredBottom +
           codeSurface.rowHeight +
           (hasSelection ? 128 + (usesAutomaticInsets ? 0 : insets.bottom) : 0),
         paddingTop: 8,
@@ -530,7 +537,7 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
       contentInsetAdjustmentBehavior={usesAutomaticInsets ? "automatic" : "never"}
       automaticallyAdjustsScrollIndicatorInsets={usesAutomaticInsets}
       contentContainerStyle={{
-        paddingBottom: codeSurface.rowHeight,
+        paddingBottom: coveredBottom + codeSurface.rowHeight,
         paddingHorizontal: 12,
         paddingTop: 8,
       }}

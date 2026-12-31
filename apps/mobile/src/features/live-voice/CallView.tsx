@@ -46,6 +46,12 @@ function useCallSubtitle({ target, view }: ActiveCall): string {
 
 const side = (words: string) => (textDirection(words) === "rtl" ? "right" : undefined);
 
+/** Between the call's state and the words that scroll away below it. */
+const CAPTIONS_GAP = 16;
+/** Strips over the upper edge, since Uniwind's gradient classes draw nothing on Android. */
+const CAPTIONS_FADE = [0.9, 0.65, 0.4, 0.15];
+const FADE_STRIP_HEIGHT = 3;
+
 /** The last exchange, which stays until there is something new to read. */
 function CallCaptions({ call }: ActiveCall) {
   const isLarge = useLiveVoiceCaptionsSize() === "large";
@@ -55,32 +61,44 @@ function CallCaptions({ call }: ActiveCall) {
   const isAtEnd = useRef(true);
   const text = isLarge ? "text-3xl" : "text-xl";
   return (
-    <ScrollView
-      ref={scroll}
-      className="flex-1"
-      contentContainerClassName="w-full max-w-[640px] gap-3 self-center px-6 py-4"
-      scrollEventThrottle={64}
-      onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
-        isAtEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 24;
-      }}
-      onContentSizeChange={() => {
-        if (isAtEnd.current) scroll.current?.scrollToEnd({ animated: true });
-      }}
-    >
-      {shown.user === "" ? null : (
-        <AppText
-          className="text-base text-foreground-muted"
-          style={{ textAlign: side(shown.user) }}
-        >
-          {shown.user}
-        </AppText>
-      )}
-      {shown.reply === "" ? null : (
-        <AppText className={text} style={{ textAlign: side(shown.reply) }}>
-          {shown.reply}
-        </AppText>
-      )}
-    </ScrollView>
+    <View className="flex-1" style={{ marginTop: CAPTIONS_GAP }}>
+      <ScrollView
+        ref={scroll}
+        className="flex-1"
+        contentContainerClassName="w-full max-w-[640px] gap-3 self-center px-6 pb-4"
+        contentContainerStyle={{ paddingTop: CAPTIONS_FADE.length * FADE_STRIP_HEIGHT }}
+        scrollEventThrottle={64}
+        onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+          isAtEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 24;
+        }}
+        onContentSizeChange={() => {
+          if (isAtEnd.current) scroll.current?.scrollToEnd({ animated: true });
+        }}
+      >
+        {shown.user === "" ? null : (
+          <AppText
+            className="text-base text-foreground-muted"
+            style={{ textAlign: side(shown.user) }}
+          >
+            {shown.user}
+          </AppText>
+        )}
+        {shown.reply === "" ? null : (
+          <AppText className={text} style={{ textAlign: side(shown.reply) }}>
+            {shown.reply}
+          </AppText>
+        )}
+      </ScrollView>
+      <View pointerEvents="none" className="absolute inset-x-0 top-0">
+        {CAPTIONS_FADE.map((opacity) => (
+          <View
+            key={opacity}
+            className="bg-screen"
+            style={{ height: FADE_STRIP_HEIGHT, opacity }}
+          />
+        ))}
+      </View>
+    </View>
   );
 }
 

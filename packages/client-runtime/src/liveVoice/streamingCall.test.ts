@@ -316,8 +316,9 @@ describe("what a streaming call is doing", () => {
     const call = setup();
     const { registry } = call;
     const { socket, devices } = await call.connect();
-    const [{ events }] = devices.audios as [(typeof devices.audios)[number]];
+    const [{ audio, events }] = devices.audios as [(typeof devices.audios)[number]];
     return {
+      audio,
       call,
       registry,
       socket,
@@ -377,6 +378,38 @@ describe("what a streaming call is doing", () => {
     ask("Try again", "request-3");
     socket.event({ type: "error", message: "The turn failed." });
     expect(seen.slice(7)).toEqual(["thinking", "listening"]);
+  });
+
+  it("keeps a question with its answer, however long that takes", async () => {
+    using talk = await talking();
+    const { audio, events, registry, reply, socket } = talk;
+    const exchange = keepLiveVoiceExchange(registry, request);
+    using _exchange = { [Symbol.dispose]: exchange.stop };
+    const wait = () => vi.advanceTimersByTimeAsync(10_000);
+    const play = (replyId: string) => {
+      events.onSounding(replyId);
+      socket.event({ type: "reply-audio-finished", replyId });
+      audio.drop([replyId]);
+      events.onReplyPlayed(replyId);
+      events.onSounding(null);
+    };
+    talk.ask("Run the tests", "request-1");
+    await wait();
+    reply("reply-1");
+    events.onSounding("reply-1");
+    expect(exchange.getSnapshot().user).toBe("Run the tests");
+    registry.setHeld(request, true);
+    events.onSounding(null);
+    await wait();
+    registry.setHeld(request, false);
+    play("reply-1");
+    await wait();
+    expect(exchange.getSnapshot().user).toBe("Run the tests");
+    // What the call says of itself later answers nothing.
+    reply("reply-2", "The linter is done too.");
+    play("reply-2");
+    await wait();
+    expect(exchange.getSnapshot()).toEqual({ user: "", reply: expect.stringMatching(/^The/) });
   });
 
   it("keeps a muted reply until the user speaks, unmutes or takes the call elsewhere", async () => {

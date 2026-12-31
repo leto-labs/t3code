@@ -38,6 +38,9 @@ import {
 } from "./liveVoice";
 
 const STRIP_HEIGHT = 32;
+/** With the slop of its symbols, which ends short of the buttons below, 48 high to the touch. */
+const SWITCHER_HEIGHT = 40;
+const SWITCHER_SLOP = { top: 3, bottom: 11 };
 /** As far as a finger moves without meaning to. */
 const SWIPE_DISTANCE = 12;
 
@@ -65,6 +68,9 @@ function useIsChatWaiting(target: ActiveCall["target"]): boolean {
 function WaitingDot({ className }: { readonly className?: string }) {
   return <View className={cn("h-2 w-2 rounded-full bg-warning-foreground", className)} />;
 }
+
+/** For what is there but cannot be used now. Its symbol has the full colour below this. */
+const DIMMED = { opacity: 0.4 };
 
 const swipe = (onSwipe: (isUp: boolean) => void) =>
   Gesture.Pan()
@@ -208,7 +214,7 @@ function CallPill({
       }}
       disabled={disabled}
       className="flex-1 rounded-full active:opacity-70"
-      style={disabled ? { opacity: 0.4 } : undefined}
+      style={disabled ? DIMMED : undefined}
       onPress={onPress}
     >
       <PillFace {...look} />
@@ -249,7 +255,8 @@ function PlaceSwitcher(props: {
   return (
     <View
       accessibilityRole="tablist"
-      className="h-10 flex-row gap-3 rounded-full bg-foreground/5 p-[3px]"
+      className="flex-row gap-3 rounded-full bg-foreground/5 p-[3px]"
+      style={{ height: SWITCHER_HEIGHT }}
     >
       {places.map(({ place, icon, label }) => {
         const isSelected = place === props.place;
@@ -261,20 +268,15 @@ function PlaceSwitcher(props: {
             accessibilityLabel={label}
             accessibilityState={{ selected: isSelected, disabled: isDisabled }}
             disabled={isDisabled}
-            hitSlop={{ top: 4, bottom: 4 }}
+            hitSlop={SWITCHER_SLOP}
             className={cn(
               "flex-1 items-center justify-center rounded-full active:opacity-70",
               isSelected && "bg-foreground/15",
             )}
-            style={isDisabled ? { opacity: 0.4 } : undefined}
+            style={isDisabled ? DIMMED : undefined}
             onPress={() => props.onSelect(place)}
           >
-            <SymbolView
-              name={icon}
-              size={20}
-              tintColorClassName={isSelected ? "accent-icon" : "accent-icon-muted"}
-              type="monochrome"
-            />
+            <SymbolView name={icon} size={20} tintColorClassName="accent-icon" type="monochrome" />
             {place === "chat" && isChatWaiting ? (
               <WaitingDot className="absolute top-1 translate-x-3.5" />
             ) : null}

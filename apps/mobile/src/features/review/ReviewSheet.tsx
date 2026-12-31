@@ -498,16 +498,19 @@ export function ReviewSheet(props: ReviewSheetProps) {
 export function StageReview({
   threadRef,
   item,
+  coveredBottom,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly item: Extract<StageItem, { kind: "diff" }>;
+  readonly coveredBottom: number;
 }) {
-  return <ReviewContent {...threadRef} stageItem={item} />;
+  return <ReviewContent {...threadRef} stageItem={item} coveredBottom={coveredBottom} />;
 }
 
 function ReviewContent(
   props: ReviewSheetProps["route"]["params"] & {
     readonly stageItem?: Extract<StageItem, { kind: "diff" }>;
+    readonly coveredBottom?: number;
   },
 ) {
   const gt = useGT();
@@ -534,7 +537,7 @@ function ReviewContent(
   const headerInset = useContentTopInset();
   const sheetInset = useSheetContentBottomInset();
   const topContentInset = stageItem ? 0 : headerInset;
-  const bottomContentInset = stageItem ? 0 : sheetInset;
+  const bottomContentInset = stageItem ? (props.coveredBottom ?? 0) : sheetInset;
 
   const {
     error,
