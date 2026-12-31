@@ -341,7 +341,7 @@ export function ThreadStage({
                   item={item}
                   coveredBottom={coveredBottom}
                   captions={captions}
-                  nameBelow={isCompact ? (hasTabs ? null : name(item)) : undefined}
+                  name={isCompact && !hasTabs ? name(item) : null}
                   scale={(!canEdit && localScale) || stageScale(snapshot, pane)}
                   onScale={(scale) => {
                     if (!canEdit) setLocalScale(scale);

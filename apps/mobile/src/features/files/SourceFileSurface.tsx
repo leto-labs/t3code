@@ -36,8 +36,10 @@ import { useAppearanceCodeSurface } from "../settings/appearance/useAppearanceCo
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import {
+  buildNativeSourceRows,
   buildNativeSourceTokens,
   NATIVE_SOURCE_CONTENT_WIDTH,
+  nativeSourceHighlightColors,
   nativeSourceRowId,
 } from "./nativeSourceFileAdapter";
 import { SourceText } from "@t3tools/mobile-source-text";
@@ -253,14 +255,18 @@ function NativeSourceFileSurface(
   const { themeAppearance, themeId } = useAppearancePreferences();
   const appTheme = useUniwindTheme();
   const { width: viewportWidth } = useWindowDimensions();
-  const { rowsJson, status, targetIndex, tokens } = useSourceFileModel(props);
+  const { lines, rowsJson, status, targetIndex, tokens } = useSourceFileModel(props);
   const { isPullRefreshing, handlePullToRefresh } = useSourceFileRefresh(onRefresh);
   const tokensJson = JSON.stringify(buildNativeSourceTokens(tokens));
   const hasSelection = (selectedRowIds?.length ?? 0) > 0;
   const selectedRowIdsJson = JSON.stringify(
     selectedRowIds ?? (targetIndex === null ? [] : [nativeSourceRowId(targetIndex)]),
   );
-  const themeJson = JSON.stringify(createNativeReviewDiffTheme(themeAppearance, themeId, appTheme));
+  const codeTheme = createNativeReviewDiffTheme(themeAppearance, themeId, appTheme);
+  const isHighlighted = hasSelection && props.marks !== undefined;
+  const themeJson = JSON.stringify(
+    isHighlighted ? nativeSourceHighlightColors(codeTheme, appTheme["--color-primary"]) : codeTheme,
+  );
   const styleJson = JSON.stringify(nativeSourceStyle);
   const contentWidth = codeWordBreak
     ? Math.max(240, viewportWidth - codeSurface.gutterWidth - 24)
@@ -283,7 +289,11 @@ function NativeSourceFileSurface(
         }
         initialRowIndex={targetIndex ?? -1}
         rowHeight={nativeSourceStyle.rowHeight ?? codeSurface.rowHeight}
-        rowsJson={rowsJson}
+        rowsJson={
+          isHighlighted
+            ? JSON.stringify(buildNativeSourceRows(lines, new Set(selectedRowIds)))
+            : rowsJson
+        }
         selectedRowIdsJson={selectedRowIdsJson}
         styleJson={styleJson}
         themeJson={themeJson}

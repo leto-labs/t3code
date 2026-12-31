@@ -28,7 +28,6 @@ import { SvgXml } from "react-native-svg";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { IconButton } from "../../components/ui/IconButton";
-import { cn } from "../../lib/cn";
 import { focusMermaidSvg, mermaidNodeBounds, mermaidSvgForNative } from "../../lib/mermaidSvg";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
@@ -54,8 +53,8 @@ interface StageDiagramProps {
   readonly coveredBottom: number;
   /** What lies over the end of the drawing. */
   readonly captions: ReactNode;
-  /** Puts the zoom below the drawing, for a thumb, with this name beside it. */
-  readonly nameBelow?: string | null | undefined;
+  /** Beside its zoom, where nothing else on the page has it. */
+  readonly name: string | null;
   readonly onScale: (scale: number) => void;
 }
 
@@ -73,21 +72,17 @@ export function StageDiagram(props: StageDiagramProps) {
     setFit(null);
   }
   const shown = fit ?? scale;
-  const isBelow = props.nameBelow !== undefined;
-  const controls = (
-    <DiagramZoom
-      nameBelow={props.nameBelow}
-      scale={shown}
-      onScale={(next) => {
-        setFit(null);
-        if (next !== scale) onScale(next);
-      }}
-      onFit={() => setFit(shown)}
-    />
-  );
   return (
     <View className="min-h-0 flex-1">
-      {isBelow ? null : controls}
+      <DiagramZoom
+        name={props.name}
+        scale={shown}
+        onScale={(next) => {
+          setFit(null);
+          if (next !== scale) onScale(next);
+        }}
+        onFit={() => setFit(shown)}
+      />
       <View className="min-h-0 flex-1">
         <Suspense
           fallback={
@@ -108,28 +103,22 @@ export function StageDiagram(props: StageDiagramProps) {
         </Suspense>
         {props.captions}
       </View>
-      {isBelow ? controls : null}
     </View>
   );
 }
 
 /** Beside the diagram, which on a phone has no corner to spare. */
 function DiagramZoom({
-  nameBelow,
+  name,
   scale,
   onScale,
   onFit,
-}: Pick<StageDiagramProps, "nameBelow" | "scale" | "onScale"> & { readonly onFit: () => void }) {
+}: Pick<StageDiagramProps, "name" | "scale" | "onScale"> & { readonly onFit: () => void }) {
   const gt = useGT();
   const percent = Math.round(scale * 100);
   return (
-    <View
-      className={cn(
-        "shrink-0 flex-row items-center justify-end px-1",
-        nameBelow !== undefined && "border-t border-border bg-sheet-solid",
-      )}
-    >
-      {nameBelow ? <StageItemName name={nameBelow} className="flex-1 pl-3" /> : null}
+    <View className="shrink-0 flex-row items-center justify-end px-1">
+      {name === null ? null : <StageItemName name={name} className="flex-1 pl-3" />}
       <IconButton
         icon="minus"
         accessibilityLabel={gt`Zoom out`}

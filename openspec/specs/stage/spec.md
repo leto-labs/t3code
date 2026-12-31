@@ -463,6 +463,11 @@ nor a scroll MUST clear its highlight.
 - **WHEN** the user has scrolled away and the agent scrolls to the same line once more
 - **THEN** the line is brought into view again
 
+#### Scenario: a highlight in the Android app
+
+- **WHEN** an agent highlights lines of a file
+- **THEN** the whole rows are tinted, and not only marked at the edge
+
 ### Requirement: checking a line highlight
 
 When an agent sets line ranges in a file or snippet, the show tool MUST return short, numbered excerpts

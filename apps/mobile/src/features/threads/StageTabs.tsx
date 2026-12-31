@@ -59,7 +59,7 @@ export function StageTabs({ items, selected, onSelect, isForThumb }: StageTabsPr
             className={cn(
               "justify-center rounded-full",
               isForThumb ? "max-w-72 px-4" : "max-w-48 min-h-9 px-3",
-              id === selected && "bg-primary/10",
+              id === selected && "bg-foreground/15",
             )}
             style={isForThumb ? { minHeight: THUMB_TAB_HEIGHT } : undefined}
             onLayout={({ nativeEvent }) => {

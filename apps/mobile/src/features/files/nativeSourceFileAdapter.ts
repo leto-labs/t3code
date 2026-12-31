@@ -1,12 +1,14 @@
 import type {
   NativeReviewDiffRow,
   NativeReviewDiffStyle,
+  NativeReviewDiffTheme,
   NativeReviewDiffToken,
 } from "../diffs/nativeReviewDiffSurface";
 import type { NativeReviewDiffCommentTarget } from "../review/nativeReviewDiffAdapter";
 import type { ReviewRenderableLineRow } from "../review/reviewModel";
 import type { ResolvedMobileCodeSurface } from "../../lib/appearancePreferences";
 import type { HighlightedLines } from "../../lib/highlights";
+import { flattenThemeColor, themeColorWithAlpha } from "../../lib/mobileTheme";
 
 export const NATIVE_SOURCE_CONTENT_WIDTH = 32_000;
 
@@ -41,17 +43,34 @@ export function nativeSourceRowId(index: number): string {
   return `source-line:${index}`;
 }
 
+/**
+ * The native view paints a whole row only for a change in a diff, so a highlighted row is one that was
+ * added, in colours of its own from `nativeSourceHighlightColors`.
+ */
 export function buildNativeSourceRows(
   lines: ReadonlyArray<string>,
+  highlightedRowIds?: ReadonlySet<string>,
 ): ReadonlyArray<NativeReviewDiffRow> {
   return lines.map((line, index) => ({
     kind: "line",
     id: nativeSourceRowId(index),
     fileId: SOURCE_FILE_ID,
     content: expandTabs(line),
-    change: "context",
+    change: highlightedRowIds?.has(nativeSourceRowId(index)) ? "add" : "context",
     newLineNumber: index + 1,
   }));
+}
+
+export function nativeSourceHighlightColors(
+  theme: NativeReviewDiffTheme,
+  primary: string,
+): NativeReviewDiffTheme {
+  return {
+    ...theme,
+    // As the list paints it, which takes over from the native view for folds and quotes.
+    addBackground: flattenThemeColor(themeColorWithAlpha(primary, 0.2), theme.background),
+    addText: theme.mutedText,
+  };
 }
 
 export function buildNativeSourceTokens(
