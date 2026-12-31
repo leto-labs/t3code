@@ -1,8 +1,14 @@
-/* Ends where the call's controls begin, which grow with the Stage except on a phone. */
+/* Ends where the call's pill begins, which grows with the Stage except on a phone. */
 [data-live-voice-captions] {
-  --controls: calc(2.8125rem + max(env(safe-area-inset-bottom), 0.5rem));
+  --controls: calc(2rem + max(env(safe-area-inset-bottom), 0.5rem));
 
   bottom: var(--controls);
+}
+
+@media (width >= 40rem) {
+  [data-live-voice-captions] {
+    --controls: calc(1.75rem + max(env(safe-area-inset-bottom), 0.5rem));
+  }
 }
 
 @media (width >= 40rem) and (height >= 40rem) {
@@ -34,9 +40,13 @@
     scroll-padding-bottom: var(--stage-covered);
   }
 
-  .file-preview-virtualizer,
-  .diff-render-surface {
+  .file-preview-virtualizer:not(.diff-render-surface) {
     padding-bottom: var(--stage-covered);
+  }
+
+  /* A viewer of diffs scrolls to what is in it, and not to its padding. */
+  [data-code-view-end] {
+    height: var(--stage-covered);
   }
 
   /* Not padding around it, which a fitted diagram would shrink for. */

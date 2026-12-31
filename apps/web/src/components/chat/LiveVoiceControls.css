@@ -3,49 +3,19 @@
   padding-bottom: max(env(safe-area-inset-bottom), 0.5rem);
 }
 
-/* What the pill covers of the lowest panes, with some air above it. What scrolls there goes on by this
-   much, to come out from under it, and what does not know of it ends above it. */
+/* What the pill covers of the lowest panes, with some air above it. LiveVoiceCaptions.css has what comes
+   of it, together with the part of the captions. */
 [data-preview-panel-mode]:has([data-live-voice-dock]) [data-stage-last-row] {
   --live-voice-room: calc(2.5rem + max(env(safe-area-inset-bottom), 0.5rem));
-
-  :is([data-stage-diagram-view], .file-preview-virtualizer, .diff-render-surface) {
-    scroll-padding-bottom: var(--live-voice-room);
-  }
-
-  :is([data-stage-diagram-view], .file-preview-virtualizer:not(.diff-render-surface)) {
-    padding-bottom: calc(var(--live-voice-room) + 0.5rem);
-  }
-
-  [data-code-view-end] {
-    height: calc(var(--live-voice-room) + 0.5rem);
-  }
 
   /* Or the end of a file would look like the bar that the pill does without. */
   .file-preview-virtualizer {
     background-color: var(--code-background);
   }
 
-  &:not(
-    :has(
-      [data-stage-diagram-view],
-      .file-preview-virtualizer,
-      .diff-render-surface,
-      [data-ends-above-captions="page"]
-    )
-  ) {
+  /* A terminal has what it is about on its last line. */
+  &:has(.xterm) {
     padding-bottom: var(--live-voice-room);
-  }
-
-  /* A page keeps its window, and moves up in the pane once it is at its own end. */
-  [data-ends-above-captions="page"] {
-    overflow-y: auto;
-    scrollbar-width: none;
-
-    &::after {
-      display: block;
-      height: var(--live-voice-room);
-      content: "";
-    }
   }
 }
 

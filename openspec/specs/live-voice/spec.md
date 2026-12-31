@@ -1265,7 +1265,7 @@ An active call that listens MUST show a waveform without a Live label. The clien
 Connecting during setup or reconnection, and On hold when the call is held. An
 occupied seat in Live Voice settings MUST show an accessible green status dot.
 Where the panel hides the chat, the pill MUST float over its lower edge, centered, and the panel MUST keep
-all of its height. What is in it MUST be able to come out from under the pill.
+all of its height. Files, diffs and diagrams MUST be able to come out from under the pill.
 
 #### Scenario: maximizing the Stage during a call
 
@@ -1275,10 +1275,10 @@ all of its height. What is in it MUST be able to come out from under the pill.
 
 #### Scenario: the end of what is on the Stage
 
-- **WHEN** a file, a diff, a diagram or a page under the pill is scrolled to its end, or the call highlights
-  its last lines
-- **THEN** they are above the pill
-- **AND** anything else, such as a table or a terminal, ends above it
+- **WHEN** a file, a diff or a diagram under the pill is scrolled to its end, or the call highlights its last
+  lines
+- **THEN** they are above the pill, and above captions that lie over that end
+- **AND** a terminal ends above the pill, and a page and a table have the whole pane
 
 ### Requirement: calls on a Stage read from afar
 

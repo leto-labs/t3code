@@ -38,7 +38,7 @@ import { Button, type ButtonSize, type ButtonVariant } from "../ui/button";
 import { Menu, MenuCheckboxItem, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
-import { LiveVoiceCaptionsButton } from "./LiveVoiceCaptions";
+import { LiveVoiceCaptionsButton, LiveVoiceCaptionsSubmenu } from "./LiveVoiceCaptions";
 import { VOICE_LEVEL_PILL_METER } from "./VoiceInputPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
 import "./LiveVoiceControls.css";
@@ -598,7 +598,9 @@ export function LiveVoicePill(props: LiveVoicePillProps) {
         </MenuTrigger>
         <MenuPopup side="top" align="end" {...NOT_THE_MESSAGE_BOX}>
           {secondary.map((control) =>
-            control === "captions" ? null : control.pressed === undefined ? (
+            control === "captions" ? (
+              <LiveVoiceCaptionsSubmenu key={control} />
+            ) : control.pressed === undefined ? (
               <MenuItem key={control.key} disabled={control.disabled} onClick={control.onClick}>
                 {control.icon}
                 {control.label}

@@ -1,5 +1,9 @@
 import { useStageActions } from "./chat/useStageActions";
-import { followRightPanelStage, reportStageWindow } from "../state/stage";
+import {
+  followRightPanelStage,
+  registerStageWindowControl,
+  reportStageWindow,
+} from "../state/stage";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -290,7 +294,9 @@ import {
   setCallComposerHidden,
   setCallPillHidden,
   useCallComposerHidden,
+  useLiveVoiceCall,
 } from "~/state/liveVoice";
+import { setLiveVoiceCaptionsSize, useLiveVoiceCaptionsSize } from "~/state/liveVoiceCaptions";
 import {
   lockSelectionDuringTimelineDrag,
   TIMELINE_SELECTION_DRAG_LOCK_CLASS,
@@ -3221,6 +3227,25 @@ export default function ChatView(props: ChatViewProps) {
     !queuedRunEdit.isEditing;
   const panelHidesChat =
     !embedded && rightPanelOpen && (shouldUsePlanSidebarSheet || rightPanelMaximized);
+  const isOnCall = useLiveVoiceCall(environmentId, threadId) !== null;
+  const hasCallControls = isOnCall && !embedded && !backgroundThread && routeKind === "server";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- offers the call's agent what the pill offers the user, and tells it of each change
+  useEffect(() => {
+    if (!hasCallControls || panelHidesChat) return;
+    return registerStageWindowControl(scopeThreadRef(environmentId, threadId), "composerVisible", {
+      get: () => !composerHidden,
+      set: (visible) => setCallComposerHidden({ environmentId, threadId }, !visible),
+    });
+  }, [hasCallControls, panelHidesChat, environmentId, threadId, composerHidden]);
+  const captionsSize = useLiveVoiceCaptionsSize();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the same for the captions, which are the Stage's
+  useEffect(() => {
+    if (!hasCallControls) return;
+    return registerStageWindowControl(scopeThreadRef(environmentId, threadId), "captions", {
+      get: () => captionsSize,
+      set: setLiveVoiceCaptionsSize,
+    });
+  }, [hasCallControls, environmentId, threadId, captionsSize]);
   // While a question, approval or queued edit owns the composer, its text belongs to that, not the next send.
   const canRunThreadCommand =
     activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing;

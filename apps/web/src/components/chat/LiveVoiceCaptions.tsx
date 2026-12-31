@@ -33,6 +33,9 @@ import {
   MenuRadioGroup,
   MenuRadioItem,
   MenuSeparator,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
   MenuTrigger,
 } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -326,19 +329,57 @@ export function useLiveVoiceCaptionsSizeLabels(): Record<LiveVoiceCaptionsSize, 
   };
 }
 
-/** Only for where the Stage hides the chat. The chat has the words themselves. */
-export function LiveVoiceCaptionsButton() {
+/** What a menu offers for the captions. */
+function CaptionsMenuItems() {
   const gt = useGT();
   const size = useLiveVoiceCaptionsSize();
   const [place, setPlace] = useLiveVoiceCaptionsPlace();
   const labels = useLiveVoiceCaptionsSizeLabels();
+  return (
+    <>
+      <MenuRadioGroup value={size} onValueChange={setLiveVoiceCaptionsSize}>
+        {LiveVoiceCaptionsSize.literals.map((value) => (
+          <MenuRadioItem key={value} value={value} closeOnClick>
+            {labels[value]}
+          </MenuRadioItem>
+        ))}
+      </MenuRadioGroup>
+      <MenuSeparator />
+      <MenuItem disabled={place === null} onClick={() => setPlace(null)}>
+        {gt({ context: "captions the user has moved, to the bottom center" })`Move back`}
+      </MenuItem>
+    </>
+  );
+}
+
+/** The same in the menu of a narrow pill. */
+export function LiveVoiceCaptionsSubmenu() {
+  const gt = useGT();
+  const size = useLiveVoiceCaptionsSize();
+  return (
+    <MenuSub>
+      <MenuSubTrigger>
+        {size === "off" ? <CaptionsOffIcon /> : <CaptionsIcon />}
+        {gt`Captions`}
+      </MenuSubTrigger>
+      <MenuSubPopup>
+        <CaptionsMenuItems />
+      </MenuSubPopup>
+    </MenuSub>
+  );
+}
+
+/** Only for where the Stage hides the chat. The chat has the words themselves. */
+export function LiveVoiceCaptionsButton() {
+  const gt = useGT();
+  const size = useLiveVoiceCaptionsSize();
   return (
     <Menu>
       <SharedTooltipTrigger
         render={
           <MenuTrigger
             render={
-              <Button type="button" variant="ghost" size="icon-sm" aria-label={gt`Captions`} />
+              <Button type="button" variant="ghost" size="icon-xs" aria-label={gt`Captions`} />
             }
           />
         }
@@ -347,17 +388,7 @@ export function LiveVoiceCaptionsButton() {
         {size === "off" ? <CaptionsOffIcon /> : <CaptionsIcon />}
       </SharedTooltipTrigger>
       <MenuPopup side="top">
-        <MenuRadioGroup value={size} onValueChange={setLiveVoiceCaptionsSize}>
-          {LiveVoiceCaptionsSize.literals.map((value) => (
-            <MenuRadioItem key={value} value={value} closeOnClick>
-              {labels[value]}
-            </MenuRadioItem>
-          ))}
-        </MenuRadioGroup>
-        <MenuSeparator />
-        <MenuItem disabled={place === null} onClick={() => setPlace(null)}>
-          {gt({ context: "captions the user has moved, to the bottom center" })`Move back`}
-        </MenuItem>
+        <CaptionsMenuItems />
       </MenuPopup>
     </Menu>
   );

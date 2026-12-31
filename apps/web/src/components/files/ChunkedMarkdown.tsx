@@ -369,7 +369,13 @@ export function ChunkedMarkdown(props: {
         data-file-content-focus
         className="h-full scrollbar-gutter-both outline-none"
         contentContainerClassName="py-5"
-        ListFooterComponent={props.loading ? spinner : null}
+        ListFooterComponent={
+          <>
+            {props.loading ? spinner : null}
+            {/* A call's pill and captions give it a height, for the last lines to come above them. */}
+            <div data-code-view-end />
+          </>
+        }
         renderItem={({ item, index }) => (
           <div className="pb-5" data-markdown-find-row={index}>
             {item.plainText === undefined ? (

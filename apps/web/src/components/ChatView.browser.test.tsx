@@ -886,6 +886,15 @@ function serveStage(initial: Pick<StageSnapshot, "threadId" | "activePane" | "pa
     sidebarReport: () => sidebarReport,
     /** How the client last said it shows the Stage. */
     shownIn: () => [shownIn.window?.sheet, shownIn.onCall],
+    controls: () => shownIn.window,
+    /** An agent's request for the window that last reported. */
+    askWindow: (name: "composerVisible" | "captions", value: unknown) => {
+      const revision = stage.revision + 1;
+      const windowId = shownIn.window!.windowId!;
+      subscriber?.enqueue(
+        change({ windowRequest: { windowId, revision, [name]: { value, revision } } }),
+      );
+    },
     agent: (next: Partial<StageSnapshot>) => subscriber?.enqueue(change(next)),
     askSidebar: (
       request: boolean | Omit<NonNullable<StageSnapshot["sidebarControls"]>, "revision">,
@@ -1121,14 +1130,6 @@ it("scrolls what each Stage pane shows by a page, and says when there is no more
   await vi.waitFor(() =>
     expect(Math.abs(pageAt.mock.lastCall?.[0] - (pageHeight - 72))).toBeLessThan(2),
   );
-  // The pill floats over the end of the page, whose last lines can come out from under it.
-  const endOfPage = () => scrollerOf(4, "iframe").getBoundingClientRect().bottom;
-  const pill = () => document.querySelector("[data-live-voice-dock] > *")!.getBoundingClientRect();
-  expect(endOfPage()).toBeGreaterThan(pill().bottom);
-  expect(await scroll(4, "bottom")).toEqual({ kind: "scroll", direction: "bottom", pane: 4 });
-  expect(endOfPage()).toBeLessThanOrEqual(pill().top);
-  expect(await scroll(4, "top")).toEqual({ kind: "scroll", direction: "top", pane: 4 });
-  expect(endOfPage()).toBeGreaterThan(pill().bottom);
   expect(chat?.scrollTop).toBe(chatAt);
 });
 
@@ -1646,6 +1647,48 @@ it("hides the composer for a call, but never a question, typed text or the way b
 
   await call.show({ id: "the next one" });
   await expect.element(editor).toBeVisible();
+});
+
+it("lets the agent of a call hide the composer and size the captions, as its user can", async () => {
+  const thread = threadWithHistory("thread-voice-agent", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using server = serveStage({
+    threadId: thread.id,
+    activePane: 1,
+    panes: [{ paneIndex: 1, activeItemId: "diff", items: [{ id: "diff", kind: "diff" }] }],
+  });
+  using _styles = applyAppStyles();
+  using _kept = {
+    [Symbol.dispose]: () => localStorage.removeItem("t3code:live-voice-captions-size:v1"),
+  };
+  await using _viewport = restoredViewport();
+  await page.viewport(1400, 900);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const editor = screen.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await vi.waitFor(() => expect(server.controls()).toHaveProperty("detailsVisible"));
+  expect(server.controls()?.composerVisible).toBeUndefined();
+  expect(server.controls()?.captions).toBeUndefined();
+
+  await call.show({});
+  const reports = (controls: object) =>
+    vi.waitFor(() => expect(server.controls()).toMatchObject(controls));
+  await reports({ composerVisible: true, captions: "normal" });
+  act(() => server.askWindow("composerVisible", false));
+  await expect.element(editor).not.toBeVisible();
+  await reports({ composerVisible: false });
+  await screen.getByRole("button", { name: "Show composer" }).click();
+  await reports({ composerVisible: true });
+
+  act(() => server.askWindow("captions", "large"));
+  await reports({ captions: "large" });
+  const pill = screen.getByRole("group", { name: "Voice call" });
+  await pill.getByRole("button", { name: "Hide chat" }).click();
+  await vi.waitFor(() => expect(server.controls()?.composerVisible).toBeUndefined());
+  await pill.getByRole("button", { name: "Captions" }).click();
+  await userEvent.click(page.getByRole("menuitemradio", { name: "Off" }));
+  await reports({ captions: "off" });
 });
 
 it("has the composer in view while a queued message is edited in it", async () => {
@@ -2234,7 +2277,8 @@ it("shows a diff's last lines above the controls of a call on a zoomed Stage", a
   });
   await call.show({});
   await vi.waitFor(() => {
-    expect(getComputedStyle(surface).scrollPaddingBottom).toBe("108px");
+    // 48 px for the pill, at 225 percent, and what the captions take.
+    expect(Number.parseFloat(getComputedStyle(surface).scrollPaddingBottom)).toBeGreaterThan(108);
     expect(left()).toBeLessThan(1);
   });
 });

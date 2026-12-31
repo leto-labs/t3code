@@ -2089,7 +2089,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         shouldUseCompactComposerFooter(composerFormWidth, options) &&
           shouldUseCompactComposerPrimaryActions(composerFormWidth, options),
       );
-      // No width while the Stage hides the chat and shows the button in its own strip.
+      // No width while the Stage hides the chat and shows the button over its lower edge.
       setIsCallButtonCompact(
         composerFormWidth > 0 && shouldUseCompactComposerFooter(composerFormWidth),
       );
@@ -5378,8 +5378,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
-      {workspaceVoicePill}
+      {/* First, for the pill to find their room at the end of the Stage. */}
       {workspaceVoiceCaptions}
+      {workspaceVoicePill}
       {voicePill === null ||
       (dictationLevelFloats && composerSuggestionsVisible) ? null : voicePillHost ? (
         createPortal(voicePill, voicePillHost)
