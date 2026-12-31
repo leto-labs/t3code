@@ -481,12 +481,18 @@ composer. Its buttons MUST keep their places, and be dimmed while they cannot be
 - **WHEN** a call listens, works, speaks, reconnects, is muted, is held and is resumed
 - **THEN** the pill keeps its width and none of its buttons moves
 
+#### Scenario: suggestions and a tall message
+
+- **WHEN** the user types "/" during a call, or a long message with pictures in a window that is 360 px high
+- **THEN** the pill is above the suggestions, and the composer scrolls under it
+- **AND** End can be pressed
+
 ### Requirement: hiding the composer during a call
 
 Web and desktop MUST offer to hide the composer while the chat of a call is in view, in the pill, in the
 command palette and as a command for a shortcut. The pill then takes the composer's place. What was typed,
-attached or queued MUST stay. The composer MUST come back with the end of the call, once something is added
-to the message, and for as long as an approval or a question is open.
+attached or queued MUST stay. The composer MUST come back with the end of the call, once the message changes,
+and for as long as an approval or a question is open or a queued message is edited.
 
 #### Scenario: more room for the conversation
 
@@ -517,6 +523,12 @@ MUST reach the mark.
 - **WHEN** the user puts the pill away over a Stage and points at a line of code
 - **THEN** only the mark is on the Stage
 - **AND** at the mark, the mouse finds the whole pill, which goes 0.6 seconds after it has left
+
+#### Scenario: a click on the mark
+
+- **WHEN** the call is held, the pill is away, and the user clicks the mark, however fast or slowly
+- **THEN** the pill is back for good, and the call is still held
+- **AND** a click beside the mark, before the pill shows, reaches what is under it
 
 #### Scenario: the pill is needed
 

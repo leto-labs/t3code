@@ -285,6 +285,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
   isCallComposerHidden,
   isCallPillHidden,
+  isThreadOnCall,
   liveVoiceCalls,
   setCallComposerHidden,
   setCallPillHidden,
@@ -3214,7 +3215,10 @@ export default function ChatView(props: ChatViewProps) {
           activeThreadShell?.hasPendingUserInput === true
         ? "input"
         : null;
-  const composerHidden = useCallComposerHidden(environmentId, threadId) && awaitingUser === null;
+  const composerHidden =
+    useCallComposerHidden({ environmentId, threadId }) &&
+    awaitingUser === null &&
+    !queuedRunEdit.isEditing;
   const panelHidesChat =
     !embedded && rightPanelOpen && (shouldUsePlanSidebarSheet || rightPanelMaximized);
   // While a question, approval or queued edit owns the composer, its text belongs to that, not the next send.
@@ -3545,12 +3549,14 @@ export default function ChatView(props: ChatViewProps) {
         composerRef.current?.isCaretAtStart() === true &&
         queuedRunsControlRef.current?.editLatest(event.repeat) === true,
       "composer.toggle": ({ event }) => {
-        if (liveVoiceCalls.getSnapshot().size === 0) return false;
-        if (!event.repeat) setCallComposerHidden(!isCallComposerHidden());
+        const target = { environmentId, threadId };
+        if (!isThreadOnCall(target)) return false;
+        if (!event.repeat) setCallComposerHidden(target, !isCallComposerHidden(target));
       },
       "voice.toggleControls": ({ event }) => {
-        if (liveVoiceCalls.getSnapshot().size === 0) return false;
-        if (!event.repeat) setCallPillHidden(!isCallPillHidden());
+        const target = { environmentId, threadId };
+        if (!isThreadOnCall(target)) return false;
+        if (!event.repeat) setCallPillHidden(target, !isCallPillHidden(target));
       },
       "thread.stop": ({ event }) => {
         if (!canInterruptRunningThread) return false;

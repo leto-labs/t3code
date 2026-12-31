@@ -40,6 +40,7 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ComposerBanner } from "./ComposerBanner";
+import { isInsideCollapsedComposerControls } from "./composerEventScope";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
 
 export type ComposerCommandItem =
@@ -186,6 +187,8 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
     const list = listRef.current;
     const composerForm = props.composerFormRef.current;
     if ((list && path.includes(list)) || (composerForm && path.includes(composerForm))) return;
+    // A call's pill is on top of the list, and would move away from under the press.
+    if (isInsideCollapsedComposerControls(event.target)) return;
     props.onDismiss();
   });
 

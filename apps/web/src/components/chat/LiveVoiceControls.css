@@ -60,29 +60,15 @@
   }
 }
 
-/* Put away, the pill is there while the mouse is where it was, and a moment longer. The mark in its
-   place takes the keyboard's focus, which shows it too. */
-[data-live-voice-away] > [data-live-voice-pill] {
-  visibility: hidden;
-  opacity: 0;
-  transition:
-    visibility 150ms 600ms,
-    opacity 150ms 600ms;
-}
-
-[data-live-voice-away]:is(:hover, :has(:focus-visible, [data-popup-open]))
-  > [data-live-voice-pill] {
-  visibility: visible;
-  opacity: 1;
-  /* A mouse that only comes by does not see it, and one that clicks at once finds the mark. */
-  transition-delay: 150ms;
-}
-
-/* A call lasts, so its pill gets a row of its own and never covers the end of the chat. */
+/* A call lasts, so its pill has a row of its own and never covers the end of the chat. In a low window,
+   a tall composer scrolls under it, and End stays on the screen. */
 [data-chat-composer-stack]:has(> [data-live-voice-row]) {
-  padding-top: 2.5rem;
+  display: flex;
+  flex-direction: column;
+}
 
-  @media (width >= 40rem) {
-    padding-top: 2.25rem;
-  }
+[data-chat-composer-overlay]:has(> * > [data-chat-composer-stack] > [data-live-voice-row]) {
+  max-height: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
 }

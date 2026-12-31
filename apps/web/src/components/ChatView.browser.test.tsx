@@ -97,7 +97,7 @@ import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRe
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { draftSendState } from "~/components/chat/chatViewSend";
 import { STREAMING_VOICE_MICROPHONE } from "~/speech/streamingVoiceAudio";
-import { liveVoiceCalls, setCallComposerHidden, setCallPillHidden } from "~/state/liveVoice";
+import { liveVoiceCalls, setCallComposerHidden } from "~/state/liveVoice";
 import { setLiveVoiceCaptionsSize } from "~/state/liveVoiceCaptions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
@@ -601,6 +601,7 @@ it.each(["new", "existing"] as const)(
   },
 );
 
+let fakeCalls = 0;
 /** Puts this client's call on a thread into any state, until disposed. */
 function fakeLiveVoiceCall(threadId: ThreadId) {
   const target = { environmentId: ENVIRONMENT_ID, threadId };
@@ -610,6 +611,7 @@ function fakeLiveVoiceCall(threadId: ThreadId) {
     vi.spyOn(liveVoiceCalls, "getSnapshot").mockReturnValue(new Map<string, LiveVoiceCallView>()),
   );
   const key = liveVoiceKey(ENVIRONMENT_ID, threadId);
+  const id = `call-${++fakeCalls}`;
   const notify = () => {
     for (const listener of listeners) listener();
   };
@@ -632,6 +634,7 @@ function fakeLiveVoiceCall(threadId: ThreadId) {
                 [
                   key,
                   {
+                    id,
                     state: "active",
                     providerInstanceId: null,
                     reconnecting: false,
@@ -1585,7 +1588,6 @@ it("hides the composer for a call, but never a question, typed text or the way b
   const thread = threadWithHistory("thread-voice-composer", 1);
   using _environment = installFakeEnvironment([thread]);
   using call = fakeLiveVoiceCall(thread.id);
-  using _shown = { [Symbol.dispose]: () => setCallComposerHidden(false) };
   using _focus = { [Symbol.dispose]: startWorkspaceFocusIn(document) };
   using _styles = applyAppStyles();
   await using _viewport = restoredViewport();
@@ -1634,17 +1636,148 @@ it("hides the composer for a call, but never a question, typed text or the way b
   await expect.element(editor).toHaveTextContent("Half a thoughts");
   await expect.element(editor).toHaveFocus();
 
+  // Mounting it again, as another window does, is no edit.
   await screen.getByRole("button", { name: "Hide composer" }).click();
+  await act(() => screen.router.history.push("/issues"));
+  await expect.element(editor).not.toBeInTheDocument();
+  await act(() => screen.router.history.back());
+  await expect.element(pill).toBeVisible();
   await expect.element(editor).not.toBeVisible();
-  await call.show(null);
+
+  await call.show({ id: "the next one" });
   await expect.element(editor).toBeVisible();
+});
+
+it("has the composer in view while a queued message is edited in it", async () => {
+  const history = threadWithHistory("thread-voice-queue", 1);
+  const queuedRun = {
+    ...history.runs[0]!,
+    id: RunId.make("queued-run"),
+    ordinal: 2,
+    userMessageId: MessageId.make("queued-user"),
+    status: "queued" as const,
+    startedAt: null,
+    completedAt: null,
+  };
+  const thread = { ...history, runs: [...history.runs, queuedRun] };
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using _styles = applyAppStyles();
+  await using _viewport = restoredViewport();
+  await page.viewport(1200, 800);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await call.show({});
+  await userEvent.click(page.getByLabelText("Edit queued message"));
+  await expect.element(screen.getByTestId("composer-editor")).toHaveTextContent("Queued message");
+  act(() => setCallComposerHidden(call.target, true));
+  await expect.element(screen.getByTestId("composer-editor")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Hide composer" })).toBeDisabled();
+  await userEvent.click(page.getByRole("button", { name: "Cancel editing queued message" }));
+  await expect.element(screen.getByTestId("composer-editor")).not.toBeVisible();
+});
+
+it("keeps End call on the screen over suggestions and a tall draft in a low window", async () => {
+  const thread = threadWithHistory("thread-voice-low", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using stop = vi.spyOn(liveVoiceCalls, "stop").mockResolvedValue(undefined);
+  using _styles = applyAppStyles();
+  await using _viewport = restoredViewport();
+  await page.viewport(400, 360);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await call.show({});
+  await userEvent.click(screen.getByRole("button", { name: "Expand composer" }));
+  await userEvent.keyboard("/");
+  const list = page.getByRole("listbox");
+  // The list, and the pill on it, are outside of the app's own element.
+  const end = page.getByRole("button", { name: "End call" });
+  const isInReach = () => {
+    const { bottom, height, left, top, width } = end.element().getBoundingClientRect();
+    expect(top).toBeGreaterThanOrEqual(0);
+    const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+    expect(end.element().contains(hit)).toBe(true);
+    return bottom;
+  };
+  await expect.element(list).toBeVisible();
+  await expect.element(end).toBeVisible();
+  expect(isInReach()).toBeLessThanOrEqual(list.element().getBoundingClientRect().top);
+  const composerTop = () =>
+    document.querySelector('[data-chat-composer-main-surface="true"]')!.getBoundingClientRect().top;
+  const top = composerTop();
+  await userEvent.click(end);
+  expect(stop).toHaveBeenCalledExactlyOnceWith(call.target);
+  await userEvent.click(screen.getByTestId("composer-editor"));
+  await userEvent.keyboard("{Backspace}");
+  await expect.element(list).not.toBeInTheDocument();
+  await expect.element(end).toBeVisible();
+  expect(composerTop()).toBe(top);
+
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  act(() => useComposerDraftStore.getState().setPrompt(ref, "A long line of it\n".repeat(30)));
+  addPreparingComposerImages(
+    scopedThreadKey(ref),
+    Array.from({ length: 6 }, (_, index) => ({
+      id: `image-${index}`,
+      name: "shot.png",
+      file: new File([PNG], "shot.png"),
+      hidden: false,
+    })),
+  );
+  await vi.waitFor(() => {
+    const surface = document.querySelector('[data-chat-composer-main-surface="true"]')!;
+    expect(surface.getBoundingClientRect().height).toBeGreaterThan(window.innerHeight * 0.8);
+  });
+  await vi.waitFor(isInReach);
+});
+
+/** Where the browser's own mouse is, in the test's page, which a frame can hold at another size. */
+async function mouse(
+  type: "mouseMoved" | "mousePressed" | "mouseReleased",
+  at: Record<"x" | "y", number>,
+) {
+  const frame = window.frameElement!.getBoundingClientRect();
+  const scale = frame.width / window.innerWidth;
+  await cdp().send("Input.dispatchMouseEvent", {
+    type,
+    x: frame.left + at.x * scale,
+    y: frame.top + at.y * scale,
+    ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }),
+  });
+}
+
+it("puts away only the controls of the thread it is asked for in", async () => {
+  const threads = ["called", "other"].map((name) => threadWithHistory(`thread-voice-${name}`, 1));
+  using _environment = installFakeEnvironment(threads);
+  using call = fakeLiveVoiceCall(threads[0]!.id);
+  using _styles = applyAppStyles();
+  await using _viewport = restoredViewport();
+  await page.viewport(1200, 800);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${threads[0]!.id}`);
+  await call.show({});
+  const mark = screen.getByRole("button", { name: "Show call controls" });
+  const toggle = () => userEvent.keyboard("{Control>}{Alt>}v{/Alt}{/Control}");
+  await expect.element(screen.getByRole("group", { name: "Voice call" })).toBeVisible();
+  await toggle();
+  await expect.element(mark).toBeVisible();
+  const params = (index: number) => ({
+    environmentId: ENVIRONMENT_ID,
+    threadId: threads[index]!.id,
+  });
+  const show = (index: number) =>
+    act(() => screen.router.navigate({ to: "/$environmentId/$threadId", params: params(index) }));
+  await show(1);
+  await expect.element(screen.getByText(`Answer 0 for ${threads[1]!.id}.`)).toBeVisible();
+  await toggle();
+  await show(0);
+  await expect.element(mark).toBeVisible();
+  await call.show({ id: "the next one" });
+  await expect.element(mark).not.toBeInTheDocument();
 });
 
 it("leaves a mark of a pill that is put away, and brings it back when it is needed", async () => {
   const thread = threadWithHistory("thread-voice-away", 1);
   using _environment = installFakeEnvironment([thread]);
   using call = fakeLiveVoiceCall(thread.id);
-  using _shown = { [Symbol.dispose]: () => setCallPillHidden(false) };
   using _styles = applyAppStyles();
   await using _viewport = restoredViewport();
   await page.viewport(1200, 800);
@@ -1674,13 +1807,33 @@ it("leaves a mark of a pill that is put away, and brings it back when it is need
   await call.show({});
   await expect.element(pill).not.toBeVisible();
 
-  // The pill is over the mark by the time a slow mouse clicks there.
-  await userEvent.hover(mark);
+  // The pill opens around the mark, whose place stays what it is, also where On hold resumes a call.
+  await call.show({ state: "held" });
+  const clicked: EventTarget[] = [];
+  const listening = new AbortController();
+  using _listening = { [Symbol.dispose]: () => listening.abort() };
+  document.addEventListener("click", ({ target }) => clicked.push(target!), {
+    capture: true,
+    signal: listening.signal,
+  });
+  const place = mark.element().getBoundingClientRect();
+  const middle = { x: place.left + place.width / 2, y: place.top + place.height / 2 };
+  await mouse("mouseMoved", { x: middle.x, y: 100 });
+  await expect.element(pill).not.toBeVisible();
+  await mouse("mouseMoved", { x: middle.x + 40, y: middle.y });
+  await mouse("mousePressed", { x: middle.x + 40, y: middle.y });
+  await mouse("mouseReleased", { x: middle.x + 40, y: middle.y });
+  expect(clicked).toHaveLength(1);
+  expect(document.querySelector("[data-live-voice-away]")!.contains(clicked[0] as Node)).toBe(
+    false,
+  );
   await expect.element(pill).toBeVisible();
-  await userEvent.click(pill.getByText("Listening"));
+  await mouse("mouseMoved", middle);
+  await mouse("mousePressed", middle);
+  await mouse("mouseReleased", middle);
   await expect.element(hide).toBeEnabled();
-  await userEvent.unhover(hide);
-  await expect.element(pill).toBeVisible();
+  expect(call.setHeld).not.toHaveBeenCalled();
+  await mouse("mouseMoved", { x: middle.x, y: 100 });
   await expect.element(mark).not.toBeInTheDocument();
 });
 
@@ -1832,7 +1985,6 @@ it("gives a finger room on a call, and no keyboard on the way back to the chat",
   await expectRoom("Hold call", "End call");
 
   // Neither does the message box unfold for the pill, which the step after this needs.
-  using _shown = { [Symbol.dispose]: () => setCallPillHidden(false) };
   await userEvent.click(page.getByRole("button", { name: "More call controls" }));
   await userEvent.click(page.getByRole("menuitem", { name: "Hide call controls" }));
   const mark = page.getByRole("button", { name: "Show call controls" });
@@ -2062,7 +2214,7 @@ it("shows a diff's last lines above the controls of a call on a zoomed Stage", a
   });
   using _activity = vi.spyOn(liveVoiceCalls, "getActivity").mockReturnValue("speaking");
   await call.show({});
-  const surface = document.querySelector(".diff-render-surface")!;
+  const surface = document.querySelector<HTMLElement>(".diff-render-surface")!;
   await vi.waitFor(() => {
     surface.scrollTop = surface.scrollHeight;
     expectLastLineAbove("[data-live-voice-captions-box]");
@@ -2072,6 +2224,19 @@ it("shows a diff's last lines above the controls of a call on a zoomed Stage", a
   const rows = rowsInView();
   await act(() => setLiveVoiceCaptionsSize("very-large"));
   await vi.waitFor(() => expect(rowsInView()).toBeLessThan(rows));
+
+  // The button that starts a call takes less room than the pill, which grows with the Stage.
+  await call.show(null);
+  const left = () => surface.scrollHeight - surface.clientHeight - surface.scrollTop;
+  await vi.waitFor(() => {
+    surface.scrollTop = surface.scrollHeight;
+    expect(left()).toBeLessThan(1);
+  });
+  await call.show({});
+  await vi.waitFor(() => {
+    expect(getComputedStyle(surface).scrollPaddingBottom).toBe("108px");
+    expect(left()).toBeLessThan(1);
+  });
 });
 
 it("keeps the call controls and the way back to the chat in reach of a phone's Stage", async () => {

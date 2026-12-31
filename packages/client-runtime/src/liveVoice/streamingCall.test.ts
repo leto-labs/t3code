@@ -616,6 +616,7 @@ describe("starting a streaming call", () => {
     opened.event({ type: "ready", callId: "call-1" });
     await starting;
     expect(view(request)).toEqual({
+      id: expect.any(String),
       state: "active",
       providerInstanceId: null,
       reconnecting: false,

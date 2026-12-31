@@ -262,6 +262,8 @@ interface LiveVoiceAttempt extends LiveVoiceTarget {
 }
 
 export interface LiveVoiceCallView {
+  /** Stays with the call when it moves to another thread. The next one there has another. */
+  readonly id: string;
   readonly state: "starting" | "active" | "held" | "stopping";
   /** The streaming engine takes no typed text, so all of it goes to the thread. */
   readonly takesText?: false;
@@ -419,6 +421,7 @@ export interface LiveVoicePlatform<Stream> {
 }
 
 interface Entry<Stream> {
+  readonly id: string;
   readonly environmentId: EnvironmentId;
   /** Changes, with the key, when the server moves the call to another thread. */
   threadId: ThreadId;
@@ -597,6 +600,7 @@ export function createLiveVoiceRegistry<Stream>(
 
   const viewOf = (entry: Entry<Stream>): LiveVoiceCallView => {
     const next: LiveVoiceCallView = {
+      id: entry.id,
       state: entry.state,
       providerInstanceId: entry.providerInstanceId,
       // A streaming call can be back over its own socket before T3 is.
@@ -1430,6 +1434,7 @@ export function createLiveVoiceRegistry<Stream>(
         stop: (dropped) => platform.stop(dropped ? { ...attempt, dropped } : attempt),
       });
     entry = {
+      id: attempt.attemptId,
       ...target,
       key,
       call,

@@ -326,42 +326,42 @@ export function useLiveVoiceWorkingSince({
   );
 }
 
-const composerHiddenAtom = Atom.make(false).pipe(Atom.keepAlive);
-const pillHiddenAtom = Atom.make(false).pipe(Atom.keepAlive);
+/** What the user has put away, with the call it is for, which takes that along to another thread. */
+const putAwayAtom = Atom.make<readonly string[]>([]).pipe(Atom.keepAlive);
+type CallPart = "composer" | "pill";
 
-/** Whether this window leaves the composer out of the chat, for this call only. */
-export const isCallComposerHidden = (): boolean => appAtomRegistry.get(composerHiddenAtom);
+const callAt = ({ environmentId, threadId }: LiveVoiceTarget) =>
+  liveVoiceCalls.getSnapshot().get(liveVoiceKey(environmentId, threadId));
 
-export const setCallComposerHidden = (hidden: boolean): void =>
-  appAtomRegistry.set(composerHiddenAtom, hidden && liveVoiceCalls.getSnapshot().size > 0);
+const isPutAway = (part: CallPart, target: LiveVoiceTarget): boolean =>
+  appAtomRegistry.get(putAwayAtom).includes(`${part}:${callAt(target)?.id}`);
 
-/** Whether this window leaves only a mark of the call's pill, for this call only. */
-export const isCallPillHidden = (): boolean => appAtomRegistry.get(pillHiddenAtom);
+const putAway = (part: CallPart, target: LiveVoiceTarget, hidden: boolean): void => {
+  const call = callAt(target);
+  if (call === undefined) return;
+  const key = `${part}:${call.id}`;
+  const others = appAtomRegistry.get(putAwayAtom).filter((other) => other !== key);
+  appAtomRegistry.set(putAwayAtom, hidden ? [...others, key] : others);
+};
 
-export const setCallPillHidden = (hidden: boolean): void =>
-  appAtomRegistry.set(pillHiddenAtom, hidden && liveVoiceCalls.getSnapshot().size > 0);
+const useIsPutAway = (part: CallPart, target: LiveVoiceTarget): boolean => {
+  const call = useLiveVoiceCall(target.environmentId, target.threadId);
+  return useAtomValue(putAwayAtom).includes(`${part}:${call?.id}`);
+};
 
-export const useCallPillHidden = (): boolean => useAtomValue(pillHiddenAtom);
+export const isThreadOnCall = (target: LiveVoiceTarget): boolean => callAt(target) !== undefined;
 
-let callCount = 0;
-liveVoiceCalls.subscribe(() => {
-  // A call that moves to another thread keeps both, since their number stays.
-  const { size } = liveVoiceCalls.getSnapshot();
-  if (size === callCount) return;
-  callCount = size;
-  setCallComposerHidden(false);
-  setCallPillHidden(false);
-});
+/** Whether the composer of a thread is left out of its chat, for its present call only. */
+export const isCallComposerHidden = (target: LiveVoiceTarget) => isPutAway("composer", target);
+export const setCallComposerHidden = (target: LiveVoiceTarget, hidden: boolean) =>
+  putAway("composer", target, hidden);
+export const useCallComposerHidden = (target: LiveVoiceTarget) => useIsPutAway("composer", target);
 
-/** The same for one thread: only the one with the call has its composer hidden. */
-export function useCallComposerHidden(
-  environmentId: EnvironmentId,
-  threadId: ThreadId | null,
-): boolean {
-  const isHidden = useAtomValue(composerHiddenAtom);
-  const isOnCall = useLiveVoiceCall(environmentId, threadId) !== null;
-  return isHidden && isOnCall;
-}
+/** Whether only a mark is left of the pill of a thread's present call. */
+export const isCallPillHidden = (target: LiveVoiceTarget) => isPutAway("pill", target);
+export const setCallPillHidden = (target: LiveVoiceTarget, hidden: boolean) =>
+  putAway("pill", target, hidden);
+export const useCallPillHidden = (target: LiveVoiceTarget) => useIsPutAway("pill", target);
 
 // A held call keeps its microphone, ready to resume.
 export function useLiveVoiceBlocksRecording(): boolean {

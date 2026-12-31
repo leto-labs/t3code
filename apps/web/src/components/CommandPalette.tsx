@@ -671,8 +671,10 @@ function OpenCommandPaletteDialog(props: {
     activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
   );
   const calls = useLiveVoiceCalls();
-  const isActiveThreadOnCall =
-    activeThread != null && calls.has(liveVoiceKey(activeThread.environmentId, activeThread.id));
+  const callTarget =
+    activeThread != null && calls.has(liveVoiceKey(activeThread.environmentId, activeThread.id))
+      ? { environmentId: activeThread.environmentId, threadId: activeThread.id }
+      : null;
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
@@ -1746,24 +1748,24 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (isActiveThreadOnCall) {
+  if (callTarget !== null) {
     actionItems.push({
       kind: "action",
       value: "action:toggle-call-composer",
-      title: isCallComposerHidden() ? gt`Show composer` : gt`Hide composer`,
+      title: isCallComposerHidden(callTarget) ? gt`Show composer` : gt`Hide composer`,
       searchTerms: ["show", "hide", "composer", "message box", "voice call"],
       icon: <KeyboardIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "composer.toggle",
-      run: async () => setCallComposerHidden(!isCallComposerHidden()),
+      run: async () => setCallComposerHidden(callTarget, !isCallComposerHidden(callTarget)),
     });
     actionItems.push({
       kind: "action",
       value: "action:toggle-call-controls",
-      title: isCallPillHidden() ? gt`Show call controls` : gt`Hide call controls`,
+      title: isCallPillHidden(callTarget) ? gt`Show call controls` : gt`Hide call controls`,
       searchTerms: ["show", "hide", "controls", "pill", "voice call", "present"],
       icon: <PhoneIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "voice.toggleControls",
-      run: async () => setCallPillHidden(!isCallPillHidden()),
+      run: async () => setCallPillHidden(callTarget, !isCallPillHidden(callTarget)),
     });
   }
 

@@ -132,6 +132,7 @@ import {
   memo,
   Suspense,
   use,
+  useDeferredValue,
   useEffect,
   useEffectEvent,
   useId,
@@ -2628,22 +2629,35 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }}
         composer={{
           isHidden: props.isHiddenDuringCall,
-          disabled: props.awaitsUser,
-          onToggle: () => setCallComposerHidden(!isCallComposerHidden()),
+          disabled: props.awaitsUser || isEditingQueuedMessage,
+          onToggle: () =>
+            setCallComposerHidden(liveVoiceTarget, !isCallComposerHidden(liveVoiceTarget)),
         }}
         awaitsUser={props.awaitsUser}
         toggleShortcutLabel={shortcutLabelForCommand(keybindings, "voice.toggleControls")}
       />
     ) : null;
-  const draftInView = useRef({ composerDraftTargetKey, prompt, composerImages, composerFiles });
+  const attached = [...composerContextRecords.keys(), composerDraft.replyTo?.contextId].join(" ");
+  const seenDraft = useRef({ composerDraftTargetKey, prompt, attached });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- typing, quoting and dropping files reach a hidden editor from many places, and must be seen
   useEffect(() => {
-    const before = draftInView.current;
-    draftInView.current = { composerDraftTargetKey, prompt, composerImages, composerFiles };
-    if (before.composerDraftTargetKey !== composerDraftTargetKey || !isCallComposerHidden()) return;
-    setCallComposerHidden(false);
+    const before = seenDraft.current;
+    seenDraft.current = { composerDraftTargetKey, prompt, attached };
+    if (before.composerDraftTargetKey !== composerDraftTargetKey) return;
+    if (before.prompt === prompt && before.attached === attached) return;
+    if (liveVoiceThreadId === null) return;
+    const target = { environmentId, threadId: liveVoiceThreadId };
+    if (!isCallComposerHidden(target)) return;
+    setCallComposerHidden(target, false);
     scheduleComposerFocus();
-  }, [composerDraftTargetKey, prompt, composerImages, composerFiles, scheduleComposerFocus]);
+  }, [
+    composerDraftTargetKey,
+    prompt,
+    attached,
+    environmentId,
+    liveVoiceThreadId,
+    scheduleComposerFocus,
+  ]);
   // A call blocks dictation and the other way round, so one capsule is enough.
   const voicePillFloats =
     dictationLevelFloats || (liveVoiceTarget !== null && !props.liveVoiceOverlayHost);
@@ -2658,29 +2672,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : null,
     );
   }, [voicePillFloats]);
-  const voicePill = voicePillFloats ? (
+  // The list covers what is above the composer, so a call's pill moves on top of it, once it is there.
+  const suggestionsAreUp = useDeferredValue(composerSuggestionsVisible, false);
+  const isPillOnSuggestions = composerSuggestionsVisible && suggestionsAreUp;
+  const voicePill = !voicePillFloats ? null : dictationLevelFloats ? (
     <div
-      {...(dictationLevelFloats
-        ? { "data-chat-composer-voice-pill": "true" }
-        : { "data-live-voice-row": "true" })}
+      data-chat-composer-voice-pill="true"
       className={cn(
-        "pointer-events-none absolute inset-x-0 z-20 flex flex-wrap justify-center gap-2",
+        "pointer-events-none absolute inset-x-0 bottom-full z-20 flex flex-wrap justify-center gap-2",
         // Both sit centered above the composer, so the pill moves above the button.
-        dictationLevelFloats
-          ? cn("bottom-full", props.scrollToEndShown ? "mb-12" : "mb-2")
-          : cn("top-0", composerSuggestionsVisible && "invisible"),
+        props.scrollToEndShown ? "mb-12" : "mb-2",
       )}
     >
-      {dictationLevelFloats ? (
-        <ComposerDictationLevelPill
-          ownerKey={questionAttachmentTarget ?? composerDraftTargetKey}
-          live={speechInput.state.phase === "recording"}
-        />
-      ) : (
-        callPill
-      )}
+      <ComposerDictationLevelPill
+        ownerKey={questionAttachmentTarget ?? composerDraftTargetKey}
+        live={speechInput.state.phase === "recording"}
+      />
     </div>
-  ) : null;
+  ) : (
+    // Keeps its height without the pill, or the chat would move for each list.
+    <div
+      data-live-voice-row
+      className="pointer-events-none sticky top-0 z-20 -order-1 h-10 shrink-0 sm:h-9"
+    >
+      {isPillOnSuggestions ? null : callPill}
+    </div>
+  );
   const speechDownload = speechInput.state.phase === "idle" ? (speechInput.download ?? null) : null;
   const downloadSpeechModel = useStableCallback(() => void speechInput.setup.download());
   const cancelSpeechModelDownload = useStableCallback(
@@ -5249,6 +5266,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (onCall || (startCallButton && props.liveVoiceStageScale !== null))
       ? createPortal(
           <div
+            // Another element for a call, whose pill takes more room than the button before it.
+            key={onCall ? "call" : "start"}
             ref={keepEndsInView}
             data-live-voice-dock={onCall ? "call" : "start"}
             className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center px-3"
@@ -5567,7 +5586,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 open={composerSuggestionsVisible}
                 anchor={composerMenuAnchor}
               >
-                {voicePill}
+                {dictationLevelFloats ? voicePill : null}
+                {voicePillFloats && !dictationLevelFloats ? (
+                  // The message box keeps the focus, without which the list goes, and the pill with it.
+                  <div className="mb-2 shrink-0" onMouseDown={(event) => event.preventDefault()}>
+                    {callPill}
+                  </div>
+                ) : null}
                 <ComposerCommandMenu
                   listId={composerSuggestionListId}
                   composerFormRef={composerFormRef}
