@@ -26,9 +26,12 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
+  ProviderSessionId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -94,7 +97,7 @@ import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRe
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { draftSendState } from "~/components/chat/chatViewSend";
 import { STREAMING_VOICE_MICROPHONE } from "~/speech/streamingVoiceAudio";
-import { liveVoiceCalls } from "~/state/liveVoice";
+import { liveVoiceCalls, setCallComposerHidden } from "~/state/liveVoice";
 import { setLiveVoiceCaptionsSize } from "~/state/liveVoiceCaptions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
@@ -1085,7 +1088,9 @@ it("scrolls what each Stage pane shows by a page, and says when there is no more
   const chatAt = chat?.scrollTop;
   for (const [index, scroller] of scrollers.entries()) {
     const pane = (index + 1) as 1 | 2 | 3;
-    const { clientHeight } = scroller()!;
+    // A call's pill, or the button that starts one, floats over the end of the lowest panes.
+    const covered = Number.parseFloat(getComputedStyle(scroller()!).scrollPaddingBottom) || 0;
+    const clientHeight = scroller()!.clientHeight - covered;
     expect(await scroll(pane, "up")).toEqual({ kind: "error", reason: "at-end" });
     expect(await scroll(pane, "down")).toEqual({ kind: "scroll", direction: "down", pane });
     // The table moves by fewer pixels, since its rows are taller than those it counts.
@@ -1113,6 +1118,14 @@ it("scrolls what each Stage pane shows by a page, and says when there is no more
   await vi.waitFor(() =>
     expect(Math.abs(pageAt.mock.lastCall?.[0] - (pageHeight - 72))).toBeLessThan(2),
   );
+  // The pill floats over the end of the page, whose last lines can come out from under it.
+  const endOfPage = () => scrollerOf(4, "iframe").getBoundingClientRect().bottom;
+  const pill = () => document.querySelector("[data-live-voice-dock] > *")!.getBoundingClientRect();
+  expect(endOfPage()).toBeGreaterThan(pill().bottom);
+  expect(await scroll(4, "bottom")).toEqual({ kind: "scroll", direction: "bottom", pane: 4 });
+  expect(endOfPage()).toBeLessThanOrEqual(pill().top);
+  expect(await scroll(4, "top")).toEqual({ kind: "scroll", direction: "top", pane: 4 });
+  expect(endOfPage()).toBeGreaterThan(pill().bottom);
   expect(chat?.scrollTop).toBe(chatAt);
 });
 
@@ -1522,7 +1535,7 @@ it("keeps a plain Stage diff unscoped when switching back to its tab", async () 
   });
 });
 
-it("shows a call's state above the composer and its controls in it", async () => {
+it("shows a call's state and all of its controls in one pill above the composer", async () => {
   const thread = threadWithHistory("thread-voice-pill", 1);
   using _environment = installFakeEnvironment([thread]);
   using call = fakeLiveVoiceCall(thread.id);
@@ -1538,35 +1551,93 @@ it("shows a call's state above the composer and its controls in it", async () =>
   expect(pill.element().closest('[data-chat-composer-main-surface="true"]')).toBeNull();
   expect(pill.element().querySelector("canvas")).not.toBeNull();
   const hold = screen.getByRole("button", { name: "Hold call" });
-  expect(hold.element().closest('[data-chat-composer-actions="right"]')).not.toBeNull();
+  for (const button of screen.getByRole("button", { name: /call|Mute/ }).elements())
+    expect(pill.element().contains(button)).toBe(true);
   await userEvent.click(hold);
   expect(call.setHeld).toHaveBeenLastCalledWith(call.target, true);
 
   for (const [view, status] of [
-    [{}, "Microphone onListening"],
+    [{}, "Listening"],
     [{ microphoneMuted: true }, "MutedNot listening"],
     [{ state: "starting" }, "Connecting"],
     [{ reconnecting: true }, "Connecting"],
   ] as const) {
     await call.show(view);
     await vi.waitFor(() => expect(pill.element().textContent).toBe(status));
-    expect(pill.element().querySelector("button")).toBeNull();
     await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();
   }
   await call.show({ state: "held", reconnecting: true });
-  await expect.element(pill).not.toBeInTheDocument();
-  const resume = screen.getByRole("button", { name: "Resume call" });
+  const resume = pill.getByRole("button", { name: "Resume call" });
   await expect.element(resume).toHaveTextContent("On hold · Connecting");
   await call.show({ state: "held" });
   await expect.element(resume).toHaveTextContent("On hold");
-  expect(resume.element().parentElement?.querySelector('[role="status"]')?.textContent).toBe(
-    "On hold",
-  );
+  await expect
+    .element(screen.getByRole("status").filter({ hasText: /^On hold$/ }))
+    .toBeInTheDocument();
   await userEvent.click(resume);
   expect(call.setHeld).toHaveBeenLastCalledWith(call.target, false);
 
   await userEvent.click(screen.getByRole("button", { name: "End call" }));
   expect(end).toHaveBeenCalledExactlyOnceWith(call.target);
+});
+
+it("hides the composer for a call, but never a question, typed text or the way back", async () => {
+  const thread = threadWithHistory("thread-voice-composer", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using _shown = { [Symbol.dispose]: () => setCallComposerHidden(false) };
+  using _focus = { [Symbol.dispose]: startWorkspaceFocusIn(document) };
+  using _styles = applyAppStyles();
+  await using _viewport = restoredViewport();
+  await page.viewport(1200, 800);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await call.show({});
+  const editor = screen.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await userEvent.keyboard("Half a thought");
+  await screen.getByRole("button", { name: "Hide composer" }).click();
+  await expect.element(editor).not.toBeVisible();
+  const pill = screen.getByRole("group", { name: "Voice call" });
+  await vi.waitFor(() => expect(document.activeElement).toBe(pill.element()));
+
+  const request = (status: "pending" | "resolved") =>
+    act(() =>
+      pushThreadEvent({
+        id: EventId.make(`request-${status}`),
+        type: "runtime-request.updated",
+        threadId: thread.id,
+        occurredAt: thread.runs[0]!.requestedAt,
+        payload: {
+          id: RuntimeRequestId.make("request"),
+          nodeId: NodeId.make("node"),
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status,
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session"),
+          },
+          createdAt: thread.runs[0]!.requestedAt,
+          resolvedAt: status === "pending" ? null : thread.runs[0]!.requestedAt,
+        },
+      }),
+    );
+  await request("pending");
+  await expect.element(editor).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Hide composer" })).toBeDisabled();
+  await request("resolved");
+  await expect.element(editor).not.toBeVisible();
+
+  await userEvent.keyboard("s");
+  await expect.element(editor).toBeVisible();
+  await expect.element(editor).toHaveTextContent("Half a thoughts");
+  await expect.element(editor).toHaveFocus();
+
+  await screen.getByRole("button", { name: "Hide composer" }).click();
+  await expect.element(editor).not.toBeVisible();
+  await call.show(null);
+  await expect.element(editor).toBeVisible();
 });
 
 /** Lays the app out as users see it. The other tests here need no styles. */
@@ -1608,11 +1679,16 @@ it("keeps Stop apart from End call on a phone", async () => {
     await vi.waitFor(() => {
       expect(composer().dataset.chatComposerMobileCollapsed).toBe(collapsed);
       const button = (name: string) =>
-        composer().querySelector<HTMLElement>(`[aria-label="${name}"]:is(button)`)!;
+        screen.getByRole("button", { name }).element() as HTMLElement;
       const [end, stop] = [button("End call"), button("Stop generation")];
-      const gap = stop.getBoundingClientRect().left - end.getBoundingClientRect().right;
+      const [from, to] = [end, stop].map((element) => element.getBoundingClientRect());
       // A thumb covers about 44 px around where it aims.
-      expect(gap).toBeGreaterThanOrEqual(16);
+      expect(
+        Math.hypot(
+          from!.left + from!.width / 2 - to!.left - to!.width / 2,
+          from!.top + from!.height / 2 - to!.top - to!.height / 2,
+        ),
+      ).toBeGreaterThanOrEqual(44);
       expect(redness(end)).toBeGreaterThan(100);
       expect(redness(stop)).toBeLessThan(20);
     });
@@ -1799,10 +1875,12 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
     const panel = document.querySelector(
       '[data-preview-panel-maximized="true"] [data-right-panel-surface-content]',
     )!;
-    // The panes end where the controls begin.
-    const strip = pill.element().closest("[data-live-voice-dock]")!.getBoundingClientRect();
-    expect(strip.top).toBeCloseTo(panel.getBoundingClientRect().bottom, 0);
-    expect(strip.bottom).toBeCloseTo(window.innerHeight, 0);
+    // The panes have all of the height, and the pill floats over their end.
+    expect(panel.getBoundingClientRect().bottom).toBeCloseTo(window.innerHeight, 0);
+    const { bottom, left, right } = pill.element().getBoundingClientRect();
+    expect(bottom).toBeLessThan(window.innerHeight);
+    const middle = panel.getBoundingClientRect();
+    expect(left + right).toBeCloseTo(middle.left + middle.right, 0);
   });
   await expect.element(screen.getByRole("button", { name: "Hold call" })).toBeEnabled();
   await expect.element(screen.getByRole("button", { name: "End call" })).toBeEnabled();
@@ -1858,7 +1936,7 @@ it("keeps live call controls in reach while the Stage fills the workspace", asyn
   await act(() => (captions.element() as HTMLElement).blur());
   await expect.element(captions).not.toBeInTheDocument();
 
-  await screen.getByRole("button", { name: "Show chat" }).click();
+  await pill.getByRole("button", { name: "Show chat" }).click();
   await vi.waitFor(() =>
     expect(sync).toHaveBeenLastCalledWith(
       expect.objectContaining({ baseRevision: 4, layout: "split" }),
@@ -1920,7 +1998,7 @@ it("shows a diff's last lines above the controls of a call on a zoomed Stage", a
     expect(height).toBeGreaterThan(30);
     expect(bottom).toBeLessThanOrEqual(above.top);
   };
-  await vi.waitFor(() => expectLastLineAbove("[data-live-voice-dock]"));
+  await vi.waitFor(() => expectLastLineAbove('[aria-label="Voice call"]'));
 
   // Moved up a little, captions still lie over the end, and the agent hears what they leave to see.
   using _words = vi.spyOn(liveVoiceCalls, "getLatestWords").mockReturnValue({
@@ -1999,7 +2077,10 @@ it("keeps the call controls and the way back to the chat in reach of a phone's S
   act(() => useRightPanelStore.getState().activateSurface(ref, "diagram"));
   await vi.waitFor(() => expect(sheet.element().getBoundingClientRect().left).toBe(0));
   await call.show({});
-  await page.getByRole("button", { name: "Show chat" }).click();
+  await sheet
+    .getByRole("group", { name: "Voice call" })
+    .getByRole("button", { name: "Show chat" })
+    .click();
   await expect.element(sheet).not.toBeInTheDocument();
   await vi.waitFor(() => expect(server.current().layout).toBe("chat"));
   await expect.element(page.getByRole("button", { name: "End call" })).toBeVisible();

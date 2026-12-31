@@ -75,6 +75,7 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
   className,
   unsafeCSSExtra,
   keepsDiffSelection = true,
+  renderCodeViewFooter,
   ...props
 }: StyledDiffCodeViewProps<LAnnotation>) {
   const gt = useGT();
@@ -99,6 +100,13 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
       <DiffWorkerPoolProvider>
         <CodeView<LAnnotation>
           {...props}
+          renderCodeViewFooter={() => (
+            <>
+              {renderCodeViewFooter?.()}
+              {/* The viewer scrolls to it, but not to padding. A call's pill gives it a height. */}
+              <div data-code-view-end />
+            </>
+          )}
           style={{
             ...props.style,
             ["--diff-removed-label" as string]: JSON.stringify(removed),

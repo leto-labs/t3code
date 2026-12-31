@@ -369,21 +369,21 @@ empty Send MUST NOT turn into Call.
 
 ### Requirement: call controls
 
-During a call, Hold and End MUST replace dictation, also in the collapsed composer of a phone. The
-capsule above the composer MUST show connection state or what the call is doing. A held call MUST have
-one On hold button that resumes it, including on Android. Handoffs MUST appear only there and as the
-thread's own turns. The level MUST redraw only when a sample changes it.
+During a call, web and desktop MUST have one pill with the call's state and all of its controls, and the
+composer MUST have none. A held call MUST have one On hold button that resumes it, including on Android.
+Handoffs MUST appear only as the call's state and as the thread's own turns. The level MUST redraw only when
+a sample changes it.
 
 #### Scenario: a call is held
 
 - **WHEN** the user holds a call
-- **THEN** the On hold capsule itself resumes the call
+- **THEN** On hold, in the place of the state, resumes the call
 - **AND** there is no separate Resume button
 
 #### Scenario: a handoff runs
 
 - **WHEN** the call hands work to the thread's agent
-- **THEN** the capsule says Working, and the call is still live
+- **THEN** the pill says Working, and the call is still live
 - **AND** the thread shows the turn that does the work
 
 ### Requirement: what a call is doing
@@ -406,7 +406,7 @@ listening. A screen reader MUST NOT read the changes out over the call.
 #### Scenario: a reply is muted
 
 - **WHEN** a reply plays on a call whose replies are muted
-- **THEN** the call shows Answering beside a muted speaker, not Speaking
+- **THEN** the call shows Answering, not Speaking
 
 #### Scenario: a request is out
 
@@ -456,7 +456,7 @@ listening. A screen reader MUST NOT read the changes out over the call.
 While a call is live, web, desktop and Android MUST always show whether the microphone is on or muted, and
 its level while it is on. What the call is doing MUST be shown beside that and never in its place. While the
 agent works, it MUST say for how long, since the request, if the server tells. That MUST change at most once
-a second. Where only the buttons fit, as below a Stage on a phone, the microphone's button shows its state.
+a second. On web and desktop, the button that mutes the microphone MUST show both itself.
 
 #### Scenario: the agent works for a while
 
@@ -468,13 +468,41 @@ a second. Where only the buttons fit, as below a Stage on a phone, the microphon
 
 A thread with a call on this client MUST have one place in the thread list from the start of the call to its
 end: the top of the active threads or of its project folder, its place in Pinned, or its place in its group.
-The composer MUST NOT offer suggested prompts during a call. The capsule MUST have room of its own above
-the composer, so it covers neither the end of the chat nor its buttons.
+The composer MUST NOT offer suggested prompts during a call. The pill MUST have room of its own above the
+composer. Its buttons MUST keep their places, and be dimmed while they cannot be used.
 
 #### Scenario: a call's request starts and ends a turn
 
 - **WHEN** the Working section is on and a spoken request starts a turn, which then ends
 - **THEN** the thread's row, the composer and End stay where they are
+
+#### Scenario: a call goes through its states
+
+- **WHEN** a call listens, works, speaks, reconnects, is muted, is held and is resumed
+- **THEN** the pill keeps its width and none of its buttons moves
+
+### Requirement: hiding the composer during a call
+
+Web and desktop MUST offer to hide the composer while the chat of a call is in view, in the pill, in the
+command palette and as a command for a shortcut. The pill then takes the composer's place. What was typed,
+attached or queued MUST stay. The composer MUST come back with the end of the call, once something is added
+to the message, and for as long as an approval or a question is open.
+
+#### Scenario: more room for the conversation
+
+- **WHEN** the user hides the composer with half a message in it
+- **THEN** the chat reaches down to the pill, which offers to show the composer again
+- **AND** the half message is there when it is back
+
+#### Scenario: the agent asks something
+
+- **WHEN** the agent asks for an approval while the composer is hidden
+- **THEN** the composer is in view until the user has answered, and cannot be hidden meanwhile
+
+#### Scenario: the user just types
+
+- **WHEN** the composer is hidden and the user types a letter outside of any field
+- **THEN** the composer is back, with that letter in it and the cursor after it
 
 ### Requirement: Stop during a call
 
@@ -1200,20 +1228,27 @@ first UDP address that is reachable from outside. Without one they MUST wait for
 An active call that listens MUST show a waveform without a Live label. The client MUST show
 Connecting during setup or reconnection, and On hold when the call is held. An
 occupied seat in Live Voice settings MUST show an accessible green status dot.
-Web and desktop MUST keep the active call controls visible when the panel hides the chat, in a strip of
-their own below it. The panel MUST be that much shorter, so the controls never cover what is in it.
+Where the panel hides the chat, the pill MUST float over its lower edge, centered, and the panel MUST keep
+all of its height. What is in it MUST be able to come out from under the pill.
 
 #### Scenario: maximizing the Stage during a call
 
 - **WHEN** the user maximizes the Stage during an active call
 - **THEN** the call's state and the Hold and End controls remain reachable
-- **AND** the panes end where the strip with the controls begins, so all of them can be scrolled into view
+- **AND** the panes reach the lower edge of the window
+
+#### Scenario: the end of what is on the Stage
+
+- **WHEN** a file, a diff, a diagram or a page under the pill is scrolled to its end, or the call highlights
+  its last lines
+- **THEN** they are above the pill
+- **AND** anything else, such as a table or a terminal, ends above it
 
 ### Requirement: calls on a Stage read from afar
 
 On web and desktop, a call's controls MUST grow with the scale of the Stage they belong to, never below their
-normal size, and MUST fit the window. On a phone they keep their normal size. The strip MUST keep its height
-while words come and go.
+normal size, and MUST fit the window. On a phone they keep their normal size. Nothing MUST move while words
+come and go.
 
 #### Scenario: words come and go
 
@@ -1222,8 +1257,8 @@ while words come and go.
 
 ### Requirement: starting a call from the Stage
 
-While the Stage hides the chat and no call is on, the strip MUST hold Start call at its normal size,
-offered and disabled as in the composer. A terminal or browser that is not on the Stage MUST NOT get it.
+While the Stage hides the chat and no call is on, Start call MUST float in the pill's place at its normal
+size, offered and disabled as in the composer. A terminal or browser that is not on the Stage MUST NOT get it.
 
 #### Scenario: a call on a projector
 
@@ -1233,8 +1268,8 @@ offered and disabled as in the composer. A terminal or browser that is not on th
 
 ### Requirement: call controls in a narrow window
 
-Where a sheet covers the chat, the strip with Hold and End MUST be shown in that sheet, whatever the
-layout. In the chat, the collapsed composer MUST show Hold and End too.
+Where a sheet covers the chat, the pill MUST be in that sheet, whatever the layout. Where not all buttons
+fit, the microphone, the state, Hold and End MUST stay, and the others MUST be in a menu of the pill.
 
 #### Scenario: a call on a phone
 

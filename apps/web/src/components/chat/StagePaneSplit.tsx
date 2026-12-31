@@ -44,6 +44,7 @@ export function StagePaneSplit({
   rowRatios,
   onChange,
   codeFontPx,
+  scale,
   attachRow,
   onPaneResize,
 }: {
@@ -59,6 +60,7 @@ export function StagePaneSplit({
   readonly columnRatios: readonly number[];
   readonly rowRatios: readonly number[];
   readonly codeFontPx: number | undefined;
+  readonly scale: number;
   readonly onChange: (change: Pick<StageSnapshot, "columnRatios" | "rowRatios">) => void;
   readonly attachRow: (row: HTMLDivElement) => (() => void) | undefined;
   readonly onPaneResize: () => void;
@@ -176,6 +178,7 @@ export function StagePaneSplit({
       className="grid min-h-0 min-w-0 flex-1"
       style={{
         ...codeFontStyle(codeFontPx),
+        ["--stage-scale" as string]: scale,
         gridTemplateColumns: tracks(fractions.columns),
         gridTemplateRows: tracks(fractions.rows),
       }}

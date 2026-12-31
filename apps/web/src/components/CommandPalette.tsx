@@ -1,3 +1,4 @@
+import { liveVoiceKey } from "@t3tools/client-runtime/live-voice";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -75,6 +76,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   MessageSquareDashedIcon,
+  KeyboardIcon,
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
@@ -164,6 +166,7 @@ import {
   useThreadHasSubagents,
   waitForProject,
 } from "../state/entities";
+import { isCallComposerHidden, setCallComposerHidden, useLiveVoiceCalls } from "../state/liveVoice";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import {
@@ -660,6 +663,9 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadHasSubagents = useThreadHasSubagents(
     activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
   );
+  const calls = useLiveVoiceCalls();
+  const isActiveThreadOnCall =
+    activeThread != null && calls.has(liveVoiceKey(activeThread.environmentId, activeThread.id));
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
@@ -1730,6 +1736,18 @@ function OpenCommandPaletteDialog(props: {
       run: async () => {
         openThreadFind(activeThreadKey);
       },
+    });
+  }
+
+  if (isActiveThreadOnCall) {
+    actionItems.push({
+      kind: "action",
+      value: "action:toggle-call-composer",
+      title: isCallComposerHidden() ? gt`Show composer` : gt`Hide composer`,
+      searchTerms: ["show", "hide", "composer", "message box", "voice call"],
+      icon: <KeyboardIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "composer.toggle",
+      run: async () => setCallComposerHidden(!isCallComposerHidden()),
     });
   }
 

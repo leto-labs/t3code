@@ -282,7 +282,12 @@ import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
 import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { liveVoiceCalls } from "~/state/liveVoice";
+import {
+  isCallComposerHidden,
+  liveVoiceCalls,
+  setCallComposerHidden,
+  useCallComposerHidden,
+} from "~/state/liveVoice";
 import {
   lockSelectionDuringTimelineDrag,
   TIMELINE_SELECTION_DRAG_LOCK_CLASS,
@@ -3199,6 +3204,17 @@ export default function ChatView(props: ChatViewProps) {
       return next;
     });
   };
+  const awaitingUser =
+    activePendingApproval !== null
+      ? "approval"
+      : activePendingUserInput !== null ||
+          // A secret request has no runtime request; the shell carries it.
+          activeThreadShell?.hasPendingUserInput === true
+        ? "input"
+        : null;
+  const composerHidden = useCallComposerHidden(environmentId, threadId) && awaitingUser === null;
+  const panelHidesChat =
+    !embedded && rightPanelOpen && (shouldUsePlanSidebarSheet || rightPanelMaximized);
   // While a question, approval or queued edit owns the composer, its text belongs to that, not the next send.
   const canRunThreadCommand =
     activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing;
@@ -3526,6 +3542,10 @@ export default function ChatView(props: ChatViewProps) {
         routeKind !== "draft" &&
         composerRef.current?.isCaretAtStart() === true &&
         queuedRunsControlRef.current?.editLatest(event.repeat) === true,
+      "composer.toggle": ({ event }) => {
+        if (liveVoiceCalls.getSnapshot().size === 0) return false;
+        if (!event.repeat) setCallComposerHidden(!isCallComposerHidden());
+      },
       "thread.stop": ({ event }) => {
         if (!canInterruptRunningThread) return false;
         // Leave Escape to dictation while it runs.
@@ -4411,15 +4431,7 @@ export default function ChatView(props: ChatViewProps) {
                   isWorking={isWorking}
                   runlessWorkActive={runlessWorkStartedAt !== null}
                   isCompacting={isCompacting}
-                  awaitingUser={
-                    activePendingApproval !== null
-                      ? "approval"
-                      : activePendingUserInput !== null ||
-                          // A secret request has no runtime request; the shell carries it.
-                          activeThreadShell?.hasPendingUserInput === true
-                        ? "input"
-                        : null
-                  }
+                  awaitingUser={awaitingUser}
                   awaitingRequestId={
                     activePendingApproval?.requestId ?? activePendingUserInput?.requestId ?? null
                   }
@@ -4573,7 +4585,7 @@ export default function ChatView(props: ChatViewProps) {
                       threadRef={activeThreadRef}
                       onOpenThread={onOpenRelatedThreadStable}
                     />
-                    <div className="relative">
+                    <div className="relative" hidden={composerHidden}>
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={delegationSealed || queuedRunEdit.isSaving}
@@ -4608,13 +4620,16 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
-                                liveVoiceOverlayHost={
-                                  !embedded &&
-                                  rightPanelOpen &&
-                                  (shouldUsePlanSidebarSheet || rightPanelMaximized)
-                                    ? voiceHost
-                                    : null
+                                liveVoiceOverlayHost={panelHidesChat ? voiceHost : null}
+                                onToggleChat={
+                                  embedded || !(rightPanelOpen || stageOpen)
+                                    ? null
+                                    : panelHidesChat && shouldUsePlanSidebarSheet
+                                      ? closePreviewPanelStable
+                                      : toggleRightPanelMaximizedStable
                                 }
+                                isHiddenDuringCall={composerHidden}
+                                awaitsUser={awaitingUser !== null}
                                 liveVoiceStageScale={
                                   stageInFront ? (rightPanelState.stage?.scale ?? 1) : null
                                 }

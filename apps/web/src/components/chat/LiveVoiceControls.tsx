@@ -3,11 +3,13 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import {
-  EarIcon,
-  EarOffIcon,
   EllipsisIcon,
+  KeyboardIcon,
+  KeyboardOffIcon,
   MicIcon,
   MicOffIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
   PauseIcon,
   PhoneIcon,
   PhoneOffIcon,
@@ -28,8 +30,10 @@ import {
 import { tickTextContent } from "~/lib/tickTextContent";
 import { cn } from "~/lib/utils";
 import { Button, type ButtonSize, type ButtonVariant } from "../ui/button";
+import { Menu, MenuCheckboxItem, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
+import { LiveVoiceCaptionsButton } from "./LiveVoiceCaptions";
 import { VOICE_LEVEL_PILL_METER } from "./VoiceInputPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
 import "./LiveVoiceControls.css";
@@ -38,14 +42,15 @@ import { VoiceLevelPill } from "./VoiceLevelPill";
 function VoiceButton(props: {
   readonly label: string;
   /** Said under the label, in the tooltip only. */
-  readonly hint?: string;
+  readonly hint?: string | undefined;
   readonly variant?: ButtonVariant;
   readonly size?: ButtonSize;
-  readonly disabled?: boolean;
+  readonly disabled?: boolean | undefined;
   /** Dims the button and says why in its tooltip, which a natively disabled one never opens. */
   readonly unavailableReason?: string | null;
   /** Only for a button that stays on until it is pressed again. */
-  readonly pressed?: boolean;
+  readonly pressed?: boolean | undefined;
+  readonly className?: string | undefined;
   readonly onClick: () => void;
   readonly children: ReactNode;
 }) {
@@ -56,7 +61,7 @@ function VoiceButton(props: {
         <Button
           type="button"
           variant={props.variant ?? "ghost"}
-          size={props.size ?? "icon-sm"}
+          size={props.size ?? "icon-xs"}
           aria-label={props.label}
           aria-description={unavailableReason}
           disabled={props.disabled}
@@ -65,7 +70,7 @@ function VoiceButton(props: {
           data-pressed={props.pressed ? "" : undefined}
           onPointerDown={(event) => event.preventDefault()}
           onClick={unavailableReason === undefined ? props.onClick : undefined}
-          className="shrink-0"
+          className={cn("shrink-0", props.className)}
         />
       }
       label={
@@ -141,44 +146,51 @@ export function useLiveVoiceHandoffConfig(
   }, [environmentId, threadId, configKey]);
 }
 
-/** Draws outside React, so the microphone's levels never re-render the composer. */
-function CallLevel({ target }: { readonly target: LiveVoiceTarget }) {
-  return (
-    <VoiceLevelLine
-      subscribe={(listener) => liveVoiceCalls.subscribeLevel(target, listener)}
-      history={liveVoiceCalls.getLevels(target)}
-      fadeEdges="symmetric"
-      className={cn(VOICE_LEVEL_PILL_METER, "min-w-0 flex-1")}
-    />
-  );
-}
-
 /** Codex makes the voice of the other calls, and nothing here can keep it from doing so. */
 const isStreaming = (call: LiveVoiceCallView) => call.takesText === false;
 
-/**
- * Always there while the call is live, and as wide in both states. Below a Stage on a phone, only the
- * button beside the capsule has room to show it.
- */
-function MicrophoneState(props: { readonly target: LiveVoiceTarget; readonly isMuted: boolean }) {
+interface CallProps {
+  readonly target: LiveVoiceTarget;
+  readonly call: LiveVoiceCallView;
+}
+
+/** What the pill can put out of view, and bring back. Its button stays where it is while it cannot. */
+export interface LiveVoicePillToggle {
+  readonly isHidden: boolean;
+  readonly disabled: boolean;
+  readonly onToggle: () => void;
+}
+
+/** One button for the microphone's state, its level and Mute. */
+function MicrophoneButton({ target, call }: CallProps) {
   const gt = useGT();
+  const isMuted = call.microphoneMuted;
+  const isHeld = call.state === "held";
   return (
-    <span className="flex w-24 shrink-0 items-center gap-2 in-data-live-voice-dock:max-sm:hidden">
-      {props.isMuted ? (
-        <>
-          <MicOffIcon aria-hidden className="size-4 shrink-0 text-destructive-foreground" />
-          <span className="truncate text-sm font-medium text-destructive-foreground">
-            {gt({ context: "microphone state" })`Muted`}
-          </span>
-        </>
+    <VoiceButton
+      label={gt`Mute microphone`}
+      hint={gt`The call goes on without hearing you, also after a hold.`}
+      pressed={isMuted}
+      size={isHeld ? "icon-xs" : "xs"}
+      className={isHeld ? undefined : "min-w-0 flex-1"}
+      onClick={() => liveVoiceCalls.setMicrophoneMuted(target, !isMuted)}
+    >
+      {isMuted ? <MicOffIcon className="text-destructive-foreground" /> : <MicIcon />}
+      {isHeld ? null : isMuted ? (
+        <span className="truncate text-destructive-foreground">
+          {gt({ context: "microphone state" })`Muted`}
+        </span>
       ) : (
-        <>
-          <MicIcon aria-hidden className="size-4 shrink-0 text-primary" />
-          <span className="sr-only">{gt`Microphone on`}</span>
-          <CallLevel target={props.target} />
-        </>
+        // Draws outside React, so the microphone's levels never re-render the composer.
+        <VoiceLevelLine
+          subscribe={(listener) => liveVoiceCalls.subscribeLevel(target, listener)}
+          history={liveVoiceCalls.getLevels(target)}
+          fadeEdges="symmetric"
+          // Without a width of its own, or its bitmap would push the pill apart.
+          className={cn(VOICE_LEVEL_PILL_METER, "h-4 w-0 min-w-5 flex-1")}
+        />
       )}
-    </span>
+    </VoiceButton>
   );
 }
 
@@ -188,48 +200,41 @@ function WorkingTime({ target }: { readonly target: LiveVoiceTarget }) {
   const since = useLiveVoiceWorkingSince(target);
   if (since === undefined) return null;
   return (
-    <span className="tabular-nums">
+    <>
       {" · "}
       <span ref={tickTextContent((now) => formatWholeSecondsDuration(now - since, m), true)} />
-    </span>
+    </>
   );
 }
 
-/** One width for all of them, so the capsule keeps its size through a turn. */
-function CallActivity(props: {
-  readonly target: LiveVoiceTarget;
-  readonly call: LiveVoiceCallView;
-}) {
+/** In the hues the thread list has for a thread that works, and for one with something to say. */
+const ACTIVITY_DOT = {
+  listening: "bg-muted-foreground/60",
+  thinking: "bg-sky-500 dark:bg-sky-300/80",
+  speaking: "bg-emerald-500 dark:bg-emerald-300/90",
+} as const;
+
+function CallActivity({ target, call }: CallProps) {
   const gt = useGT();
-  const { call, target } = props;
   const activity = useLiveVoiceActivity(target);
   const isMuted = useLiveVoiceRepliesMuted()[0] && isStreaming(call);
-  const SpeakingIcon = isMuted ? VolumeXIcon : Volume2Icon;
-  const ListeningIcon = call.microphoneMuted ? EarOffIcon : EarIcon;
-  const Icon =
-    activity === "speaking" ? SpeakingIcon : activity === "thinking" ? EllipsisIcon : ListeningIcon;
+  if (call.state === "starting" || call.reconnecting)
+    return (
+      <>
+        <Spinner aria-hidden size="xs" tone="muted" className="shrink-0" />
+        <span role="status" className="truncate">
+          {gt({ context: "voice call status" })`Connecting`}
+        </span>
+      </>
+    );
   return (
-    <span
-      data-live-voice-activity={activity}
-      className="flex w-38 min-w-0 items-center gap-2 in-data-live-voice-dock:max-sm:w-26"
-    >
-      <Icon
-        aria-hidden
-        className={cn(
-          "size-4 shrink-0 in-data-live-voice-dock:max-sm:hidden",
-          activity === "speaking" ? "text-primary" : "text-muted-foreground",
-        )}
-      />
+    <>
       <span
-        className={cn(
-          "truncate text-sm",
-          activity === "speaking"
-            ? "font-medium"
-            : activity === "thinking"
-              ? "text-foreground/80"
-              : "text-muted-foreground",
-        )}
-      >
+        aria-hidden
+        data-live-voice-activity={activity}
+        className={cn("size-1.5 shrink-0 rounded-full", ACTIVITY_DOT[activity])}
+      />
+      <span className="truncate">
         {activity === "thinking" ? (
           <>
             {gt({ context: "voice call status" })`Working`}
@@ -247,160 +252,258 @@ function CallActivity(props: {
           gt({ context: "voice call status" })`Listening`
         )}
       </span>
-    </span>
-  );
-}
-
-/** The held capsule itself resumes the call. */
-export function LiveVoicePill(props: {
-  readonly target: LiveVoiceTarget;
-  readonly call: LiveVoiceCallView;
-  /** The name of the Codex account the call runs on, once the server has chosen it. */
-  readonly account: string | null;
-}) {
-  const gt = useGT();
-  const { target, call, account } = props;
-  if (call.state === "stopping") return null;
-  const connecting = call.state === "starting" || call.reconnecting;
-  const held = call.state === "held";
-  const holdStatus = held ? (
-    <>
-      {gt`On hold`}
-      {connecting ? <> · {gt({ context: "voice call status" })`Connecting`}</> : null}
-    </>
-  ) : null;
-  const announcement = (
-    <span className="sr-only" role="status">
-      {holdStatus ?? (call.microphoneMuted ? gt`Microphone muted` : null)}
-    </span>
-  );
-  if (held) {
-    return (
-      <>
-        {announcement}
-        <SharedTooltipTrigger
-          render={
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm-pill"
-              aria-label={gt`Resume call`}
-              aria-description={gt`On hold`}
-              onPointerDown={(event) => event.preventDefault()}
-              onClick={() => liveVoiceCalls.setHeld(target, false)}
-              className="pointer-events-auto shrink-0"
-            />
-          }
-          label={
-            <>
-              <div>{gt({ context: "verb, resumes a voice call on hold" })`Resume`}</div>
-              <div>{gt`Turns your microphone and speaker back on`}</div>
-              {account === null ? null : <div>{gt`Calling on ${{ account }}`}</div>}
-            </>
-          }
-        >
-          {connecting ? <Spinner aria-hidden size="sm" tone="muted" /> : <PlayIcon aria-hidden />}
-          {holdStatus}
-        </SharedTooltipTrigger>
-      </>
-    );
-  }
-  const pill = (
-    <VoiceLevelPill
-      role="group"
-      aria-label={gt`Voice call`}
-      className="pointer-events-auto max-w-full min-w-0 gap-1.5 px-3"
-    >
-      {connecting && !call.microphoneMuted ? null : (
-        <>
-          <MicrophoneState target={target} isMuted={call.microphoneMuted} />
-          <span
-            aria-hidden
-            className="mx-0.5 h-3.5 w-px shrink-0 bg-border in-data-live-voice-dock:max-sm:hidden"
-          />
-        </>
-      )}
-      {connecting ? (
-        <>
-          <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
-          <span role="status" className="truncate text-sm text-muted-foreground">
-            {gt({ context: "voice call status" })`Connecting`}
-          </span>
-        </>
-      ) : (
-        <CallActivity target={target} call={call} />
-      )}
-    </VoiceLevelPill>
-  );
-  return (
-    <>
-      {announcement}
-      {account === null ? (
-        pill
-      ) : (
-        <SharedTooltipTrigger render={pill} label={gt`Calling on ${{ account }}`} />
-      )}
     </>
   );
 }
 
 /**
- * For a finger a button reaches 44 px, whatever its size. Nearer to each other, End would get taps
- * that were meant for Hold.
+ * As wide as its longest state, in every language, so that nothing in the pill moves through a call.
+ * The level takes what a shorter state leaves.
  */
-export const LIVE_VOICE_TOUCH_GAP = "pointer-coarse:gap-3 pointer-coarse:sm:gap-4";
+function CallState(props: CallProps & { readonly account: string | null }) {
+  const gt = useGT();
+  const m = useMessages();
+  const { target, call, account } = props;
+  const working = gt({ context: "voice call status" })`Working`;
+  const states = [
+    `${working} · ${formatWholeSecondsDuration(59_000, m)}`,
+    gt({ context: "voice call status" })`Listening`,
+    gt({ context: "voice call status" })`Not listening`,
+    gt({ context: "voice call status" })`Speaking`,
+    gt({ context: "voice call status" })`Answering`,
+    gt({ context: "voice call status" })`Connecting`,
+  ];
+  const accountLabel = account === null ? null : gt`Calling on ${{ account }}`;
+  const status = (
+    <span className="flex min-w-0 items-center gap-1.5 px-1 text-sm text-muted-foreground tabular-nums sm:text-xs">
+      <CallActivity target={target} call={call} />
+    </span>
+  );
+  return (
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] items-center">
+      {states.map((state) => (
+        <span
+          key={state}
+          aria-hidden
+          data-state={state}
+          className="invisible col-start-1 row-start-1 h-0 overflow-hidden ps-32 text-sm whitespace-nowrap tabular-nums before:content-[attr(data-state)] pointer-coarse:ps-38 sm:text-xs"
+        />
+      ))}
+      <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-0.5">
+        <MicrophoneButton target={target} call={call} />
+        {call.state === "held" ? (
+          <ResumeButton target={target} call={call} accountLabel={accountLabel} />
+        ) : (
+          <>
+            {accountLabel === null ? (
+              status
+            ) : (
+              <SharedTooltipTrigger render={status} label={accountLabel} />
+            )}
+            <div className={cn("flex", TOUCH_GAP_BEFORE)}>
+              <VoiceButton
+                label={gt`Hold call`}
+                hint={gt`Mutes your microphone and speaker`}
+                disabled={call.state !== "active"}
+                onClick={() => liveVoiceCalls.setHeld(target, true)}
+              >
+                <PauseIcon />
+              </VoiceButton>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
 
-/** Hold and End, where dictation has its Stop, and what to mute: the user, or a streaming call. */
-export function LiveVoiceCallControls(props: {
-  readonly target: LiveVoiceTarget;
-  readonly call: LiveVoiceCallView;
-}) {
+/** Says that the call is held, and resumes it. */
+function ResumeButton(props: CallProps & { readonly accountLabel: string | null }) {
+  const gt = useGT();
+  const { target, call, accountLabel } = props;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          variant="warning-outline"
+          size="xs"
+          aria-label={gt`Resume call`}
+          aria-description={gt`On hold`}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => liveVoiceCalls.setHeld(target, false)}
+          className="min-w-0 flex-1"
+        />
+      }
+      label={
+        <>
+          <div>{gt({ context: "verb, resumes a voice call on hold" })`Resume`}</div>
+          <div>{gt`Turns your microphone and speaker back on`}</div>
+          {accountLabel === null ? null : <div>{accountLabel}</div>}
+        </>
+      }
+    >
+      {call.reconnecting ? <Spinner aria-hidden size="xs" tone="muted" /> : <PlayIcon />}
+      <span className="truncate">
+        {gt`On hold`}
+        {call.reconnecting ? <> · {gt({ context: "voice call status" })`Connecting`}</> : null}
+      </span>
+    </SharedTooltipTrigger>
+  );
+}
+
+/** For a finger a button reaches 44 px, whatever its size. Nearer to each other, they would overlap. */
+const TOUCH_GAP = "gap-0.5 pointer-coarse:gap-4 pointer-coarse:sm:gap-5";
+const TOUCH_GAP_BEFORE = "pointer-coarse:ms-3.5 pointer-coarse:sm:ms-4.5";
+
+interface SecondaryControl {
+  readonly key: string;
+  readonly label: string;
+  readonly hint?: string;
+  /** Only for one that is on or off. */
+  readonly pressed?: boolean;
+  readonly disabled?: boolean;
+  readonly icon: ReactNode;
+  readonly onClick: () => void;
+}
+
+/** What a narrow pill keeps in its menu. All of them have one place, wherever the pill is. */
+function useSecondaryControls({
+  call,
+  chat,
+  composer,
+}: LiveVoicePillProps): ReadonlyArray<SecondaryControl | "captions"> {
   const gt = useGT();
   const [isMuted, setMuted] = useLiveVoiceRepliesMuted();
-  const { target, call } = props;
+  return [
+    ...(isStreaming(call)
+      ? [
+          {
+            key: "replies",
+            label: gt`Mute replies`,
+            hint: gt`Read the answers instead of hearing them. The call still hears you.`,
+            pressed: isMuted,
+            icon: isMuted ? <VolumeXIcon /> : <Volume2Icon />,
+            onClick: () => setMuted(!isMuted),
+          },
+        ]
+      : []),
+    // Only the Stage has captions, and only the chat has a composer.
+    chat.isHidden
+      ? "captions"
+      : {
+          key: "composer",
+          label: composer.isHidden ? gt`Show composer` : gt`Hide composer`,
+          disabled: composer.disabled,
+          icon: composer.isHidden ? <KeyboardOffIcon /> : <KeyboardIcon />,
+          onClick: composer.onToggle,
+        },
+    {
+      key: "chat",
+      label: chat.isHidden ? gt`Show chat` : gt`Hide chat`,
+      disabled: chat.disabled,
+      icon: chat.isHidden ? <PanelLeftOpenIcon /> : <PanelLeftCloseIcon />,
+      onClick: chat.onToggle,
+    },
+  ];
+}
+
+interface LiveVoicePillProps extends CallProps {
+  /** The name of the Codex account the call runs on, once the server has chosen it. */
+  readonly account: string | null;
+  readonly chat: LiveVoicePillToggle;
+  readonly composer: LiveVoicePillToggle;
+}
+
+/** All there is to see and do about a call, above the composer or over the end of the Stage. */
+export function LiveVoicePill(props: LiveVoicePillProps) {
+  const gt = useGT();
+  const { target, call, account } = props;
+  const secondary = useSecondaryControls(props);
+  const isComposerAway = !props.chat.isHidden && props.composer.isHidden;
+  if (call.state === "stopping") return null;
   return (
-    <>
-      <VoiceButton
-        label={gt`Mute microphone`}
-        hint={gt`The call goes on without hearing you, also after a hold.`}
-        pressed={call.microphoneMuted}
-        disabled={call.state === "stopping"}
-        onClick={() => liveVoiceCalls.setMicrophoneMuted(target, !call.microphoneMuted)}
-      >
-        {call.microphoneMuted ? (
-          <MicOffIcon className="text-destructive-foreground" />
-        ) : (
-          <MicIcon />
+    <div className="@container/call flex w-full min-w-0 justify-center">
+      <span className="sr-only" role="status">
+        {call.state === "held" ? gt`On hold` : call.microphoneMuted ? gt`Microphone muted` : null}
+      </span>
+      <VoiceLevelPill
+        role="group"
+        aria-label={gt`Voice call`}
+        // The focus of a hidden composer comes here, or it would go to Mute, for Space to press.
+        {...(isComposerAway ? { "data-workspace-focus-default": true, tabIndex: -1 } : {})}
+        className={cn(
+          "pointer-events-auto max-w-full min-w-0 p-0.5 outline-none [--control-radius:999px] sm:h-7",
+          TOUCH_GAP,
         )}
-      </VoiceButton>
-      {isStreaming(call) ? (
-        <VoiceButton
-          label={gt`Mute replies`}
-          hint={gt`Read the answers instead of hearing them. The call still hears you.`}
-          pressed={isMuted}
-          onClick={() => setMuted(!isMuted)}
-        >
-          {isMuted ? <VolumeXIcon /> : <Volume2Icon />}
-        </VoiceButton>
-      ) : null}
-      {call.state === "active" ? (
-        <VoiceButton
-          label={gt`Hold call`}
-          hint={gt`Mutes your microphone and speaker`}
-          onClick={() => liveVoiceCalls.setHeld(target, true)}
-        >
-          <PauseIcon />
-        </VoiceButton>
-      ) : null}
-      <VoiceButton
-        label={gt`End call`}
-        variant="destructive"
-        size="icon-sm-pill"
-        disabled={call.state === "stopping"}
-        onClick={() => void liveVoiceCalls.stop(target)}
       >
-        <PhoneOffIcon />
-      </VoiceButton>
-    </>
+        <CallState target={target} call={call} account={account} />
+        <div
+          className={cn(
+            "hidden items-center @sm/call:flex pointer-coarse:@max-lg/call:hidden",
+            TOUCH_GAP,
+          )}
+        >
+          {secondary.map((control) =>
+            control === "captions" ? (
+              <LiveVoiceCaptionsButton key={control} />
+            ) : (
+              <VoiceButton
+                key={control.key}
+                label={control.label}
+                hint={control.hint}
+                pressed={control.pressed}
+                disabled={control.disabled}
+                onClick={control.onClick}
+              >
+                {control.icon}
+              </VoiceButton>
+            ),
+          )}
+        </div>
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={gt`More call controls`}
+                className="shrink-0 @sm/call:hidden pointer-coarse:@max-lg/call:inline-flex"
+              />
+            }
+          >
+            <EllipsisIcon />
+          </MenuTrigger>
+          <MenuPopup side="top" align="end">
+            {secondary.map((control) =>
+              control === "captions" ? null : control.pressed === undefined ? (
+                <MenuItem key={control.key} disabled={control.disabled} onClick={control.onClick}>
+                  {control.icon}
+                  {control.label}
+                </MenuItem>
+              ) : (
+                <MenuCheckboxItem
+                  key={control.key}
+                  checked={control.pressed}
+                  onCheckedChange={control.onClick}
+                >
+                  {control.label}
+                </MenuCheckboxItem>
+              ),
+            )}
+          </MenuPopup>
+        </Menu>
+        <div className="ms-1.5 flex pointer-coarse:ms-0">
+          <VoiceButton
+            label={gt`End call`}
+            variant="destructive"
+            onClick={() => void liveVoiceCalls.stop(target)}
+          >
+            <PhoneOffIcon />
+          </VoiceButton>
+        </div>
+      </VoiceLevelPill>
+    </div>
   );
 }

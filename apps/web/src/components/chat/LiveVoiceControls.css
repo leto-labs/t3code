@@ -3,14 +3,68 @@
   padding-bottom: max(env(safe-area-inset-bottom), 0.5rem);
 }
 
+/* What the pill covers of the lowest panes, with some air above it. What scrolls there goes on by this
+   much, to come out from under it, and what does not know of it ends above it. */
+[data-preview-panel-mode]:has([data-live-voice-dock]) [data-stage-last-row] {
+  --live-voice-room: calc(2.5rem + max(env(safe-area-inset-bottom), 0.5rem));
+
+  :is([data-stage-diagram-view], .file-preview-virtualizer, .diff-render-surface) {
+    scroll-padding-bottom: var(--live-voice-room);
+  }
+
+  :is([data-stage-diagram-view], .file-preview-virtualizer:not(.diff-render-surface)) {
+    padding-bottom: calc(var(--live-voice-room) + 0.5rem);
+  }
+
+  [data-code-view-end] {
+    height: calc(var(--live-voice-room) + 0.5rem);
+  }
+
+  /* Or the end of a file would look like the bar that the pill does without. */
+  .file-preview-virtualizer {
+    background-color: var(--code-background);
+  }
+
+  &:not(
+    :has(
+      [data-stage-diagram-view],
+      .file-preview-virtualizer,
+      .diff-render-surface,
+      [data-ends-above-captions="page"]
+    )
+  ) {
+    padding-bottom: var(--live-voice-room);
+  }
+
+  /* A page keeps its window, and moves up in the pane once it is at its own end. */
+  [data-ends-above-captions="page"] {
+    overflow-y: auto;
+    scrollbar-width: none;
+
+    &::after {
+      display: block;
+      height: var(--live-voice-room);
+      content: "";
+    }
+  }
+}
+
 /* On a Stage that is read from afar, a call grows with what is on it. */
 @media (width >= 40rem) and (height >= 40rem) {
   [data-live-voice-dock] {
     zoom: max(1, var(--stage-scale));
   }
+
+  [data-preview-panel-mode]:has([data-live-voice-dock="call"]) [data-stage-last-row] {
+    --live-voice-room: calc(3rem * max(1, var(--stage-scale)));
+  }
 }
 
-/* A call lasts, so its capsule gets a row of its own and never covers the end of the chat. */
+/* A call lasts, so its pill gets a row of its own and never covers the end of the chat. */
 [data-chat-composer-stack]:has(> [data-live-voice-row]) {
   padding-top: 2.5rem;
+
+  @media (width >= 40rem) {
+    padding-top: 2.25rem;
+  }
 }

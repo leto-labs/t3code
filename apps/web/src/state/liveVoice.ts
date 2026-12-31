@@ -326,6 +326,29 @@ export function useLiveVoiceWorkingSince({
   );
 }
 
+const composerHiddenAtom = Atom.make(false).pipe(Atom.keepAlive);
+
+/** Whether this window leaves the composer out of the chat during a call. Its end brings it back. */
+export const isCallComposerHidden = (): boolean => appAtomRegistry.get(composerHiddenAtom);
+
+export const setCallComposerHidden = (hidden: boolean): void =>
+  appAtomRegistry.set(composerHiddenAtom, hidden && liveVoiceCalls.getSnapshot().size > 0);
+
+liveVoiceCalls.subscribe(() => {
+  if (liveVoiceCalls.getSnapshot().size === 0 && isCallComposerHidden())
+    setCallComposerHidden(false);
+});
+
+/** The same for one thread: only the one with the call has its composer hidden. */
+export function useCallComposerHidden(
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+): boolean {
+  const isHidden = useAtomValue(composerHiddenAtom);
+  const isOnCall = useLiveVoiceCall(environmentId, threadId) !== null;
+  return isHidden && isOnCall;
+}
+
 // A held call keeps its microphone, ready to resume.
 export function useLiveVoiceBlocksRecording(): boolean {
   return useSyncExternalStore(

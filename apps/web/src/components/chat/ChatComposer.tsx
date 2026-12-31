@@ -80,16 +80,17 @@ import type {
   IndirectUploadRoute,
 } from "@t3tools/client-runtime/connection";
 import {
-  LIVE_VOICE_TOUCH_GAP,
-  LiveVoiceCallControls,
   LiveVoicePill,
   LiveVoiceStartButton,
   useLiveVoiceHandoffConfig,
 } from "./LiveVoiceControls";
-import { LiveVoiceCaptions, LiveVoiceCaptionsButton } from "./LiveVoiceCaptions";
+import { VoiceLevelPill } from "./VoiceLevelPill";
+import { LiveVoiceCaptions } from "./LiveVoiceCaptions";
 import {
+  isCallComposerHidden,
   liveVoiceCalls,
   liveVoiceErrorMessage,
+  setCallComposerHidden,
   useLiveVoiceBlocksRecording,
   useLiveVoiceCall,
   useLiveVoiceEngine,
@@ -544,6 +545,12 @@ export interface ChatComposerProps {
   liveVoiceOverlayHost?: HTMLElement | null | undefined;
   /** Null unless that is the Stage. */
   liveVoiceStageScale: number | null;
+  /** Shows and hides the chat, where there is something else to show. */
+  onToggleChat: (() => void) | null;
+  /** The call's pill stands for this composer, which is mounted but out of view. */
+  isHiddenDuringCall: boolean;
+  /** An approval or a question is open, for which it stays in view. */
+  awaitsUser: boolean;
   /** Runs on each edit of the message, but not of an answer to a question. */
   onPromptEdit: () => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
@@ -2602,6 +2609,38 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     liveVoiceCall !== null && liveVoiceThreadId !== null
       ? { environmentId, threadId: liveVoiceThreadId }
       : null;
+  const isChatHidden = Boolean(props.liveVoiceOverlayHost);
+  const callPill =
+    liveVoiceTarget !== null && liveVoiceCall !== null ? (
+      <LiveVoicePill
+        target={liveVoiceTarget}
+        call={liveVoiceCall}
+        account={
+          providerInstanceEntries.find(
+            ({ instanceId }) => instanceId === liveVoiceCall.providerInstanceId,
+          )?.displayName ?? null
+        }
+        chat={{
+          isHidden: isChatHidden,
+          disabled: props.onToggleChat === null,
+          onToggle: () => props.onToggleChat?.(),
+        }}
+        composer={{
+          isHidden: props.isHiddenDuringCall,
+          disabled: props.awaitsUser,
+          onToggle: () => setCallComposerHidden(!isCallComposerHidden()),
+        }}
+      />
+    ) : null;
+  const draftInView = useRef({ composerDraftTargetKey, prompt, composerImages, composerFiles });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- typing, quoting and dropping files reach a hidden editor from many places, and must be seen
+  useEffect(() => {
+    const before = draftInView.current;
+    draftInView.current = { composerDraftTargetKey, prompt, composerImages, composerFiles };
+    if (before.composerDraftTargetKey !== composerDraftTargetKey || !isCallComposerHidden()) return;
+    setCallComposerHidden(false);
+    scheduleComposerFocus();
+  }, [composerDraftTargetKey, prompt, composerImages, composerFiles, scheduleComposerFocus]);
   // A call blocks dictation and the other way round, so one capsule is enough.
   const voicePillFloats =
     dictationLevelFloats || (liveVoiceTarget !== null && !props.liveVoiceOverlayHost);
@@ -2634,17 +2673,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           ownerKey={questionAttachmentTarget ?? composerDraftTargetKey}
           live={speechInput.state.phase === "recording"}
         />
-      ) : liveVoiceTarget !== null && liveVoiceCall !== null ? (
-        <LiveVoicePill
-          target={liveVoiceTarget}
-          call={liveVoiceCall}
-          account={
-            providerInstanceEntries.find(
-              ({ instanceId }) => instanceId === liveVoiceCall.providerInstanceId,
-            )?.displayName ?? null
-          }
-        />
-      ) : null}
+      ) : (
+        callPill
+      )}
     </div>
   ) : null;
   const speechDownload = speechInput.state.phase === "idle" ? (speechInput.download ?? null) : null;
@@ -5215,46 +5246,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (onCall || (startCallButton && props.liveVoiceStageScale !== null))
       ? createPortal(
           <div
-            data-live-voice-dock
-            className="@container relative z-40 border-t bg-background"
+            data-live-voice-dock={onCall ? "call" : "start"}
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center px-3"
             // Without a call there is nothing for a room to read.
             style={{ ["--stage-scale" as string]: onCall ? (props.liveVoiceStageScale ?? 1) : 1 }}
           >
-            <div className="flex h-11 items-center justify-center gap-4 px-3">
-              <div
-                className={cn("flex min-w-0 items-center gap-1 sm:shrink-0", LIVE_VOICE_TOUCH_GAP)}
-              >
-                {onCall ? (
-                  <>
-                    <LiveVoicePill
-                      target={liveVoiceTarget}
-                      call={liveVoiceCall}
-                      account={
-                        providerInstanceEntries.find(
-                          ({ instanceId }) => instanceId === liveVoiceCall.providerInstanceId,
-                        )?.displayName ?? null
-                      }
-                    />
-                    <LiveVoiceCaptionsButton />
-                    <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
-                  </>
-                ) : (
-                  startCallButton
-                )}
-              </div>
-            </div>
+            {onCall ? (
+              callPill
+            ) : (
+              <VoiceLevelPill className="pointer-events-auto p-0.5 [--control-radius:999px]">
+                {startCallButton}
+              </VoiceLevelPill>
+            )}
           </div>,
           props.liveVoiceOverlayHost,
         )
       : null;
-  const liveVoiceControl = !onCall ? (
-    startCallButton
-  ) : props.liveVoiceOverlayHost ? null : (
-    // A thumb on Stop or Send, which follow, must not reach End.
-    <div className={cn("me-3 flex items-center gap-2", LIVE_VOICE_TOUCH_GAP)}>
-      <LiveVoiceCallControls target={liveVoiceTarget} call={liveVoiceCall} />
-    </div>
-  );
   const composerAttachButton =
     showComposerAttachAction && !speechInput.freezesEditor ? (
       <ComposerAttachButton
@@ -5451,7 +5458,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   )}
                 </button>
                 {collapsedComposerImagePreviews}
-                {liveVoiceCall === null ? null : liveVoiceControl}
                 <CollapsedComposerStopAction
                   key={`${environmentId}:${activeThreadId ?? "new"}`}
                   canOperateThread={canOperateThread}
@@ -5817,8 +5823,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    {liveVoiceControl}
-                    {/* A call has the microphone, so its controls stand in for dictation's. */}
+                    {/* A call has the microphone, and its pill has all of its controls. */}
+                    {onCall ? null : startCallButton}
                     {liveVoiceBlocksRecording ? null : speechControls}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
