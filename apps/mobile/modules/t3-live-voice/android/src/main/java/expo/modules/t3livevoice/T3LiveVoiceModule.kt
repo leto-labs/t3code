@@ -10,10 +10,14 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.launch
 
 class T3LiveVoiceModule : Module() {
   private var callId: String? = null
   @Volatile private var streaming: StreamingVoiceAudio? = null
+
+  /** The call that `streaming` belongs to. */
+  @Volatile private var streamingCall: LiveVoiceService? = null
 
   override fun definition() = ModuleDefinition {
     Name("T3LiveVoice")
@@ -82,13 +86,16 @@ class T3LiveVoiceModule : Module() {
 
     AsyncFunction("startStreaming") { id: String ->
       var endTimers = {}
-      streaming = LiveVoiceService.requireCall(id).openStreaming(
+      val call = LiveVoiceService.requireCall(id)
+      streaming = call.openStreaming(
         report = { sendEvent("onStreamingAudio", it) },
         onClosed = {
           streaming = null
+          streamingCall = null
           endTimers()
         },
       )
+      streamingCall = call
       endTimers = keepTimersRunning()
     }.runOnQueue(Queues.MAIN)
 
@@ -100,10 +107,14 @@ class T3LiveVoiceModule : Module() {
     Function("setRepliesMuted") { muted: Boolean -> streaming?.setMuted(muted) }
     Function("setRepliesVolume") { volume: Float -> streaming?.setVolume(volume) }
     Function("setMicrophoneSilent") { isSilent: Boolean ->
-      streaming?.setMicrophoneMuted(isSilent)
-      Handler(Looper.getMainLooper()).post {
-        callId?.let(LiveVoiceService::call)?.updateNotification()
-      }
+      streamingCall?.setMicrophoneMuted(isSilent)
+    }
+    // In the order of the engine's own unmutes, so that this overtakes none of them.
+    Function("confirmMute") { id: String ->
+      val call = streamingCall
+      if (call != null) call.onMuteHeard()
+      else appContext.mainQueue.launch { LiveVoiceService.call(id)?.onMuteHeard() }
+      Unit
     }
     Function("getHeardFrame") { streaming?.heardFrame() ?: 0L }
 

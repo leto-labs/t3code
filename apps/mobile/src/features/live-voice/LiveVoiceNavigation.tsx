@@ -154,15 +154,26 @@ function CallActivity(props: ActiveCall) {
   );
 }
 
+/** The name of the call's thread, which Android's notification shows too. */
+function useCallThreadName({ call, target }: Pick<ActiveCall, "call" | "target">) {
+  const gt = useGT();
+  const { environmentId, threadId, title } = call.request;
+  const isFirst = target.environmentId === environmentId && target.threadId === threadId;
+  // This app can hear of a thread later than of the call's move there.
+  const name =
+    (useQuietThreadShell(target)?.title ?? (isFirst ? title : "")) || gt`Untitled thread`;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Android's notification of the call shows the thread's name
+  useEffect(() => call.setThreadName(name), [call, name]);
+  return name;
+}
+
 function LiveVoicePill({ active: { call, target, view } }: { readonly active: ActiveCall }) {
   const gt = useGT();
   const isMuted = useLiveVoiceRepliesMuted();
   const { top } = useSafeAreaInsets();
   const providers = useAtomValue(serverEnvironment.providersValueAtom(target.environmentId));
   const account = providers?.find(({ instanceId }) => instanceId === view?.providerInstanceId);
-  const title = (useQuietThreadShell(target)?.title ?? call.request.title) || gt`Untitled thread`;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Android's notification of the call shows the thread's name
-  useEffect(() => call.setThreadName(title), [call, title]);
+  const title = useCallThreadName({ call, target });
   const status =
     view.state === "stopping"
       ? gt`Ending call`

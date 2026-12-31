@@ -28,11 +28,31 @@ class LiveVoiceService : Service() {
   private var ready = false
   private var held = false
   private var microphoneMuted = false
+
+  /** Mutes from the notification that JavaScript has not heard of, so what it unmutes is older. */
+  private var unheardMutes = 0
   private var reconnecting = false
   private var liveSince = 0L
 
   /** The name of the thread that the call is on, which only JavaScript knows. */
   private var thread: String? = null
+
+  /**
+   * The old one stays with who switched it off or changed what it shows on the lock screen, as an
+   * app cannot give that choice to another channel.
+   */
+  private val channelId by lazy {
+    val notifications = getSystemService(NotificationManager::class.java)
+    val old = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      notifications.getNotificationChannel(OLD_CHANNEL_ID)
+    } else null
+    if (old == null) return@lazy CHANNEL_ID
+    val isChosen = old.importance == NotificationManager.IMPORTANCE_NONE ||
+      old.lockscreenVisibility != VISIBILITY_NO_OVERRIDE
+    if (isChosen) return@lazy OLD_CHANNEL_ID
+    notifications.deleteNotificationChannel(OLD_CHANNEL_ID)
+    CHANNEL_ID
+  }
   private val main = Handler(Looper.getMainLooper())
   private var notifiedAt = 0L
   private val notifyChange = Runnable {
@@ -56,13 +76,12 @@ class LiveVoiceService : Service() {
         if (setHeld(shouldHold)) request?.emit?.invoke(if (shouldHold) "hold" else "resume")
         else request?.emit?.invoke("focus-unavailable")
       }
-      // At once, as nothing said from here on may leave the phone. JavaScript then does the same.
+      // At once, as nothing said from here on may leave the phone.
       MUTE -> if (request?.id == id) {
-        streaming?.setMicrophoneMuted(true)
-        setMicrophoneMuted(true)
+        muteUnheard()
         request?.emit?.invoke("mute")
       }
-      // Only through JavaScript. Otherwise its answer to this could undo a mute that came after.
+      // Only through JavaScript, which has the order of all that the user pressed.
       UNMUTE -> if (request?.id == id) request?.emit?.invoke("unmute")
     }
     return START_NOT_STICKY
@@ -75,12 +94,10 @@ class LiveVoiceService : Service() {
     active = this
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val notifications = getSystemService(NotificationManager::class.java)
-        notifications.deleteNotificationChannel("t3-live-voice")
         // With a lower importance, Android leaves the call out of the lock screen.
-        notifications.createNotificationChannel(
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
           NotificationChannel(
-            CHANNEL_ID, next.labels.getValue("title"), NotificationManager.IMPORTANCE_DEFAULT,
+            channelId, next.labels.getValue("title"), NotificationManager.IMPORTANCE_DEFAULT,
           ).apply { setSound(null, null) },
         )
       }
@@ -135,11 +152,25 @@ class LiveVoiceService : Service() {
 
   internal fun setPlaybackMuted(muted: Boolean) = peer?.setPlaybackMuted(muted)
 
-  /** Only for a peer. Of a call on the streaming engine, the module tells the audio itself. */
+  /** From JavaScript, on its own thread in a call on the streaming engine. */
+  @Synchronized
   internal fun setMicrophoneMuted(muted: Boolean) {
+    if (!muted && unheardMutes > 0) return
     microphoneMuted = muted
+    streaming?.setMicrophoneMuted(muted)
     peer?.setMicrophoneMuted(muted)
     updateNotification()
+  }
+
+  @Synchronized
+  private fun muteUnheard() {
+    unheardMutes += 1
+    setMicrophoneMuted(true)
+  }
+
+  @Synchronized
+  internal fun onMuteHeard() {
+    unheardMutes -= 1
   }
 
   internal fun setThread(name: String) {
@@ -213,15 +244,13 @@ class LiveVoiceService : Service() {
       .build()
   }
 
-  private fun isMuted() = streaming?.isMicrophoneMuted ?: microphoneMuted
-
   /** Only what is known here, as JavaScript can sleep behind a locked screen. */
   private fun status(current: StartRequest): String {
     val label = when {
       held -> "held"
       reconnecting -> "reconnecting"
       !ready -> "connecting"
-      isMuted() -> "muted"
+      microphoneMuted -> "muted"
       else -> "unmuted"
     }
     return current.labels[label] ?: current.labels.getValue("live")
@@ -230,7 +259,7 @@ class LiveVoiceService : Service() {
   private fun builder(current: StartRequest, name: String): Notification.Builder {
     val openApp = packageManager.getLaunchIntentForPackage(packageName)
     val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      Notification.Builder(this, CHANNEL_ID).setForegroundServiceBehaviorCompat()
+      Notification.Builder(this, channelId).setForegroundServiceBehaviorCompat()
     } else {
       @Suppress("DEPRECATION")
       Notification.Builder(this)
@@ -264,7 +293,7 @@ class LiveVoiceService : Service() {
     }
     if (ready) {
       // Android can leave out the last one.
-      if (isMuted()) addAction(builder, current, UNMUTE, R.drawable.t3_live_voice_microphone_off)
+      if (microphoneMuted) addAction(builder, current, UNMUTE, R.drawable.t3_live_voice_microphone_off)
       else addAction(builder, current, MUTE, R.drawable.t3_live_voice_microphone)
       if (held) addAction(builder, current, RESUME, R.drawable.t3_live_voice_resume)
       else addAction(builder, current, HOLD, R.drawable.t3_live_voice_hold)
@@ -319,6 +348,7 @@ class LiveVoiceService : Service() {
         ready = false
         held = false
         microphoneMuted = false
+        unheardMutes = 0
         reconnecting = false
         thread = null
         if (event != null) previous.emit(event)
@@ -356,6 +386,10 @@ class LiveVoiceService : Service() {
 
   companion object {
     private const val CHANNEL_ID = "t3-voice-call"
+    private const val OLD_CHANNEL_ID = "t3-live-voice"
+
+    /** What a channel's visibility is that the user has not changed. */
+    private const val VISIBILITY_NO_OVERRIDE = -1000
     private const val NOTIFICATION_ID = 0x5433
     private const val NOTIFY_INTERVAL_MS = 500L
     private const val START = "start"

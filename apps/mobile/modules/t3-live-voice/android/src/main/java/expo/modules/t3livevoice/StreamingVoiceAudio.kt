@@ -327,8 +327,6 @@ internal class StreamingVoiceAudio(
     lock.notifyAll()
   }
 
-  val isMicrophoneMuted get() = synchronized(lock) { microphoneMuted }
-
   /** Nothing that is recorded after this returns gets out, until it is turned back on. */
   fun setMicrophoneMuted(muted: Boolean) = synchronized(lock) {
     microphoneMuted = muted

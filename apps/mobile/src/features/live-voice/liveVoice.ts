@@ -118,6 +118,7 @@ interface NativeLiveVoice extends Partial<Omit<NativeStreamingAudio, "addListene
   getPlaybackLevel?(id: string): Promise<number | null>;
   setPlaybackMuted?(id: string, muted: boolean): Promise<void>;
   setMicrophoneMuted?(id: string, muted: boolean): Promise<void>;
+  confirmMute?(id: string): void;
   setHeld(id: string, held: boolean): Promise<boolean>;
   stop(id: string): Promise<void>;
   readLastCrash?(): string | null;
@@ -305,7 +306,8 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       const { id } = call;
       const { signal } = call.lifecycle;
       await ensurePermissions(signal);
-      const labels = await notificationLabels(threadName);
+      const startName = threadName;
+      const labels = await notificationLabels(startName);
       signal.throwIfAborted();
       let nativeStop: Promise<void> | undefined;
       const stopNative = () => (nativeStop ??= module.stop(id));
@@ -327,6 +329,7 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
           throw new Error("Audio session was superseded.");
         }
         signal.throwIfAborted();
+        if (threadName !== startName) void module.setThread?.(id, threadName).catch(() => {});
       } catch (error) {
         stop();
         throw error;
@@ -531,8 +534,12 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
         registry.setHeld(target, event === "hold");
         break;
       case "mute":
+        // Until this, native code refuses to unmute, as that would be from before.
+        module.confirmMute?.(id);
+        registry.setMicrophoneMuted(target, true);
+        break;
       case "unmute":
-        registry.setMicrophoneMuted(target, event === "mute");
+        registry.setMicrophoneMuted(target, false);
         break;
       case "speech-started":
       case "speech-stopped":
