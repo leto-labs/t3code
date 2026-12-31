@@ -5,7 +5,6 @@ import { type ReactNode, useEffect, useLayoutEffect } from "react";
 import { type LayoutChangeEvent, Pressable, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardController, KeyboardStickyView } from "react-native-keyboard-controller";
-import Animated, { FadeInDown } from "react-native-reanimated";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -486,8 +485,8 @@ export function CallDock(props: {
             />
           )}
           {isOpen ? (
-            <Animated.View
-              entering={FadeInDown.duration(160)}
+            // Without an animation, as one that never ran has left End invisible.
+            <View
               className="w-full max-w-[448px] gap-3 self-center px-4"
               style={{ paddingBottom: bottomInset + 8 }}
             >
@@ -498,7 +497,7 @@ export function CallDock(props: {
                 onSelect={goTo}
               />
               <CallControls active={active} />
-            </Animated.View>
+            </View>
           ) : null}
         </View>
       </GestureDetector>

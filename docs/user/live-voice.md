@@ -8,7 +8,7 @@ Press **Call** beside the microphone in the composer. In a narrow window and on 
 
 What you both say is saved in the thread once. When you ask for work, your words become the message the agent answers, with the model and permissions the composer shows. The call tells you the result, even while your phone is locked. In a phone's browser that works as long as the phone keeps the call itself alive. The Android app keeps it going, see [On Android](#on-android).
 
-Starting a second call on the same environment puts the first one on hold: it stays connected, but doesn't hear you and is silent. Press **On hold** in the first call, or **Resume** on Android, to go on with it, which holds the other one. A new call on the same thread takes over the previous call on that thread.
+On web and desktop, starting a second call on the same environment puts the first one on hold: it stays connected, but doesn't hear you and is silent. Press **On hold** in the first call to go on with it, which holds the other one. A new call on the same thread takes over the previous call on that thread.
 
 **Mute microphone** keeps the call from hearing you, while it goes on speaking and you can still type. Use it when people around you talk. It stays muted until you turn it back on, also after another call or when the call moves to another thread. A new call starts with the microphone on. On Android, press **Mute** in the call's controls or in its notification.
 
@@ -62,7 +62,7 @@ During a long Codex Live call, say “Refresh context from this thread” to hav
 
 ## If a call drops
 
-A Streaming call that loses its connection, such as on the way from Wi-Fi to mobile data, tries to come back by itself for up to 35 seconds. It shows **Connecting** meanwhile and doesn't hear you, so say again what you said in that time. Hold and **Mute replies** stay as they are, and an answer that was cut off is read again. Press **End call** to stop it.
+A Streaming call that loses its connection, such as on the way from Wi-Fi to mobile data, tries to come back by itself for up to 35 seconds. It shows **Connecting** meanwhile and doesn't hear you, so say again what you said in that time. What you muted stays muted, a call on hold stays on hold, and an answer that was cut off is read again. Press **End call** to stop it.
 
 If the call has dropped, press **Call** on the same thread. T3 tries to recover the previous call and read any result you missed.
 
@@ -115,7 +115,7 @@ At the bottom, captions can cover the end of what the Stage shows. Scroll on to 
 
 ### Zoom and move a diagram
 
-Use **−** and **+** at the top of a diagram, page, file or diff, or press the percentage to go back to 100%. They change only their own pane. At 100%, a page shows them when you point at it, and so does the header of a file beside other panes. At any other size they always show. Say “make it bigger” to zoom all panes together. In a browser and on desktop, pinch a diagram, or hold Ctrl or Cmd and turn the mouse wheel. Drag or scroll to move around. Press **Fit diagram** to see all of it. It keeps fitting when the pane changes size, until you move or zoom it. Press **Expand diagram** to see it in full screen. When the call highlights a part you can't see, the diagram moves there, unless you are moving it yourself.
+Use **−** and **+** at the top of a diagram, page, file or diff, or press the percentage to go back to 100%. They change only their own pane. At 100%, a page shows them when you point at it, and so does the header of a file beside other panes. At any other size they always show. On Android, only diagrams have them, during a call right below the drawing. Say “make it bigger” to zoom all panes together. In a browser and on desktop, pinch a diagram, or hold Ctrl or Cmd and turn the mouse wheel. Drag or scroll to move around. Press **Fit diagram** to see all of it. It keeps fitting when the pane changes size, until you move or zoom it. Press **Expand diagram** to see it in full screen. When the call highlights a part you can't see, the diagram moves there, unless you are moving it yourself.
 
 Whatever you open in a pane gets that pane's size, until the pane closes. Zooming all panes gives them one size again.
 
