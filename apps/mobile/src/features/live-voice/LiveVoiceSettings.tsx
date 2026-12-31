@@ -1,5 +1,5 @@
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { CloudVoiceSheet } from "../settings/CloudVoiceSection";
+import { MissingVoiceApiKeyRow } from "../settings/VoiceApiKeysSection";
 import { ProviderStatusDot } from "../settings/components/ProviderStatusDot";
 import { cloudVoiceKeysAtom } from "../voice-input/voiceDestination";
 import { useAtomValue } from "@effect/atom-react";
@@ -134,13 +134,9 @@ function ViewportRoutingRows(props: {
   readonly environment: EnvironmentPresentation;
   readonly enabled: boolean;
   readonly canToggle: boolean;
-  readonly canManageKey: boolean;
   readonly onToggle: (enabled: boolean) => void;
 }) {
   const gt = useGT();
-  const [editing, setEditing] = useState(false);
-  const keys = useAtomValue(cloudVoiceKeysAtom(props.environment.environmentId));
-  const saved = AsyncResult.isSuccess(keys) ? keys.value?.openai : undefined;
   return (
     <>
       <SettingsSwitchRow
@@ -150,32 +146,8 @@ function ViewportRoutingRows(props: {
         disabled={!props.canToggle}
         onValueChange={props.onToggle}
       />
-      <View className="border-t border-border-subtle">
-        {props.canManageKey ? (
-          <ListActionRow
-            label={saved === false ? gt`Add OpenAI key` : gt`Manage OpenAI key`}
-            {...(saved !== undefined
-              ? {
-                  description: saved
-                    ? gt`Uses your saved OpenAI API key`
-                    : gt`An OpenAI API key is required`,
-                }
-              : {})}
-            onPress={() => setEditing(true)}
-          />
-        ) : saved !== undefined ? (
-          <VoiceStatusRow
-            label={saved ? gt`Uses your saved OpenAI API key` : gt`An OpenAI API key is required`}
-          />
-        ) : null}
-      </View>
-      {editing ? (
-        <CloudVoiceSheet
-          environment={props.environment}
-          active={null}
-          manageOpenAIKey
-          onClose={() => setEditing(false)}
-        />
+      {props.enabled ? (
+        <MissingVoiceApiKeyRow environment={props.environment} provider="openai" />
       ) : null}
     </>
   );
@@ -230,14 +202,15 @@ function StreamingSpeechRows(props: {
       />
       <AppText textRole="footnote" className="px-4 pb-3 text-foreground-muted">
         {provider === null && keys
-          ? `${gt`No API key is saved for streaming speech.`} `
-          : provider !== null && name !== null && keys?.[provider] === false
-            ? `${gt`An API key is required for ${{ name }}.`} `
-            : null}
+          ? `${gt`No API key is saved. Add one under Voice API keys.`} `
+          : null}
         {props.isUsed
           ? gt`Transcribes and speaks during Streaming calls. Automatic prefers ElevenLabs when both keys are saved.`
           : gt`Calls from this device use Codex Live.`}
       </AppText>
+      {provider === null ? null : (
+        <MissingVoiceApiKeyRow environment={props.environment} provider={provider} />
+      )}
     </>
   );
 }
@@ -340,7 +313,7 @@ function EnvironmentLiveVoiceSettings(props: {
   const canWrite = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const [editing, setEditing] = useState(false);
   const write = useWriteSettings(environmentId);
-  const enabled = (key: keyof ServerSettingsPatch | "cloudSpeechCredentials.openai") =>
+  const enabled = (key: keyof ServerSettingsPatch) =>
     canWrite &&
     props.environment.connection.phase === "connected" &&
     !isManagedSettingPath(managedPolicy, key);
@@ -371,7 +344,7 @@ function EnvironmentLiveVoiceSettings(props: {
     >
       <SettingsSwitchRow
         label={gt`Enable live voice`}
-        subtitle={gt`Talk with Codex on a thread. Calls can continue when you lock your phone.`}
+        subtitle={gt`Talk with a thread's agent. Calls can continue when you lock your phone.`}
         value={settings.liveVoiceEnabled}
         disabled={!enabled("liveVoiceEnabled")}
         onValueChange={(liveVoiceEnabled) => write({ liveVoiceEnabled })}
@@ -454,7 +427,6 @@ function EnvironmentLiveVoiceSettings(props: {
             environment={props.environment}
             enabled={settings.liveVoiceDecisionsEnabled}
             canToggle={enabled("liveVoiceDecisionsEnabled")}
-            canManageKey={enabled("cloudSpeechCredentials.openai")}
             onToggle={(value) => write({ liveVoiceDecisionsEnabled: value })}
           />
           {showCodex ? (

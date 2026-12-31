@@ -1,4 +1,5 @@
 import { ReadAloudSection } from "./ReadAloudSection";
+import { VoiceApiKeysSections } from "./VoiceApiKeysSection";
 import { LiveVoiceSettings } from "../live-voice/LiveVoiceSettings";
 import { supportsLiveVoice } from "../live-voice/liveVoice";
 import { type M, msg, useGT, useMessages, type Msg } from "gt-react-native";
@@ -301,6 +302,7 @@ export function SettingsVoiceRouteScreen() {
           />
         </SettingsSection>
         {supportsLiveVoice ? <LiveVoiceSettings environments={environments} /> : null}
+        <VoiceApiKeysSections environments={environments} />
         <SettingsSection title={gt`Transcribe on`}>
           <ListChoiceRow
             label={gt`This device`}

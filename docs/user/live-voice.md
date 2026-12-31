@@ -107,10 +107,11 @@ The zoom is the same on all your devices, and on web and desktop it also sizes p
 
 Open **Settings → Voice → Live voice** to turn calls off or choose:
 
-- **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** to hear the thread’s selected model reply as it writes. Save an ElevenLabs or OpenAI API key in **Settings → Voice** on that environment first. The choice applies to calls from every device. An Android app that is too old for it uses Codex Live and says so there.
+- **Call engine**: **Codex Live** is the default. Choose **Streaming (experimental)** to hear the thread’s selected model reply as it writes. Save an ElevenLabs or OpenAI API key under **Settings → Voice → Voice API keys** on that environment first. The choice applies to calls from every device. An Android app that is too old for it uses Codex Live and says so there.
 - **Call coding agent**: The model that does the work you ask for, not the voice you talk to. **Same as the thread** leaves each thread on its own model. See [Choose the model for calls](#choose-the-model-for-calls).
-- **Streaming speech** sets which provider transcribes you and speaks replies. **Automatic** uses the provider with a saved key and picks ElevenLabs when both keys are saved. Choose **OpenAI** or **ElevenLabs** to use that provider for the entire call. On web and desktop, use the key button on the row to add or replace its key. Provider changes apply when you start a call.
+- **Streaming speech** sets which provider transcribes you and speaks replies. **Automatic** uses the provider with a saved key and picks ElevenLabs when both keys are saved. Choose **OpenAI** or **ElevenLabs** to use that provider for the entire call. Provider changes apply when you start a call.
 - **Fast viewport routing (gpt-6-luna)** lets both engines change the Stage, the sidebar or the thread without starting an agent turn. It sends the request, Stage context and the names of recent threads and projects to OpenAI’s Decisions API and uses the environment’s saved OpenAI API key, even when ElevenLabs handles Streaming speech. If the route is unclear or you ask for other work too, the thread’s agent gets your request.
+- **Voice API keys** is where you add, replace or remove the environment’s ElevenLabs and OpenAI keys. Each row says what uses the key: Streaming speech, Fast viewport routing, or dictation and read aloud on this device. A feature that needs a missing key says so on its own row.
 
 Codex Live also has these settings:
 

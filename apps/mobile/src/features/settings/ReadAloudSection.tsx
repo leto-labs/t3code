@@ -17,6 +17,7 @@ import {
   type SpeechSynthesisCatalog,
 } from "@t3tools/contracts/readAloud";
 import { CLOUD_SPEECH_PROVIDER_NAMES, type CloudSpeechKeys } from "@t3tools/contracts/speech";
+import { isVoiceApiKeyProvider } from "@t3tools/client-runtime/voice-api-keys";
 import {
   cancelSpeechSynthesisModelDownload,
   downloadSpeechSynthesisModel,
@@ -111,7 +112,6 @@ export function ReadAloudSection() {
     }
     void savePreferences({ readAloud });
   };
-  const cloud = catalog.apiKeyProvider !== null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read installed system voices from the native speech engine.
   useEffect(() => {
     let mounted = true;
@@ -235,7 +235,9 @@ export function ReadAloudSection() {
   const keyWarning =
     keyProvider && keySaved === false
       ? canManage
-        ? gt`${{ environment: providerEnvironment?.label ?? gt`This environment` }} has no ${{ company: CLOUD_SPEECH_PROVIDER_NAMES[keyProvider] }} API key. Add one under Speech API key.`
+        ? isVoiceApiKeyProvider(keyProvider)
+          ? gt`${{ environment: providerEnvironment?.label ?? gt`This environment` }} has no ${{ company: CLOUD_SPEECH_PROVIDER_NAMES[keyProvider] }} API key. Add one under Voice API keys in Voice settings.`
+          : gt`${{ environment: providerEnvironment?.label ?? gt`This environment` }} has no ${{ company: CLOUD_SPEECH_PROVIDER_NAMES[keyProvider] }} API key. Add one under Speech API key.`
         : gt`${{ environment: providerEnvironment?.label ?? gt`This environment` }} has no ${{ company: CLOUD_SPEECH_PROVIDER_NAMES[keyProvider] }} API key. Ask an administrator there to add one.`
       : "";
   // Only the preview's failure belongs here; a reply's shows where it was read.
@@ -425,7 +427,7 @@ export function ReadAloudSection() {
           )}
         </ListSection>
       )}
-      {cloud && prepared && canManage && (
+      {keyProvider && !isVoiceApiKeyProvider(keyProvider) && prepared && canManage && (
         <ListSection
           title={gt`Speech API key`}
           footer={

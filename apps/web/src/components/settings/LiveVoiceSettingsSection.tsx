@@ -1,8 +1,4 @@
-import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
-import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
-import * as Option from "effect/Option";
-import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
-import { ReadAloudKeyDialog } from "./ReadAloudKeyDialog";
+import { useVoiceApiKeySaved, VoiceApiKeyNotice } from "./VoiceApiKeysSection";
 import {
   liveVoiceAccountAudit,
   liveVoiceAccounts,
@@ -459,47 +455,29 @@ function RequestedModelRow() {
 function StreamingSpeechRow() {
   const gt = useGT();
   const setting = useSearchableSetting();
-  const { environment, connectedEnvironments } = useSettingsScope();
+  const { environment } = useSettingsScope();
   const chosen = useScopedSettings((settings) => settings.liveVoiceStreamingSpeechProvider) ?? null;
   const mixed = useScopedSettingsMixed(["liveVoiceStreamingSpeechProvider"]);
   const updateSettings = useUpdateScopedSettings();
-  const id = environment?.environmentId ?? null;
-  const connection = Option.getOrNull(usePreparedConnection(id));
-  const canSpeak = useEnvironmentScope(id, AuthOrchestrationOperateScope);
-  const canWrite = useEnvironmentScope(id, AuthSettingsWriteScope);
-  const credentials = canSpeak
-    ? environment?.serverConfig?.settings.cloudSpeechCredentials
-    : undefined;
-  const keys = credentials && {
-    openai: Boolean(credentials.openai),
-    elevenlabs: Boolean(credentials.elevenlabs),
-  };
+  const openai = useVoiceApiKeySaved(environment, "openai");
+  const elevenlabs = useVoiceApiKeySaved(environment, "elevenlabs");
+  const keys =
+    openai === undefined || elevenlabs === undefined ? undefined : { openai, elevenlabs };
   const provider = mixed
     ? null
     : (chosen ?? (keys ? resolveStreamingSpeechProvider(null, keys) : null));
-  const saved = provider === null ? undefined : keys?.[provider];
-  const canManageKey =
-    provider !== null &&
-    canWrite &&
-    !isManagedSettingPath(
-      environment?.serverConfig?.managedPolicy,
-      `cloudSpeechCredentials.${provider}`,
-    );
-  const [editing, setEditing] = useState<{
-    readonly environmentId: NonNullable<typeof id>;
-    readonly provider: LiveVoiceStreamingSpeechProvider;
-  } | null>(null);
+  const isMissing = provider !== null && keys?.[provider] === false;
   const name = provider === null ? null : CLOUD_SPEECH_PROVIDER_NAMES[provider];
   const automatic = gt`Automatic`;
   const status =
     name !== null
-      ? saved === false
+      ? isMissing
         ? gt`An API key is required for ${{ name }}.`
         : chosen === null
           ? gt`Uses ${{ name }}.`
           : null
       : keys && !mixed
-        ? gt`No API key is saved. Choose a provider to add its key.`
+        ? gt`No API key is saved. Add one under Voice API keys.`
         : null;
 
   return (
@@ -539,36 +517,9 @@ function StreamingSpeechRow() {
         </Select>
       }
     >
-      {environment !== null && (status !== null || (canSpeak && canManageKey && connection)) ? (
-        <div className="flex items-center justify-between gap-2 pb-3.5 text-xs text-muted-foreground">
-          <span>
-            {connectedEnvironments.length > 1 ? (
-              <span className="me-1">{environment.label}.</span>
-            ) : null}
-            {status}
-          </span>
-          {connection && canSpeak && canManageKey && provider !== null && name !== null ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() => setEditing({ environmentId: environment.environmentId, provider })}
-            >
-              {saved === false ? gt`Add ${{ name }} key` : gt`Manage ${{ name }} key`}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      {environment !== null && editing?.environmentId === environment.environmentId ? (
-        <ReadAloudKeyDialog
-          environment={environment}
-          provider={editing.provider}
-          active
-          purpose="streaming"
-          onEnable={() => {}}
-          close={() => setEditing(null)}
-        />
-      ) : null}
+      {status === null ? null : (
+        <VoiceApiKeyNotice missing={isMissing ? provider : null}>{status}</VoiceApiKeyNotice>
+      )}
     </SettingsRow>
   );
 }
@@ -591,20 +542,7 @@ function ViewportRoutingRow() {
   const { environment } = useSettingsScope();
   const enabled = useScopedSettings((settings) => settings.liveVoiceDecisionsEnabled);
   const updateSettings = useUpdateScopedSettings();
-  const id = environment?.environmentId ?? null;
-  const connection = Option.getOrNull(usePreparedConnection(id));
-  const canSpeak = useEnvironmentScope(id, AuthOrchestrationOperateScope);
-  const canManageKey =
-    useEnvironmentScope(id, AuthSettingsWriteScope) &&
-    !isManagedSettingPath(
-      environment?.serverConfig?.managedPolicy,
-      "cloudSpeechCredentials.openai",
-    );
-  const credentials = canSpeak
-    ? environment?.serverConfig?.settings.cloudSpeechCredentials
-    : undefined;
-  const saved = credentials && Boolean(credentials.openai);
-  const [editing, setEditing] = useState(false);
+  const isMissing = useVoiceApiKeySaved(environment, "openai") === false;
   return (
     <SettingsRow
       serverScoped
@@ -619,32 +557,8 @@ function ViewportRoutingRow() {
         />
       }
     >
-      {environment !== null ? (
-        <div className="flex items-center justify-between gap-2 pb-3.5 text-xs text-muted-foreground">
-          <span>
-            {saved === true
-              ? gt`Uses your saved OpenAI API key`
-              : saved === false
-                ? gt`An OpenAI API key is required`
-                : null}
-          </span>
-          {connection && canSpeak && canManageKey ? (
-            <Button type="button" size="xs" variant="outline" onClick={() => setEditing(true)}>
-              {saved === false ? gt`Add OpenAI key` : gt`Manage OpenAI key`}
-            </Button>
-          ) : null}
-          {editing ? (
-            <ReadAloudKeyDialog
-              key={id}
-              environment={environment}
-              provider="openai"
-              active
-              purpose="viewport"
-              onEnable={() => {}}
-              close={() => setEditing(false)}
-            />
-          ) : null}
-        </div>
+      {enabled && isMissing ? (
+        <VoiceApiKeyNotice missing="openai">{gt`An OpenAI API key is required`}</VoiceApiKeyNotice>
       ) : null}
     </SettingsRow>
   );
@@ -662,7 +576,7 @@ export function LiveVoiceSettingsSection() {
         serverScoped
         settingKeys={["liveVoiceEnabled"]}
         {...setting("live-voice-enabled")}
-        description={gt`Talk with Codex on any thread. Adds a call button beside the composer's microphone.`}
+        description={gt`Talk with a thread's agent. Adds a call button beside the composer's microphone.`}
         control={
           <Switch
             aria-label={gt`Enable live voice`}

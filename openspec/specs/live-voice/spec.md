@@ -2228,14 +2228,34 @@ also one to switch the thread, for which the agent has a tool.
 ### Requirement: configuring fast viewport routing
 
 Voice settings on web, desktop, and Android MUST expose Fast viewport routing
-(gpt-6-luna) for either engine and report whether an OpenAI key is configured. Web and desktop
-settings search MUST take users to that setting when either engine is selected. Authorized users
-MUST be able to save or clear the same key used by cloud speech.
+(gpt-6-luna) for either engine. While it is on without an OpenAI key, its row MUST say so and lead
+authorized users to that key. Web and desktop settings search MUST take users to that setting when
+either engine is selected.
 
 #### Scenario: a speech key already exists
 
-- **WHEN** an environment already has an OpenAI key for cloud speech
-- **THEN** Live Voice settings report that fast viewport routing uses that key
+- **WHEN** fast viewport routing is on and the environment already has an OpenAI key for cloud speech
+- **THEN** its row asks for no key
+- **AND** the OpenAI row under Voice API keys says that fast viewport routing uses it
+
+### Requirement: voice API keys in settings
+
+Voice settings MUST list each environment's ElevenLabs and OpenAI keys in one section, say whether each is
+saved and which features use it in the scope shown, and let authorized users save or clear it there.
+Where a project's checkouts differ, the row MUST leave that feature out. Clients that may not know
+about keys MUST NOT show the section. No key or part of one is ever shown.
+
+#### Scenario: one key is saved for two features
+
+- **WHEN** only an ElevenLabs key is saved, Streaming speech is ElevenLabs and Fast viewport routing is on
+- **THEN** ElevenLabs reads as saved and used for Streaming speech
+- **AND** OpenAI reads as not saved and needed for Fast viewport routing
+
+#### Scenario: a project has its own provider
+
+- **WHEN** a project chooses OpenAI for Streaming speech and its environment ElevenLabs
+- **THEN** the project's settings say that OpenAI's key is used for Streaming speech
+- **AND** the environment's settings say that some projects use it
 
 ### Requirement: requests that only move the Stage
 

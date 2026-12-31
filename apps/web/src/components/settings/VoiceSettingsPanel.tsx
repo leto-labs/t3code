@@ -1,9 +1,15 @@
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
+import { isVoiceApiKeyProvider } from "@t3tools/client-runtime/voice-api-keys";
 import {
   LiveVoiceSettingsSection,
   useLiveVoiceSettingsVisibility,
 } from "./LiveVoiceSettingsSection";
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
+import {
+  useVoiceApiKeyEnvironments,
+  useVoiceApiKeySaved,
+  VoiceApiKeysSection,
+} from "./VoiceApiKeysSection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
@@ -26,6 +32,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { VoiceShortcutMode } from "@t3tools/contracts/settings";
 import {
   CLOUD_SPEECH_LABELS,
+  CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechProvider,
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
@@ -1534,6 +1541,8 @@ export function VoiceSettingsPanel() {
   const chosenEnvironment = environments.find(
     (environment) => environment.environmentId === destination.environmentId,
   );
+  const keyMissing = useVoiceApiKeySaved(chosenEnvironment, destination.cloudProvider) === false;
+  const hasVoiceApiKeys = useVoiceApiKeyEnvironments().length > 0;
   const chosenUnsupported =
     !destination.cloudProvider &&
     chosenEnvironment?.serverConfig != null &&
@@ -1582,6 +1591,7 @@ export function VoiceSettingsPanel() {
         "speech-post-processing-model":
           cleanupEnabled && settingsScope ? undefined : "speech-post-processing",
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
+        "voice-api-keys": hasVoiceApiKeys ? undefined : "voice-transcription-destination",
         "live-voice-engine": liveVoice.enabled ? undefined : "live-voice-enabled",
         "live-voice-viewport-routing": liveVoice.enabled ? undefined : "live-voice-enabled",
         "live-voice-streaming-speech": liveVoice.showStreaming
@@ -1606,11 +1616,19 @@ export function VoiceSettingsPanel() {
           devicePreference
           title={gt`Transcribe with`}
           description={
-            destination.environmentId && chosenUnsupported
-              ? gt`${{ label: chosenEnvironment.label }} can’t transcribe audio locally. Choose another destination.`
-              : destinationValue === UNSET && localDefaultEnvironment
-                ? gt`Your first dictation uses ${{ label: localDefaultEnvironment.label }}, so audio stays on this computer.`
-                : gt`Where your speech is turned into text.`
+            keyMissing && chosenEnvironment && destination.cloudProvider ? (
+              <span className="text-destructive">
+                {canManageKey
+                  ? gt`${{ environment: chosenEnvironment.label }} has no ${{ company: CLOUD_SPEECH_PROVIDER_NAMES[destination.cloudProvider] }} API key. Add one with the key button.`
+                  : gt`${{ environment: chosenEnvironment.label }} has no ${{ company: CLOUD_SPEECH_PROVIDER_NAMES[destination.cloudProvider] }} API key. Ask an administrator there to add one.`}
+              </span>
+            ) : destination.environmentId && chosenUnsupported ? (
+              gt`${{ label: chosenEnvironment.label }} can’t transcribe audio locally. Choose another destination.`
+            ) : destinationValue === UNSET && localDefaultEnvironment ? (
+              gt`Your first dictation uses ${{ label: localDefaultEnvironment.label }}, so audio stays on this computer.`
+            ) : (
+              gt`Where your speech is turned into text.`
+            )
           }
           control={
             <div className="flex w-full min-w-0 items-center gap-1.5 @min-[32rem]/settings-row:w-auto">
@@ -1745,7 +1763,10 @@ export function VoiceSettingsPanel() {
                   ) : null}
                 </SelectPopup>
               </Select>
-              {destination.cloudProvider && chosenEnvironment && canManageKey && (
+              {destination.cloudProvider &&
+              chosenEnvironment &&
+              canManageKey &&
+              (keyMissing || !isVoiceApiKeyProvider(destination.cloudProvider)) ? (
                 <SharedTooltipTrigger
                   render={
                     <Button
@@ -1766,7 +1787,7 @@ export function VoiceSettingsPanel() {
                   }
                   label={manageLabel}
                 />
-              )}
+              ) : null}
             </div>
           }
         />
@@ -2131,6 +2152,7 @@ export function VoiceSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
       {settingsScope !== null ? <LiveVoiceSettingsSection /> : null}
+      <VoiceApiKeysSection />
       <ReadAloudSettingsSection />
     </SettingsPageContainer>
   );

@@ -92,6 +92,10 @@ describe("searchSettings", () => {
     );
   });
 
+  it.each(["API key", "ElevenLabs", "OpenAI"])("finds the voice API keys by %s", (query) => {
+    expect(searchSettings(query).map((item) => item.id)).toContain("voice-api-keys");
+  });
+
   it("finds settings by the section heading they sit under", () => {
     const ids = (query: string) => searchSettings(query).map((item) => item.id);
     expect(ids("creation")).toEqual(

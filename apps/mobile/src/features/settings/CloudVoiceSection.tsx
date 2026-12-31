@@ -1,6 +1,7 @@
 import { T, useGT, useMessages, plural, part } from "gt-react-native";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { cloudSpeechDisclosure } from "@t3tools/shared/speechCopy";
+import { isVoiceApiKeyProvider } from "@t3tools/client-runtime/voice-api-keys";
 import { setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
 import { OpenRouterSignIn } from "./OpenRouterSignIn";
 import { VoiceStatusRow } from "./VoiceModelSection";
@@ -25,6 +26,7 @@ import {
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   type CloudSpeechModelId,
   type CloudSpeechModel,
+  type LiveVoiceStreamingSpeechProvider,
 } from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -92,13 +94,17 @@ export function CloudVoiceChoice({
 export function CloudVoiceStatus({ environment, active }: Props & { active: CloudDestination }) {
   const gt = useGT();
   const usable = useAtomValue(cloudVoiceConnectionAtom(environment.environmentId)) !== null;
+  const keys = useAtomValue(cloudVoiceKeysAtom(environment.environmentId));
+  const isMissing = AsyncResult.isSuccess(keys) && keys.value?.[active.provider] === false;
   return (
     <VoiceStatusRow
       label={`${CLOUD_SPEECH_LABELS[active.provider]}${active.provider === "openrouter" ? ` · ${active.model}` : ""}`}
       description={
-        usable
-          ? gt`Audio is sent through ${{ environment: environment.label }} using its API key.`
-          : gt`Not connected`
+        !usable
+          ? gt`Not connected`
+          : isMissing
+            ? gt`An API key is required for ${{ name: CLOUD_SPEECH_PROVIDER_NAMES[active.provider] }}.`
+            : gt`Audio is sent through ${{ environment: environment.label }} using its API key.`
       }
     />
   );
@@ -152,10 +158,11 @@ export function CloudVoiceSheet({
   environment,
   active,
   onClose,
-  manageOpenAIKey,
+  manageKey,
 }: Props & {
   onClose: () => void;
-  manageOpenAIKey?: boolean;
+  /** Opens on this provider's key alone. */
+  manageKey?: LiveVoiceStreamingSpeechProvider;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -168,18 +175,28 @@ export function CloudVoiceSheet({
   const [editing, setEditing] = useState<{
     provider: CloudSpeechProvider;
     enable: boolean;
-  } | null>(manageOpenAIKey ? { provider: "openai", enable: false } : null);
+  } | null>(manageKey ? { provider: manageKey, enable: false } : null);
   const catalogAtom = cloudVoiceModelsAtom(active?.provider === "openrouter" ? id : null);
   const models = useAtomValue(catalogAtom);
   const reloadModels = useAtomRefresh(catalogAtom);
-  const [draft, setDraft] = useState("");
-  const [sourceId, setSourceId] = useState<SecretProviderId | null>(null);
   const sources =
     canUseReferences &&
     hasFeatureFlag(environment.serverConfig, "secretProviders") &&
     environment.serverConfig?.secretReferences
       ? configuredSecretSources(environment.serverConfig.settings.secretProviders, messages)
       : [];
+  const savedReference = (provider: CloudSpeechProvider) => {
+    const stored = environment.serverConfig?.settings.cloudSpeechCredentials?.[provider];
+    return isSecretReference(stored) &&
+      sources.some((candidate) => candidate.id === stored.provider)
+      ? stored
+      : null;
+  };
+  const [initialReference] = useState(() => (manageKey ? savedReference(manageKey) : null));
+  const [draft, setDraft] = useState(initialReference?.reference ?? "");
+  const [sourceId, setSourceId] = useState<SecretProviderId | null>(
+    initialReference?.provider ?? null,
+  );
   const source = sources.find((candidate) => candidate.id === sourceId);
   const credential =
     sourceId !== null
@@ -202,11 +219,7 @@ export function CloudVoiceSheet({
     }
   };
   const edit = (provider: CloudSpeechProvider, enable: boolean) => {
-    const stored = environment.serverConfig?.settings.cloudSpeechCredentials?.[provider];
-    const ref =
-      isSecretReference(stored) && sources.some((candidate) => candidate.id === stored.provider)
-        ? stored
-        : null;
+    const ref = savedReference(provider);
     setSourceId(ref?.provider ?? null);
     setDraft(ref?.reference ?? "");
     setEditing({ provider, enable });
@@ -271,6 +284,8 @@ export function CloudVoiceSheet({
               const routed = provider === "openrouter";
               const key = saved[provider];
               const isActive = active?.provider === provider;
+              // ElevenLabs' and OpenAI's keys have their own rows in Voice settings.
+              const managesKey = isActive && key && canManage && !isVoiceApiKeyProvider(provider);
               return (
                 <ListChoiceRow
                   key={provider}
@@ -284,7 +299,7 @@ export function CloudVoiceSheet({
                   description={
                     key === undefined
                       ? gt`Update the environment to use this provider`
-                      : isActive && key && canManage
+                      : managesKey
                         ? gt`Tap to manage key`
                         : key
                           ? gt`API key saved`
@@ -295,7 +310,7 @@ export function CloudVoiceSheet({
                   onPress={() => {
                     if (!key) return edit(provider, true);
                     if (isActive) {
-                      if (canManage) edit(provider, false);
+                      if (managesKey) edit(provider, false);
                       return;
                     }
                     Dialog.confirm({
@@ -344,8 +359,8 @@ export function CloudVoiceSheet({
     const label = CLOUD_SPEECH_LABELS[provider];
     const company = CLOUD_SPEECH_PROVIDER_NAMES[provider];
     const routed = provider === "openrouter";
-    const disclosure = manageOpenAIKey
-      ? gt`Fast viewport routing shares this key with OpenAI dictation and read aloud.`
+    const disclosure = manageKey
+      ? gt`Every voice feature that uses ${{ company }} on ${{ environment: environment.label }} shares this key.`
       : cloudSpeechDisclosure(provider, environment.label, messages);
     const key = saved[provider];
     const isActive = active?.provider === provider;
@@ -378,7 +393,7 @@ export function CloudVoiceSheet({
           ? key && !credential
             ? gt`Uses the API key saved on this environment. The model choice applies only to this device.`
             : undefined
-          : editing.enable || manageOpenAIKey
+          : editing.enable || manageKey
             ? undefined
             : gt`Updates the ${{ company }} key on ${{ environment: environment.label }}. Your dictation destination stays the same.`;
     return (
@@ -486,8 +501,8 @@ export function CloudVoiceSheet({
                   onPress={() =>
                     Dialog.confirm({
                       title: gt`Remove the ${{ provider: label }} key from ${{ environment: environment.label }}?`,
-                      message: manageOpenAIKey
-                        ? gt`Removing this key disables fast viewport routing and any dictation or read aloud using it.`
+                      message: manageKey
+                        ? gt`Every voice feature that uses ${{ company }} on ${{ environment: environment.label }} stops working, for everyone.`
                         : gt`Everyone using it for dictation will lose access.`,
                       confirmText: gt`Remove key`,
                       destructive: true,
@@ -499,7 +514,7 @@ export function CloudVoiceSheet({
             ) : null}
           </ListSection>
         ) : null}
-        {manageOpenAIKey ? null : (
+        {manageKey ? null : (
           <ListSection>
             <ListActionRow label={gt`Back to providers`} disabled={saving} onPress={reset} />
           </ListSection>
@@ -510,8 +525,8 @@ export function CloudVoiceSheet({
   return (
     <Sheet
       title={
-        manageOpenAIKey
-          ? gt`Manage OpenAI key`
+        manageKey
+          ? gt`Manage ${{ name: CLOUD_SPEECH_PROVIDER_NAMES[manageKey] }} key`
           : editing
             ? CLOUD_SPEECH_LABELS[editing.provider]
             : gt`Cloud providers`

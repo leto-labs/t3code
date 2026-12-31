@@ -44,7 +44,7 @@ export function ReadAloudKeyDialog({
   environment,
   provider,
   active,
-  purpose,
+  shared = false,
   onEnable,
   close,
 }: {
@@ -52,7 +52,8 @@ export function ReadAloudKeyDialog({
   provider: CloudSpeechSynthesisProvider | "openai";
   /** Read-aloud already uses this provider here, so the dialog only manages its key. */
   active: boolean;
-  purpose?: "viewport" | "streaming";
+  /** Opened for the key itself rather than from read aloud. */
+  shared?: boolean;
   onEnable: () => void;
   close: () => void;
 }) {
@@ -124,22 +125,23 @@ export function ReadAloudKeyDialog({
                 : gt`Read replies aloud with ${{ name }}?`}
           </DialogTitle>
           <DialogDescription>
-            {purpose === "viewport" ? (
+            {shared ? (
               remove ? (
                 <T>
-                  Removing this key disables fast viewport routing and any dictation or read aloud
-                  using it.
+                  Every voice feature that uses <Var>{company}</Var> on{" "}
+                  <strong className="font-medium text-foreground">
+                    <Var>{environment.label}</Var>
+                  </strong>{" "}
+                  stops working, for everyone.
                 </T>
               ) : (
-                <T>Fast viewport routing shares this key with OpenAI dictation and read aloud.</T>
-              )
-            ) : purpose === "streaming" ? (
-              remove ? (
                 <T>
-                  Removing this key affects Streaming calls, dictation and read aloud that use it.
+                  Every voice feature that uses <Var>{company}</Var> on{" "}
+                  <strong className="font-medium text-foreground">
+                    <Var>{environment.label}</Var>
+                  </strong>{" "}
+                  shares this key.
                 </T>
-              ) : (
-                <T>Streaming calls share this key with dictation and read aloud.</T>
               )
             ) : remove ? (
               <T>
@@ -251,7 +253,7 @@ export function ReadAloudKeyDialog({
                       {source?.invalidReferenceMessage ??
                         gt`Enter an API key, not a URL or secret reference.`}
                     </p>
-                  ) : active && purpose === undefined ? (
+                  ) : active && !shared ? (
                     <p className="text-sm text-muted-foreground">
                       {gt`Updating the key keeps read aloud on.`}
                     </p>

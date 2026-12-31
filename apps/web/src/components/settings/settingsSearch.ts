@@ -776,6 +776,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("Live voice Stage OpenAI Decisions API key")],
   },
   {
+    id: "voice-api-keys",
+    title: msg("Voice API keys"),
+    to: "/settings/voice",
+    searchTerms: [msg("ElevenLabs OpenAI API key secret live voice call speech dictation")],
+  },
+  {
     id: "voice-microphone",
     title: msg("Microphone"),
     to: "/settings/voice",

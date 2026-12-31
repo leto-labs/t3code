@@ -1,14 +1,13 @@
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
+import { isVoiceApiKeyProvider } from "@t3tools/client-runtime/voice-api-keys";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { plural, part, T, useGT, useLocale, Var } from "gt-react";
 import * as Option from "effect/Option";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   cancelSpeechSynthesisModelDownload,
   downloadSpeechSynthesisModel,
-  getCloudSpeechKeys,
   getSpeechSynthesisModels,
   isSpeechModelBusyError,
   linkSpeechSynthesisModels,
@@ -71,12 +70,12 @@ import {
   useSettingsControlLock,
 } from "./settingsLayout";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { useCloudRead } from "./CloudVoiceConfiguration";
 import { CatalogCombobox } from "./CatalogCombobox";
 import { ModelCatalogToolbar } from "./ModelCatalogToolbar";
 import { orderSpeechLanguages, useSpeechModelSizeFormatter } from "./SpeechModelComparison";
 import { preferredSpeechLanguages } from "../../speech/preferredSpeechLanguages";
 import { ReadAloudKeyDialog } from "./ReadAloudKeyDialog";
+import { useVoiceApiKeySaved } from "./VoiceApiKeysSection";
 import { SpeechProviderIcon } from "./SpeechProviderIcon";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -588,7 +587,18 @@ export function ReadAloudSettingsSection() {
     readonly provider: CloudSpeechSynthesisProvider;
     readonly environmentId: EnvironmentId;
   } | null>(null);
-  const catalogKey = JSON.stringify([settings.environmentId, settings.provider]);
+  const remote = settings.provider !== "off" && settings.provider !== "system";
+  const cloudProvider =
+    remote && settings.provider !== "local"
+      ? (settings.provider as CloudSpeechSynthesisProvider)
+      : null;
+  const selectedEnvironment = environments.find(
+    (entry) => entry.environmentId === settings.environmentId,
+  );
+  const keySaved = useVoiceApiKeySaved(selectedEnvironment, cloudProvider);
+  const keyMissing = cloudProvider !== null && keySaved === false;
+  // The key counts too: a hosted provider lists its models once it has one.
+  const catalogKey = JSON.stringify([settings.environmentId, settings.provider, keySaved]);
   const [catalogState, setCatalogState] = useState<{
     key: string;
     version: number;
@@ -619,7 +629,6 @@ export function ReadAloudSettingsSection() {
     readAloudController.subscribe,
     readAloudController.getSnapshot,
   );
-  const remote = settings.provider !== "off" && settings.provider !== "system";
   const change = (patch: Partial<ReadAloudSettings>) => {
     readAloudController.stop();
     void updateClientSettings({ readAloud: { ...settings, ...patch } });
@@ -670,21 +679,8 @@ export function ReadAloudSettingsSection() {
           name: modelEntry?.voiceNames?.[voice] ?? voice,
         }));
   const source = remote ? `${settings.provider}:${settings.environmentId}` : settings.provider;
-  const cloudProvider =
-    remote && settings.provider !== "local"
-      ? (settings.provider as CloudSpeechSynthesisProvider)
-      : null;
-  const [keys, refreshKeys] = useCloudRead(cloudProvider ? prepared : null, getCloudSpeechKeys);
-  const keyMissing =
-    cloudProvider !== null &&
-    AsyncResult.isSuccess(keys) &&
-    !keys.waiting &&
-    keys.value?.[cloudProvider] === false;
   const pendingEnvironment = environments.find(
     (entry) => entry.environmentId === pendingCloud?.environmentId,
-  );
-  const selectedEnvironment = environments.find(
-    (entry) => entry.environmentId === settings.environmentId,
   );
   return (
     <SettingsSection id="read-aloud-section" title={gt`Read aloud`}>
@@ -842,7 +838,9 @@ export function ReadAloudSettingsSection() {
                   </SelectPopup>
                 </Select>
               </DeviceSelectionLock>
-              {cloudProvider && selectedEnvironment && (
+              {cloudProvider &&
+              selectedEnvironment &&
+              (keyMissing || !isVoiceApiKeyProvider(cloudProvider)) ? (
                 <Tooltip>
                   <TooltipTrigger
                     render={
@@ -866,7 +864,7 @@ export function ReadAloudSettingsSection() {
                     <T>Manage key</T>
                   </TooltipPopup>
                 </Tooltip>
-              )}
+              ) : null}
             </div>
           }
         />
@@ -891,7 +889,6 @@ export function ReadAloudSettingsSection() {
           close={() => {
             setPendingCloud(null);
             refreshCatalog();
-            refreshKeys();
           }}
         />
       )}

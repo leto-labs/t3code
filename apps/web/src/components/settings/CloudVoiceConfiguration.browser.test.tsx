@@ -50,7 +50,6 @@ vi.mock("../../state/environments", async (importOriginal) => {
             secretReferences: true,
             settings: {
               ...useSyncExternalStore(subscribeSettings, () => serverSettings),
-              liveVoiceDecisionsEnabled: false,
               secretProviders: {
                 work: { kind: "one_password", label: "Work vault", config: { account: "work" } },
               },
@@ -114,11 +113,12 @@ async function withVoicePanel(
   );
 }
 
-it("manages the shared OpenAI key from fast viewport routing", async () => {
+it("manages the OpenAI key under Voice API keys, and asks for it where it is missing", async () => {
   using cleanup = new DisposableStack();
   cleanup.defer(() => publishSettings(DEFAULT_SERVER_SETTINGS));
   publishSettings({
     ...DEFAULT_SERVER_SETTINGS,
+    liveVoiceDecisionsEnabled: true,
     cloudSpeechCredentials: {
       ...DEFAULT_SERVER_SETTINGS.cloudSpeechCredentials,
       openai: SAVED_CREDENTIAL,
@@ -142,16 +142,22 @@ it("manages the shared OpenAI key from fast viewport routing", async () => {
       });
     },
     async (screen) => {
-      const toggle = screen.getByRole("switch", { name: "Fast viewport routing (gpt-6-luna)" });
-      await expect.element(toggle).toBeVisible();
-      await expect.element(toggle).not.toBeChecked();
-      await expect.element(screen.getByText("Uses your saved OpenAI API key")).toBeVisible();
+      const required = screen.getByText("An OpenAI API key is required");
+      await expect.element(screen.getByText("Used for Fast viewport routing")).toBeVisible();
+      await expect.element(screen.getByText("Not used right now")).toBeVisible();
+      await expect.element(required).not.toBeInTheDocument();
       await screen.getByRole("button", { name: "Manage OpenAI key" }).click();
       const dialog = page.getByRole("dialog");
       await dialog.getByRole("button", { name: "Remove key…" }).click();
       await dialog.getByRole("button", { name: "Remove key", exact: true }).click();
       await expect.element(dialog).not.toBeInTheDocument();
-      await expect.element(screen.getByRole("button", { name: "Add OpenAI key" })).toBeVisible();
+      await expect.element(screen.getByText("Needed for Fast viewport routing")).toBeVisible();
+      await expect.element(required).toBeVisible();
+      await expect
+        .poll(() => screen.getByRole("button", { name: "Add OpenAI key" }).all())
+        .toHaveLength(2);
+      publishSettings({ ...serverSettings, liveVoiceDecisionsEnabled: false });
+      await expect.element(required).not.toBeInTheDocument();
       expect(writes).toEqual([{ key: null }]);
     },
   );
@@ -410,6 +416,15 @@ it("confirms a read-aloud provider in its key dialog, after the key lookup", asy
 });
 
 it("shows a catalog transport failure instead of empty model controls", async () => {
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => publishSettings(DEFAULT_SERVER_SETTINGS));
+  publishSettings({
+    ...DEFAULT_SERVER_SETTINGS,
+    cloudSpeechCredentials: {
+      ...DEFAULT_SERVER_SETTINGS.cloudSpeechCredentials,
+      xai: SAVED_CREDENTIAL,
+    },
+  });
   const previous = getClientSettings().readAloud;
   await updateClientSettings({
     readAloud: { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "xai", environmentId: id },
@@ -439,6 +454,8 @@ it("shows a catalog transport failure instead of empty model controls", async ()
 });
 
 it("updates the read-aloud missing-key warning after saving and removing a key", async () => {
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => publishSettings(DEFAULT_SERVER_SETTINGS));
   let hasXaiKey = false;
   const previous = getClientSettings().readAloud;
   await updateClientSettings({
@@ -454,6 +471,13 @@ it("updates the read-aloud missing-key warning after saving and removing a key",
         if (url.pathname === "/api/voice/cloud/xai/key")
           return new Request(request, init).json().then((body: { key: unknown }) => {
             hasXaiKey = body.key !== null;
+            publishSettings({
+              ...serverSettings,
+              cloudSpeechCredentials: {
+                ...serverSettings.cloudSpeechCredentials,
+                xai: hasXaiKey ? SAVED_CREDENTIAL : "",
+              },
+            });
             return new Response(null, { status: 204 });
           });
         if (url.pathname === "/api/voice/synthesis/xai/models")
