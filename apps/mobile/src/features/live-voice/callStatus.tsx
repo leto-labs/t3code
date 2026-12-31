@@ -5,7 +5,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
-import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { useAppActive } from "../../lib/appState";
 import { cn } from "../../lib/cn";
 import { useQuietThreadShell } from "../../state/entities";
@@ -41,7 +41,7 @@ export function CallNotificationName({ call, target }: Pick<ActiveCall, "call" |
   return null;
 }
 
-/** What is going on, in words. Null where the badges below say all of it. */
+/** What is going on, in words. Null where the badge below says all of it. */
 export function useCallStatus(active: ActiveCall) {
   const gt = useGT();
   const activity = useMobileLiveVoiceActivity(active);
@@ -50,7 +50,8 @@ export function useCallStatus(active: ActiveCall) {
   if (state === "stopping") return { words: gt`Ending call`, tone: "plain" } as const;
   if (state === "starting") return { words: gt`Connecting`, tone: "plain" } as const;
   if (reconnecting) return { words: gt`Reconnecting`, tone: "warning" } as const;
-  if (state === "held") return { words: null, tone: "plain" } as const;
+  if (state === "held")
+    return { words: gt({ context: "voice call status" })`Paused`, tone: "plain" } as const;
   if (activity === "speaking")
     return {
       words: isMuted
@@ -109,31 +110,15 @@ export function CallStatusText(props: {
   );
 }
 
-function CallBadge(props: { readonly icon: AppSymbolName; readonly label: string }) {
-  return (
-    <View className="flex-row items-center gap-1 rounded-full bg-foreground px-2 py-0.5">
-      <SymbolView
-        name={props.icon}
-        size={13}
-        tintColorClassName="accent-screen"
-        type="monochrome"
-      />
-      <AppText className="text-xs font-t3-semibold text-screen" numberOfLines={1}>
-        {props.label}
-      </AppText>
-    </View>
-  );
-}
-
 /** Says in every view that the other side hears nothing. */
-export function CallBadges({ view }: Pick<ActiveCall, "view">) {
+export function MutedBadge() {
   const gt = useGT();
   return (
-    <>
-      {view.state === "held" ? <CallBadge icon="pause.fill" label={gt`On hold`} /> : null}
-      {view.microphoneMuted ? (
-        <CallBadge icon="mic.slash" label={gt({ context: "microphone state" })`Muted`} />
-      ) : null}
-    </>
+    <View className="flex-row items-center gap-1 rounded-full bg-foreground px-2 py-0.5">
+      <SymbolView name="mic.slash" size={13} tintColorClassName="accent-screen" type="monochrome" />
+      <AppText className="text-xs font-t3-semibold text-screen" numberOfLines={1}>
+        {gt({ context: "microphone state" })`Muted`}
+      </AppText>
+    </View>
   );
 }

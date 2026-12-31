@@ -36,6 +36,8 @@ export interface NativeStreamingAudio {
   dropReplies(replyIds: ReadonlyArray<string>): void;
   setRepliesPaused(paused: boolean): void;
   setRepliesMuted(muted: boolean): void;
+  /** Newer than the rest, and only for a mute that came from the notification. */
+  confirmRepliesMute?(): void;
   /** Newer than the rest. Without it, a short noise changes nothing. */
   setRepliesVolume?(volume: number): void;
   /** As new. Without it, the app does not offer to mute the microphone. */

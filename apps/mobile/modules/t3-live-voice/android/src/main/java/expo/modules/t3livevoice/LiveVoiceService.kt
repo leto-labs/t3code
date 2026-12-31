@@ -27,10 +27,17 @@ class LiveVoiceService : Service() {
   private var streaming: StreamingVoiceAudio? = null
   private var ready = false
   private var held = false
-  private var microphoneMuted = false
+  private val microphoneMute = Mute { isOn ->
+    streaming?.setMicrophoneMuted(isOn)
+    peer?.setMicrophoneMuted(isOn)
+    updateNotification()
+  }
 
-  /** Mutes from the notification that JavaScript has not heard of, so what it unmutes is older. */
-  private var unheardMutes = 0
+  /** Only on the streaming engine, as Codex makes the voice of the other calls. */
+  private val repliesMute = Mute { isOn ->
+    streaming?.setMuted(isOn)
+    updateNotification()
+  }
   private var reconnecting = false
   private var liveSince = 0L
 
@@ -71,18 +78,20 @@ class LiveVoiceService : Service() {
         if (next != null) startCall(next) else if (request == null) stopSelf(startId)
       }
       END -> if (request?.id == id) finishCall("end")
-      HOLD, RESUME -> if (request?.id == id) {
-        val shouldHold = intent.action == HOLD
-        if (setHeld(shouldHold)) request?.emit?.invoke(if (shouldHold) "hold" else "resume")
-        else request?.emit?.invoke("focus-unavailable")
+      RESUME -> if (request?.id == id) {
+        request?.emit?.invoke(if (setHeld(false)) "resume" else "focus-unavailable")
       }
       // At once, as nothing said from here on may leave the phone.
       MUTE -> if (request?.id == id) {
-        muteUnheard()
-        request?.emit?.invoke("mute")
+        microphoneMute.setUnheard()
+        request?.emit?.invoke(MUTE)
+      }
+      MUTE_REPLIES -> if (request?.id == id) {
+        repliesMute.setUnheard()
+        request?.emit?.invoke(MUTE_REPLIES)
       }
       // Only through JavaScript, which has the order of all that the user pressed.
-      UNMUTE -> if (request?.id == id) request?.emit?.invoke("unmute")
+      UNMUTE, UNMUTE_REPLIES -> if (request?.id == id) request?.emit?.invoke(intent.action!!)
     }
     return START_NOT_STICKY
   }
@@ -125,7 +134,7 @@ class LiveVoiceService : Service() {
     check(peer == null)
     val connection = LiveVoicePeer(applicationContext, ::onPeerEvent)
     peer = connection
-    connection.setMicrophoneMuted(microphoneMuted)
+    connection.setMicrophoneMuted(microphoneMute.isOn)
     connection.createOffer(held, promise)
   }
 
@@ -152,26 +161,14 @@ class LiveVoiceService : Service() {
 
   internal fun setPlaybackMuted(muted: Boolean) = peer?.setPlaybackMuted(muted)
 
-  /** From JavaScript, on its own thread in a call on the streaming engine. */
-  @Synchronized
-  internal fun setMicrophoneMuted(muted: Boolean) {
-    if (!muted && unheardMutes > 0) return
-    microphoneMuted = muted
-    streaming?.setMicrophoneMuted(muted)
-    peer?.setMicrophoneMuted(muted)
-    updateNotification()
-  }
+  /** These come from JavaScript, on its own thread in a call on the streaming engine. */
+  internal fun setMicrophoneMuted(muted: Boolean) = microphoneMute.set(muted)
 
-  @Synchronized
-  private fun muteUnheard() {
-    unheardMutes += 1
-    setMicrophoneMuted(true)
-  }
+  internal fun onMuteHeard() = microphoneMute.onHeard()
 
-  @Synchronized
-  internal fun onMuteHeard() {
-    unheardMutes -= 1
-  }
+  internal fun setRepliesMuted(muted: Boolean) = repliesMute.set(muted)
+
+  internal fun onRepliesMuteHeard() = repliesMute.onHeard()
 
   internal fun setThread(name: String) {
     if (thread == name) return
@@ -250,7 +247,7 @@ class LiveVoiceService : Service() {
       held -> "held"
       reconnecting -> "reconnecting"
       !ready -> "connecting"
-      microphoneMuted -> "muted"
+      microphoneMute.isOn -> "muted"
       else -> "unmuted"
     }
     return current.labels[label] ?: current.labels.getValue("live")
@@ -292,11 +289,15 @@ class LiveVoiceService : Service() {
       addAction(builder, current, END, R.drawable.t3_live_voice_notification)
     }
     if (ready) {
-      // Android can leave out the last one.
-      if (microphoneMuted) addAction(builder, current, UNMUTE, R.drawable.t3_live_voice_microphone_off)
+      if (held) {
+        addAction(builder, current, RESUME, R.drawable.t3_live_voice_resume)
+        return builder
+      }
+      if (microphoneMute.isOn) addAction(builder, current, UNMUTE, R.drawable.t3_live_voice_microphone_off)
       else addAction(builder, current, MUTE, R.drawable.t3_live_voice_microphone)
-      if (held) addAction(builder, current, RESUME, R.drawable.t3_live_voice_resume)
-      else addAction(builder, current, HOLD, R.drawable.t3_live_voice_hold)
+      if (streaming == null) return builder
+      if (repliesMute.isOn) addAction(builder, current, UNMUTE_REPLIES, R.drawable.t3_live_voice_replies_off)
+      else addAction(builder, current, MUTE_REPLIES, R.drawable.t3_live_voice_replies)
     }
     return builder
   }
@@ -347,8 +348,8 @@ class LiveVoiceService : Service() {
         wakeLock = null
         ready = false
         held = false
-        microphoneMuted = false
-        unheardMutes = 0
+        microphoneMute.reset()
+        repliesMute.reset()
         reconnecting = false
         thread = null
         if (event != null) previous.emit(event)
@@ -376,6 +377,40 @@ class LiveVoiceService : Service() {
     }
   }
 
+  /**
+   * The notification mutes at once and then tells JavaScript, which can sleep. Until that has heard
+   * of it, what it unmutes is from before.
+   */
+  private class Mute(private val apply: (Boolean) -> Unit) {
+    var isOn = false
+      private set
+    private var unheard = 0
+
+    @Synchronized
+    fun set(value: Boolean) {
+      if (!value && unheard > 0) return
+      isOn = value
+      apply(value)
+    }
+
+    @Synchronized
+    fun setUnheard() {
+      unheard += 1
+      set(true)
+    }
+
+    @Synchronized
+    fun onHeard() {
+      unheard -= 1
+    }
+
+    @Synchronized
+    fun reset() {
+      isOn = false
+      unheard = 0
+    }
+  }
+
   private class StartRequest(
     val id: String,
     val labels: Map<String, String>,
@@ -393,10 +428,11 @@ class LiveVoiceService : Service() {
     private const val NOTIFICATION_ID = 0x5433
     private const val NOTIFY_INTERVAL_MS = 500L
     private const val START = "start"
-    private const val HOLD = "hold"
     private const val RESUME = "resume"
     private const val MUTE = "mute"
     private const val UNMUTE = "unmute"
+    private const val MUTE_REPLIES = "mute-replies"
+    private const val UNMUTE_REPLIES = "unmute-replies"
     private const val END = "end"
 
     // Framework service callbacks and Expo bridge operations are confined to the main looper.

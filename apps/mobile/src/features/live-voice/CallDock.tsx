@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT } from "gt-react-native";
-import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
-import { Pressable, View } from "react-native";
+import { type ReactNode, useEffect, useLayoutEffect } from "react";
+import { type LayoutChangeEvent, Pressable, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardController, KeyboardStickyView } from "react-native-keyboard-controller";
 import Animated, { FadeInDown } from "react-native-reanimated";
@@ -19,10 +19,10 @@ import { LiveVoiceCaptionsMenu } from "./LiveVoiceCaptions";
 import { type CallPlace, setCallPlace, useIsOnTop } from "./callPlace";
 import {
   type ActiveCall,
-  CallBadges,
   callLiveRegion,
   CallStatusText,
   isCallConnected,
+  MutedBadge,
   useCallStatus,
 } from "./callStatus";
 import {
@@ -38,6 +38,8 @@ import {
 } from "./liveVoice";
 
 const STRIP_HEIGHT = 32;
+const CONTROL_HEIGHT = 64;
+const RESUME_HEIGHT = 56;
 /** With the slop of its symbols, which ends short of the buttons below, 48 high to the touch. */
 const SWITCHER_HEIGHT = 40;
 const SWITCHER_SLOP = { top: 3, bottom: 11 };
@@ -78,6 +80,50 @@ const swipe = (onSwipe: (isUp: boolean) => void) =>
     .activeOffsetY([-SWIPE_DISTANCE, SWIPE_DISTANCE])
     .onEnd(({ translationY }) => onSwipe(translationY < 0));
 
+/**
+ * The one way back for a call whose sound went to a phone call or another app. It is above the
+ * controls in every view, and in the strip while they are put away.
+ */
+function ResumeButton({ active }: { readonly active: ActiveCall }) {
+  const gt = useGT();
+  const isMuted = active.view.microphoneMuted;
+  const reason = gt`Paused by a phone call or another app`;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={[
+        gt`Resume call`,
+        reason,
+        isMuted ? gt({ context: "microphone state" })`Muted` : null,
+      ]
+        .filter((part) => part !== null)
+        .join(". ")}
+      accessibilityLiveRegion="polite"
+      className="min-w-0 flex-1 flex-row items-center justify-center gap-3 rounded-full bg-foreground px-5 py-1.5 active:opacity-70"
+      style={{ minHeight: RESUME_HEIGHT }}
+      onPress={() => void active.call.resume()}
+    >
+      <SymbolView name="play.fill" size={22} tintColorClassName="accent-screen" type="monochrome" />
+      <View className="min-w-0 shrink">
+        <AppText className="text-base font-t3-semibold text-screen" numberOfLines={1}>
+          {gt({ context: "resume a held call" })`Resume`}
+        </AppText>
+        <AppText className="text-xs text-screen/80" numberOfLines={3}>
+          {reason}
+        </AppText>
+      </View>
+      {isMuted ? (
+        <SymbolView
+          name="mic.slash"
+          size={18}
+          tintColorClassName="accent-screen"
+          type="monochrome"
+        />
+      ) : null}
+    </Pressable>
+  );
+}
+
 /** The microphone's state and what is going on, in one line that opens the call's controls. */
 function CallStrip(props: {
   readonly active: ActiveCall;
@@ -93,37 +139,70 @@ function CallStrip(props: {
   const { view } = active;
   const status = useCallStatus(active);
   const isWaiting = useIsChatWaiting(active.target) && !props.isChat;
-  const hasBadge = view.microphoneMuted || view.state === "held";
   const isLive = isCallConnected(active) && !view.microphoneMuted;
+  const isHeld = view.state === "held";
+  const toggle = {
+    accessibilityRole: "button",
+    accessibilityLabel: [
+      gt`Call controls`,
+      isWaiting ? gt`Chat, waiting for you` : null,
+      view.microphoneMuted ? gt({ context: "microphone state" })`Muted` : null,
+      status.words,
+    ]
+      .filter((part) => part !== null)
+      .join(". "),
+    accessibilityState: { expanded: props.isOpen },
+    onPress: props.onPress,
+  } as const;
+  const chevron = (
+    <>
+      {isWaiting ? <WaitingDot /> : null}
+      <SymbolView
+        name={props.isOpen ? "chevron.down" : "chevron.up"}
+        size={18}
+        tintColorClassName="accent-icon-muted"
+        type="monochrome"
+      />
+    </>
+  );
+  const measured = {
+    onLayout:
+      onHeight === undefined
+        ? undefined
+        : ({ nativeEvent }: LayoutChangeEvent) => onHeight(nativeEvent.layout.height),
+  };
+  if (isHeld)
+    return (
+      <View style={{ paddingBottom: props.paddingBottom }}>
+        <View
+          className="w-full max-w-[448px] flex-row items-center self-center py-2 pl-4"
+          {...measured}
+        >
+          <ResumeButton active={active} />
+          <Pressable
+            {...toggle}
+            className="h-12 w-14 flex-row items-center justify-center gap-1.5 active:opacity-70"
+          >
+            {chevron}
+          </Pressable>
+        </View>
+      </View>
+    );
   return (
     <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={[
-        gt`Call controls`,
-        isWaiting ? gt`Chat, waiting for you` : null,
-        view.state === "held" ? gt`On hold` : null,
-        view.microphoneMuted ? gt({ context: "microphone state" })`Muted` : null,
-        status.words,
-      ]
-        .filter((part) => part !== null)
-        .join(". ")}
-      accessibilityState={{ expanded: props.isOpen }}
+      {...toggle}
       accessibilityLiveRegion={callLiveRegion(active)}
       className="active:bg-foreground/5"
       style={{ paddingBottom: props.paddingBottom }}
-      onPress={props.onPress}
     >
       <View
         className="w-full max-w-[640px] flex-row items-center gap-2 self-center px-4 py-1"
         style={{ minHeight: STRIP_HEIGHT }}
-        onLayout={
-          onHeight === undefined
-            ? undefined
-            : ({ nativeEvent }) => onHeight(nativeEvent.layout.height)
-        }
+        {...measured}
       >
-        <CallBadges view={view} />
-        {hasBadge ? null : (
+        {view.microphoneMuted ? (
+          <MutedBadge />
+        ) : (
           <SymbolView
             name="mic"
             size={18}
@@ -135,13 +214,7 @@ function CallStrip(props: {
         <View className="min-w-0 flex-1">
           <CallStatusText active={active} status={status} className="text-sm" />
         </View>
-        {isWaiting ? <WaitingDot /> : null}
-        <SymbolView
-          name={props.isOpen ? "chevron.down" : "chevron.up"}
-          size={18}
-          tintColorClassName="accent-icon-muted"
-          type="monochrome"
-        />
+        {chevron}
       </View>
     </Pressable>
   );
@@ -150,7 +223,6 @@ function CallStrip(props: {
 interface PillLook {
   readonly icon: AppSymbolName;
   readonly label: string;
-  readonly height: 56 | 64;
   /** Lights up while something is switched off that is on without it. */
   readonly isLit?: boolean;
   readonly isEnd?: boolean;
@@ -160,14 +232,14 @@ function PillFace(props: PillLook) {
   return (
     <View
       className={cn(
-        "items-center justify-center gap-1 rounded-full px-2 py-1.5",
+        "items-center justify-center gap-1 rounded-full px-3 py-1.5",
         props.isEnd ? "bg-red-600" : props.isLit ? "bg-foreground" : "bg-foreground/8",
       )}
-      style={{ minHeight: props.height }}
+      style={{ minHeight: CONTROL_HEIGHT }}
     >
       <SymbolView
         name={props.icon}
-        size={props.height === 64 ? 24 : 22}
+        size={24}
         tintColorClassName={
           props.isEnd ? "accent-white" : props.isLit ? "accent-screen" : "accent-icon"
         }
@@ -192,7 +264,6 @@ function CallPill({
   accessibilityLabel,
   checked,
   disabled = false,
-  expanded,
   onPress,
   ...look
 }: PillLook & {
@@ -200,7 +271,6 @@ function CallPill({
   readonly disabled?: boolean;
   /** For a switch, whether what it is named after is on. */
   readonly checked?: boolean;
-  readonly expanded?: boolean;
   readonly onPress: () => void;
 }) {
   return (
@@ -210,7 +280,6 @@ function CallPill({
       accessibilityState={{
         disabled,
         ...(checked === undefined ? {} : { checked }),
-        ...(expanded === undefined ? {} : { expanded }),
       }}
       disabled={disabled}
       className="flex-1 rounded-full active:opacity-70"
@@ -288,93 +357,49 @@ function PlaceSwitcher(props: {
 }
 
 /** Each control keeps its place. One that cannot be used now is dimmed there. */
-function CallControls(props: {
-  readonly active: ActiveCall;
-  readonly isMore: boolean;
-  readonly onMore: (isMore: boolean) => void;
-}) {
+function CallControls({ active }: { readonly active: ActiveCall }) {
   const gt = useGT();
-  const { call, view } = props.active;
+  const { call, view } = active;
   const captions = useLiveVoiceCaptionsSize();
   const isStreaming = isStreamingCall(view);
   const areRepliesMuted = useLiveVoiceRepliesMuted() && isStreaming;
   const isHeld = view.state === "held";
   const isLeaving = view.state === "stopping";
   return (
-    <>
-      {props.isMore ? (
-        <View className="flex-row gap-3">
-          <LiveVoiceCaptionsMenu className="flex-1 rounded-full active:opacity-70">
-            <PillFace
-              height={56}
-              icon="captions.bubble"
-              label={gt`Captions`}
-              isLit={captions === "off"}
-            />
-          </LiveVoiceCaptionsMenu>
-          <CallPill
-            height={56}
-            icon={areRepliesMuted ? "speaker.slash" : "speaker.wave.2"}
-            label={gt({ context: "the voice of a call's replies" })`Replies`}
-            accessibilityLabel={gt`Mute replies`}
-            checked={areRepliesMuted}
-            isLit={areRepliesMuted}
-            disabled={!isStreaming || isLeaving}
-            onPress={() => setLiveVoiceRepliesMuted(!areRepliesMuted)}
-          />
-          <CallPill
-            height={56}
-            icon={isHeld ? "play.fill" : "pause.fill"}
-            label={
-              isHeld
-                ? gt({ context: "resume a held call" })`Resume`
-                : gt({ context: "put a call on hold" })`Hold`
-            }
-            accessibilityLabel={isHeld ? gt`Resume call` : gt`Hold call`}
-            isLit={isHeld}
-            disabled={!isHeld && view.state !== "active"}
-            onPress={() => void call.setHeld(!isHeld)}
-          />
-        </View>
-      ) : null}
-      <View className="flex-row gap-3">
-        <CallPill
-          height={64}
-          icon={view.microphoneMuted ? "mic.slash" : "mic"}
-          label={
-            view.microphoneMuted
-              ? gt({ context: "turn the microphone of a call back on" })`Unmute`
-              : gt({ context: "turn off the microphone of a call" })`Mute`
-          }
-          accessibilityLabel={gt`Microphone`}
-          checked={!view.microphoneMuted && !isHeld}
-          isLit={view.microphoneMuted}
-          disabled={!canMuteMicrophone(view) || isHeld || isLeaving}
-          onPress={() => call.setMicrophoneMuted(!view.microphoneMuted)}
-        />
-        <CallPill
-          height={64}
-          icon={props.isMore ? "chevron.down" : "ellipsis"}
-          label={
-            props.isMore
-              ? gt({ context: "hide the other controls of a call" })`Less`
-              : gt({ context: "show the other controls of a call" })`More`
-          }
-          accessibilityLabel={gt`More call controls`}
-          expanded={props.isMore}
-          disabled={isHeld}
-          onPress={() => props.onMore(!props.isMore)}
-        />
-        <CallPill
-          height={64}
-          icon="phone.down"
-          label={gt({ context: "end a call" })`End`}
-          accessibilityLabel={gt`End call`}
-          isEnd
-          onPress={() => void endCall()}
-        />
-      </View>
-    </>
+    <View className="flex-row gap-2">
+      <CallPill
+        icon={view.microphoneMuted ? "mic.slash" : "mic"}
+        label={
+          view.microphoneMuted
+            ? gt({ context: "turn the microphone of a call back on" })`Unmute`
+            : gt({ context: "turn off the microphone of a call" })`Mute`
+        }
+        accessibilityLabel={gt`Microphone`}
+        checked={!view.microphoneMuted && !isHeld}
+        isLit={view.microphoneMuted}
+        disabled={!canMuteMicrophone(view) || isHeld || isLeaving}
+        onPress={() => call.setMicrophoneMuted(!view.microphoneMuted)}
+      />
+      <LiveVoiceCaptionsMenu className="flex-1 rounded-full active:opacity-70">
+        <PillFace icon="captions.bubble" label={gt`Captions`} isLit={captions === "off"} />
+      </LiveVoiceCaptionsMenu>
+      <CallPill
+        icon={areRepliesMuted ? "speaker.slash" : "speaker.wave.2"}
+        label={gt({ context: "the voice of a call's replies" })`Replies`}
+        accessibilityLabel={gt`Mute replies`}
+        checked={areRepliesMuted}
+        isLit={areRepliesMuted}
+        disabled={!isStreaming || isLeaving}
+        onPress={() => setLiveVoiceRepliesMuted(!areRepliesMuted)}
+      />
+      <CallPill
+        icon="phone.down"
+        label={gt({ context: "end a call" })`End`}
+        accessibilityLabel={gt`End call`}
+        isEnd
+        onPress={() => void endCall()}
+      />
+    </View>
   );
 }
 
@@ -391,10 +416,6 @@ export function CallDock(props: {
   const { active, bottomInset } = props;
   const place = props.place ?? "away";
   const isKeyboardShowing = useSoftKeyboardShowing();
-  // Each view starts out with the controls that it has room for.
-  const [more, setMore] = useState({ place, isMore: place === "call" });
-  if (more.place !== place) setMore({ place, isMore: place === "call" });
-  const isMore = more.isMore || active.view.state === "held";
   const isOpen = useAtomValue(openAtAtom) === place || place === "call";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the controls close behind the user, for the tab bar inside the navigator too
   useEffect(
@@ -419,7 +440,9 @@ export function CallDock(props: {
       <GestureDetector gesture={swipe(setOpen)}>
         <View collapsable={false} className="border-t border-header-border bg-header">
           {place === "call" ? (
-            <View className="h-3" />
+            <View className="w-full max-w-[448px] flex-row self-center px-4 py-1.5">
+              {active.view.state === "held" ? <ResumeButton active={active} /> : null}
+            </View>
           ) : (
             <CallStrip
               active={active}
@@ -442,11 +465,7 @@ export function CallDock(props: {
                 hasStage={props.hasStage}
                 onSelect={goTo}
               />
-              <CallControls
-                active={active}
-                isMore={isMore}
-                onMore={(next) => setMore({ place, isMore: next })}
-              />
+              <CallControls active={active} />
             </Animated.View>
           ) : null}
         </View>

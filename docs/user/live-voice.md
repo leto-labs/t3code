@@ -68,11 +68,11 @@ If the call has dropped, press **Call** on the same thread. T3 tries to recover 
 
 ## On Android
 
-A call opens in a view of its own, with the last words in large type. **Mute**, **More** and **End** are always at the bottom, and **More** adds **Captions**, **Replies** and **Hold**. The three symbols above them switch between the call, the Stage and the chat. On the Stage and in the chat, the controls shrink to a strip that shows your microphone and what the call is doing: tap it or swipe up to open them, and tap it again or swipe down to close them. An orange dot on the strip means that a request waits for you in the chat. The strip opens the same controls anywhere else in T3 Code, where the phone symbol takes you back to the call. Going back never ends it.
+A call opens in a view of its own, with the last words in large type. **Mute**, **Captions**, **Replies** and **End** are always at the bottom. The three symbols above them switch between the call, the Stage and the chat. On the Stage and in the chat, the controls shrink to a strip that shows your microphone and what the call is doing: tap it or swipe up to open them, and tap it again or swipe down to close them. An orange dot on the strip means that a request waits for you in the chat. The strip opens the same controls anywhere else in T3 Code, where the phone symbol takes you back to the call. Going back never ends it.
 
-A call goes on when you lock the phone or switch to another app. Its notification shows the thread you talk about, whether your microphone is on, and how long the call has lasted. It has buttons to hang up, to **Mute** and **Unmute** your microphone, and to **Hold** and **Resume** the call, also on the lock screen. If you hide sensitive notifications on the lock screen in Android's settings, it shows **Voice call** there instead of the thread's name, and Android asks you to unlock before it shows the buttons. Swiping T3 Code away from your recent apps ends the call.
+A call goes on when you lock the phone or switch to another app. Its notification shows the thread you talk about, whether your microphone is on, and how long the call has lasted. It has buttons to hang up, to **Mute** and **Unmute** your microphone and, on a Streaming call, to **Silence** the replies and let them **Speak** again, also on the lock screen. If you hide sensitive notifications on the lock screen in Android's settings, it shows **Voice call** there instead of the thread's name, and Android asks you to unlock before it shows the buttons. Swiping T3 Code away from your recent apps ends the call.
 
-When a phone call or another app takes the audio, the call goes on hold until you press **Resume** in the app or in the notification. A Streaming call that loses its connection comes back by itself, also while the phone is locked, and the notification says **Reconnecting** until then. If it disconnects, open its thread and press **Call** again.
+When a phone call or another app takes the sound, the call pauses. It stays connected, but doesn't hear you. Press **Resume** in the app or in the notification once you are done. It never comes back by itself, so your microphone doesn't open without you. A Streaming call that loses its connection comes back by itself, also while the phone is locked, and the notification says **Reconnecting** until then. If it disconnects, open its thread and press **Call** again.
 
 A few things differ from web and desktop:
 
@@ -109,7 +109,7 @@ On web and desktop, press **Captions** in the pill, or open **Settings → Voice
 
 Drag the captions to where they cover nothing you need. You can also press Tab until they have the focus, then the arrow keys. Double-click them to move them back to the bottom, or press **Captions** and then **Move back**. T3 Code keeps the size and the place on this device.
 
-On Android, captions stay at the end of the Stage. Press **More** and then **Captions** in the call's controls to make them large or turn them off.
+On Android, captions stay at the end of the Stage. Press **Captions** in the call's controls to make them large or turn them off.
 
 At the bottom, captions can cover the end of what the Stage shows. Scroll on to bring the last lines of a file, diff or diagram above them. Move them away from the end of a page or a table.
 

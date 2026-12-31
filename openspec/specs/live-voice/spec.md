@@ -1067,14 +1067,20 @@ to see, and not only by color.
 
 Android's notification of a call MUST show the name of its thread, how long the call has lasted, and whether
 the microphone is on or muted, or the call held, connecting or reconnecting. It MUST NOT show what only
-JavaScript knows, which can sleep behind a locked screen. It MUST offer to hang up and to mute, and to hold
-where Android shows a third button. It MUST be on the lock screen, which names only a voice call if the user
-hides sensitive notifications.
+JavaScript knows, which can sleep behind a locked screen. It MUST offer to hang up, and to mute the microphone
+and, where that is possible, the replies, or to resume a held call. It MUST be on the lock screen, which names
+only a voice call if the user hides sensitive notifications.
 
 #### Scenario: the user mutes on the lock screen
 
 - **WHEN** the user presses Mute in the notification while the phone is locked
 - **THEN** nothing said from then on leaves the phone, and the notification and the dock show it as muted
+
+#### Scenario: both mutes in the notification
+
+- **WHEN** Android cuts the words on the two buttons
+- **THEN** each still says what a press does now, and neither can be taken for the other
+- **AND** a mute counts at once, and no older order to unmute can undo it
 
 #### Scenario: the call moves
 
@@ -3119,13 +3125,13 @@ move, and MUST NOT leave a second call behind.
 
 The Android app MUST run a call in a foreground service of the microphone type, so the call goes
 on while the phone is locked or shows another app. The service MUST start only from the user's
-own action in the app and end with the call. Its notification MUST offer Hold or Resume, and End.
+own action in the app and end with the call.
 
 #### Scenario: the phone is locked during a call
 
 - **WHEN** the user locks the phone while a call is live
 - **THEN** both sides still hear each other
-- **AND** the user can hold or end the call from the lock screen
+- **AND** the user can mute or end the call from the lock screen
 
 #### Scenario: the user removes the app from the recent apps
 
@@ -3135,25 +3141,37 @@ own action in the app and end with the call. Its notification MUST offer Hold or
 ### Requirement: the dock of a call on Android
 
 The Android app MUST keep the controls of a call in one dock below every page. The dock MUST have room of its
-own, so that it covers nothing and nothing in the window covers it. Its lowest row MUST be Mute, More and End,
-and More MUST open Captions, Replies and Hold in a row above. These MUST never move, change places or go. One
-that cannot be used MUST be dimmed where it is. End MUST work in every state.
+own, so that it covers nothing and nothing in the window covers it. Its lowest row MUST be Mute, Captions,
+Replies and End. These MUST never move, change places or go. One that cannot be used MUST be dimmed where it
+is. End MUST work in every state. The dock MUST NOT offer to hold a call.
 
 #### Scenario: a call connects
 
 - **WHEN** the call is still connecting
-- **THEN** End is where it always is and ends it, and Hold is dimmed
+- **THEN** End is where it always is and ends it
 
 #### Scenario: a call on Codex Live
 
-- **WHEN** the user opens the second row during a call that cannot mute its replies
-- **THEN** Replies is dimmed between Captions and Hold
+- **WHEN** a call cannot mute its replies
+- **THEN** Replies is dimmed between Captions and End
 
-#### Scenario: a call is held on Android
+### Requirement: the way back to a held call on Android
 
-- **WHEN** the user puts the call on hold
-- **THEN** the second row stays open, with a lit Resume where Hold was
-- **AND** Mute and More are dimmed in their places
+On Android, only a phone call or another app that takes the sound holds a call. The dock MUST then have one
+wide Resume that says so in plain words, above the other controls, and in the strip while they are put away.
+The notification MUST have Resume in the place of Mute. The call MUST NOT resume by itself once the sound is
+free, since that would open the microphone without a press.
+
+#### Scenario: a phone call is over
+
+- **WHEN** the user takes a phone call during a call and hangs up
+- **THEN** Resume is in every view and in the notification, with Mute dimmed in its place, and nobody is heard
+  until the user presses it
+
+#### Scenario: the other app still has the sound
+
+- **WHEN** the user presses Resume during the phone call
+- **THEN** the call stays held, and the app says that another app uses the sound
 
 ### Requirement: three views of a call on Android
 
@@ -3171,8 +3189,8 @@ and MUST never end the call.
 
 #### Scenario: an answer that takes its time
 
-- **WHEN** an answer starts long after the question, or the user holds the call in the middle of it or looks at
-  the chat
+- **WHEN** an answer starts long after the question, or the call is held in the middle of it, or the user looks
+  at the chat
 - **THEN** the Call view has the question above the answer until something new is said
 
 #### Scenario: a long answer in the Call view
@@ -3189,7 +3207,7 @@ and MUST never end the call.
 
 On the Stage and in the chat, the dock MUST start as a strip without buttons that says whether the microphone
 is on and what is going on. A tap or a swipe up MUST open it, and a tap on the strip or a swipe down MUST close
-it. Neither time nor a touch on the page may. Muted, On hold and Reconnecting MUST be plain in the strip too, as
+it. Neither time nor a touch on the page may. Muted, held and reconnecting MUST be plain in the strip too, as
 MUST a request in the chat, a child agent's too, while the chat is out of view. While the user types, the strip
 MUST lie between the composer and the keyboard.
 
@@ -3243,7 +3261,7 @@ its timers too.
 
 #### Scenario: a streaming call is held on Android
 
-- **WHEN** the user or another app puts a streaming call on hold
+- **WHEN** a phone call or another app takes the sound of a streaming call
 - **THEN** the phone's microphone is released, and the server hears silence until the call resumes
 
 #### Scenario: the microphone or the speaker stops working

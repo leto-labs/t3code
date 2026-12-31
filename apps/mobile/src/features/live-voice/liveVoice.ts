@@ -75,11 +75,13 @@ async function notificationLabels(thread: string) {
     live: m(msg("Call in progress")),
     unmuted: m(msg("Microphone on")),
     muted: m(msg("Microphone muted")),
-    held: m(msg("On hold")),
+    held: m(msg("Paused by a phone call or another app")),
     reconnecting: m(msg("Reconnecting")),
     mute: m(msg({ context: "turn off the microphone of a call" })`Mute`),
     unmute: m(msg({ context: "turn the microphone of a call back on" })`Unmute`),
-    hold: m(msg({ context: "put a call on hold" })`Hold`),
+    // Android cuts these after about seven letters, so the two mutes must not begin alike.
+    "mute-replies": m(msg({ context: "stop hearing the replies of a call" })`Silence`),
+    "unmute-replies": m(msg({ context: "hear the replies of a call again" })`Speak`),
     resume: m(msg({ context: "resume a held call" })`Resume`),
     end: m(msg("End call")),
   };
@@ -91,6 +93,8 @@ type NativeEvent =
   | "resume"
   | "mute"
   | "unmute"
+  | "mute-replies"
+  | "unmute-replies"
   | "interrupted"
   | "focus-unavailable"
   | "connected"
@@ -549,6 +553,13 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
       case "unmute":
         registry.setMicrophoneMuted(target, false);
         break;
+      case "mute-replies":
+        module.confirmRepliesMute?.();
+        setLiveVoiceRepliesMuted(true);
+        break;
+      case "unmute-replies":
+        setLiveVoiceRepliesMuted(false);
+        break;
       case "speech-started":
       case "speech-stopped":
         call.peerEvents?.onSpeech?.(event === "speech-started" ? "started" : "stopped");
@@ -625,10 +636,11 @@ function createCall(module: NativeLiveVoice, request: MobileLiveVoiceRequest) {
     reportStagePaint: registry.reportStagePaint,
     reportThreadShown: registry.reportThreadShown,
     configure: registry.configure,
-    setHeld: async (held: boolean) => {
+    /** After another app took the sound. Only the user does this, as it opens the microphone. */
+    resume: async () => {
       const call = leg;
       if (call === null) return;
-      if (await module.setHeld(call.id, held)) registry.setHeld(target, held);
+      if (await module.setHeld(call.id, false)) registry.setHeld(target, false);
       else if (!call.lifecycle.signal.aborted) await showFocusError();
     },
     start: () => connect(() => registry.start(request)),

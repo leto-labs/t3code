@@ -15,10 +15,10 @@ import { CallMeter } from "./CallMeter";
 import { setCallPlace, threadPlaceKey } from "./callPlace";
 import {
   type ActiveCall,
-  CallBadges,
   callLiveRegion,
   CallStatusText,
   isCallConnected,
+  MutedBadge,
   useCallStatus,
   useCallThreadName,
 } from "./callStatus";
@@ -136,11 +136,9 @@ export function CallView({ active }: { readonly active: ActiveCall }) {
         <View className="mt-4 min-h-8 flex-row items-center justify-center">
           {isCallConnected(active) && !view.microphoneMuted ? (
             <CallMeter call={call} target={target} size="view" />
-          ) : (
-            <View className="flex-row gap-2">
-              <CallBadges view={view} />
-            </View>
-          )}
+          ) : view.microphoneMuted ? (
+            <MutedBadge />
+          ) : null}
         </View>
         <View accessibilityLiveRegion={callLiveRegion(active)} className="min-h-6 items-center">
           <CallStatusText active={active} status={status} className="text-lg" />

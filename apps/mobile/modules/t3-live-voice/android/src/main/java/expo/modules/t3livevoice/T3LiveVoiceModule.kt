@@ -104,7 +104,8 @@ class T3LiveVoiceModule : Module() {
     Function("finishReply") { replyId: String -> streaming?.finish(replyId) }
     Function("dropReplies") { replyIds: List<String> -> streaming?.drop(replyIds) }
     Function("setRepliesPaused") { paused: Boolean -> streaming?.setPaused(paused) }
-    Function("setRepliesMuted") { muted: Boolean -> streaming?.setMuted(muted) }
+    Function("setRepliesMuted") { muted: Boolean -> streamingCall?.setRepliesMuted(muted) }
+    Function("confirmRepliesMute") { streamingCall?.onRepliesMuteHeard() }
     Function("setRepliesVolume") { volume: Float -> streaming?.setVolume(volume) }
     Function("setMicrophoneSilent") { isSilent: Boolean ->
       streamingCall?.setMicrophoneMuted(isSilent)
