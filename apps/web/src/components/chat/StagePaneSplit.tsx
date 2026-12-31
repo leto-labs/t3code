@@ -44,7 +44,7 @@ export function StagePaneSplit({
   rowRatios,
   onChange,
   codeFontPx,
-  scale,
+  scale = 1,
   attachRow,
   onPaneResize,
 }: {
@@ -60,7 +60,7 @@ export function StagePaneSplit({
   readonly columnRatios: readonly number[];
   readonly rowRatios: readonly number[];
   readonly codeFontPx: number | undefined;
-  readonly scale: number;
+  readonly scale?: number;
   readonly onChange: (change: Pick<StageSnapshot, "columnRatios" | "rowRatios">) => void;
   readonly attachRow: (row: HTMLDivElement) => (() => void) | undefined;
   readonly onPaneResize: () => void;

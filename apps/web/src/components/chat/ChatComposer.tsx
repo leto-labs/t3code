@@ -80,6 +80,7 @@ import type {
   IndirectUploadRoute,
 } from "@t3tools/client-runtime/connection";
 import {
+  keepEndsInView,
   LiveVoicePill,
   LiveVoiceStartButton,
   useLiveVoiceHandoffConfig,
@@ -2630,6 +2631,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           disabled: props.awaitsUser,
           onToggle: () => setCallComposerHidden(!isCallComposerHidden()),
         }}
+        awaitsUser={props.awaitsUser}
+        toggleShortcutLabel={shortcutLabelForCommand(keybindings, "voice.toggleControls")}
       />
     ) : null;
   const draftInView = useRef({ composerDraftTargetKey, prompt, composerImages, composerFiles });
@@ -5246,6 +5249,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (onCall || (startCallButton && props.liveVoiceStageScale !== null))
       ? createPortal(
           <div
+            ref={keepEndsInView}
             data-live-voice-dock={onCall ? "call" : "start"}
             className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center px-3"
             // Without a call there is nothing for a room to read.

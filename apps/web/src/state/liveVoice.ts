@@ -327,16 +327,30 @@ export function useLiveVoiceWorkingSince({
 }
 
 const composerHiddenAtom = Atom.make(false).pipe(Atom.keepAlive);
+const pillHiddenAtom = Atom.make(false).pipe(Atom.keepAlive);
 
-/** Whether this window leaves the composer out of the chat during a call. Its end brings it back. */
+/** Whether this window leaves the composer out of the chat, for this call only. */
 export const isCallComposerHidden = (): boolean => appAtomRegistry.get(composerHiddenAtom);
 
 export const setCallComposerHidden = (hidden: boolean): void =>
   appAtomRegistry.set(composerHiddenAtom, hidden && liveVoiceCalls.getSnapshot().size > 0);
 
+/** Whether this window leaves only a mark of the call's pill, for this call only. */
+export const isCallPillHidden = (): boolean => appAtomRegistry.get(pillHiddenAtom);
+
+export const setCallPillHidden = (hidden: boolean): void =>
+  appAtomRegistry.set(pillHiddenAtom, hidden && liveVoiceCalls.getSnapshot().size > 0);
+
+export const useCallPillHidden = (): boolean => useAtomValue(pillHiddenAtom);
+
+let callCount = 0;
 liveVoiceCalls.subscribe(() => {
-  if (liveVoiceCalls.getSnapshot().size === 0 && isCallComposerHidden())
-    setCallComposerHidden(false);
+  // A call that moves to another thread keeps both, since their number stays.
+  const { size } = liveVoiceCalls.getSnapshot();
+  if (size === callCount) return;
+  callCount = size;
+  setCallComposerHidden(false);
+  setCallPillHidden(false);
 });
 
 /** The same for one thread: only the one with the call has its composer hidden. */

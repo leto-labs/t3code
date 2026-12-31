@@ -97,7 +97,7 @@ import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRe
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { draftSendState } from "~/components/chat/chatViewSend";
 import { STREAMING_VOICE_MICROPHONE } from "~/speech/streamingVoiceAudio";
-import { liveVoiceCalls, setCallComposerHidden } from "~/state/liveVoice";
+import { liveVoiceCalls, setCallComposerHidden, setCallPillHidden } from "~/state/liveVoice";
 import { setLiveVoiceCaptionsSize } from "~/state/liveVoiceCaptions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
@@ -1640,6 +1640,50 @@ it("hides the composer for a call, but never a question, typed text or the way b
   await expect.element(editor).toBeVisible();
 });
 
+it("leaves a mark of a pill that is put away, and brings it back when it is needed", async () => {
+  const thread = threadWithHistory("thread-voice-away", 1);
+  using _environment = installFakeEnvironment([thread]);
+  using call = fakeLiveVoiceCall(thread.id);
+  using _shown = { [Symbol.dispose]: () => setCallPillHidden(false) };
+  using _styles = applyAppStyles();
+  await using _viewport = restoredViewport();
+  await page.viewport(1200, 800);
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await call.show({});
+  const pill = screen.getByLabelText("Voice call", { exact: true });
+  const hide = pill.getByRole("button", { name: "Hide call controls" });
+  const mark = screen.getByRole("button", { name: "Show call controls" }).first();
+  // The mouse is on the pill, which goes all the same.
+  await userEvent.click(hide);
+  await expect.element(pill).not.toBeVisible();
+  await expect.element(mark).toHaveAccessibleDescription("Microphone on");
+  await call.show({ microphoneMuted: true });
+  await expect.element(mark).toHaveAccessibleDescription("Microphone muted");
+  await call.show({ state: "held" });
+  await expect.element(mark).toHaveAccessibleDescription("On hold");
+
+  await call.show({});
+  await userEvent.hover(mark);
+  await expect.element(pill).toBeVisible();
+  await userEvent.unhover(mark);
+  await expect.element(pill).not.toBeVisible();
+
+  await call.show({ reconnecting: true });
+  await expect.element(pill).toBeVisible();
+  await expect.element(hide).toBeDisabled();
+  await call.show({});
+  await expect.element(pill).not.toBeVisible();
+
+  // The pill is over the mark by the time a slow mouse clicks there.
+  await userEvent.hover(mark);
+  await expect.element(pill).toBeVisible();
+  await userEvent.click(pill.getByText("Listening"));
+  await expect.element(hide).toBeEnabled();
+  await userEvent.unhover(hide);
+  await expect.element(pill).toBeVisible();
+  await expect.element(mark).not.toBeInTheDocument();
+});
+
 /** Lays the app out as users see it. The other tests here need no styles. */
 function applyAppStyles() {
   const style = document.createElement("style");
@@ -1785,6 +1829,14 @@ it("gives a finger room on a call, and no keyboard on the way back to the chat",
   await expect.element(zoomIn).toBeVisible();
   await expectRoom("Hold call", "End call", "Zoom out", "Zoom in");
   await userEvent.click(showChat);
+  await expectRoom("Hold call", "End call");
+
+  // Neither does the message box unfold for the pill, which the step after this needs.
+  using _shown = { [Symbol.dispose]: () => setCallPillHidden(false) };
+  await userEvent.click(page.getByRole("button", { name: "More call controls" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Hide call controls" }));
+  const mark = page.getByRole("button", { name: "Show call controls" });
+  await userEvent.click(mark);
   await expectRoom("Hold call", "End call");
 
   // From here the message box has the focus when the Stage opens.

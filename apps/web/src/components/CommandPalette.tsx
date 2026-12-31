@@ -80,6 +80,7 @@ import {
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
+  PhoneIcon,
   RotateCcwIcon,
   SettingsIcon,
   MonitorIcon,
@@ -166,7 +167,13 @@ import {
   useThreadHasSubagents,
   waitForProject,
 } from "../state/entities";
-import { isCallComposerHidden, setCallComposerHidden, useLiveVoiceCalls } from "../state/liveVoice";
+import {
+  isCallComposerHidden,
+  isCallPillHidden,
+  setCallComposerHidden,
+  setCallPillHidden,
+  useLiveVoiceCalls,
+} from "../state/liveVoice";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import {
@@ -1748,6 +1755,15 @@ function OpenCommandPaletteDialog(props: {
       icon: <KeyboardIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "composer.toggle",
       run: async () => setCallComposerHidden(!isCallComposerHidden()),
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:toggle-call-controls",
+      title: isCallPillHidden() ? gt`Show call controls` : gt`Hide call controls`,
+      searchTerms: ["show", "hide", "controls", "pill", "voice call", "present"],
+      icon: <PhoneIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "voice.toggleControls",
+      run: async () => setCallPillHidden(!isCallPillHidden()),
     });
   }
 

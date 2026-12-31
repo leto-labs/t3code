@@ -18,6 +18,8 @@ During a call, one small pill above the composer shows your microphone, with how
 
 For more room, press **Hide composer** in the pill. What you typed stays, and the composer is back when you press **Show composer**, just start typing, or end the call. It also comes back when the agent needs an answer from you. You can choose a shortcut for it, **Composer: Show or Hide During a Call**, in **Settings → Keybindings**. In a narrow window, some buttons are behind **⋯**.
 
+To present without the pill, press **Hide call controls** at its end, or `mod+alt+v`. Only a small mark stays in its place, which shows whether your microphone is on or muted, or the call is on hold. Point at it to see the pill for a moment, or press it to bring the pill back. The pill also comes back when the agent needs an answer from you or the connection is lost, and for your next call.
+
 To interrupt the call, just start talking. It goes silent right away and stays silent for the rest of that reply. You hear it again with its next one. Saying “okay” or “mm-hmm” doesn't interrupt it, though the sound can drop for a moment. On a Streaming call, a short noise such as a cough or a key press only makes the reply quieter for a moment.
 
 The call keeps spoken answers short. When there is more, it says so, and the thread has the full answer.

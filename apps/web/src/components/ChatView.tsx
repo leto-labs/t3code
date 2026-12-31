@@ -284,8 +284,10 @@ import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
   isCallComposerHidden,
+  isCallPillHidden,
   liveVoiceCalls,
   setCallComposerHidden,
+  setCallPillHidden,
   useCallComposerHidden,
 } from "~/state/liveVoice";
 import {
@@ -3545,6 +3547,10 @@ export default function ChatView(props: ChatViewProps) {
       "composer.toggle": ({ event }) => {
         if (liveVoiceCalls.getSnapshot().size === 0) return false;
         if (!event.repeat) setCallComposerHidden(!isCallComposerHidden());
+      },
+      "voice.toggleControls": ({ event }) => {
+        if (liveVoiceCalls.getSnapshot().size === 0) return false;
+        if (!event.repeat) setCallPillHidden(!isCallPillHidden());
       },
       "thread.stop": ({ event }) => {
         if (!canInterruptRunningThread) return false;

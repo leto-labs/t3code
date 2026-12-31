@@ -3,6 +3,8 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LiveVoiceHandoffConfig } from "@t3tools/contracts/liveVoice";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import {
+  ChevronDownIcon,
+  ChevronUpIcon,
   EllipsisIcon,
   KeyboardIcon,
   KeyboardOffIcon,
@@ -18,11 +20,13 @@ import {
   VolumeXIcon,
 } from "lucide-react";
 import { useGT, useMessages } from "gt-react";
-import { memo, useEffect, type ReactNode } from "react";
+import { memo, useEffect, useRef, type ReactNode } from "react";
 
 import {
   liveVoiceCalls,
+  setCallPillHidden,
   startLiveVoiceCall,
+  useCallPillHidden,
   useLiveVoiceActivity,
   useLiveVoiceRepliesMuted,
   useLiveVoiceWorkingSince,
@@ -275,7 +279,7 @@ function CallState(props: CallProps & { readonly account: string | null }) {
   ];
   const accountLabel = account === null ? null : gt`Calling on ${{ account }}`;
   const status = (
-    <span className="flex min-w-0 items-center gap-1.5 px-1 text-sm text-muted-foreground tabular-nums sm:text-xs">
+    <span className="flex min-w-0 items-center gap-1.5 px-1 text-sm text-foreground/70 tabular-nums sm:text-xs">
       <CallActivity target={target} call={call} />
     </span>
   );
@@ -344,7 +348,7 @@ function ResumeButton(props: CallProps & { readonly accountLabel: string | null 
       }
     >
       {call.reconnecting ? <Spinner aria-hidden size="xs" tone="muted" /> : <PlayIcon />}
-      <span className="truncate">
+      <span className="truncate text-foreground">
         {gt`On hold`}
         {call.reconnecting ? <> · {gt({ context: "voice call status" })`Connecting`}</> : null}
       </span>
@@ -413,7 +417,63 @@ interface LiveVoicePillProps extends CallProps {
   readonly account: string | null;
   readonly chat: LiveVoicePillToggle;
   readonly composer: LiveVoicePillToggle;
+  /** An approval or a question is open, which brings the pill back. */
+  readonly awaitsUser: boolean;
+  readonly toggleShortcutLabel: string | null;
 }
+
+/** What is left of a pill that was put away, so that nobody has to wonder whether they are heard. */
+function PillMark(props: { readonly call: LiveVoiceCallView; readonly onPress: () => void }) {
+  const gt = useGT();
+  const { call } = props;
+  const { icon, state } =
+    call.state === "starting"
+      ? {
+          icon: <Spinner aria-hidden size="xs" tone="muted" />,
+          state: gt({ context: "voice call status" })`Connecting`,
+        }
+      : call.state === "held"
+        ? { icon: <PauseIcon className="text-warning-foreground" />, state: gt`On hold` }
+        : call.microphoneMuted
+          ? {
+              icon: <MicOffIcon className="text-destructive-foreground" />,
+              state: gt`Microphone muted`,
+            }
+          : { icon: <MicIcon />, state: gt`Microphone on` };
+  return (
+    <VoiceLevelPill className="h-auto px-0 opacity-60">
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs-pill"
+        aria-label={gt`Show call controls`}
+        aria-description={state}
+        onClick={props.onPress}
+        className="w-7"
+      >
+        {icon}
+      </Button>
+    </VoiceLevelPill>
+  );
+}
+
+/** A file that is scrolled to its end stays there when the pill comes, with the room for it below. */
+export function keepEndsInView(dock: HTMLElement | null) {
+  const views = dock
+    ?.closest("[data-preview-panel-mode]")
+    ?.querySelectorAll<HTMLElement>(
+      "[data-stage-last-row] :is(.file-preview-virtualizer, .diff-render-surface)",
+    );
+  for (const view of views ?? []) {
+    const left = view.scrollHeight - view.clientHeight - view.scrollTop;
+    // Padding is a little more than what the pill covers.
+    const room = 2 * Number.parseFloat(getComputedStyle(view).scrollPaddingBottom);
+    if (view.scrollTop > 0 && left < room) view.scrollTop = view.scrollHeight;
+  }
+}
+
+/** The pill is a child of the composer, which unfolds on a phone for the focus of any other. */
+const NOT_THE_MESSAGE_BOX = { "data-chat-composer-collapsed-controls": "true" };
 
 /** All there is to see and do about a call, above the composer or over the end of the Stage. */
 export function LiveVoicePill(props: LiveVoicePillProps) {
@@ -421,89 +481,163 @@ export function LiveVoicePill(props: LiveVoicePillProps) {
   const { target, call, account } = props;
   const secondary = useSecondaryControls(props);
   const isComposerAway = !props.chat.isHidden && props.composer.isHidden;
+  // Neither a lost connection nor a question may go unseen.
+  const mustShow = props.awaitsUser || call.reconnecting;
+  const isAway = useCallPillHidden() && !mustShow;
+  const root = useRef<HTMLDivElement>(null);
   if (call.state === "stopping") return null;
+  const putAway = {
+    label: isAway ? gt`Show call controls` : gt`Hide call controls`,
+    icon: isAway ? <ChevronUpIcon /> : <ChevronDownIcon />,
+    disabled: mustShow,
+    onClick: (isInMenu = false) => {
+      const focused = root.current?.ownerDocument.activeElement ?? null;
+      // It would go to the message box with the button that has it, and open a phone's keyboard.
+      if (isInMenu || root.current?.contains(focused)) root.current?.focus({ preventScroll: true });
+      setCallPillHidden(!isAway);
+    },
+  };
   return (
-    <div className="@container/call flex w-full min-w-0 justify-center">
+    <div
+      ref={root}
+      tabIndex={-1}
+      {...NOT_THE_MESSAGE_BOX}
+      className="@container/call flex w-full min-w-0 justify-center outline-none"
+    >
       <span className="sr-only" role="status">
         {call.state === "held" ? gt`On hold` : call.microphoneMuted ? gt`Microphone muted` : null}
       </span>
-      <VoiceLevelPill
-        role="group"
-        aria-label={gt`Voice call`}
-        // The focus of a hidden composer comes here, or it would go to Mute, for Space to press.
-        {...(isComposerAway ? { "data-workspace-focus-default": true, tabIndex: -1 } : {})}
+      <div
+        // Another element, since the mouse is still on this one when it presses Hide.
+        key={isAway ? "away" : "here"}
+        data-live-voice-away={isAway || undefined}
+        // The pill is over the mark by the time a slow mouse clicks it. Its menu is elsewhere in the page.
+        onClick={({ target: clicked, currentTarget }) => {
+          if (
+            isAway &&
+            clicked instanceof Element &&
+            currentTarget.contains(clicked) &&
+            !clicked.closest("button")
+          )
+            putAway.onClick();
+        }}
         className={cn(
-          "pointer-events-auto max-w-full min-w-0 p-0.5 outline-none [--control-radius:999px] sm:h-7",
-          TOUCH_GAP,
+          "relative flex h-8 max-w-full min-w-0 items-end justify-center sm:h-7",
+          isAway && "pointer-events-auto w-24",
         )}
       >
-        <CallState target={target} call={call} account={account} />
+        {isAway ? <PillMark call={call} onPress={() => putAway.onClick()} /> : null}
         <div
+          data-live-voice-pill
           className={cn(
-            "hidden items-center @sm/call:flex pointer-coarse:@max-lg/call:hidden",
-            TOUCH_GAP,
+            "flex min-w-0 justify-center",
+            isAway && "pointer-events-none absolute bottom-0 left-1/2 -ms-[50cqw] w-[100cqw]",
           )}
         >
-          {secondary.map((control) =>
-            control === "captions" ? (
-              <LiveVoiceCaptionsButton key={control} />
-            ) : (
-              <VoiceButton
-                key={control.key}
-                label={control.label}
-                hint={control.hint}
-                pressed={control.pressed}
-                disabled={control.disabled}
-                onClick={control.onClick}
-              >
-                {control.icon}
-              </VoiceButton>
-            ),
-          )}
-        </div>
-        <Menu>
-          <MenuTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={gt`More call controls`}
-                className="shrink-0 @sm/call:hidden pointer-coarse:@max-lg/call:inline-flex"
-              />
-            }
-          >
-            <EllipsisIcon />
-          </MenuTrigger>
-          <MenuPopup side="top" align="end">
-            {secondary.map((control) =>
-              control === "captions" ? null : control.pressed === undefined ? (
-                <MenuItem key={control.key} disabled={control.disabled} onClick={control.onClick}>
-                  {control.icon}
-                  {control.label}
-                </MenuItem>
-              ) : (
-                <MenuCheckboxItem
-                  key={control.key}
-                  checked={control.pressed}
-                  onCheckedChange={control.onClick}
-                >
-                  {control.label}
-                </MenuCheckboxItem>
-              ),
+          <VoiceLevelPill
+            role="group"
+            aria-label={gt`Voice call`}
+            // The focus of a hidden composer comes here, or it would go to Mute, for Space to press.
+            {...(isComposerAway ? { "data-workspace-focus-default": true, tabIndex: -1 } : {})}
+            className={cn(
+              "pointer-events-auto max-w-full min-w-0 p-0.5 outline-none [--control-radius:999px] sm:h-7",
+              TOUCH_GAP,
             )}
-          </MenuPopup>
-        </Menu>
-        <div className="ms-1.5 flex pointer-coarse:ms-0">
-          <VoiceButton
-            label={gt`End call`}
-            variant="destructive"
-            onClick={() => void liveVoiceCalls.stop(target)}
           >
-            <PhoneOffIcon />
-          </VoiceButton>
+            <CallState target={target} call={call} account={account} />
+            <div
+              className={cn(
+                "hidden items-center @sm/call:flex pointer-coarse:@max-lg/call:hidden",
+                TOUCH_GAP,
+              )}
+            >
+              {secondary.map((control) =>
+                control === "captions" ? (
+                  <LiveVoiceCaptionsButton key={control} />
+                ) : (
+                  <VoiceButton
+                    key={control.key}
+                    label={control.label}
+                    hint={control.hint}
+                    pressed={control.pressed}
+                    disabled={control.disabled}
+                    onClick={control.onClick}
+                  >
+                    {control.icon}
+                  </VoiceButton>
+                ),
+              )}
+            </div>
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={gt`More call controls`}
+                    className="shrink-0 @sm/call:hidden pointer-coarse:@max-lg/call:inline-flex"
+                  />
+                }
+              >
+                <EllipsisIcon />
+              </MenuTrigger>
+              <MenuPopup side="top" align="end" {...NOT_THE_MESSAGE_BOX}>
+                {secondary.map((control) =>
+                  control === "captions" ? null : control.pressed === undefined ? (
+                    <MenuItem
+                      key={control.key}
+                      disabled={control.disabled}
+                      onClick={control.onClick}
+                    >
+                      {control.icon}
+                      {control.label}
+                    </MenuItem>
+                  ) : (
+                    <MenuCheckboxItem
+                      key={control.key}
+                      checked={control.pressed}
+                      onCheckedChange={control.onClick}
+                    >
+                      {control.label}
+                    </MenuCheckboxItem>
+                  ),
+                )}
+                <MenuItem disabled={putAway.disabled} onClick={() => putAway.onClick(true)}>
+                  {putAway.icon}
+                  {putAway.label}
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+            <div className="mx-1.5 flex pointer-coarse:mx-0">
+              <VoiceButton
+                label={gt`End call`}
+                variant="destructive"
+                onClick={() => void liveVoiceCalls.stop(target)}
+              >
+                <PhoneOffIcon />
+              </VoiceButton>
+            </div>
+            <div className="hidden @sm/call:flex pointer-coarse:@max-lg/call:hidden">
+              <VoiceButton
+                label={putAway.label}
+                disabled={putAway.disabled}
+                onClick={() => putAway.onClick()}
+                {...(isAway
+                  ? {}
+                  : {
+                      hint:
+                        props.toggleShortcutLabel === null
+                          ? gt`Point at its place to see it.`
+                          : gt`Point at its place to see it, or press ${{ shortcut: props.toggleShortcutLabel }}.`,
+                    })}
+              >
+                {putAway.icon}
+              </VoiceButton>
+            </div>
+          </VoiceLevelPill>
         </div>
-      </VoiceLevelPill>
+      </div>
     </div>
   );
 }

@@ -504,6 +504,30 @@ to the message, and for as long as an approval or a question is open.
 - **WHEN** the composer is hidden and the user types a letter outside of any field
 - **THEN** the composer is back, with that letter in it and the cursor after it
 
+### Requirement: putting the pill away
+
+Web and desktop MUST offer to put the pill away, in the pill, in the command palette and with a shortcut.
+Only a small mark MUST stay in its place, which shows whether the microphone is on or muted, the call is
+held or connects. While the mouse is there, and 0.6 seconds longer, the whole pill MUST show. The mark and
+the shortcut bring it back for good. It MUST count for this call only, and the keyboard and a screen reader
+MUST reach the mark.
+
+#### Scenario: a presentation
+
+- **WHEN** the user puts the pill away over a Stage and points at a line of code
+- **THEN** only the mark is on the Stage
+- **AND** at the mark, the mouse finds the whole pill, which goes 0.6 seconds after it has left
+
+#### Scenario: the pill is needed
+
+- **WHEN** an approval or a question is open, or the connection is lost, while the pill is away
+- **THEN** the pill is there until that is over, and cannot be put away meanwhile
+
+#### Scenario: the call moves, and the next one starts
+
+- **WHEN** a call whose pill is away moves to another thread, ends, and the user starts another one
+- **THEN** it stays away through the move, and the next call starts with its pill
+
 ### Requirement: Stop during a call
 
 While a call is on, the button that stops the agent's turn MUST look unlike End call, and there MUST be

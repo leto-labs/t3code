@@ -33,6 +33,10 @@ In the model picker, use `Left`/`Shift+Tab` to move to the provider list, `Right
 
 Remap under **Copy Link or Thread** and **Copy Number** in **Settings → Keybindings**.
 
+## Show and hide a call's controls
+
+`mod+alt+v` puts the controls of a [voice call](./live-voice.md) away and brings them back. Bind **Composer: Show or Hide During a Call** to do the same with the composer.
+
 ## Find
 
 - **Current thread** (`chat.find`, default `mod+f` outside terminals/previews): Searches all messages and plans in the thread (requires an up-to-date server). Use `Enter` / `Shift+Enter` to step through matches and `Esc` to close.
