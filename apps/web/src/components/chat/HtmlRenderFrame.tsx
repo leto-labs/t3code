@@ -157,9 +157,9 @@ export function HtmlRenderFrame(props: {
               onFullscreenChange={onFullscreenChange}
             />
           </div>
-          <div className="absolute end-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
+          <div className="absolute end-2 top-2 flex items-center gap-1 *:opacity-0 *:transition-opacity *:duration-150 focus-within:*:opacity-100 group-hover/html-render:*:opacity-100 pointer-coarse:*:opacity-100">
             {props.zoom ? (
-              <div className="surface-glass rounded-full border border-border/60 shadow-sm">
+              <div className="surface-glass rounded-full border border-border/60 shadow-sm has-data-zoomed:opacity-100!">
                 {props.zoom}
               </div>
             ) : null}

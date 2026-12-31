@@ -416,7 +416,7 @@ export function LiveVoiceCaptionsButton() {
       >
         {size === "off" ? <CaptionsOffIcon /> : <CaptionsIcon />}
       </SharedTooltipTrigger>
-      <MenuPopup side="top">
+      <MenuPopup side="top" sideOffset={8}>
         <CaptionsMenuItems />
       </MenuPopup>
     </Menu>

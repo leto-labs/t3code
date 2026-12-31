@@ -1731,7 +1731,7 @@ export default function DiffPanel({
               render={
                 <span
                   aria-hidden
-                  className="hidden whitespace-nowrap @max-[20rem]/diff-refs:inline"
+                  className="hidden whitespace-nowrap @max-[20rem]/diff-refs:inline @max-[10rem]/diff-refs:hidden"
                 />
               }
               label={<bdi dir="ltr">{`${comparisonHeadRef} → ${comparisonBaseRef}`}</bdi>}
@@ -1951,24 +1951,26 @@ export default function DiffPanel({
         >
           <TextWrapIcon className="size-3.5" />
         </SharedTooltipTrigger>
-        <SharedTooltipTrigger
-          render={
-            <Toggle
-              aria-label={
-                diffIgnoreWhitespace ? gt`Show whitespace changes` : gt`Hide whitespace changes`
-              }
-              variant="ghost"
-              size="sm"
-              pressed={diffIgnoreWhitespace}
-              onPressedChange={(pressed) => {
-                useDiffPanelSessionStore.getState().setIgnoreWhitespace(Boolean(pressed));
-              }}
-            />
-          }
-          label={diffIgnoreWhitespace ? gt`Show whitespace changes` : gt`Hide whitespace changes`}
-        >
-          <PilcrowIcon className="size-3.5" />
-        </SharedTooltipTrigger>
+        <span className={cn("contents", narrowHeaderHidden)}>
+          <SharedTooltipTrigger
+            render={
+              <Toggle
+                aria-label={
+                  diffIgnoreWhitespace ? gt`Show whitespace changes` : gt`Hide whitespace changes`
+                }
+                variant="ghost"
+                size="sm"
+                pressed={diffIgnoreWhitespace}
+                onPressedChange={(pressed) => {
+                  useDiffPanelSessionStore.getState().setIgnoreWhitespace(Boolean(pressed));
+                }}
+              />
+            }
+            label={diffIgnoreWhitespace ? gt`Show whitespace changes` : gt`Hide whitespace changes`}
+          >
+            <PilcrowIcon className="size-3.5" />
+          </SharedTooltipTrigger>
+        </span>
         {testFileCount > 0 && (
           <SharedTooltipTrigger
             render={

@@ -305,7 +305,7 @@ pane MUST NOT stop a presentation or change the tab a client shows.
 
 On web and desktop, a page on the Stage MUST be drawn at the Stage's scale and laid out for the width
 that is left, as with a browser's zoom. Its end MUST stay within reach, and a new scale MUST keep the
-reader's place. Its zoom controls MUST be beside its full-screen button and show when that does. A page in
+reader's place. Its zoom controls MUST be beside its full-screen button. A page in
 the chat MUST NOT follow the scale.
 
 #### Scenario: a page for the back row
@@ -330,6 +330,17 @@ change the Stage, MUST NOT get them.
 
 - **WHEN** the user presses the zoom control in the header of a file or diff on the Stage
 - **THEN** the scale of its pane takes its next step, as with the control of a diagram
+
+### Requirement: a zoomed pane shows its zoom
+
+At any scale but 100 percent, a pane with zoom controls MUST always show them, with the percentage. At 100
+percent, a page and a header short of room MAY show them only when pointed at or focused. What a header
+always shows MUST NOT move then.
+
+#### Scenario: a call zooms one of three files
+
+- **WHEN** a call sets one of three panes to 150 percent and nobody points at it
+- **THEN** its header shows the zoom controls with the percentage, and the other two do not
 
 ### Requirement: a Stage starts with one row
 

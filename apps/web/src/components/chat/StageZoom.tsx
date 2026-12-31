@@ -5,7 +5,6 @@ import { useGT } from "gt-react";
 import { MinusIcon, PlusIcon } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 
-import { cn } from "~/lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { stageEnvironment, zoomPaneOfStage } from "../../state/stage";
 import { Button } from "../ui/button";
@@ -13,11 +12,9 @@ import { Button } from "../ui/button";
 export function StageZoom({
   scale,
   onScale,
-  className,
 }: {
   readonly scale: number;
   readonly onScale: (scale: number) => void;
-  readonly className?: string;
 }) {
   const gt = useGT();
   const percent = Math.round(scale * 100);
@@ -25,8 +22,10 @@ export function StageZoom({
     <div
       role="group"
       aria-label={gt`Zoom`}
+      // Whatever hides it until it is pointed at shows it with this: a call can zoom a pane too.
+      data-zoomed={scale !== 1 || undefined}
       // For a finger each button reaches 44 px, which the gaps keep apart.
-      className={cn("flex shrink-0 items-center pointer-coarse:gap-2.5", className)}
+      className="flex shrink-0 items-center pointer-coarse:gap-2.5"
     >
       <Button
         variant="ghost-muted"
@@ -40,7 +39,6 @@ export function StageZoom({
       <Button
         variant="ghost-muted"
         size="xs"
-        data-zoom-percent
         aria-label={gt`Reset zoom (${{ percent }}%)`}
         disabled={scale === 1}
         onClick={() => onScale(1)}
@@ -82,11 +80,5 @@ export function useStagePaneZoom(threadRef: ScopedThreadRef, surfaceId: string |
 export function useStageZoom(threadRef: ScopedThreadRef, surfaceId: string | null) {
   const canEdit = useAtomValue(stageEnvironment.permissionAtom(threadRef.environmentId));
   const zoom = useStagePaneZoom(threadRef, surfaceId);
-  return canEdit && zoom ? (
-    <StageZoom
-      {...zoom}
-      // In a narrow header the percentage would take the place of the path or the branch.
-      className="@max-xl:[&>[data-zoom-percent]]:hidden"
-    />
-  ) : null;
+  return canEdit && zoom ? <StageZoom {...zoom} /> : null;
 }

@@ -115,7 +115,7 @@ At the bottom, captions can cover the end of what the Stage shows. Scroll on to 
 
 ### Zoom and move a diagram
 
-Use **−** and **+** at the top of a diagram, page, file or diff, or press the percentage to go back to 100%. They change only their own pane. On a page they appear when you point at it. Say “make it bigger” to zoom all panes together. In a browser and on desktop, pinch a diagram, or hold Ctrl or Cmd and turn the mouse wheel. Drag or scroll to move around. Press **Fit diagram** to see all of it. It keeps fitting when the pane changes size, until you move or zoom it. Press **Expand diagram** to see it in full screen. When the call highlights a part you can't see, the diagram moves there, unless you are moving it yourself.
+Use **−** and **+** at the top of a diagram, page, file or diff, or press the percentage to go back to 100%. They change only their own pane. At 100%, a page shows them when you point at it, and so does the header of a file beside other panes. At any other size they always show. Say “make it bigger” to zoom all panes together. In a browser and on desktop, pinch a diagram, or hold Ctrl or Cmd and turn the mouse wheel. Drag or scroll to move around. Press **Fit diagram** to see all of it. It keeps fitting when the pane changes size, until you move or zoom it. Press **Expand diagram** to see it in full screen. When the call highlights a part you can't see, the diagram moves there, unless you are moving it yourself.
 
 Whatever you open in a pane gets that pane's size, until the pane closes. Zooming all panes gives them one size again.
 

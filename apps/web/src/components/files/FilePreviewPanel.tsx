@@ -2329,7 +2329,8 @@ function FilePreviewPanelContent({
     );
   }
 
-  // A compact header gives its row to the path, and shows these once it is pointed at or focused.
+  // A compact header gives its row to the path, and shows these once it is pointed at or focused. They
+  // are left of all that is always there, for nothing to move under the pointer.
   const secondaryActionsClass = compact
     ? "hidden shrink-0 items-center gap-2 group-focus-within/file-header:flex group-hover/file-header:flex group-has-data-popup-open/file-header:flex pointer-coarse:flex"
     : "contents";
@@ -2365,7 +2366,6 @@ function FilePreviewPanelContent({
             </div>
           </ScrollArea>
           <div className={secondaryActionsClass}>
-            {showsRawText ? zoom : null}
             {absolutePath &&
             (environmentId === primaryEnvironmentId ||
               environmentId === hostEnvironmentId ||
@@ -2384,50 +2384,6 @@ function FilePreviewPanelContent({
                 fileManagerAction={fileManagerAction}
               />
             ) : null}
-          </div>
-          {showsRawText ? (
-            <FileSurfaceAction
-              label={wordWrap ? gt`Disable word wrap` : gt`Enable word wrap`}
-              pressed={wordWrap}
-              onPress={() => setWordWrapOverride(!wordWrap)}
-            >
-              <WrapTextIcon className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
-          {canToggleRendered && renderedMode ? (
-            <FileSurfaceAction
-              label={renderedToggleLabel(renderedMode, rendered, m)}
-              pressed={rendered}
-              onPress={() => {
-                const pressed = !rendered;
-                setRenderedPreferred(pressed);
-                setHandledReveal(
-                  pressed && relativePath !== null
-                    ? { path: relativePath, requestId: revealRequestId }
-                    : null,
-                );
-                // The local flag resets on remount; settle the stored reveal so the choice sticks.
-                if (pressed && requestedPath !== null && attachment === undefined) {
-                  if (onSettleReveal) {
-                    onSettleReveal(requestedPath, revealRequestId);
-                  } else if (!dialog) {
-                    useRightPanelStore
-                      .getState()
-                      .settleFileReveal(threadRef, requestedPath, revealRequestId);
-                  }
-                }
-              }}
-            >
-              {rendered ? (
-                <Code2Icon className="size-3.5" />
-              ) : renderedMode === "table" ? (
-                <Table2Icon className="size-3.5" />
-              ) : (
-                <EyeIcon className="size-3.5" />
-              )}
-            </FileSurfaceAction>
-          ) : null}
-          <div className={secondaryActionsClass}>
             {copyableContents !== null && previewPath !== null ? (
               <FileSurfaceAction
                 label={isCopied ? gt`Copied` : gt`Copy contents`}
@@ -2475,6 +2431,51 @@ function FilePreviewPanelContent({
               </FileSurfaceAction>
             ) : null}
           </div>
+          {zoom && showsRawText ? (
+            <div className={cn(secondaryActionsClass, "has-data-zoomed:flex")}>{zoom}</div>
+          ) : null}
+          {showsRawText ? (
+            <FileSurfaceAction
+              label={wordWrap ? gt`Disable word wrap` : gt`Enable word wrap`}
+              pressed={wordWrap}
+              onPress={() => setWordWrapOverride(!wordWrap)}
+            >
+              <WrapTextIcon className="size-3.5" />
+            </FileSurfaceAction>
+          ) : null}
+          {canToggleRendered && renderedMode ? (
+            <FileSurfaceAction
+              label={renderedToggleLabel(renderedMode, rendered, m)}
+              pressed={rendered}
+              onPress={() => {
+                const pressed = !rendered;
+                setRenderedPreferred(pressed);
+                setHandledReveal(
+                  pressed && relativePath !== null
+                    ? { path: relativePath, requestId: revealRequestId }
+                    : null,
+                );
+                // The local flag resets on remount; settle the stored reveal so the choice sticks.
+                if (pressed && requestedPath !== null && attachment === undefined) {
+                  if (onSettleReveal) {
+                    onSettleReveal(requestedPath, revealRequestId);
+                  } else if (!dialog) {
+                    useRightPanelStore
+                      .getState()
+                      .settleFileReveal(threadRef, requestedPath, revealRequestId);
+                  }
+                }
+              }}
+            >
+              {rendered ? (
+                <Code2Icon className="size-3.5" />
+              ) : renderedMode === "table" ? (
+                <Table2Icon className="size-3.5" />
+              ) : (
+                <EyeIcon className="size-3.5" />
+              )}
+            </FileSurfaceAction>
+          ) : null}
           {/* Document previews render their actions here instead of a second header row. */}
           <div ref={setDocumentActionsSlot} className="contents" />
           {!isHostFile && previewPath !== null ? (
