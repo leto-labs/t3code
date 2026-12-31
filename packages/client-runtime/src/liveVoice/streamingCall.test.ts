@@ -383,6 +383,8 @@ describe("what a streaming call is doing", () => {
   it("keeps a question with its answer, however long that takes", async () => {
     using talk = await talking();
     const { audio, events, registry, reply, socket } = talk;
+    const captions = createLiveVoiceCaptions(registry, request);
+    using _captions = { [Symbol.dispose]: captions.subscribe(() => undefined) };
     const exchange = keepLiveVoiceExchange(registry, request);
     using _exchange = { [Symbol.dispose]: exchange.stop };
     const wait = () => vi.advanceTimersByTimeAsync(10_000);
@@ -410,6 +412,17 @@ describe("what a streaming call is doing", () => {
     play("reply-2");
     await wait();
     expect(exchange.getSnapshot()).toEqual({ user: "", reply: expect.stringMatching(/^The/) });
+
+    talk.ask("Okay, keep going.", "request-2");
+    reply("step-1", "Here is the first file.");
+    play("step-1");
+    expect(captions.getSnapshot().user).toBe("Okay, keep going.");
+    expect(exchange.getSnapshot().user).toBe("Okay, keep going.");
+    // Both steps begin with the same words, within the time the captions linger.
+    reply("step-2", "Here is the second file.");
+    play("step-2");
+    expect(captions.getSnapshot().user).toBe("");
+    expect(exchange.getSnapshot().user).toBe("");
   });
 
   it("keeps a muted reply until the user speaks, unmutes or takes the call elsewhere", async () => {

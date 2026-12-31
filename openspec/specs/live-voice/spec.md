@@ -1365,6 +1365,17 @@ out by a screen reader as they arrive.
 - **WHEN** the user talks over a reply whose words are shown
 - **THEN** those words go together with the change to listening, before any new words arrive
 
+### Requirement: a question belongs to one reply
+
+The Stage captions and the phone's Call view MUST drop the user's line when the next distinct reply
+begins. A pause, a hold or more words of the same reply MUST NOT count as a new reply.
+
+#### Scenario: a presentation resumes
+
+- **WHEN** the user asks to go on and the call presents several steps
+- **THEN** the request may appear above the first step heard and is gone when the next step speaks
+- **AND** this holds even when both steps begin with the same words
+
 ### Requirement: size of the captions
 
 Web and desktop MUST offer captions off, normal, large and very large, beside the call's controls and in the

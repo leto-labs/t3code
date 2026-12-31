@@ -1645,7 +1645,8 @@ export function createLiveVoiceRegistry<Stream>(
     getLatestWords: (target: LiveVoiceTarget): LiveVoiceLatestWords => {
       const entry = entryFor(target);
       if (entry?.streaming !== undefined) return entry.streaming.latestWords;
-      const phrases = (entry && callOf(entry)?.phrases) ?? [];
+      const call = entry && callOf(entry);
+      const phrases = call?.phrases ?? [];
       const latest = (role: LiveVoicePhrase["role"], isFinished: boolean) =>
         phrases
           .findLast(
@@ -1656,6 +1657,7 @@ export function createLiveVoiceRegistry<Stream>(
         saying: latest("user", false),
         said: latest("user", true),
         reply: latest("assistant", false) || latest("assistant", true),
+        replyId: call?.replies,
         read: "",
         isTalkedOver: entry?.bargeIn !== undefined,
       };
